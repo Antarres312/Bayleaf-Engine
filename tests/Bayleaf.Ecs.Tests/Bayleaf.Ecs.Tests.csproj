@@ -1,7 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-
-  <ItemGroup>
-    <ProjectReference Include="..\..\src\Bayleaf.Ecs\Bayleaf.Ecs.csproj" />
-  </ItemGroup>
-
-</Project>

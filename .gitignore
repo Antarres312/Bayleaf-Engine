@@ -1,10 +1,8 @@
 /target
-/rust/target
 /log
 /plan
 .claude/
 .cursor/
-/rust/scripts/target
+/scripts/target
 /examples/**/scripts/*.wasm
-/rust/bench/scripts/target
-TestResults/
+/bench/scripts/target

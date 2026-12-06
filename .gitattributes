@@ -1,4 +1,4 @@
-# The files both engines' tests read and the rewrites they must give stay byte for byte as written.
+# The test files and the expected files written from them stay byte for byte as written.
 /tests/files/** text eol=lf
 /tests/commands/** text eol=lf
 # Images, models' buffers and binary models among them are kept as they are.

@@ -1,9 +1,17 @@
 # Bayleaf in C#: a redesign
 
-Status: design, 2026-11-26. Asked for by the operator after the comparison of a C# port with the Rust
-engine. Stages 0 to 3 are done and stage 4 is done but for compiling visual scripts to C# (see Stages); stages 5 to 8
-are not started. The C# tree is at the repository's root; the Rust tree is still the one users run. How to pick
-the work up: `csharp-port-handoff.md`.
+Status: **stopped, 2026-12-06.** The operator decided to stay with Rust. The port reached stage 4
+(everything but compiling visual scripts to C#): 162 of 172 commands, the renderer and play mode with C#
+scripts, each compared with the Rust engine. It is kept, whole and buildable, on the branch
+`archive/csharp-port` (with `docs/csharp-port-handoff.md` there, on how to pick it up). The Rust tree is
+back at the repository's root. What the port left in it: the golden-file tests in `tests/files` and
+`tests/commands`, which now guard the Rust engine's formats and commands against regressions.
+
+Why it stopped: what remained was the hardest part (the editor, about 21,700 lines of UI to rewrite in
+another toolkit) with no gain for users yet; scripts that move objects ran up to about 45% slower than
+Rust's, exported games under NativeAOT missed the stage 0 gate, the web player would have been weaker,
+and the port gave up the script sandbox, the shared craft-libs and current wgpu. The rest of this
+document is the design as it stood, with paths of the C# tree as they were on that branch.
 
 ## What is decided and what is not
 

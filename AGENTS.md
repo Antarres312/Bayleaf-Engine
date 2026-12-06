@@ -61,14 +61,8 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 
 ## This repository
 
-Bayleaf Engine is a game engine and editor. It follows the Craft Apps conventions but is not a member of the
-suite. The vision, decisions and milestones are in `docs/vision.md`.
-
-**Two trees.** The engine is being ported from Rust to C# 14 on .NET 10 (`docs/csharp-redesign.md`; where the port stands, how to check it and what is left: `docs/csharp-port-handoff.md`). The C# tree is
-the repository's root (`Bayleaf.slnx`: `src/`, `tests/`, `tools/`); the Rust tree is in `rust/` (its workspace,
-crates, apps, xtask, scripts and benchmarks) and stays the one users run until the port's stage 8. `examples/`,
-`assets/` and `docs/` are shared. Rust paths in the paragraphs below up to **The C# tree** are relative to `rust/`,
-and Rust commands run there. New features land in C# only; the Rust tree takes fixes.
+Bayleaf Engine is a game engine and editor in Rust. It follows the Craft Apps conventions but is not
+a member of the suite. The vision, decisions and milestones are in `docs/vision.md`.
 
 **Layout by layer.** `cargo xtask layers` enforces it. Register every new crate in `xtask/src/layers.rs`
 in the same change that adds it.
@@ -115,6 +109,15 @@ cover a refused path. MCP tools are the commands, so a new command needs no MCP 
 Do not copy their code, file layouts, class names, shaders, icons or wording. User-visible feature names are
 checked and recorded in `docs/feature-names.md`. Product copy never names or compares with other engines.
 
+**Golden files.** `tests/files/` holds test files of every format, and `tests/files/expected/` what the engine
+writes back, reads or draws from them and from `examples/`; `tests/commands/` holds command batches and
+`expected/` what they give back. The crates' tests compare with them, so a change in a format or a command's
+result shows. When the change is meant, write them again with `BAYLEAF_BLESS=1` and the crate's test
+(`cargo test -p bayleaf-scene`, `-p bayleaf-assets`, `-p bayleaf-interface`, `-p bayleaf-animation`,
+`-p bayleaf-render parity_tests`, `-p bayleaf-script parity_tests`, `-p bayleaf-engine parity_tests`), and
+review the diff. A C# port was tried and stopped (`docs/csharp-redesign.md`); it is kept on the branch
+`archive/csharp-port`.
+
 **Checks for the crates you changed:**
 - `cargo test -p <crate>`
 - `cargo clippy -p <crate> --all-targets -- -D warnings`
@@ -142,20 +145,6 @@ Craft apps do, and `cargo xtask licences` records that choice (`ELECTED` in `xta
 **Branches and versions** (`docs/releasing.md`). Work goes to `develop`, on a `feature/<what>` or `fix/<what>` branch
 merged back into it; PRs target `develop`. `main` holds only releases, each tagged `vX.Y.Z` (Semantic Versioning, the
 root `Cargo.toml` version), and changes only when a release merges `develop` into it.
-
-**The C# tree.** It departs from AA 11 (apps in Rust only) and AA 9, as the design records. The layers are the Rust
-tree's; `dotnet run --project tools/Bayleaf.Check -- layers` checks them, and a new project goes into its table in the
-same change. Every project keeps the settings of `Directory.Build.props` (nullable, warnings as errors, the
-recommended analyzers) with no suppressions; `unsafe` only in `Bayleaf.Native`, each block with a `// SAFETY:`
-comment. Both engines read and write each file the same, to the byte: `tests/files/expected/` holds what the Rust
-engine writes back for every file of `examples/` and `tests/files/` (`BAYLEAF_BLESS=1 cargo test -p bayleaf-scene`,
-in `rust/`, writes it), and both engines' tests compare with it, so a format change updates both trees and the
-expected files in one change. Commands work the same way: `tests/commands/expected/` holds what the Rust engine gives
-back for each batch of `tests/commands/` (`BAYLEAF_BLESS=1 cargo test -p bayleaf-engine parity_tests`), and a command
-the C# engine has not ported yet stays listed from `src/Bayleaf.Engine/Pending.json` (the Rust engine's list),
-disabled with a reason, until a ported spec of the same id takes its place. Checks for the C# projects you changed: `dotnet build Bayleaf.slnx`,
-`dotnet test --solution Bayleaf.slnx`, `Bayleaf.Check -- layers`, and after a package change
-`Bayleaf.Check -- licences`.
 
 **Conventions.** `unsafe` is allowed only in `crates/script-sdk/src/abi.rs` (the guest FFI to the host), each block
 with a `// SAFETY:` comment. Every crate root carries the deny attributes
