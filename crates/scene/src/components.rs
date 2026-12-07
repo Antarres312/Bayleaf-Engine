@@ -202,11 +202,20 @@ pub struct Camera {
     /// A post-processing asset (`.bpost`) for what this camera shows; empty for the scene's.
     #[serde(default, rename = "postProcessing", skip_serializing_if = "String::is_empty")]
     pub post_processing: String,
+    /// Pixels of the game's images per scene unit, for pixel art; 0 for none. With it an orthographic
+    /// camera shows each image pixel as a whole number of screen pixels (as large as still shows at
+    /// least `size`, and at least one, which shows less than `size` in a small picture) and moves by
+    /// whole screen pixels, so pixel art stays sharp and does not shimmer.
+    #[serde(default, rename = "pixelsPerUnit")]
+    pub pixels_per_unit: f32,
 }
+
+/// Most image pixels per scene unit a camera takes.
+pub const MAX_PIXELS_PER_UNIT: f32 = 10_000.0;
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { projection: Projection::Perspective, fov: 60.0, size: 5.0, near: 0.1, far: 1000.0, post_processing: String::new() }
+        Self { projection: Projection::Perspective, fov: 60.0, size: 5.0, near: 0.1, far: 1000.0, post_processing: String::new(), pixels_per_unit: 0.0 }
     }
 }
 
@@ -226,6 +235,9 @@ impl SceneComponent for Camera {
         }
         if self.near <= 0.0 || self.far <= self.near {
             return Err("near must be greater than 0 and far greater than near".to_owned());
+        }
+        if !(self.pixels_per_unit.is_finite() && (0.0..=MAX_PIXELS_PER_UNIT).contains(&self.pixels_per_unit)) {
+            return Err(format!("pixelsPerUnit must be between 0 and {MAX_PIXELS_PER_UNIT}"));
         }
         crate::lighting::file_path("postProcessing", &self.post_processing, crate::post::EXTENSION)?;
         Ok(())

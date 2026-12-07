@@ -94,7 +94,7 @@ fn frame_summary(path: &Path) -> String {
     use serde_json::json;
     let Ok(scene) = bayleaf_scene::Scene::load(path) else { return REFUSED.to_owned() };
     let aspect = 16.0 / 9.0;
-    let camera = crate::scene_camera(&scene, aspect).unwrap_or_else(|| {
+    let camera = crate::scene_camera(&scene, crate::Viewport::shape(aspect)).unwrap_or_else(|| {
         let (center, radius) = crate::bounds(&scene).unwrap_or((DVec3::ZERO, 2.0));
         crate::CameraView::framing(center, radius, aspect)
     });

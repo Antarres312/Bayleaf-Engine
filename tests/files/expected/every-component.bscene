@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 27,
+  "version": 28,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -14,6 +14,7 @@
           "far": 1000.0,
           "fov": 60.0,
           "near": 0.10000000149011612,
+          "pixelsPerUnit": 16.0,
           "postProcessing": "post/cam.bpost",
           "projection": "orthographic",
           "size": 5.5

@@ -3189,7 +3189,7 @@ fn with_a_gpu_an_interface_stands_in_the_world_and_answers_the_pointer_there() {
     let view = harness.get_by_label("Game view, playing").rect();
     let at = {
         let scene = harness.state().session.scene();
-        let camera = bayleaf_render::game_camera(scene, view.width() / view.height());
+        let camera = bayleaf_render::game_camera(scene, bayleaf_render::Viewport::shape(view.width() / view.height()));
         let world = scene.world_matrix(sign).unwrap().w_axis.truncate();
         let clip = camera.view_proj() * camera.relative_point(world).extend(1.0);
         let ndc = clip.truncate() / clip.w;
@@ -3356,7 +3356,7 @@ fn with_a_gpu_a_wall_keeps_the_pointer_from_a_world_panel_and_the_keyboard_types
     // A wall halfway between the camera and the second panel.
     let (eye, behind) = {
         let scene = editor.session.scene();
-        let camera = bayleaf_render::game_camera(scene, 16.0 / 9.0);
+        let camera = bayleaf_render::game_camera(scene, bayleaf_render::Viewport::shape(16.0 / 9.0));
         let behind = scene.world_matrix(bayleaf_core::StableId::parse_hex(button_id.as_str().unwrap()).unwrap()).unwrap().w_axis.truncate();
         (camera.origin + camera.position.as_dvec3(), behind)
     };
@@ -3371,7 +3371,7 @@ fn with_a_gpu_a_wall_keeps_the_pointer_from_a_world_panel_and_the_keyboard_types
     let view = harness.get_by_label("Game view, playing").rect();
     let on_screen = |harness: &Harness<'static, Editor>, id: &serde_json::Value| {
         let scene = harness.state().session.scene();
-        let camera = bayleaf_render::game_camera(scene, view.width() / view.height());
+        let camera = bayleaf_render::game_camera(scene, bayleaf_render::Viewport::shape(view.width() / view.height()));
         let world = scene.world_matrix(bayleaf_core::StableId::parse_hex(id.as_str().unwrap()).unwrap()).unwrap().w_axis.truncate();
         let clip = camera.view_proj() * camera.relative_point(world).extend(1.0);
         let ndc = clip.truncate() / clip.w;

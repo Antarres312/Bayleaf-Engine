@@ -434,11 +434,12 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     }
     let scene = &session.scene;
     let aspect = p.width as f32 / p.height as f32;
+    let viewport = bayleaf_render::Viewport::new(p.width as f32, p.height as f32);
     let (camera, source) = match p.camera {
         Some(id) => {
-            (bayleaf_render::object_camera(scene, id, aspect).ok_or_else(|| CommandError::Failed(format!("object {id} has no camera component")))?, "object")
+            (bayleaf_render::object_camera(scene, id, viewport).ok_or_else(|| CommandError::Failed(format!("object {id} has no camera component")))?, "object")
         }
-        None => match bayleaf_render::scene_camera(scene, aspect) {
+        None => match bayleaf_render::scene_camera(scene, viewport) {
             Some(view) => (view, "scene"),
             None => {
                 let (center, radius) = bayleaf_render::bounds(scene).unwrap_or((bayleaf_core::math::DVec3::ZERO, 2.0));

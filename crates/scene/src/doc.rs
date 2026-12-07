@@ -23,8 +23,9 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// `colorKeys`); version 23 the Model Animation component (`modelAnimation`); version 24 list and map script properties
 /// (`{"list": [...]}`, `{"map": {...}}`); version 25 the Keyframe Animation component (`keyframeAnimation`); version 26
 /// skeletal animation (`modelAnimation.states`, `rootMotion`, `rootJoint` and `events`, and `followJoint`); version 27 a
-/// sprite's draw order (`sprite.layer`, `order`, `overlay`). Older files still load.
-pub const VERSION: u32 = 27;
+/// sprite's draw order (`sprite.layer`, `order`, `overlay`); version 28 a camera's pixels per unit
+/// (`camera.pixelsPerUnit`). Older files still load.
+pub const VERSION: u32 = 28;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

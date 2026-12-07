@@ -186,7 +186,7 @@
           "compression": "none",
           "mipmaps": true
         },
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -201,7 +201,7 @@
           "compression": "none",
           "mipmaps": false
         },
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -218,7 +218,7 @@
           "scale": 0.009999999776482582,
           "upAxis": "z"
         },
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -229,7 +229,7 @@
           "scale": 1.0,
           "upAxis": "y"
         },
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -289,6 +289,7 @@
                 "far": 500.0,
                 "fov": 60.0,
                 "near": 0.10000000149011612,
+                "pixelsPerUnit": 0.0,
                 "projection": "perspective",
                 "size": 5.0
               },
@@ -499,7 +500,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 27
+        "version": 28
       }
     }
   ]

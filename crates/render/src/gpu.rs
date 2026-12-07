@@ -293,6 +293,8 @@ pub struct Renderer {
     outline_pipeline: wgpu::RenderPipeline,
     outline_layout: wgpu::BindGroupLayout,
     texture_sampler: wgpu::Sampler,
+    /// For images whose pixels stay sharp shown larger (pixel art): the nearest pixel, not a blend.
+    sharp_sampler: wgpu::Sampler,
     /// Uploaded images by id; 0 is a white pixel.
     textures: HashMap<u64, GpuImage>,
     /// Texture bind groups by the images in their four slots and which slots read plain numbers.
@@ -433,6 +435,15 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        let sharp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bayleaf sharp texture sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bayleaf pipeline layout"),
             bind_group_layouts: &[Some(&globals_layout), Some(&shadow_layout), Some(&texture_layout)],
@@ -519,6 +530,7 @@ impl Renderer {
             outline_layout,
             texture_layout,
             texture_sampler,
+            sharp_sampler,
             textures: HashMap::new(),
             texture_groups: HashMap::new(),
             models: HashMap::new(),
@@ -670,7 +682,10 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(v1) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(v2) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(v3) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_sampler) },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(if key.1 & SHARP != 0 { &self.sharp_sampler } else { &self.texture_sampler }),
+                    },
                 ],
             });
             self.texture_groups.insert(key, group);
@@ -1800,13 +1815,21 @@ fn texture_key(item: &DrawItem) -> TextureKey {
             if image.data {
                 raw |= 1 << slot;
             }
+            // The first image says how the group's images are sampled.
+            if slot == 0 && image.sharp {
+                raw |= SHARP;
+            }
         }
     }
     (ids, raw)
 }
 
-/// The images in a bind group's four slots, and a bit for each slot read as plain numbers.
+/// The images in a bind group's four slots, and a bit for each slot read as plain numbers, and
+/// [`SHARP`].
 type TextureKey = ([u64; 4], u8);
+
+/// The bit of a [`TextureKey`] set when its images are sampled sharp (the first image says so).
+const SHARP: u8 = 1 << 7;
 
 /// Texture id of the one-pixel flat normal map (image ids from files are odd, 0 is white).
 const FLAT_NORMAL: u64 = 2;

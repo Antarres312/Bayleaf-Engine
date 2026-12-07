@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 /// The settings file's extension, added after the file's own.
 pub const SETTINGS_EXTENSION: &str = "bimport";
 pub const FORMAT: &str = "bayleaf.import";
-pub const VERSION: u32 = 1;
+/// Version 2 added an image's sharp pixels (`image.sharp`).
+pub const VERSION: u32 = 2;
 /// Largest settings file read, in bytes.
 const MAX_SETTINGS_BYTES: u64 = 64 << 10;
 
@@ -80,11 +81,15 @@ pub struct ImageImport {
     /// of the memory and lose a little detail.
     #[serde(default)]
     pub compression: Compression,
+    /// Shown larger than it is, each pixel stays a sharp square instead of blending into the next
+    /// (pixel art).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharp: bool,
 }
 
 impl Default for ImageImport {
     fn default() -> Self {
-        Self { mipmaps: true, color_space: ColorSpace::Color, compression: Compression::None }
+        Self { mipmaps: true, color_space: ColorSpace::Color, compression: Compression::None, sharp: false }
     }
 }
 

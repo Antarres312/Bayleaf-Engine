@@ -121,9 +121,8 @@ impl Player {
             view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
             gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, view.target.view(), render::wgpu::FilterMode::Linear, view.texture);
         }
-        let aspect = size.x / size.y;
         let scene = self.session.scene();
-        let camera = render::game_camera(scene, aspect);
+        let camera = render::game_camera(scene, render::Viewport::new(width as f32, height as f32));
         let allow = |path: &Path| Ok(path.to_path_buf());
         let mut assets = render::FileAssets {
             base: self.session.script_dir(),

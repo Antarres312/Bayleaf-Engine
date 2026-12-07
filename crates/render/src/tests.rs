@@ -9,7 +9,7 @@ use bayleaf_graph::{Graph, Link, PinRef};
 
 use crate::Effects;
 use crate::material::{CATALOG, compile};
-use crate::{CameraView, FrameOptions, HeadlessGpu, RenderError, ShadowSettings, extract, extract_with, pick, scene_camera};
+use crate::{CameraView, FrameOptions, HeadlessGpu, RenderError, ShadowSettings, Viewport, extract, extract_with, pick, scene_camera};
 
 fn object(scene: &mut Scene, component: &str, value: serde_json::Value, position: [f32; 3], rotation: [f32; 3]) -> StableId {
     let id = scene.create_object(None, component).unwrap();
@@ -64,10 +64,32 @@ fn sprites_are_unlit_transparent_and_sized() {
 #[test]
 fn the_first_camera_object_is_the_scene_camera() {
     let mut scene = Scene::new();
-    assert!(scene_camera(&scene, 1.0).is_none());
+    assert!(scene_camera(&scene, Viewport::shape(1.0)).is_none());
     object(&mut scene, "camera", json!({"projection": "perspective", "fov": 60, "size": 5, "near": 0.1, "far": 100}), [0.0, 5.0, 0.0], [0.0; 3]);
-    let view = scene_camera(&scene, 1.0).unwrap();
+    let view = scene_camera(&scene, Viewport::shape(1.0)).unwrap();
     assert!(view.eye().distance(bayleaf_core::math::DVec3::new(0.0, 5.0, 0.0)) < 1e-5);
+}
+
+#[test]
+fn a_camera_with_pixels_per_unit_shows_whole_screen_pixels_and_moves_by_them() {
+    use bayleaf_core::math::DMat4;
+    use bayleaf_scene::components::{Camera, Projection};
+    let camera = Camera { projection: Projection::Orthographic, size: 5.0, pixels_per_unit: 16.0, ..Camera::default() };
+    let viewport = Viewport::new(640.0, 360.0);
+    let view_at = |x: f64| CameraView::from_camera(DMat4::from_translation(DVec3::new(x, 0.0, 10.0)), &camera, viewport);
+    let view = view_at(0.0);
+    let half_height = 1.0 / view.proj.y_axis.y;
+    assert!(half_height >= camera.size - 1e-4, "it still shows the camera's size");
+    // Screen pixels per image pixel: a whole number.
+    let scale = viewport.height / (2.0 * half_height * camera.pixels_per_unit);
+    assert!(scale >= 1.0 && (scale - scale.round()).abs() < 1e-3);
+    // A small move lands on the screen-pixel grid: between two places one screen pixel apart.
+    let step = 1.0 / f64::from(scale.round() * camera.pixels_per_unit);
+    let moved = view_at(step * 0.3).eye().x;
+    assert!((moved / step - (moved / step).round()).abs() < 1e-6);
+    let plain = Camera { pixels_per_unit: 0.0, ..camera.clone() };
+    let free = CameraView::from_camera(DMat4::from_translation(DVec3::new(step * 0.3, 0.0, 10.0)), &plain, viewport);
+    assert!((free.eye().x - step * 0.3).abs() < 1e-9, "without pixels per unit the camera stays where it is");
 }
 
 /// Renders on the GPU when one is available. Set `BAYLEAF_GPU_REQUIRED=1` to fail instead of skip.

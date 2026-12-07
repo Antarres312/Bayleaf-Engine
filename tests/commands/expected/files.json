@@ -13,7 +13,7 @@
       "scene": {
         "format": "bayleaf.scene",
         "objects": [],
-        "version": 27
+        "version": 28
       }
     },
     {
@@ -197,6 +197,7 @@
                 "far": 500.0,
                 "fov": 60.0,
                 "near": 0.10000000149011612,
+                "pixelsPerUnit": 0.0,
                 "projection": "perspective",
                 "size": 5.0
               },
@@ -658,7 +659,7 @@
           "lighting": "scenes/daylight.blight",
           "postProcessing": "post/showcase.bpost"
         },
-        "version": 27
+        "version": 28
       }
     }
   ]

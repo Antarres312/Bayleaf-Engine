@@ -481,6 +481,13 @@ fn import_settings(ui: &mut egui::Ui, settings: &mut ImportSettings) -> bool {
             {
                 done = true;
             }
+            if ui
+                .checkbox(&mut image.sharp, tl("Sharp Pixels"))
+                .on_hover_text(tl("Shown larger than it is, each pixel stays a sharp square instead of blending into the next, as pixel art wants"))
+                .changed()
+            {
+                done = true;
+            }
             crate::value_editor::row(ui, t, "Pixels Are", |ui, _, _| {
                 for (space, label, hint) in [
                     (ColorSpace::Color, "Colors", "Colours, stored as sRGB: shown as they look"),

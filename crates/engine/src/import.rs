@@ -120,14 +120,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "asset.importSettings.get",
             "Import Settings",
-            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps}}, saved}; saved is false while it has only the defaults",
+            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
             Mutates::No,
             import_settings_get,
         ),
         spec(
             "asset.importSettings.set",
             "Set Import Settings",
-            "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+            "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
             Mutates::No,
             import_settings_set,
         ),

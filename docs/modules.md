@@ -109,8 +109,12 @@ in the world too.
      after the opaque 3D shapes and before the transparent ones, by layer, order in the layer, then
      distance; an overlay sprite draws over the whole 3D scene. The Sprite component has `layer`,
      `order` and `overlay` (scene format 27).
-   - 2b. The 2D camera: an orthographic camera in pixels per unit with pixel snapping; the Scene
-     view's 2D mode (a flat view of the XY plane and 2D handles).
+   - 2b (built). The 2D camera: a camera's `pixelsPerUnit` (scene format 28) makes an orthographic
+     camera show each image pixel as a whole number of screen pixels and move by whole screen
+     pixels, where the picture's pixels are known (the Game view, the player, `scene.render`). An
+     image's import setting `sharp` (import format 2) keeps its pixels sharp when shown larger. The
+     Scene view's 2D button looks straight at the XY plane without perspective; dragging pans.
+     2D handles wait for later.
    - 2c. The split, as moves that keep behaviour: the renderer's base (device, targets, frame,
      images, post-processing, headless pictures) stays in `bayleaf-render`; the 3D path (meshes,
      lit materials, shadows, sky, skins) moves to `bayleaf-render3d` and the 2D path to

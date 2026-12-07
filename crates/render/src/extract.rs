@@ -98,6 +98,29 @@ impl AssetSource for NoAssets {
 /// Lights beyond this count are ignored.
 pub const MAX_LIGHTS: usize = 8;
 
+/// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
+/// (then a camera with pixels per unit shows its `size` as if it had none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Viewport {
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    /// A picture of this width to height, in no known pixels.
+    pub const fn shape(aspect: f32) -> Self {
+        Self { width: aspect, height: 0.0 }
+    }
+
+    pub fn aspect(self) -> f32 {
+        if self.height > 0.0 { self.width / self.height } else { self.width }
+    }
+}
+
 /// Where the scene is seen from. A frame is drawn in coordinates measured from `origin`, a world
 /// point at or near the camera, so the GPU's single precision stays exact however far from the
 /// world's centre the camera is.
@@ -128,20 +151,38 @@ impl CameraView {
         Self { origin: eye, ..Self::look_at(Vec3::ZERO, (target - eye).as_vec3(), fov_degrees, aspect) }
     }
 
-    /// The view through a camera component placed by `world`, measured from the camera.
-    pub fn from_camera(world: DMat4, camera: &Camera, aspect: f32) -> Self {
-        let aspect = aspect.max(1e-3);
+    /// The view through a camera component placed by `world` into a picture of `viewport`,
+    /// measured from the camera. An orthographic camera with pixels per unit, in a viewport of known
+    /// pixels, shows each image pixel as a whole number of screen pixels and moves by whole pixels.
+    pub fn from_camera(world: DMat4, camera: &Camera, viewport: Viewport) -> Self {
+        let aspect = viewport.aspect().max(1e-3);
         // Scale on a camera object does not stretch the view.
-        let (_, rotation, position) = world.to_scale_rotation_translation();
+        let (_, rotation, mut position) = world.to_scale_rotation_translation();
         let view = Mat4::from_quat(rotation.as_quat()).inverse();
         let proj = match camera.projection {
             Projection::Perspective => Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near, camera.far),
             Projection::Orthographic => {
-                let h = camera.size;
+                let mut h = camera.size;
+                if let Some(whole) = whole_pixels(camera, viewport) {
+                    h = whole.half_height;
+                    position += rotation * whole.nudge(rotation.inverse() * position, viewport);
+                }
                 Mat4::orthographic_rh(-h * aspect, h * aspect, -h, h, camera.near, camera.far)
             }
         };
         Self { view, proj, position: Vec3::ZERO, origin: position }
+    }
+
+    /// An orthographic view straight along −Z onto the XY plane around `center`, showing
+    /// `half_height` above and below it (2D work); measured from its eye, far in front.
+    pub fn flat(center: DVec3, half_height: f32, aspect: f32) -> Self {
+        let (h, aspect) = (half_height.max(1e-3), aspect.max(1e-3));
+        Self {
+            view: Mat4::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y),
+            proj: Mat4::orthographic_rh(-h * aspect, h * aspect, -h, h, 0.05, 2.0 * FLAT_BACK as f32),
+            position: Vec3::ZERO,
+            origin: center + DVec3::Z * FLAT_BACK,
+        }
     }
 
     /// A perspective view that shows a sphere of `radius` around `center` from a three-quarter angle.
@@ -177,6 +218,44 @@ impl CameraView {
         let near = inverse.project_point3(Vec3::new(ndc.x, ndc.y, 0.0));
         let far = inverse.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
         Ray { origin: near, direction: far - near }
+    }
+}
+
+/// How far in front of the XY plane a flat view's eye is: it sees this far behind the plane too.
+const FLAT_BACK: f64 = 1000.0;
+
+/// An orthographic camera's view in whole pixels: how much of the world it shows and how far one
+/// screen pixel is in it.
+struct WholePixels {
+    half_height: f32,
+    /// Scene units per screen pixel.
+    step: f64,
+}
+
+/// The whole-pixel view of `camera` in `viewport`, when it has pixels per unit and the viewport's
+/// pixels are known: each image pixel as large a whole number of screen pixels as still shows at
+/// least the camera's `size` above and below its centre.
+fn whole_pixels(camera: &Camera, viewport: Viewport) -> Option<WholePixels> {
+    let ppu = camera.pixels_per_unit;
+    if ppu <= 0.0 || viewport.height < 1.0 {
+        return None;
+    }
+    let scale = (viewport.height / (2.0 * camera.size * ppu)).floor().max(1.0);
+    Some(WholePixels { half_height: viewport.height / (2.0 * scale * ppu), step: 1.0 / f64::from(scale * ppu) })
+}
+
+impl WholePixels {
+    /// The move, in the camera's own axes, from `local` (its place in them) to the nearest place
+    /// where screen pixels and image pixels line up: a pixel's edge at the centre, or its middle
+    /// when the viewport has an odd number of pixels that way. Never more than a screen pixel: so
+    /// far out that a pixel is below the numbers' precision, the camera stays where it is.
+    fn nudge(&self, local: DVec3, viewport: Viewport) -> DVec3 {
+        let axis = |value: f64, pixels: f32| {
+            let half = if (pixels.round() as i64) % 2 == 1 { 0.5 } else { 0.0 };
+            let delta = ((value / self.step - half).round() + half) * self.step - value;
+            if delta.is_finite() && delta.abs() <= self.step { delta } else { 0.0 }
+        };
+        DVec3::new(axis(local.x, viewport.width), axis(local.y, viewport.height), 0.0)
     }
 }
 
@@ -783,14 +862,15 @@ pub fn camera_object(scene: &Scene) -> Option<StableId> {
 }
 
 /// The view of the first camera object in hierarchy order, if the scene has one.
-pub fn scene_camera(scene: &Scene, aspect: f32) -> Option<CameraView> {
-    scene.world_matrices().into_iter().find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, aspect)))
+pub fn scene_camera(scene: &Scene, viewport: Viewport) -> Option<CameraView> {
+    scene.world_matrices().into_iter().find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))
 }
 
 /// What the game shows: the first camera's view, or for a scene without a camera a view of
 /// everything in it.
-pub fn game_camera(scene: &Scene, aspect: f32) -> CameraView {
-    scene_camera(scene, aspect).unwrap_or_else(|| {
+pub fn game_camera(scene: &Scene, viewport: Viewport) -> CameraView {
+    let aspect = viewport.aspect();
+    scene_camera(scene, viewport).unwrap_or_else(|| {
         let (center, radius) = bounds(scene).unwrap_or((DVec3::ZERO, 2.0));
         let eye = center + DVec3::new(0.6, 0.45, 1.0).normalize() * (f64::from(radius.max(0.5)) * 2.6 + 1.0);
         CameraView::look_at_world(eye, center, 60.0, aspect)
@@ -798,9 +878,9 @@ pub fn game_camera(scene: &Scene, aspect: f32) -> CameraView {
 }
 
 /// The view of camera object `id`, if it has a camera component.
-pub fn object_camera(scene: &Scene, id: StableId, aspect: f32) -> Option<CameraView> {
+pub fn object_camera(scene: &Scene, id: StableId, viewport: Viewport) -> Option<CameraView> {
     let camera = scene.get::<Camera>(id)?;
-    Some(CameraView::from_camera(scene.world_matrix(id)?, camera, aspect))
+    Some(CameraView::from_camera(scene.world_matrix(id)?, camera, viewport))
 }
 
 /// Centre and radius of a sphere around every drawn shape, or `None` for a scene with nothing to draw.

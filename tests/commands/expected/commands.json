@@ -1179,7 +1179,7 @@
     "label": "Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps}}, saved}; saved is false while it has only the defaults",
+    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
     "prompt": "none",
     "enabled": true
   },
@@ -1188,7 +1188,7 @@
     "label": "Set Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+    "params": "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
     "prompt": "none",
     "enabled": true
   },

@@ -37,6 +37,8 @@ pub struct Image {
     pub mipmaps: bool,
     /// Plain numbers rather than colours (a normal map, a mask): read as stored, not as sRGB.
     pub data: bool,
+    /// Shown larger than it is, its pixels stay sharp squares (pixel art).
+    pub sharp: bool,
     /// The image in 4 x 4 blocks for the GPU, when its import settings ask for it: each level of
     /// [`mip_levels`] too when it has mipmaps.
     pub blocks: Option<Arc<Blocks>>,
@@ -53,7 +55,7 @@ pub struct Blocks {
 impl Image {
     /// An image of `rgba` pixels: colours, with mipmaps, kept as it is.
     pub fn new(id: u64, width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        Self { id, width, height, rgba, mipmaps: true, data: false, blocks: None }
+        Self { id, width, height, rgba, mipmaps: true, data: false, sharp: false, blocks: None }
     }
 }
 
@@ -171,6 +173,7 @@ pub fn load_image(path: &Path) -> Result<Image, String> {
     let settings = settings.and_then(|s| s.image).unwrap_or_default();
     image.mipmaps = settings.mipmaps;
     image.data = settings.color_space == import::ColorSpace::Data;
+    image.sharp = settings.sharp;
     if settings.compression != import::Compression::None {
         // asset.importSettings.set refuses sides that cannot be compressed; a file changed since
         // keeps its pixels as they are (its asset info says so).

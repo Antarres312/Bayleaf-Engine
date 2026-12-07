@@ -92,7 +92,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let shadows = graphics.shadows();
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: bayleaf_render::camera_object(editor.session.scene()) };
     let scene = editor.session.scene();
-    let camera = bayleaf_render::game_camera(scene, size.x / size.y);
+    let camera = bayleaf_render::game_camera(scene, bayleaf_render::Viewport::new(width as f32, height as f32));
     let base = editor.session.script_dir();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
     // The scene view's caches: both views draw the same files.

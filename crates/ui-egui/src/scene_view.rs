@@ -2,6 +2,7 @@
 //!
 //! Mouse: drag to orbit, Shift+drag or middle-drag to pan, scroll to zoom, click to select.
 //! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection.
+//! In 2D the view looks straight at the XY plane without perspective: dragging and arrows pan.
 
 use crate::i18n::tl;
 use bayleaf_core::math::{DVec3, Vec2, Vec3};
@@ -19,19 +20,28 @@ pub(crate) struct Orbit {
     /// Radians above the horizon.
     pub pitch: f32,
     pub distance: f32,
+    /// 2D: straight at the XY plane, without perspective; the yaw and pitch wait for 3D.
+    pub flat: bool,
 }
 
 impl Default for Orbit {
     fn default() -> Self {
-        Self { target: DVec3::ZERO, yaw: 0.75, pitch: 0.45, distance: 8.0 }
+        Self { target: DVec3::ZERO, yaw: 0.75, pitch: 0.45, distance: 8.0, flat: false }
     }
 }
+
+/// Half the height a 3D view shows at its target, per unit of distance (its field of view is 50°),
+/// so 2D shows as much as 3D did.
+const FLAT_SCALE: f32 = 0.466;
 
 const PITCH_LIMIT: f32 = 1.55;
 
 impl Orbit {
     /// From the target to the eye.
     fn offset(&self) -> Vec3 {
+        if self.flat {
+            return Vec3::Z * self.distance;
+        }
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
         Vec3::new(cp * sy, sp, cp * cy) * self.distance
@@ -43,10 +53,17 @@ impl Orbit {
 
     /// The view, measured from the eye so it stays exact far from the world's centre.
     pub fn view(&self, aspect: f32) -> CameraView {
+        if self.flat {
+            return CameraView::flat(self.target, self.distance * FLAT_SCALE, aspect);
+        }
         CameraView::look_at_world(self.eye(), self.target, 50.0, aspect)
     }
 
+    /// Turns the view around the target; in 2D it stays facing the plane.
     pub fn rotate(&mut self, yaw: f32, pitch: f32) {
+        if self.flat {
+            return;
+        }
         self.yaw = (self.yaw + yaw).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch + pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     }
@@ -136,12 +153,15 @@ impl SceneView {
 
 /// Where a ray through `ndc` meets the ground (height 0) in the world, or a point a few units in
 /// front of the camera when it does not (looking up, or the ground too far away).
-fn ground_point(camera: &bayleaf_render::CameraView, ndc: Vec2) -> [f64; 3] {
+/// In 2D the ground is the XY plane (depth 0).
+fn ground_point(camera: &bayleaf_render::CameraView, ndc: Vec2, flat: bool) -> [f64; 3] {
     let ray = camera.ray(ndc);
     let start = camera.origin + ray.origin.as_dvec3();
     let direction = ray.direction.as_dvec3().normalize_or_zero();
-    let along = if direction.y.abs() > 1e-6 { -start.y / direction.y } else { -1.0 };
-    let along = if along > 0.0 && along < 500.0 { along } else { 5.0 };
+    let axis = if flat { 2 } else { 1 };
+    let along = if direction[axis].abs() > 1e-6 { -start[axis] / direction[axis] } else { -1.0 };
+    let limit = if flat { 4000.0 } else { 500.0 };
+    let along = if along > 0.0 && along < limit { along } else { 5.0 };
     (start + direction * along).to_array()
 }
 
@@ -293,6 +313,12 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&
         if ui.button(frame_label).on_hover_text(tl("Move the view to show it (F)")).clicked() {
             view.frame_selection(editor);
         }
+        let flat = ui
+            .add(egui::Button::selectable(view.orbit.flat, tl("2D")))
+            .on_hover_text(tl("Look straight at the XY plane without perspective, for 2D work: drag to move the view, scroll to zoom"));
+        if flat.clicked() {
+            view.orbit.flat = !view.orbit.flat;
+        }
         ui.checkbox(&mut view.show_grid, tl("Grid"));
         ui.checkbox(&mut view.show_colliders, tl("Colliders")).on_hover_text(tl("Outline every physics shape; selected objects always show theirs"));
         ui.checkbox(&mut view.show_skeletons, tl("Skeletons"))
@@ -387,7 +413,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let base = editor.session.script_dir();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
     let mut assets = bayleaf_render::FileAssets { base, materials: &mut view.materials, cache: &mut view.assets, allow: &allow, warnings: Vec::new() };
-    let options = FrameOptions { show_grid: view.show_grid, selected: editor.selected, time, shadows, effects };
+    // The ground grid lies on the XZ plane, edge on in 2D.
+    let options = FrameOptions { show_grid: view.show_grid && !view.orbit.flat, selected: editor.selected, time, shadows, effects };
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed { assets: &mut assets, poses: editor.session.animation_poses() };
@@ -416,7 +443,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
 
     // What the selected camera sees, rendered small.
-    let preview_camera = editor.selected.and_then(|id| bayleaf_render::object_camera(editor.session.scene(), id, aspect));
+    let preview_camera = editor.selected.and_then(|id| bayleaf_render::object_camera(editor.session.scene(), id, bayleaf_render::Viewport::shape(aspect)));
     let preview_size = egui::vec2((size.x * 0.28).clamp(120.0, 360.0), (size.x * 0.28).clamp(120.0, 360.0) / aspect);
     let preview = preview_camera.map(|camera| {
         let (pw, ph) = ((preview_size.x * ppp).round().max(1.0) as u32, (preview_size.y * ppp).round().max(1.0) as u32);
@@ -474,7 +501,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // on the object under the pointer.
     if let Some(files) = crate::file_drop::take(ui, response.rect) {
         let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| response.rect.contains(*p));
-        let at = pointer.map(|p| ground_point(&frame.camera, ndc_at(p)));
+        let at = pointer.map(|p| ground_point(&frame.camera, ndc_at(p), view.orbit.flat));
         let target = pointer.and_then(|p| bayleaf_render::pick(&frame, ndc_at(p)));
         crate::file_drop::bring_in(editor, files, None, crate::file_drop::Place::Scene { at, target });
     }
@@ -569,7 +596,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             let held = |key| i.key_down(key);
             let x = f32::from(u8::from(held(egui::Key::ArrowRight))) - f32::from(u8::from(held(egui::Key::ArrowLeft)));
             let y = f32::from(u8::from(held(egui::Key::ArrowDown))) - f32::from(u8::from(held(egui::Key::ArrowUp)));
-            if i.modifiers.shift {
+            if i.modifiers.shift || view.orbit.flat {
                 view.orbit.pan(Vec2::new(x, -y) * step * 0.3);
             } else {
                 view.orbit.rotate(-x * step, -y * step);
@@ -603,7 +630,11 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
 fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2) {
     let shift = ui.input(|i| i.modifiers.shift);
     let delta = response.drag_delta() / size.y;
-    if response.dragged_by(egui::PointerButton::Middle) || (response.dragged_by(egui::PointerButton::Primary) && shift) {
+    // In 2D every drag moves the view.
+    let pans = shift || view.orbit.flat;
+    if response.dragged_by(egui::PointerButton::Middle)
+        || ((response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary)) && pans)
+    {
         view.orbit.pan(Vec2::new(delta.x, delta.y));
     } else if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) {
         view.orbit.rotate(-delta.x * 3.0, delta.y * 3.0);
@@ -880,6 +911,16 @@ mod tests {
         orbit.pan(Vec2::new(0.3, 0.2));
         assert!(orbit.target.distance(DVec3::ZERO) > 0.1);
         assert!(((orbit.eye() - orbit.target) - offset).length() < 1e-4);
+    }
+
+    #[test]
+    fn in_2d_the_view_faces_the_plane_and_pans_along_it() {
+        let mut orbit = Orbit { flat: true, ..Orbit::default() };
+        orbit.rotate(1.0, 0.5);
+        let forward = (orbit.target - orbit.eye()).normalize();
+        assert!(forward.z < -0.999, "it looks straight along -Z");
+        orbit.pan(Vec2::new(0.3, 0.2));
+        assert!(orbit.target.x.abs() > 0.1 && orbit.target.y.abs() > 0.1 && orbit.target.z.abs() < 1e-9);
     }
 
     #[test]
