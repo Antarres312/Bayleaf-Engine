@@ -386,7 +386,11 @@ No crate below L6 may use egui, eframe, winit or rfd.
      can show the result or the plain picture. Project Settings > Graphics sets which effects the
      game may use at all. (Done: `.bpost` assets, effects in that order, and the colour lookup image
      (`color.lookup`, with Make Neutral Lookup to start one). Antialiasing is Off, Fast or Fine, and
-     Project Settings > Graphics turns multisampling (4 samples a pixel) on or off.)
+     Project Settings > Graphics turns multisampling (4 samples a pixel) on or off. Effects
+     Areas: a box with its own `.bpost` whose effects blend over the camera's or the scene's while
+     the eye is inside, fading in over Fade Distance outside it, by Strength, the higher Priority
+     over the lower where they overlap (scene format 30); what cannot be mixed, such as tone
+     mapping on or off, changes halfway through the fade.)
    - **Material nodes for stylised shading (a cel-shaded look).** What is missing: the light's
      direction, colour and shadow at the point (for each light, and the main one), the view
      direction, Dot Product, Normalize, Step, Smoothstep, Lerp, Posterize (bands), Remap, Power,

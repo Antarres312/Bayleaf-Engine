@@ -186,3 +186,71 @@ fn the_example_materials_compile() {
     let toon = seen.iter().find(|(name, _)| name == "toon").map(|(_, m)| m).expect("the toon example ships");
     assert!(toon.outline.is_some() && toon.surface.contains("CUSTOM_LIGHTING: bool = true"), "it shows the stylised nodes together");
 }
+
+/// Post-processing assets by path, and no other files.
+struct Posts(std::collections::HashMap<&'static str, std::sync::Arc<bayleaf_scene::post::PostProcessing>>);
+
+impl crate::AssetSource for Posts {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn post(&mut self, path: &str) -> Option<std::sync::Arc<bayleaf_scene::post::PostProcessing>> {
+        self.0.get(path).cloned()
+    }
+}
+
+fn post_asset(value: serde_json::Value) -> std::sync::Arc<bayleaf_scene::post::PostProcessing> {
+    std::sync::Arc::new(serde_json::from_value(value).unwrap())
+}
+
+/// The post-processing a frame seen from `eye` gets.
+fn post_at(scene: &Scene, posts: &mut Posts, eye: [f32; 3]) -> crate::PostSettings {
+    let camera = CameraView::look_at(Vec3::from(eye), Vec3::from(eye) + Vec3::NEG_Z, 60.0, 1.0);
+    crate::extract_with(scene, camera, OPTIONS, posts).post
+}
+
+fn effects_area(scene: &mut Scene, post: &str, at: [f32; 3], strength: f32, priority: i32) -> StableId {
+    let area = json!({"postProcessing": post, "size": [10, 10, 10], "fadeDistance": 4, "strength": strength, "priority": priority});
+    object(scene, "effectsArea", area, at, [0.0; 3])
+}
+
+#[test]
+fn an_effects_area_blends_its_effects_in_as_the_eye_comes_near_and_over_lower_priorities() {
+    let mut posts = Posts(
+        [
+            ("base.bpost", post_asset(json!({"vignette": {"enabled": true, "strength": 0.2, "smoothness": 0.5}}))),
+            ("cave.bpost", post_asset(json!({"vignette": {"enabled": true, "strength": 0.8, "smoothness": 0.5}, "depthFog": {"enabled": true, "color": [0, 0, 0], "start": 1, "end": 10}}))),
+            ("grey.bpost", post_asset(json!({"color": {"enabled": true, "contrast": 1, "saturation": 0}, "vignette": {"enabled": true, "strength": 0.0, "smoothness": 0.5}}))),
+        ]
+        .into(),
+    );
+    let mut scene = Scene::new();
+    let mut settings = scene.settings().clone();
+    settings.post_processing = "base.bpost".to_owned();
+    scene.set_settings(settings).unwrap();
+    effects_area(&mut scene, "cave.bpost", [0.0; 3], 1.0, 0);
+
+    let far = post_at(&scene, &mut posts, [50.0, 0.0, 0.0]);
+    assert!((far.vignette - 0.2).abs() < 1e-6 && far.fog.is_none(), "far away the scene's own: {far:?}");
+    let inside = post_at(&scene, &mut posts, [1.0, 2.0, 3.0]);
+    assert!((inside.vignette - 0.8).abs() < 1e-6 && inside.fog.is_some() && (inside.fog_amount - 1.0).abs() < 1e-6, "inside the area's: {inside:?}");
+    let edge = post_at(&scene, &mut posts, [7.0, 0.0, 0.0]);
+    assert!(edge.vignette > far.vignette && edge.vignette < inside.vignette, "halfway through the fade, between: {}", edge.vignette);
+    assert!(edge.fog_amount > 0.0 && edge.fog_amount < 1.0, "its fog fades in: {}", edge.fog_amount);
+
+    // A weaker area at the same place goes part of the way; a higher priority one wins where they overlap.
+    let mut weak = Scene::new();
+    effects_area(&mut weak, "cave.bpost", [0.0; 3], 0.5, 0);
+    let half = post_at(&weak, &mut posts, [0.0; 3]);
+    assert!(half.vignette > 0.0 && half.vignette < 0.8, "{}", half.vignette);
+    effects_area(&mut scene, "grey.bpost", [0.0; 3], 1.0, 5);
+    effects_area(&mut scene, "cave.bpost", [0.0; 3], 1.0, -5);
+    let overlap = post_at(&scene, &mut posts, [0.0; 3]);
+    assert!(overlap.saturation.abs() < 1e-6 && overlap.vignette.abs() < 1e-6, "the highest priority blends last: {overlap:?}");
+}

@@ -584,20 +584,58 @@ pub fn post_settings(post: &bayleaf_scene::post::PostProcessing, allowed: &Effec
     s
 }
 
-/// The post-processing a frame gets: the camera's own asset, else the scene's, as the options allow.
-fn frame_post(scene: &Scene, options: &FrameOptions, assets: &mut dyn AssetSource) -> crate::PostSettings {
+/// The post-processing a frame gets: the camera's own asset, else the scene's, with the Effects
+/// Areas the eye (`eye`, in the world) is in or near blended over it, as the options allow.
+fn frame_post(scene: &Scene, options: &FrameOptions, assets: &mut dyn AssetSource, eye: DVec3) -> crate::PostSettings {
     if !options.effects.show {
         return crate::PostSettings::default();
     }
+    let settings_of = |path: &str, assets: &mut dyn AssetSource| {
+        assets.post(path).map(|post| {
+            let mut settings = post_settings(&post, &options.effects.allowed);
+            if post.color.enabled && options.effects.allowed.color {
+                settings.lookup = lookup_image(&post, assets);
+            }
+            settings
+        })
+    };
     let camera = options.effects.camera.and_then(|id| scene.get::<Camera>(id)).map(|c| c.post_processing.clone()).filter(|p| !p.is_empty());
     let path = camera.or_else(|| Some(scene.settings().post_processing.clone()).filter(|p| !p.is_empty()));
-    path.and_then(|p| assets.post(&p)).map_or_else(crate::PostSettings::default, |post| {
-        let mut settings = post_settings(&post, &options.effects.allowed);
-        if post.color.enabled && options.effects.allowed.color {
-            settings.lookup = lookup_image(&post, assets);
+    let mut post = path.and_then(|p| settings_of(&p, assets)).unwrap_or_default();
+    let mut areas: Vec<(i32, f32, String)> = scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, world)| {
+            let area = scene.get::<bayleaf_scene::components::EffectsArea>(id).filter(|a| !a.post_processing.is_empty())?;
+            let weight = area.strength * area_reach(area, world, eye);
+            (weight > 0.0).then(|| (area.priority, weight, area.post_processing.clone()))
+        })
+        .collect();
+    // Lowest priority first, so the highest blends last; equal ones in hierarchy order.
+    areas.sort_by_key(|(priority, _, _)| *priority);
+    for (_, weight, path) in areas {
+        if let Some(over) = settings_of(&path, assets) {
+            post = post.blend(&over, weight);
         }
-        settings
-    })
+    }
+    post
+}
+
+/// How much of an Effects Area reaches the eye: 1 inside its box, falling to 0 at Fade Distance
+/// outside it (world units, as the object's scale sizes the box), 0 beyond.
+fn area_reach(area: &bayleaf_scene::components::EffectsArea, world: DMat4, eye: DVec3) -> f32 {
+    let (scale, rotation, translation) = world.to_scale_rotation_translation();
+    let half = DVec3::from(area.size.map(f64::from)) * scale.abs() * 0.5;
+    let local = rotation.inverse() * (eye - translation);
+    let outside = (local.abs() - half).max(DVec3::ZERO).length();
+    if !outside.is_finite() {
+        return 0.0;
+    }
+    if outside <= 0.0 {
+        return 1.0;
+    }
+    let fade = f64::from(area.fade_distance);
+    if fade <= 0.0 { 0.0 } else { (1.0 - outside / fade).max(0.0) as f32 }
 }
 
 /// The colour lookup image a post-processing asset names, when it loads and is one (N squares of
@@ -773,7 +811,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         Some(env) => environment_light(env),
         None => (DEFAULT_AMBIENT, DEFAULT_AMBIENT * 0.35, DEFAULT_CLEAR, None),
     };
-    let post = frame_post(scene, &options, assets);
+    let post = frame_post(scene, &options, assets, camera.origin + camera.position.as_dvec3());
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
         Some(env) if env.fog_distance > 0.0 => (Vec3::from(env.horizon_color), std::f32::consts::LN_2 / env.fog_distance),

@@ -25,8 +25,8 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// skeletal animation (`modelAnimation.states`, `rootMotion`, `rootJoint` and `events`, and `followJoint`); version 27 a
 /// sprite's draw order (`sprite.layer`, `order`, `overlay`); version 28 a camera's pixels per unit
 /// (`camera.pixelsPerUnit`); version 29 2D physics (`rigidBody2d`, `collider2d`) and where a collider's centre is
-/// (`collider.offset`). Older files still load.
-pub const VERSION: u32 = 29;
+/// (`collider.offset`); version 30 the Effects Area (`effectsArea`). Older files still load.
+pub const VERSION: u32 = 30;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

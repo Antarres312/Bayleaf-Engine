@@ -574,6 +574,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         }
     }
     paint_colliders(ui, editor, &projector, view.show_colliders, response.rect);
+    paint_effects_areas(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
     let icons = scene_icons(editor, &projector);
     paint_icons(ui, &icons, editor.selected, response.rect);
@@ -729,6 +730,40 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
 /// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
 /// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
 /// Trigger switch says which they are without colour).
+/// The selected objects' Effects Areas as their boxes' edges, in the accent colour, with the edge
+/// where their fade starts as a dashed box around them.
+fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
+    use bayleaf_engine::scene::components::EffectsArea;
+    let t = crate::theme::tokens(ui);
+    let scene = editor.session.scene();
+    let painter = ui.painter().with_clip_rect(clip);
+    for (id, world) in scene.world_matrices() {
+        if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
+            continue;
+        }
+        let Some(area) = scene.get::<EffectsArea>(id) else { continue };
+        let (scale, rotation, translation) = world.to_scale_rotation_translation();
+        let m = projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation));
+        let half = Vec3::from(area.size) * scale.abs().as_vec3() * 0.5;
+        for (grow, dashed) in [(0.0, false), (area.fade_distance, true)] {
+            if dashed && grow <= 0.0 {
+                continue;
+            }
+            let h = half + Vec3::splat(grow);
+            let corner = |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
+            for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                let (Some(a), Some(b)) = (projector.project(m.transform_point3(corner(a))), projector.project(m.transform_point3(corner(b)))) else { continue };
+                let stroke = egui::Stroke::new(1.5, t.accent);
+                if dashed {
+                    painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+                } else {
+                    painter.line_segment([a, b], stroke);
+                }
+            }
+        }
+    }
+}
+
 fn paint_colliders(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
     use bayleaf_engine::scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, convex_outline};
     let t = crate::theme::tokens(ui);

@@ -11,7 +11,7 @@ struct Post {
     a: vec4<f32>,
     // x: contrast, y: saturation, z: vignette strength, w: vignette smoothness
     b: vec4<f32>,
-    // rgb: depth fog colour, w: 1 with depth fog
+    // rgb: depth fog colour, w: how much of the depth fog shows (0 for none)
     fog: vec4<f32>,
     // x: fog start, y: fog end, z: occlusion strength, w: occlusion radius (world units)
     c: vec4<f32>,
@@ -224,10 +224,10 @@ fn fs_post(in: FullOut) -> @location(0) vec4<f32> {
         if (post.c.z > 0.0) {
             hdr = vec4<f32>(hdr.rgb * openness(uv, depth), hdr.a);
         }
-        if (post.fog.w > 0.5) {
+        if (post.fog.w > 0.0) {
             let d = distance(world_at(uv, depth), globals.camera_pos.xyz);
             let t = clamp((d - post.c.x) / max(post.c.y - post.c.x, 1e-4), 0.0, 1.0);
-            hdr = vec4<f32>(mix(hdr.rgb, post.fog.rgb, t), hdr.a);
+            hdr = vec4<f32>(mix(hdr.rgb, post.fog.rgb, t * post.fog.w), hdr.a);
         }
     }
     var c = graded(hdr.rgb, uv);

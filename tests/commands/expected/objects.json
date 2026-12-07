@@ -168,7 +168,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 29
+      "version": 30
     },
     {
       "ids": [
@@ -270,6 +270,11 @@
       {
         "label": "Environment",
         "name": "environment",
+        "removable": true
+      },
+      {
+        "label": "Effects Area",
+        "name": "effectsArea",
         "removable": true
       },
       {
@@ -464,7 +469,7 @@
             "parent": null
           }
         ],
-        "version": 29
+        "version": 30
       }
     }
   ]

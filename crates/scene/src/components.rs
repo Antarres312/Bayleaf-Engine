@@ -1210,6 +1210,55 @@ pub fn convex_outline(points: &[[f32; 2]]) -> Option<Vec<[f64; 2]>> {
     ((turned - std::f64::consts::TAU).abs() < 1e-6 && kept.len() >= 3).then_some(kept)
 }
 
+/// A box in the world whose post-processing blends over the camera's or the scene's own while the
+/// camera is inside it, fading in over Fade Distance as the camera comes near. Where areas
+/// overlap, the higher priority blends last, over the others.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EffectsArea {
+    /// A post-processing asset (`.bpost`), relative to the project folder; empty for none.
+    pub post_processing: String,
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How far outside the box, in world units, the effects start to fade in; 0 for a sharp edge.
+    pub fade_distance: f32,
+    /// How much of the effects applies inside, 0 to 1.
+    pub strength: f32,
+    /// Higher blends over lower where areas overlap.
+    pub priority: i32,
+}
+
+impl Default for EffectsArea {
+    fn default() -> Self {
+        Self { post_processing: String::new(), size: [10.0, 10.0, 10.0], fade_distance: 2.0, strength: 1.0, priority: 0 }
+    }
+}
+
+/// Farthest an Effects Area's priority goes from 0, either way.
+pub const MAX_AREA_PRIORITY: i32 = 1000;
+
+impl SceneComponent for EffectsArea {
+    const NAME: &'static str = "effectsArea";
+    const LABEL: &'static str = "Effects Area";
+    const MENU: &'static str = "Rendering/Effects Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        crate::lighting::file_path("postProcessing", &self.post_processing, crate::post::EXTENSION)?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e6) {
+            return Err("size values must be more than 0 and at most 1000000".to_owned());
+        }
+        if !(self.fade_distance.is_finite() && (0.0..=1.0e5).contains(&self.fade_distance)) {
+            return Err("fade distance must be between 0 and 100000".to_owned());
+        }
+        unit_range("strength", &[self.strength])?;
+        if self.priority.abs() > MAX_AREA_PRIORITY {
+            return Err(format!("priority must be between -{MAX_AREA_PRIORITY} and {MAX_AREA_PRIORITY}"));
+        }
+        Ok(())
+    }
+}
+
 /// The file extensions an Audio Source's clip may have.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
 

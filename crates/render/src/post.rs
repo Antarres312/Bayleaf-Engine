@@ -34,6 +34,8 @@ pub struct PostSettings {
     /// Fog by distance from the camera: linear RGB colour, the distance where it starts and where it
     /// hides everything.
     pub fog: Option<([f32; 3], f32, f32)>,
+    /// How much of the fog shows, 0 to 1: 1 as set, less while an Effects Area's fog fades in.
+    pub fog_amount: f32,
     /// How dark creases and corners go (ambient occlusion), 0 to 1; 0 for none.
     pub occlusion: f32,
     /// How far around a point occlusion looks, in world units.
@@ -56,9 +58,59 @@ impl Default for PostSettings {
             vignette: 0.0,
             vignette_smoothness: 0.5,
             fog: None,
+            fog_amount: 1.0,
             occlusion: 0.0,
             occlusion_radius: 0.5,
             antialiasing: bayleaf_scene::post::Antialiasing::Off,
+        }
+    }
+}
+
+impl PostSettings {
+    /// These settings blended toward `to` by `t` (0 these, 1 `to`), as an Effects Area blends its
+    /// effects over the camera's: amounts and settings go smoothly, an effect that is off counting
+    /// as its amount at none (and its settings as the other's); what cannot be mixed (tone mapping
+    /// on or off, the antialiasing choice, which lookup image when both have a different one) is
+    /// `to`'s from halfway.
+    pub fn blend(&self, to: &PostSettings, t: f32) -> PostSettings {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        // A setting of an effect only one side has comes from that side.
+        let setting = |on_a: bool, a: f32, on_b: bool, b: f32| match (on_a, on_b) {
+            (true, false) => a,
+            (false, true) => b,
+            _ => mix(a, b),
+        };
+        let late = t >= 0.5;
+        let (lookup, lookup_strength) = {
+            let strength = |s: &PostSettings| if s.lookup.is_some() { s.lookup_strength } else { 0.0 };
+            let image = match (&self.lookup, &to.lookup) {
+                (Some(a), Some(b)) if !Arc::ptr_eq(a, b) => Some(if late { b.clone() } else { a.clone() }),
+                (a, b) => a.clone().or_else(|| b.clone()),
+            };
+            (image, mix(strength(self), strength(to)))
+        };
+        let fog_amount = |s: &PostSettings| if s.fog.is_some() { s.fog_amount } else { 0.0 };
+        let fog = match (self.fog, to.fog) {
+            (Some((ca, sa, ea)), Some((cb, sb, eb))) => Some(([mix(ca[0], cb[0]), mix(ca[1], cb[1]), mix(ca[2], cb[2])], mix(sa, sb), mix(ea, eb))),
+            (a, b) => a.or(b),
+        };
+        PostSettings {
+            exposure: mix(self.exposure, to.exposure),
+            tone_mapping: if late { to.tone_mapping } else { self.tone_mapping },
+            bloom: mix(self.bloom, to.bloom),
+            bloom_threshold: setting(self.bloom > 0.0, self.bloom_threshold, to.bloom > 0.0, to.bloom_threshold),
+            contrast: mix(self.contrast, to.contrast),
+            saturation: mix(self.saturation, to.saturation),
+            lookup,
+            lookup_strength,
+            vignette: mix(self.vignette, to.vignette),
+            vignette_smoothness: setting(self.vignette > 0.0, self.vignette_smoothness, to.vignette > 0.0, to.vignette_smoothness),
+            fog,
+            fog_amount: mix(fog_amount(self), fog_amount(to)),
+            occlusion: mix(self.occlusion, to.occlusion),
+            occlusion_radius: setting(self.occlusion > 0.0, self.occlusion_radius, to.occlusion > 0.0, to.occlusion_radius),
+            antialiasing: if late { to.antialiasing } else { self.antialiasing },
         }
     }
 }
@@ -86,7 +138,7 @@ impl PostRaw {
     fn of(s: &PostSettings, width: u32, height: u32) -> Self {
         let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let (fog_color, start, end, on) = match s.fog {
-            Some((color, start, end)) => (color, start, end, 1.0),
+            Some((color, start, end)) => (color, start, end, finite(s.fog_amount, 1.0).clamp(0.0, 1.0)),
             None => ([0.0; 3], 0.0, 1.0, 0.0),
         };
         Self {

@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 29,
+  "version": 30,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -111,6 +111,17 @@
           ],
           "intensity": 3.0,
           "shadows": true
+        },
+        "effectsArea": {
+          "fadeDistance": 1.5,
+          "postProcessing": "post/cave.bpost",
+          "priority": -2,
+          "size": [
+            4.0,
+            3.0,
+            8.0
+          ],
+          "strength": 0.75
         },
         "environment": {
           "ambient": 1.0,
