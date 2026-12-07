@@ -208,6 +208,35 @@ pub(crate) struct ProjectView {
     /// Tests delete for good instead of filling the Recycle Bin.
     #[cfg(test)]
     pub(crate) delete_permanently: bool,
+    /// The project's data shapes that name a Create menu path, read with the folders.
+    shape_menus: Vec<ShapeMenu>,
+}
+
+/// A data shape's entry in the Create menu: its menu path in parts, the shape's file (relative to
+/// the project folder) and its description (empty for none).
+#[derive(Clone, Debug, PartialEq)]
+struct ShapeMenu {
+    menu: Vec<String>,
+    path: String,
+    description: String,
+}
+
+/// The project's data shapes that name a Create menu path, by `data.shape.menus` (none when it
+/// cannot tell).
+fn shape_menus(editor: &mut Editor) -> Vec<ShapeMenu> {
+    let Ok(listed) = editor.registry.execute(&mut editor.session, "data.shape.menus", &json!({})) else { return Vec::new() };
+    listed["shapes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            Some(ShapeMenu {
+                menu: s["menu"].as_str()?.split('/').map(str::to_owned).collect(),
+                path: s["path"].as_str()?.to_owned(),
+                description: s["description"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect()
 }
 
 impl ProjectView {
@@ -444,8 +473,9 @@ fn kind_icon(kind: AssetKind) -> Kind {
 /// What a name being typed is for.
 #[derive(Clone, Debug, PartialEq)]
 enum NameTarget {
-    /// A new asset of this kind in this folder; nothing is written before the name.
-    New { kind: AssetKind, folder: PathBuf },
+    /// A new asset of this kind in this folder (a data file of `shape`, when given); nothing is
+    /// written before the name.
+    New { kind: AssetKind, folder: PathBuf, shape: Option<String> },
     /// A file or folder getting a new name. `hidden` is the extension (with its dot) the panel
     /// hides, added back to the typed name.
     Rename { path: PathBuf, hidden: Option<String> },
@@ -474,6 +504,9 @@ enum Action {
     AddScript(String),
     /// Start naming a new asset of this kind, in this folder or else the open one.
     StartNew(AssetKind, Option<PathBuf>),
+    /// Start naming a new data file of this shape (its Create menu entry), in this folder or else
+    /// the open one.
+    StartNewData(ShapeMenu, Option<PathBuf>),
     /// Make the file being named, with this name.
     Create(String),
     /// Start renaming this file or folder, in its own tile or row.
@@ -522,6 +555,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let root = project_root(editor, view.engine.as_deref());
     if view.root != root || view.scanned.is_none_or(|at| at.elapsed() > RESCAN_INTERVAL) {
         view.rescan(root);
+        view.shape_menus = shape_menus(editor);
         ui.ctx().request_repaint_after(RESCAN_INTERVAL);
     }
     if !view.tree.contains_key(&view.current) {
@@ -605,17 +639,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         Some(Action::OpenKeyframes(path)) => crate::timeline_view::open(editor, &path),
         Some(Action::OpenGraph(path)) => editor.open_graph(&path),
         Some(Action::StartNew(kind, folder)) => {
-            // New files go into the project only, never into the engine's folder.
-            let project = &editor.project;
-            let folder = folder
-                .filter(|f| project.is_in_project(f))
-                .unwrap_or_else(|| if project.in_project() { project.current.clone() } else { project.root.clone().unwrap_or_default() });
-            if !folder.as_os_str().is_empty() {
-                let text = CREATABLE.iter().find(|(k, ..)| *k == kind).map_or("New Asset", |(.., start)| start);
-                // The new name is typed where the files are shown: open the folder it goes into.
-                editor.project.current = folder.clone();
-                editor.project.naming = Some(Naming { target: NameTarget::New { kind, folder }, text: text.to_owned(), focused: false, error: None });
-            }
+            let text = CREATABLE.iter().find(|(k, ..)| *k == kind).map_or("New Asset", |(.., start)| start).to_owned();
+            start_naming(editor, kind, folder, None, text);
+        }
+        Some(Action::StartNewData(entry, folder)) => {
+            let text = format!("New {}", entry.menu.last().map_or("Data File", String::as_str));
+            start_naming(editor, AssetKind::DataFile, folder, Some(entry.path), text);
         }
         Some(Action::Create(name)) => {
             if let Some(naming) = editor.project.naming.take() {
@@ -816,16 +845,34 @@ fn name_field(ui: &mut egui::Ui, naming: &mut Option<Naming>, width: f32, outcom
 /// Makes the asset being named, through `asset.create`, and opens what has an editor here: a
 /// graph in the graph editor; a Rust script starts building. Returns the new file or folder, or
 /// why it was not made.
+/// Starts naming a new asset of `kind` (a data file of `shape`, when given) with `text` in `folder`,
+/// or else in the open one. New files go into the project only, never into the engine's folder.
+fn start_naming(editor: &mut Editor, kind: AssetKind, folder: Option<PathBuf>, shape: Option<String>, text: String) {
+    let project = &editor.project;
+    let folder = folder
+        .filter(|f| project.is_in_project(f))
+        .unwrap_or_else(|| if project.in_project() { project.current.clone() } else { project.root.clone().unwrap_or_default() });
+    if !folder.as_os_str().is_empty() {
+        // The new name is typed where the files are shown: open the folder it goes into.
+        editor.project.current = folder.clone();
+        editor.project.naming = Some(Naming { target: NameTarget::New { kind, folder, shape }, text, focused: false, error: None });
+    }
+}
+
 fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Type a name first.".to_owned());
     }
-    let NameTarget::New { kind, folder } = &naming.target else { return Err("this name is not for a new asset".to_owned()) };
+    let NameTarget::New { kind, folder, shape } = &naming.target else { return Err("this name is not for a new asset".to_owned()) };
     if *kind != AssetKind::Script && !bayleaf_engine::asset_cmds::valid_file_name(name) {
         return Err(r#"A name may have up to 100 characters and none of / \ : * ? " < > |."#.to_owned());
     }
-    let made = editor.dispatch("asset.create", &json!({ "kind": kind, "folder": folder, "name": name }), None).ok_or_else(|| editor.status.clone())?;
+    let mut params = json!({ "kind": kind, "folder": folder, "name": name });
+    if let Some(shape) = shape {
+        params["shape"] = json!(shape);
+    }
+    let made = editor.dispatch("asset.create", &params, None).ok_or_else(|| editor.status.clone())?;
     let path = PathBuf::from(made["path"].as_str().unwrap_or_default());
     match kind {
         AssetKind::Material | AssetKind::VisualScript => editor.open_graph(&path),
@@ -853,7 +900,7 @@ fn toolbar(ui: &mut egui::Ui, view: &mut ProjectView, outcome: &mut Outcome) {
         // New files are made in the project only.
         let can_create = view.root.is_some();
         ui.add_enabled_ui(can_create, |ui| {
-            create_menu(ui, outcome);
+            create_menu(ui, &view.shape_menus, outcome);
         });
         // The first crumb names the top folder: Project or Engine.
         match view.top_of(&view.current).map(|(name, root)| (name, root.to_path_buf())) {
@@ -884,8 +931,8 @@ fn toolbar(ui: &mut egui::Ui, view: &mut ProjectView, outcome: &mut Outcome) {
     });
 }
 
-fn create_menu(ui: &mut egui::Ui, outcome: &mut Outcome) {
-    let create = ui.menu_button("+", |ui| create_panel(ui, None, outcome));
+fn create_menu(ui: &mut egui::Ui, shapes: &[ShapeMenu], outcome: &mut Outcome) {
+    let create = ui.menu_button("+", |ui| create_panel(ui, None, shapes, outcome));
     ui.ctx().accesskit_node_builder(create.response.id, |node| node.set_label("Create asset"));
     create.response.on_hover_text(tl("Create a folder, scene, material or script in the open folder"));
 }
@@ -893,10 +940,11 @@ fn create_menu(ui: &mut egui::Ui, outcome: &mut Outcome) {
 /// Width of the Create menu and its groups: rows that grow would take all the room a menu offers.
 const CREATE_WIDTH: f32 = 300.0;
 
-/// The kinds of asset that can be made, each with its icon and what it is: Folder and Scene, then a
-/// submenu for each group ([`CREATE_GROUPS`]). Choosing one starts naming it in `folder` (the open
-/// folder when `None`); nothing is written before the name.
-fn create_panel(ui: &mut egui::Ui, folder: Option<&Path>, outcome: &mut Outcome) {
+/// The kinds of asset that can be made, each with its icon and what it is: Folder and Scene, a
+/// submenu for each group ([`CREATE_GROUPS`]), then the data files of the shapes that name a menu
+/// path, in submenus by it. Choosing one starts naming it in `folder` (the open folder when
+/// `None`); nothing is written before the name.
+fn create_panel(ui: &mut egui::Ui, folder: Option<&Path>, shapes: &[ShapeMenu], outcome: &mut Outcome) {
     let t = theme::tokens(ui);
     ui.set_width(CREATE_WIDTH);
     ui.label(egui::RichText::new(tl("Create")).small().color(t.text_muted));
@@ -917,6 +965,45 @@ fn create_panel(ui: &mut egui::Ui, folder: Option<&Path>, outcome: &mut Outcome)
             node.set_label(tl(group));
             node.set_description(tl(holds).to_owned());
         });
+    }
+    if !shapes.is_empty() {
+        ui.separator();
+        let all: Vec<&ShapeMenu> = shapes.iter().collect();
+        shape_tree(ui, &all, 0, folder, outcome);
+    }
+}
+
+/// The data shapes' entries at menu depth `depth`: their submenus first, by name, then the entries
+/// that end here, each making a data file of its shape.
+fn shape_tree(ui: &mut egui::Ui, shapes: &[&ShapeMenu], depth: usize, folder: Option<&Path>, outcome: &mut Outcome) {
+    let mut submenus: Vec<&str> = shapes.iter().filter(|s| s.menu.len() > depth + 1).map(|s| s.menu[depth].as_str()).collect();
+    submenus.sort_unstable();
+    submenus.dedup();
+    for name in submenus {
+        let inside: Vec<&ShapeMenu> = shapes.iter().copied().filter(|s| s.menu.len() > depth + 1 && s.menu[depth] == name).collect();
+        let room = egui::Atom::paint(egui::vec2(22.0, 22.0), |_, _| {});
+        ui.menu_button((room, name), |ui| {
+            ui.set_width(CREATE_WIDTH);
+            shape_tree(ui, &inside, depth + 1, folder, outcome);
+        });
+    }
+    for shape in shapes.iter().filter(|s| s.menu.len() == depth + 1) {
+        let t = theme::tokens(ui);
+        let title = shape.menu[depth].as_str();
+        // The shape's own description, else which shape it is.
+        let what = if shape.description.is_empty() { crate::i18n::tf("A data file of {shape}", &[("shape", &shape.path)]) } else { shape.description.clone() };
+        let icon = egui::Atom::paint(egui::vec2(22.0, 22.0), move |ui, args| paint_icon(ui.painter(), args.rect, Kind::DataFile, t));
+        let job = two_lines(ui, title, &what);
+        let button = ui.add(egui::Button::new((icon, job, egui::Atom::grow())).frame_when_inactive(false).min_size(egui::vec2(CREATE_WIDTH, 36.0)));
+        ui.ctx().accesskit_node_builder(button.id, |node| {
+            node.set_label(crate::i18n::tf("New {title}", &[("title", title)]));
+            node.set_description(what.clone());
+        });
+        let button = button.on_hover_text(crate::i18n::tf("A data file of {shape}", &[("shape", &shape.path)]));
+        if button.clicked() {
+            outcome.action = Some(Action::StartNewData((*shape).clone(), folder.map(Path::to_path_buf)));
+            ui.close();
+        }
     }
 }
 
@@ -1125,7 +1212,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     };
     // A new asset being named shows first in the folder it goes into.
     let new_here = match naming.as_ref().map(|n| &n.target) {
-        Some(NameTarget::New { kind, folder }) if *folder == view.current && filter.is_empty() => Some(*kind),
+        Some(NameTarget::New { kind, folder, .. }) if *folder == view.current && filter.is_empty() => Some(*kind),
         _ => None,
     };
     let renamed: Option<PathBuf> = match naming.as_ref().map(|n| &n.target) {
@@ -1409,7 +1496,7 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         }
         if entry.kind == Kind::Folder && view.is_in_project(&entry.path) {
             ui.separator();
-            ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(&entry.path), outcome));
+            ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(&entry.path), &view.shape_menus, outcome));
         }
         if view.is_in_project(&entry.path) {
             ui.separator();
@@ -1430,7 +1517,7 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
 fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, outcome: &mut Outcome) {
     response.context_menu(|ui| {
         if view.is_in_project(folder) {
-            ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(folder), outcome));
+            ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(folder), &view.shape_menus, outcome));
             ui.separator();
         }
         if ui.button(tl("Show in File Explorer")).clicked() {

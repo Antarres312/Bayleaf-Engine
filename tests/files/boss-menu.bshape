@@ -1,0 +1,9 @@
+{
+  "format": "bayleaf.shape",
+  "version": 2,
+  "menu": " Enemies / Boss ",
+  "description": "A foe at the end of a level ",
+  "fields": [
+    {"name": "health", "type": "number", "default": 500}
+  ]
+}

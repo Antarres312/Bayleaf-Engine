@@ -689,6 +689,33 @@ fn a_new_file_is_named_first_and_written_only_on_enter() {
 }
 
 #[test]
+fn a_data_shape_with_a_create_menu_path_makes_data_files_of_it_from_the_create_menu() {
+    let (mut harness, dir) = project_harness("shape-menu");
+    let shape = json!({ "fields": [{ "name": "hp", "type": "number", "default": 100.0 }], "menu": "Enemies/Enemy Type", "description": "A foe and its waves" });
+    harness.state_mut().dispatch("data.shape.set", &json!({ "path": "enemy.bshape", "shape": shape }), None);
+    harness.state_mut().project.rescan_soon();
+    harness.run();
+    harness.get_by_label("Create asset").click();
+    harness.run();
+    harness.get_by_label("Enemies").click();
+    harness.run();
+    let described = egui_kittest::kittest::By::new()
+        .predicate(|n| n.label().as_deref() == Some("New Enemy Type") && n.description().as_deref() == Some("A foe and its waves"));
+    assert!(harness.query_all(described).next().is_some(), "the entry says what the shape says");
+    harness.get_by_label("New Enemy Type").click();
+    harness.run_steps(2);
+    let field = harness.get_by_label("Name of the new data file");
+    assert!(field.is_focused(), "the name field takes focus");
+    field.type_text("Orc");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let made = bayleaf_engine::scene::data::DataFile::load(&dir.join("Orc.bdata")).unwrap();
+    assert_eq!(made.shape, "enemy.bshape", "the new data file is of the entry's shape");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn escape_cancels_a_new_file_and_bad_names_are_refused_with_a_reason() {
     let (mut harness, dir) = project_harness("escape");
     start_new(&mut harness, "New Visual Script");

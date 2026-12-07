@@ -13,6 +13,23 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// Most folders in a menu path, and longest part.
+const MAX_MENU_DEPTH: usize = 4;
+const MAX_MENU_PART: usize = 64;
+
+/// A menu path as written (where Add Component lists a script, or the Create menu a data shape's
+/// files): 1 to 4 parts separated by `/`, each 1 to 64 characters with no control
+/// characters, spaces around parts trimmed.
+pub fn menu_path(text: &str) -> Result<String, String> {
+    let parts: Vec<&str> = text.split('/').map(str::trim).collect();
+    let fine = parts.len() <= MAX_MENU_DEPTH && parts.iter().all(|p| !p.is_empty() && p.chars().count() <= MAX_MENU_PART && !p.chars().any(char::is_control));
+    if fine {
+        Ok(parts.join("/"))
+    } else {
+        Err(format!("menu {text:?} needs 1 to {MAX_MENU_DEPTH} names of 1 to {MAX_MENU_PART} characters separated by / (Light/Flicker)"))
+    }
+}
+
 /// Error type for failures in the engine core.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {

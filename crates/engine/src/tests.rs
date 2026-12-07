@@ -3110,6 +3110,26 @@ fn data_files_change_through_commands_and_play_reads_them_as_saved_never_writing
         run(&mut session, "data.shape.set", json!({"path": "Enemy.bshape", "shape": {"fields": [{"name": "hp", "type": "number", "default": "x"}]}})).is_err()
     );
 
+    // A shape that names a Create menu path is listed, and a data file made from the entry names it.
+    assert_eq!(run(&mut session, "data.shape.menus", json!({})).unwrap()["shapes"], json!([]), "no shape names a menu yet");
+    let menu = json!({"path": "Enemy.bshape", "shape": {"fields": [{"name": "hp", "type": "number", "default": 100.0}], "menu": "Enemies / Enemy", "description": "A foe"}});
+    run(&mut session, "data.shape.set", menu).unwrap();
+    assert_eq!(
+        run(&mut session, "data.shape.menus", json!({})).unwrap()["shapes"],
+        json!([{"path": "Enemy.bshape", "menu": "Enemies/Enemy", "description": "A foe"}])
+    );
+    run(&mut session, "asset.create", json!({"kind": "dataFile", "folder": ".", "name": "Orc", "shape": "Enemy.bshape"})).unwrap();
+    assert_eq!(run(&mut session, "data.get", json!({"path": "Orc.bdata"})).unwrap()["fields"][0]["value"], json!(100.0), "made of its shape");
+    for (kind, shape) in [("dataFile", "Missing.bshape"), ("dataFile", "Goblin.bdata"), ("scene", "Enemy.bshape")] {
+        let made = run(&mut session, "asset.create", json!({"kind": kind, "folder": ".", "name": "Refused", "shape": shape}));
+        assert!(made.is_err(), "{kind} of {shape} was made");
+    }
+    assert!(!dir.join("Refused.bdata").exists() && !dir.join("Refused.bscene").exists(), "a refused create writes nothing");
+    assert!(
+        run(&mut session, "data.shape.set", json!({"path": "Enemy.bshape", "shape": {"fields": [], "menu": "a/b/c/d/e"}})).is_err(),
+        "a menu path too deep"
+    );
+
     // Play reads the file as it was saved when play started; a change while playing waits for the
     // next play, and play itself never writes the file.
     run(&mut session, "play.start", Value::Null).unwrap();

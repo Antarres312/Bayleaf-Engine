@@ -121,6 +121,7 @@ Finding nothing does not mean a name is free.
 | Lookup Image, Make Neutral Lookup, Interface Style | none | Unreal, Unity, Godot, ReShade; Apple UIKit, Xamarin, ArcGIS | Pass, ordinary words |
 | Scripts on several threads, run alone | 2026-12-07 | Pass: plain descriptions of what the option does, no product name | Project Settings option and the script description's `alone` |
 | Gameplay, Rendering, Interface, Data (groups of the Project panel's Create menu) | 2026-12-07 | Pass: ordinary words for kinds of files | Project panel Create menu |
+| Create menu, Description (a data shape's menu path and line under its entry) | 2026-12-07 | Pass: says where the entry shows, no product name | Data shape Inspector row and `menu` in `.bshape` |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

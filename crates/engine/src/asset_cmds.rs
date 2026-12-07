@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\", folder, name}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -286,7 +286,8 @@ pub enum AssetKind {
     InterfaceStyle,
     /// A data shape (`.bshape`): the fields of data files, starting with one number.
     DataShape,
-    /// A data file (`.bdata`) with no shape chosen yet; `data.set` or the Inspector chooses one.
+    /// A data file (`.bdata`), of the shape given, else with none chosen yet; `data.set` or the
+    /// Inspector chooses one.
     DataFile,
 }
 
@@ -315,6 +316,9 @@ struct Params {
     kind: AssetKind,
     folder: PathBuf,
     name: String,
+    /// The shape a new data file names.
+    #[serde(default)]
+    shape: Option<String>,
 }
 
 /// Whether `name` can name a file on every system: 1 to 100 characters, none of `/ \ : * ? " < > |`
@@ -335,6 +339,16 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
     if !valid_file_name(&p.name) {
         return Err(CommandError::BadParams(r#"a name has 1 to 100 characters and none of / \ : * ? " < > |"#.to_owned()));
     }
+    let data = match (&p.shape, p.kind) {
+        (None, _) => bayleaf_scene::data::DataFile::default(),
+        (Some(shape), AssetKind::DataFile) => {
+            let data = bayleaf_scene::data::DataFile::new(&shape.replace('\\', "/"));
+            data.validate().map_err(CommandError::BadParams)?;
+            crate::data_cmds::shape_of(session, &data).map_err(|why| CommandError::BadParams(format!("cannot make a data file of it: {why}")))?;
+            data
+        }
+        (Some(_), _) => return Err(CommandError::BadParams("only a data file takes a shape".to_owned())),
+    };
     let folder = session.allowed(&session.script_dir().join(&p.folder), Access::Write)?;
     if !folder.is_dir() {
         return Err(CommandError::BadParams(format!("{} is not a folder", folder.display())));
@@ -361,7 +375,7 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::Interface => std::fs::write(&path, bayleaf_interface::Layout::starter().to_text()).map_err(failed)?,
         AssetKind::InterfaceStyle => std::fs::write(&path, starter_style().to_text()).map_err(failed)?,
         AssetKind::DataShape => std::fs::write(&path, bayleaf_scene::data::DataShape::starter().to_text()).map_err(failed)?,
-        AssetKind::DataFile => std::fs::write(&path, bayleaf_scene::data::DataFile::default().to_text()).map_err(failed)?,
+        AssetKind::DataFile => std::fs::write(&path, data.to_text()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
 }

@@ -1290,21 +1290,8 @@ pub struct DeclaredEvent {
 /// Most events a description lists.
 pub const MAX_DECLARED_EVENTS: usize = 64;
 
-/// Most folders in a menu path, and longest part.
-const MAX_MENU_DEPTH: usize = 4;
-const MAX_MENU_PART: usize = 64;
-
-/// A menu path as written: 1 to 4 parts separated by `/`, each 1 to 64 characters with no control
-/// characters, spaces around parts trimmed.
-pub fn menu_path(text: &str) -> Result<String, String> {
-    let parts: Vec<&str> = text.split('/').map(str::trim).collect();
-    let fine = parts.len() <= MAX_MENU_DEPTH && parts.iter().all(|p| !p.is_empty() && p.chars().count() <= MAX_MENU_PART && !p.chars().any(char::is_control));
-    if fine {
-        Ok(parts.join("/"))
-    } else {
-        Err(format!("menu {text:?} needs 1 to {MAX_MENU_DEPTH} names of 1 to {MAX_MENU_PART} characters separated by / (Light/Flicker)"))
-    }
-}
+/// A menu path as written: see [`bayleaf_core::menu_path`].
+pub use bayleaf_core::menu_path;
 
 /// What a ray can hit on one object, in the space of its pose.
 #[derive(Clone, Copy, Debug)]

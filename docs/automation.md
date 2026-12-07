@@ -164,10 +164,16 @@ light around everything, fog and a sun for scenes without a Directional Light: `
 
 Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`docs/script-abi.md`,
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind
-`dataFile` a data file with no shape yet. `data.shape.get` (`{path}`) reads a shape's fields (each
+`dataFile` a data file with no shape yet, or of the shape `shape` names (a `.bshape` from the
+project folder). `data.shape.get` (`{path}`) reads a shape's fields (each
 `{name, type, default, label?, hint?, range?, slider?, group?}`, `type` as scripts declare property
-types: `number`, `list:whole`, `map:text:number`, `prefab`, `data`…) and `data.shape.set`
-(`{path, shape}`) writes them. `data.get` (`{path}`) returns a data file (`{shape, values}`), every
+types: `number`, `list:whole`, `map:text:number`, `prefab`, `data`…), its `menu` and its
+`description`, and
+`data.shape.set` (`{path, shape}`) writes them. A shape's `menu` (`Enemies/Enemy Type`: up to four
+names separated by `/`) is where the Project panel's Create menu offers a new data file of it, as
+Add Component lists a script by its menu path; `data.shape.menus` lists the project's shapes that
+name one (`{shapes: [{path, menu, description}]}`); the entry's second line is the shape's
+`description`, or which shape it is when it has none. Shape files are version 2 since `menu` and `description`; version 1 still reads. `data.get` (`{path}`) returns a data file (`{shape, values}`), every
 field of its shape as it reads (`fields: [{name, type, value, set}]`) and what does not read as
 written (`problems`); `data.set` (`{path, data}`) writes a whole data file and `data.field.set`
 (`{path, name, value}`) one field, refusing a name the shape lacks or a value that does not fit it

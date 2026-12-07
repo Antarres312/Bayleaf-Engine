@@ -32,6 +32,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             shape_set,
         ),
         spec(
+            "data.shape.menus",
+            "List Data Shape Menus",
+            "none; the project's data shapes that name a Create menu path (`menu`, as data.shape.set writes it): {shapes: [{path, menu, description}], complete} by menu path (description empty when the shape gives none); asset.create with kind dataFile and that shape makes a data file of it. complete is false when only the first 1024 shapes were read",
+            shape_menus,
+        ),
+        spec(
             "data.get",
             "Read Data File",
             "{path}: a data file (.bdata); returns {data: {shape, values}, fields: [{name, type, value, set}] (every field of its shape as it reads, set when the file gives the value), problems: [text]}",
@@ -170,8 +176,31 @@ const MAX_DATA_FILES: usize = 4096;
 /// (with `/`): each field of its shape with its value. Files that cannot be read, or whose shape
 /// cannot, are left out and said in the problems. Folders the session may not read are skipped.
 pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::DataValues>, Vec<String>) {
-    let base = session.script_dir();
     let (mut out, mut problems) = (HashMap::new(), Vec::new());
+    let (files, complete) = project_files(session, DATA_EXTENSION, MAX_DATA_FILES);
+    if !complete {
+        problems.push(format!("Only the first {MAX_DATA_FILES} data files are read."));
+    }
+    for (path, relative) in files {
+        let read = DataFile::load(&path).map_err(|e| e.to_string()).and_then(|data| Ok((shape_of(session, &data)?, data)));
+        match read {
+            Ok((shape, data)) => {
+                let values = data.resolved(&shape).into_iter().map(|(k, v)| (k, (v.ty, v.shape, v.value))).collect();
+                out.insert(relative, values);
+            }
+            Err(why) => problems.push(format!("The data file {relative} is not read: {why}.")),
+        }
+    }
+    (out, problems)
+}
+
+/// The project's files with `extension`, each with its path relative to the project folder (with
+/// `/`), at most `limit` of them; and whether that is all of them. Hidden and build folders, and
+/// folders the session may not read, are skipped.
+fn project_files(session: &Session, extension: &str, limit: usize) -> (Vec<(PathBuf, String)>, bool) {
+    let base = session.script_dir();
+    let suffix = format!(".{extension}");
+    let mut out = Vec::new();
     let mut pending = vec![base.clone()];
     while let Some(dir) = pending.pop() {
         if session.allowed(&dir, Access::Read).is_err() {
@@ -188,23 +217,32 @@ pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::Da
                 pending.push(path);
                 continue;
             }
-            if !name.to_ascii_lowercase().ends_with(&format!(".{DATA_EXTENSION}")) {
+            if !name.to_ascii_lowercase().ends_with(&suffix) {
                 continue;
             }
-            if out.len() >= MAX_DATA_FILES {
-                problems.push(format!("Only the first {MAX_DATA_FILES} data files are read."));
-                return (out, problems);
+            if out.len() >= limit {
+                return (out, false);
             }
             let relative = path.strip_prefix(&base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            let read = DataFile::load(&path).map_err(|e| e.to_string()).and_then(|data| Ok((shape_of(session, &data)?, data)));
-            match read {
-                Ok((shape, data)) => {
-                    let values = data.resolved(&shape).into_iter().map(|(k, v)| (k, (v.ty, v.shape, v.value))).collect();
-                    out.insert(relative, values);
-                }
-                Err(why) => problems.push(format!("The data file {relative} is not read: {why}.")),
-            }
+            out.push((path, relative));
         }
     }
-    (out, problems)
+    (out, true)
+}
+
+/// Most data shapes `data.shape.menus` reads.
+const MAX_SHAPES: usize = 1024;
+
+/// Every data shape of the project that names a Create menu path, by that path, then its file.
+fn shape_menus(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    let (files, complete) = project_files(session, SHAPE_EXTENSION, MAX_SHAPES);
+    let mut shapes: Vec<(String, String, String)> = files
+        .into_iter()
+        .filter_map(|(path, relative)| DataShape::load(&path).ok().map(|s| (s.menu, relative, s.description)))
+        .filter(|(menu, ..)| !menu.is_empty())
+        .collect();
+    shapes.sort();
+    let shapes: Vec<Value> = shapes.into_iter().map(|(menu, path, description)| json!({ "path": path, "menu": menu, "description": description })).collect();
+
+    Ok(json!({ "shapes": shapes, "complete": complete }))
 }

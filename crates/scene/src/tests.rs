@@ -341,7 +341,11 @@ fn data_files_read_their_values_where_they_fit_and_the_shape_defaults_elsewhere(
     health.default = PropertyValue::Number(100.0);
     let mut waves = DataField::new("waves", PropertyType::WholeNumber, PropertyShape::List);
     waves.default = PropertyValue::List { list: vec![PropertyValue::Number(3.0)] };
-    let shape = DataShape { fields: vec![health, waves, DataField::new("drop", PropertyType::Prefab, PropertyShape::Single)] };
+    let shape = DataShape {
+        fields: vec![health, waves, DataField::new("drop", PropertyType::Prefab, PropertyShape::Single)],
+        menu: "Enemies/Enemy Type".to_owned(),
+        description: "A foe and its waves".to_owned(),
+    };
     shape.validate().unwrap();
     let mut data = DataFile::new("data/enemy.bshape");
     data.values.insert("health".to_owned(), PropertyValue::Number(40.0));
@@ -363,19 +367,31 @@ fn shapes_refuse_fields_that_cannot_be_read_and_lay_groups_out_together() {
     use crate::data::{DataField, DataShape};
     use crate::inspector::InspectorItem;
     let field = |name: &str| DataField::new(name, PropertyType::Number, PropertyShape::Single);
-    assert!(DataShape { fields: vec![field("a"), field("a")] }.validate().is_err(), "two fields of one name");
+    assert!(DataShape { fields: vec![field("a"), field("a")], ..DataShape::default() }.validate().is_err(), "two fields of one name");
     let mut bad = field("a");
     bad.default = PropertyValue::Text("x".to_owned());
-    assert!(DataShape { fields: vec![bad] }.validate().is_err(), "a default of another type");
+    assert!(DataShape { fields: vec![bad], ..DataShape::default() }.validate().is_err(), "a default of another type");
     let mut ranged = DataField::new("name", PropertyType::Text, PropertyShape::Single);
     ranged.range = Some([0.0, 1.0]);
-    assert!(DataShape { fields: vec![ranged] }.validate().is_err(), "a range on text");
+    assert!(DataShape { fields: vec![ranged], ..DataShape::default() }.validate().is_err(), "a range on text");
     let mut unknown = field("a");
     unknown.code = "lists:number".to_owned();
-    assert!(DataShape { fields: vec![unknown] }.validate().is_err(), "a type code that names nothing");
+    assert!(DataShape { fields: vec![unknown], ..DataShape::default() }.validate().is_err(), "a type code that names nothing");
+    assert!(DataShape { menu: "Enemies//Boss".to_owned(), ..DataShape::starter() }.validate().is_err(), "a Create menu path with an empty part");
+    assert!(
+        DataShape {
+            description: "two
+lines"
+                .to_owned(),
+            ..DataShape::starter()
+        }
+        .validate()
+        .is_err(),
+        "a description of two lines"
+    );
 
     let grouped = |name: &str| DataField { group: Some("Combat".to_owned()), ..field(name) };
-    let shape = DataShape { fields: vec![grouped("damage"), field("speed"), grouped("range")] };
+    let shape = DataShape { fields: vec![grouped("damage"), field("speed"), grouped("range")], ..DataShape::default() };
     let layout = shape.layout();
     assert_eq!(layout.len(), 2, "the group's fields show together where its first is");
     assert!(matches!(&layout[0], InspectorItem::Group { items, .. } if items.len() == 2));

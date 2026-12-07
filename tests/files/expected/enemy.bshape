@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.shape",
-  "version": 1,
+  "version": 2,
   "fields": [
     {
       "name": "health",

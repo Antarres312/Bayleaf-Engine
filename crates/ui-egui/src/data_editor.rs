@@ -1,6 +1,7 @@
-//! The Inspector's editors for data shapes (`.bshape`: fields, each with a name, a type, a default
-//! and how it shows) and data files (`.bdata`: the shape chosen, then a row per field of it). The
-//! Inspector writes what they return through `data.shape.set`, `data.set` and `data.field.set`.
+//! The Inspector's editors for data shapes (`.bshape`: where the Create menu offers a data file of
+//! it, and fields, each with a name, a type, a default and how it shows) and data files (`.bdata`:
+//! the shape chosen, then a row per field of it). The Inspector writes what they return through
+//! `data.shape.set`, `data.set` and `data.field.set`.
 
 use bayleaf_engine::scene::components::{PropertyShape, PropertyType, PropertyValue};
 use bayleaf_engine::scene::data::{DataField, DataFile, DataShape, type_code};
@@ -9,6 +10,9 @@ use bayleaf_engine::scene::inspector::{InspectorItem, PropertyLayout};
 use crate::i18n::tl;
 use crate::theme::{self, ROW_HEIGHT, Tokens};
 use crate::value_editor::{self, PropertyRow};
+
+/// Longest Create menu path typed: four parts of 64 characters and the slashes between them.
+const MENU_LIMIT: usize = 4 * 64 + 3;
 
 /// What a field holds, as the shape editor offers it.
 const HOLDS: [(PropertyShape, &str); 4] = [
@@ -31,6 +35,26 @@ pub(crate) fn shape_editor(ui: &mut egui::Ui, shape: &mut DataShape, files: &[St
     let t = theme::tokens(ui);
     let mut ended = false;
     let mut moved: Option<(usize, Move)> = None;
+    // Where the Project panel's Create menu offers a new data file of this shape.
+    ended |= value_editor::row(ui, t, "Create menu", |ui, label, width| {
+        let field = egui::TextEdit::singleline(&mut shape.menu).hint_text(tl("Enemies/Enemy Type")).char_limit(MENU_LIMIT);
+        ui.add_sized([width, ROW_HEIGHT], field)
+            .labelled_by(label)
+            .on_hover_text(tl(
+                "Where the Create menu of the Project panel offers a new data file of this shape: submenus, then the entry, separated by /. Empty for nowhere.",
+            ))
+            .lost_focus()
+    });
+    // What a data file of the shape is, under its entry in the Create menu.
+    ended |= value_editor::row(ui, t, "Description", |ui, label, width| {
+        let field =
+            egui::TextEdit::singleline(&mut shape.description).hint_text(tl("A data file of the shape")).char_limit(bayleaf_engine::scene::data::MAX_HINT);
+        ui.add_sized([width, ROW_HEIGHT], field)
+            .labelled_by(label)
+            .on_hover_text(tl("What a data file of this shape is: the line under its entry in the Create menu. Empty for the shape's file name."))
+            .lost_focus()
+    });
+    ui.add_space(theme::GAP);
     ui.label(egui::RichText::new(tl("Fields")).small().color(t.text_muted));
     let count = shape.fields.len();
     for (i, field) in shape.fields.iter_mut().enumerate() {

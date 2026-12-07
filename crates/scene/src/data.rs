@@ -26,8 +26,10 @@ pub const DATA_EXTENSION: &str = "bdata";
 pub const SHAPE_FORMAT: &str = "bayleaf.shape";
 /// `format` of data files.
 pub const DATA_FORMAT: &str = "bayleaf.data";
-/// Current version of both file kinds.
+/// Current version of data files.
 pub const VERSION: u32 = 1;
+/// Current version of shape files: 2 adds the Create menu path (`menu`) and `description`.
+pub const SHAPE_VERSION: u32 = 2;
 /// Most fields a shape declares.
 pub const MAX_FIELDS: usize = 256;
 /// Largest shape or data file read, in bytes.
@@ -144,6 +146,14 @@ pub fn type_code(ty: PropertyType, shape: PropertyShape) -> String {
 pub struct DataShape {
     #[serde(default)]
     pub fields: Vec<DataField>,
+    /// Where the Project panel's Create menu offers a new data file of this shape
+    /// (`Enemies/Enemy Type`: a submenu, then the entry); empty for nowhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub menu: String,
+    /// What a data file of this shape is, one line the Create menu shows under its entry; empty
+    /// for the shape's file name there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -153,16 +163,26 @@ struct ShapeFile {
     version: u32,
     #[serde(default)]
     fields: Vec<DataField>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    menu: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
 }
 
 impl DataShape {
     /// The shape a new shape file starts with: one number field.
     pub fn starter() -> Self {
-        Self { fields: vec![DataField::new("value", PropertyType::Number, PropertyShape::Single)] }
+        Self { fields: vec![DataField::new("value", PropertyType::Number, PropertyShape::Single)], ..Self::default() }
     }
 
-    /// Checks every field and that names are unique.
+    /// Checks every field, that names are unique, and the menu path.
     pub fn validate(&self) -> Result<(), String> {
+        if !self.menu.trim().is_empty() {
+            bayleaf_core::menu_path(&self.menu)?;
+        }
+        if self.description.chars().count() > MAX_HINT || self.description.chars().any(char::is_control) {
+            return Err(format!("a shape's description is one line of at most {MAX_HINT} characters"));
+        }
         if self.fields.len() > MAX_FIELDS {
             return Err(format!("a shape has at most {MAX_FIELDS} fields"));
         }
@@ -214,7 +234,13 @@ impl DataShape {
     }
 
     pub fn to_text(&self) -> String {
-        let file = ShapeFile { format: SHAPE_FORMAT.to_owned(), version: VERSION, fields: self.fields.clone() };
+        let file = ShapeFile {
+            format: SHAPE_FORMAT.to_owned(),
+            version: SHAPE_VERSION,
+            fields: self.fields.clone(),
+            menu: tidy_menu(&self.menu),
+            description: self.description.trim().to_owned(),
+        };
         let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
         text.push('\n');
         text
@@ -225,10 +251,10 @@ impl DataShape {
         if file.format != SHAPE_FORMAT {
             return Err(SceneError::Format(format!("not a data shape (format \"{}\")", file.format)));
         }
-        if !(1..=VERSION).contains(&file.version) {
+        if !(1..=SHAPE_VERSION).contains(&file.version) {
             return Err(SceneError::Format(format!("unsupported data shape version {}", file.version)));
         }
-        let shape = Self { fields: file.fields };
+        let shape = Self { fields: file.fields, menu: tidy_menu(&file.menu), description: file.description.trim().to_owned() };
         shape.validate().map_err(SceneError::Format)?;
         Ok(shape)
     }
@@ -242,6 +268,12 @@ impl DataShape {
         self.validate().map_err(SceneError::Format)?;
         write_replacing(path, &self.to_text())
     }
+}
+
+/// A menu path as kept: its parts trimmed (`Enemies/Boss`), empty for only spaces. One that does
+/// not read is kept as written, for [`DataShape::validate`] to refuse.
+fn tidy_menu(menu: &str) -> String {
+    if menu.trim().is_empty() { String::new() } else { bayleaf_core::menu_path(menu).unwrap_or_else(|_| menu.to_owned()) }
 }
 
 /// A data file: its shape and the values it sets.
