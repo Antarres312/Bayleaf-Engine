@@ -1,0 +1,18 @@
+{
+  "format": "bayleaf.shape",
+  "version": 3,
+  "fields": [
+    {
+      "name": "level",
+      "type": "text",
+      "default": "Normal",
+      "choicesFrom": "difficulty.benum"
+    },
+    {
+      "name": "rank",
+      "type": "whole",
+      "default": 0.0,
+      "choicesFrom": "difficulty.benum"
+    }
+  ]
+}

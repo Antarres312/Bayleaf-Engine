@@ -166,19 +166,31 @@ Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`d
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind
 `dataFile` a data file with no shape yet, or of the shape `shape` names (a `.bshape` from the
 project folder). `data.shape.get` (`{path}`) reads a shape's fields (each
-`{name, type, default, label?, hint?, range?, slider?, group?}`, `type` as scripts declare property
+`{name, type, default, label?, hint?, range?, slider?, group?, choicesFrom?}`, `type` as scripts declare property
 types: `number`, `list:whole`, `map:text:number`, `prefab`, `data`…), its `menu` and its
 `description`, and
 `data.shape.set` (`{path, shape}`) writes them. A shape's `menu` (`Enemies/Enemy Type`: up to four
 names separated by `/`) is where the Project panel's Create menu offers a new data file of it, as
 Add Component lists a script by its menu path; `data.shape.menus` lists the project's shapes that
 name one (`{shapes: [{path, menu, description}]}`); the entry's second line is the shape's
-`description`, or which shape it is when it has none. Shape files are version 2 since `menu` and `description`; version 1 still reads. `data.get` (`{path}`) returns a data file (`{shape, values}`), every
+`description`, or which shape it is when it has none. A field of one text or whole number may take
+its choices from an enum (`choicesFrom`, see below). Shape files are version 3 since `choicesFrom`
+and version 2 since `menu` and `description`; older versions still read. `data.get` (`{path}`) returns a data file (`{shape, values}`), every
 field of its shape as it reads (`fields: [{name, type, value, set}]`) and what does not read as
 written (`problems`); `data.set` (`{path, data}`) writes a whole data file and `data.field.set`
 (`{path, name, value}`) one field, refusing a name the shape lacks or a value that does not fit it
 (`value: null` returns the field to its default). All of them stay inside the read and write roots,
 and none records an undo step. Play reads every data file when it starts and never writes them.
+
+Enums (`.benum`) are named lists of choices a whole project shares, such as a difficulty's Easy,
+Normal and Hard. `asset.create` with kind `enum` makes one with two names to rename;
+`enum.get` (`{path}`) reads its names (`{values}`) and `enum.set` (`{path, values}`) writes them all,
+in order: at most 256, each 1 to 64 characters on one line with no spaces around it, no two alike.
+Both stay inside the read and write roots and record no undo step. A data field, a visual script
+property or a Rust script's layout item of one text or whole number names an enum by its path in
+the project (`choicesFrom`); the Inspector then offers its names. A text keeps the name chosen, a
+whole number its place (0 first). A name renamed or removed leaves the values that held it as they
+were: the Inspector shows such a value as not a choice. `choicesFrom` and `choices` do not mix.
 
 `settings.graphics` in `project.settings.set` sets how every scene's shadows are drawn, in the
 editor's views, `scene.render` and the exported game: `shadowResolution` (texels per side of each
@@ -192,7 +204,7 @@ off draws one, saving GPU memory and time.
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its
 Inspector card (`inspector`, see `docs/script-abi.md`); `graph.property.set` takes a visual script
-property's `inspector` options.
+property's `inspector` options, `choicesFrom` among them (graph version 10).
 
 `prefab.open` (`{path}`) edits a prefab on its own: the scene (and its undo history) waits
 underneath, and the open scene's commands then act on the prefab's objects, its root at the origin.

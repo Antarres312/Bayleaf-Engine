@@ -4073,6 +4073,9 @@ pub fn inspector_layout(graph: &Graph) -> Option<serde_json::Value> {
         if !o.choices.is_empty() {
             item["choices"] = serde_json::json!(o.choices);
         }
+        if !o.choices_from.is_empty() {
+            item["choicesFrom"] = serde_json::json!(o.choices_from);
+        }
         if let Some((name, value)) = &o.show_if {
             item["showIf"] = serde_json::json!([name, value]);
         }

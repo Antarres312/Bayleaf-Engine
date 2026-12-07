@@ -3090,6 +3090,48 @@ fn data_reader_wasm() -> Vec<u8> {
 }
 
 #[test]
+fn enums_are_made_read_and_written_inside_the_roots_and_give_a_property_its_choices() {
+    let (registry, mut session, _, dir) = scripted_scene("enum", &data_reader_wasm());
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "asset.create", json!({"kind": "enum", "folder": ".", "name": "Difficulty"})).unwrap();
+    assert_eq!(
+        run(&mut session, "enum.get", json!({"path": "Difficulty.benum"})).unwrap()["values"].as_array().map(Vec::len),
+        Some(2),
+        "a new enum has names to rename"
+    );
+    run(&mut session, "enum.set", json!({"path": "Difficulty.benum", "values": ["Easy", "Normal", "Hard"]})).unwrap();
+    assert_eq!(run(&mut session, "enum.get", json!({"path": "Difficulty.benum"})).unwrap()["values"], json!(["Easy", "Normal", "Hard"]));
+    for bad in [json!(["Easy", "Easy"]), json!([" Easy"]), json!([""])] {
+        assert!(run(&mut session, "enum.set", json!({"path": "Difficulty.benum", "values": bad})).is_err(), "{bad} was written");
+    }
+    assert!(run(&mut session, "enum.get", json!({"path": "Difficulty.bdata"})).is_err(), "not an enum file");
+
+    // A data field takes its choices from it.
+    let shape = json!({"fields": [{"name": "level", "type": "text", "default": "Normal", "choicesFrom": "Difficulty.benum"}]});
+    run(&mut session, "data.shape.set", json!({"path": "Settings.bshape", "shape": shape})).unwrap();
+    let shape = json!({"fields": [{"name": "speed", "type": "number", "default": 1.0, "choicesFrom": "Difficulty.benum"}]});
+    assert!(run(&mut session, "data.shape.set", json!({"path": "Settings.bshape", "shape": shape})).is_err(), "a number takes no choices");
+    // So does a visual script's text property.
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    run(&mut session, "graph.property.add", json!({"name": "level", "type": "text"})).unwrap();
+    run(&mut session, "graph.property.add", json!({"name": "speed", "type": "number"})).unwrap();
+    run(&mut session, "graph.property.set", json!({"name": "level", "inspector": {"choicesFrom": "Difficulty.benum"}})).unwrap();
+    assert!(run(&mut session, "graph.property.set", json!({"name": "speed", "inspector": {"choicesFrom": "Difficulty.benum"}})).is_err(), "a number property");
+    let property = session.graph().unwrap().graph.property("level").unwrap().inspector.choices_from.clone();
+    assert_eq!(property, "Difficulty.benum");
+
+    // Agents read inside their read folders and write only inside their write folders.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&elsewhere)).unwrap()));
+    let before = std::fs::read_to_string(dir.join("Difficulty.benum")).unwrap();
+    assert!(run(&mut session, "enum.get", json!({"path": dir.join("Difficulty.benum")})).is_ok());
+    assert!(run(&mut session, "enum.set", json!({"path": dir.join("Difficulty.benum"), "values": ["A"]})).is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("Difficulty.benum")).unwrap(), before, "a refused write changes nothing");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn data_files_change_through_commands_and_play_reads_them_as_saved_never_writing() {
     let (registry, mut session, id, dir) = scripted_scene("data", &data_reader_wasm());
     let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);

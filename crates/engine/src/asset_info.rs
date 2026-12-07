@@ -93,6 +93,7 @@ pub fn describe(session: &Session, path: &Path) -> Info {
         "bstyle" => interface_style(path),
         "bshape" => data_shape(path),
         "bdata" => data_file(session, path),
+        "benum" => enum_list(path),
         e if TEXT_EXTENSIONS.contains(&e) || name.starts_with('.') => text(path, "Text"),
         _ => Info { kind: "File", ..Info::default() },
     };
@@ -284,6 +285,19 @@ fn data_shape(path: &Path) -> Info {
         Ok(shape) => {
             info.row("Fields", shape.fields.len());
             info.row("Names", shape.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        Err(problem) => info.problems.push(problem.to_string()),
+    }
+    info
+}
+
+/// An enum: how many names it has, and the names.
+fn enum_list(path: &Path) -> Info {
+    let mut info = Info { kind: "Enum", ..Info::default() };
+    match bayleaf_scene::enums::EnumList::load(path) {
+        Ok(list) => {
+            info.row("Names", list.values.len());
+            info.row("Choices", list.values.join(", "));
         }
         Err(problem) => info.problems.push(problem.to_string()),
     }

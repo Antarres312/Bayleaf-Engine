@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -286,6 +286,8 @@ pub enum AssetKind {
     InterfaceStyle,
     /// A data shape (`.bshape`): the fields of data files, starting with one number.
     DataShape,
+    /// An enum (`.benum`): two names to rename, for a property's or field's choices.
+    Enum,
     /// A data file (`.bdata`), of the shape given, else with none chosen yet; `data.set` or the
     /// Inspector chooses one.
     DataFile,
@@ -306,6 +308,7 @@ impl AssetKind {
             AssetKind::InterfaceStyle => Some(bayleaf_interface::STYLE_EXTENSION),
             AssetKind::DataShape => Some(bayleaf_scene::data::SHAPE_EXTENSION),
             AssetKind::DataFile => Some(bayleaf_scene::data::DATA_EXTENSION),
+            AssetKind::Enum => Some(bayleaf_scene::enums::EXTENSION),
         }
     }
 }
@@ -376,6 +379,7 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::InterfaceStyle => std::fs::write(&path, starter_style().to_text()).map_err(failed)?,
         AssetKind::DataShape => std::fs::write(&path, bayleaf_scene::data::DataShape::starter().to_text()).map_err(failed)?,
         AssetKind::DataFile => std::fs::write(&path, data.to_text()).map_err(failed)?,
+        AssetKind::Enum => std::fs::write(&path, bayleaf_scene::enums::EnumList::starter().to_text()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
 }

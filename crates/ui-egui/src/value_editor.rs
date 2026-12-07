@@ -576,8 +576,12 @@ pub(crate) fn shaped_property(
 
 /// A list of choices: a whole number by its place in `choices`, or a text from them.
 fn choice_field(ui: &mut egui::Ui, value: &mut PropertyValue, choices: &[String], label: egui::Id, width: f32) -> Outcome {
+    // A value that is none of the choices (one an enum no longer has, say) shows as such.
     let shown = match &*value {
-        PropertyValue::Number(n) => choices.get(*n as usize).cloned().unwrap_or_else(|| format!("{n}")),
+        PropertyValue::Number(n) => {
+            choices.get(*n as usize).cloned().unwrap_or_else(|| crate::i18n::tf("{value} (not a choice)", &[("value", &format!("{n}"))]))
+        }
+        PropertyValue::Text(text) if !choices.contains(text) => crate::i18n::tf("{value} (not a choice)", &[("value", text)]),
         PropertyValue::Text(text) => text.clone(),
         _ => String::new(),
     };

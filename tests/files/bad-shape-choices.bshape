@@ -1,0 +1,7 @@
+{
+  "format": "bayleaf.shape",
+  "version": 3,
+  "fields": [
+    {"name": "speed", "type": "number", "default": 1, "choicesFrom": "difficulty.benum"}
+  ]
+}

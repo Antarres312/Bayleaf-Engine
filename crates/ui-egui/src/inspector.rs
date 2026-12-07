@@ -95,7 +95,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         .into_iter()
         .map(|script| {
             let path = script_dir.join(&script.module);
-            ScriptCard { declared: editor.script_info.properties(&path), layout: editor.script_info.layout(&path), script }
+            // A property that takes its choices from an enum offers the enum's names.
+            let mut layout = editor.script_info.layout(&path);
+            editor.enums.fill(&script_dir, &mut layout);
+            ScriptCard { declared: editor.script_info.properties(&path), layout, script }
         })
         .collect();
     let playing = editor.session.is_playing();

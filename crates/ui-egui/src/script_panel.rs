@@ -260,7 +260,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                             editor.dispatch("graph.property.set", &json!({ "name": property.name, "default": value }), Some(&key));
                         }
                     });
-                    if let Some(options) = inspector_options(ui, t, graph, property) {
+                    if let Some(options) = inspector_options(ui, t, graph, property, &editor.project.enum_files()) {
                         let key = format!("property inspector {} {}", property.name, editor.gesture);
                         editor.dispatch("graph.property.set", &json!({ "name": property.name, "inspector": options }), Some(&key));
                     }
@@ -912,12 +912,14 @@ fn kept_text(ui: &mut egui::Ui, current: &str, label: egui::Id, multiline: bool,
 }
 
 /// How a property shows in the Inspector: label, hint, group, read-only, range and slider (numbers),
-/// choices (whole numbers and text) and a condition on another property. Returns new options.
+/// choices (whole numbers and text, typed or from one of the project's `enums`) and a condition on
+/// another property. Returns new options.
 fn inspector_options(
     ui: &mut egui::Ui,
     t: &Tokens,
     graph: &Graph,
     property: &bayleaf_engine::graph::Property,
+    enums: &[String],
 ) -> Option<bayleaf_engine::graph::PropertyOptions> {
     use crate::value_editor::row;
     let mut options = property.inspector.clone();
@@ -961,14 +963,26 @@ fn inspector_options(
             }
         }
         if matches!(property.ty, VariableType::WholeNumber | VariableType::Text) {
-            row(ui, t, "Choices", |ui, label, _| {
-                if let Some(text) = kept_text(ui, &options.choices.join("\n"), label, true, &salt("choices")) {
-                    options.choices = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+            // One value may take its choices from an enum instead of typed ones; the two do not mix.
+            if property.shape.is_single() {
+                let mut from = Some(options.choices_from.clone()).filter(|p| !p.is_empty());
+                if crate::data_editor::choices_from_row(ui, t, &mut from, enums, &salt("choices from")) {
+                    options.choices_from = from.unwrap_or_default();
+                    if !options.choices_from.is_empty() {
+                        options.choices.clear();
+                    }
                 }
-            });
-            ui.label(
-                egui::RichText::new(tl("One per line: a whole number is chosen by its place (0 first), a text by its words.")).small().color(t.text_muted),
-            );
+            }
+            if options.choices_from.is_empty() {
+                row(ui, t, "Choices", |ui, label, _| {
+                    if let Some(text) = kept_text(ui, &options.choices.join("\n"), label, true, &salt("choices")) {
+                        options.choices = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(tl("One per line: a whole number is chosen by its place (0 first), a text by its words.")).small().color(t.text_muted),
+                );
+            }
         }
         show_when(ui, t, graph, property, &mut options);
     });

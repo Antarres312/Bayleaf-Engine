@@ -664,7 +664,7 @@ fn open_create_group(harness: &mut Harness<'static, Editor>, item: &str) {
         "New Visual Script" | "New Rust Script" | "New Input Map" => "Gameplay",
         "New Material" | "New Lighting" | "New Post-processing" => "Rendering",
         "New Interface" | "New Interface Style" => "Interface",
-        "New Data Shape" | "New Data File" => "Data",
+        "New Data Shape" | "New Data File" | "New Enum" => "Data",
         _ => return,
     };
     harness.get_by_label(group).click();
@@ -3867,6 +3867,56 @@ fn data_files_show_their_shape_s_fields_in_groups_and_resets_and_new_fields_are_
     harness.state_mut().inspect_file(dir.join("Goblin.bdata"));
     harness.run_steps(2);
     assert!(harness.query_by_label("Field").is_some(), "the new field shows in the data file");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_enum_made_from_the_create_menu_gives_a_data_field_its_names_as_choices() {
+    let (mut harness, dir) = project_harness("enum");
+    start_new(&mut harness, "New Enum");
+    harness.get_by_label("Name of the new enum").type_text("Difficulty");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let names = |harness: &mut Harness<'static, Editor>| {
+        harness.state_mut().dispatch("enum.get", &json!({ "path": "Difficulty.benum" }), None).unwrap()["values"].clone()
+    };
+    let before = names(&mut harness).as_array().map_or(0, Vec::len);
+    assert!(before > 0, "the new enum starts with names");
+
+    // Its names are edited in the Inspector: Add Name writes one more.
+    assert!(harness.query_by_label("Name 1").is_some(), "each name's field is named by its place");
+    harness.get_by_label("Add Name").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(names(&mut harness).as_array().map(Vec::len), Some(before + 1));
+    harness.state_mut().dispatch("enum.set", &json!({ "path": "Difficulty.benum", "values": ["Easy", "Normal", "Hard"] }), None);
+
+    // A shape's text field takes its choices from the enum, chosen in the shape editor.
+    let shape = json!({ "fields": [{ "name": "level", "type": "text", "default": "" }] });
+    assert!(harness.state_mut().dispatch("data.shape.set", &json!({ "path": "Level.bshape", "shape": shape }), None).is_some());
+    harness.state_mut().inspect_file(dir.join("Level.bshape"));
+    harness.run_steps(2);
+    harness.get_by_label("Choices from").click();
+    harness.run();
+    harness.get_by_label("Difficulty.benum").click();
+    harness.run_steps(2);
+    let field = harness.state_mut().dispatch("data.shape.get", &json!({ "path": "Level.bshape" }), None).unwrap()["shape"]["fields"][0].clone();
+    assert_eq!(field["choicesFrom"], json!("Difficulty.benum"));
+    assert_eq!(field["default"], json!("Easy"), "a text default that is none of the names becomes the first");
+
+    // A data file of the shape offers the enum's names for the field.
+    let data = json!({ "shape": "Level.bshape", "values": {} });
+    assert!(harness.state_mut().dispatch("data.set", &json!({ "path": "Castle.bdata", "data": data }), None).is_some());
+    harness.state_mut().inspect_file(dir.join("Castle.bdata"));
+    harness.run_steps(2);
+    harness.get_by_label("Level").click();
+    harness.run();
+    harness.get_by_label("Hard").click();
+    harness.run_steps(2);
+    let read = harness.state_mut().dispatch("data.get", &json!({ "path": "Castle.bdata" }), None).unwrap();
+    assert_eq!(read["fields"][0]["value"], json!("Hard"));
     std::fs::remove_dir_all(&dir).ok();
 }
 

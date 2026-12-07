@@ -20,10 +20,11 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// version 6 added how each property shows in the Inspector (`properties[].inspector`); version 7
 /// added declared `events`; version 8 let variables and properties hold lists or maps (`shape`);
 /// version 9 made a visual script's typed variable and property nodes one node per job, holding the
-/// type in `item`. Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
+/// type in `item`; version 10 let a property take its choices from an enum file
+/// (`inspector.choicesFrom`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property).
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -471,7 +472,7 @@ pub struct Property {
 
 /// How a visual script's property shows in the Inspector, as a Rust script's layout says it (see
 /// `docs/script-abi.md`): its label and hint, a group it goes in, a range and slider, read-only, a
-/// list of choices, and a condition on another property.
+/// list of choices (or an enum file to take them from), and a condition on another property.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PropertyOptions {
@@ -490,6 +491,9 @@ pub struct PropertyOptions {
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// An enum (`.benum`) by its path in the project, whose names are the choices instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub choices_from: String,
     /// Shown only while the property named first has the value second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_if: Option<(String, Value)>,

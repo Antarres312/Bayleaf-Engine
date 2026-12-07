@@ -9,6 +9,7 @@
 pub mod components;
 pub mod data;
 pub mod doc;
+pub mod enums;
 pub mod inspector;
 pub mod lighting;
 pub mod post;

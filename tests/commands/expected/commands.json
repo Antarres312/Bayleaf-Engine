@@ -592,6 +592,15 @@
     "enabled": true
   },
   {
+    "id": "data.shape.menus",
+    "label": "List Data Shape Menus",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the project's data shapes that name a Create menu path (`menu`, as data.shape.set writes it): {shapes: [{path, menu, description}], complete} by menu path (description empty when the shape gives none); asset.create with kind dataFile and that shape makes a data file of it. complete is false when only the first 1024 shapes were read",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "data.get",
     "label": "Read Data File",
     "menu": "",
@@ -615,6 +624,24 @@
     "menu": "",
     "shortcut": "",
     "params": "{path, name, value}: sets one field of a data file to a value that fits the field in its shape (as data.get shows values); value null returns it to the shape's default. Refuses names the shape lacks",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "enum.get",
+    "label": "Read Enum",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: an enum (.benum, relative to the project folder or absolute); returns {values: [name]}, its names in order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "enum.set",
+    "label": "Change Enum",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, values: [name]}: writes an enum's names (all of them, in order): at most 256, each 1 to 64 characters on one line, no spaces around, no two alike. Values that named a name it no longer has stay as they are",
     "prompt": "none",
     "enabled": true
   },
@@ -888,7 +915,7 @@
     "label": "Change Property",
     "menu": "",
     "shortcut": "",
-    "params": "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, readOnly?, choices?, showIf?}; {} for a plain row)",
+    "params": "{name, rename?, type?, shape?, key?, default?, inspector?}: a new default, a new type or shape (as for variables; options that no longer fit go), a new name that its Property and Set Property nodes follow, or how the Inspector shows it ({label?, hint?, group?, range?, slider?, readOnly?, choices?, choicesFrom?, showIf?}; choicesFrom names an enum file (.benum) whose names are the choices; {} for a plain row)",
     "prompt": "none",
     "enabled": true
   },
@@ -1107,7 +1134,7 @@
     "label": "Create Asset",
     "menu": "",
     "shortcut": "",
-    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\", folder, name}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}",
+    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
     "prompt": "none",
     "enabled": true
   },

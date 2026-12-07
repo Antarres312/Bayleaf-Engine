@@ -1,0 +1,9 @@
+{
+  "format": "bayleaf.enum",
+  "version": 1,
+  "values": [
+    "Easy",
+    "Normal",
+    "Hard"
+  ]
+}

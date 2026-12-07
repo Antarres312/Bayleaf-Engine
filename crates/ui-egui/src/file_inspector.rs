@@ -46,6 +46,8 @@ pub(crate) struct Inspected {
     /// The shape a data file names, as read, and its time on disk; `None` when it names none.
     data_shape: Option<Result<bayleaf_engine::scene::data::DataShape, String>>,
     data_shape_modified: Option<SystemTime>,
+    /// An enum as read (and being edited), or why it could not be.
+    enum_list: Option<Result<bayleaf_engine::scene::enums::EnumList, String>>,
 }
 
 impl Inspected {
@@ -66,6 +68,7 @@ impl Inspected {
             data: None,
             data_shape: None,
             data_shape_modified: None,
+            enum_list: None,
         }
     }
 
@@ -102,6 +105,8 @@ impl Inspected {
             let shape_path = self.data_shape_path(editor_session);
             self.data_shape = shape_path.as_ref().map(|p| shape(p).map_err(|e| e.to_string()));
             self.data_shape_modified = shape_path.and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+            let enum_list = bayleaf_engine::scene::enums::EnumList::load;
+            self.enum_list = (extension == bayleaf_engine::scene::enums::EXTENSION).then(|| enum_list(&self.path).map_err(|e| e.to_string()));
         }
     }
 }
@@ -129,10 +134,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut changed_import = None;
     let mut changed_shape = None;
     let mut data_edit = None;
+    let mut changed_enum = None;
     // The files a data file's fields may name, and the project's shapes.
     let files: Vec<String> =
         [editor.project.prefab_files(), editor.project.sound_files(), editor.project.material_files(), editor.project.data_files()].concat();
     let shapes = editor.project.shape_files();
+    let enum_files = editor.project.enum_files();
+    let base = editor.session.script_dir();
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
@@ -181,7 +189,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         // A data shape's fields are edited here; every data file naming it reads them.
         match file.shape.as_mut() {
             Some(Ok(shape)) => {
-                changed_shape = crate::data_editor::shape_editor(ui, shape, &files);
+                let mut enums = crate::data_editor::Enums { files: &enum_files, base: &base, names: &mut editor.enums };
+                changed_shape = crate::data_editor::shape_editor(ui, shape, &files, &mut enums);
                 ui.add_space(theme::SECTION_GAP);
             }
             Some(Err(problem)) => {
@@ -193,11 +202,25 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         // A data file's values are edited here; every script and scene naming it reads them.
         match file.data.as_ref() {
             Some(Ok(data)) => {
-                data_edit = crate::data_editor::data_editor(ui, data, file.data_shape.as_ref(), &shapes, &files);
+                let mut enums = crate::data_editor::Enums { files: &enum_files, base: &base, names: &mut editor.enums };
+                data_edit = crate::data_editor::data_editor(ui, data, file.data_shape.as_ref(), &shapes, &files, &mut enums);
                 ui.add_space(theme::SECTION_GAP);
             }
             Some(Err(problem)) => {
                 ui.add(egui::Label::new(crate::i18n::tf("This data file does not read: {problem}", &[("problem", problem)])).wrap());
+                ui.add_space(theme::SECTION_GAP);
+            }
+            None => {}
+        }
+
+        // An enum's names are edited here; every field and property taking its choices offers them.
+        match file.enum_list.as_mut() {
+            Some(Ok(list)) => {
+                changed_enum = crate::data_editor::enum_editor(ui, list);
+                ui.add_space(theme::SECTION_GAP);
+            }
+            Some(Err(problem)) => {
+                ui.add(egui::Label::new(crate::i18n::tf("This enum does not read: {problem}", &[("problem", problem)])).wrap());
                 ui.add_space(theme::SECTION_GAP);
             }
             None => {}
@@ -329,6 +352,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // An edited shape is written; its time on disk is taken, so the edits stay as typed.
     if let Some(shape) = changed_shape
         && editor.dispatch("data.shape.set", &serde_json::json!({ "path": file.path, "shape": shape }), None).is_some()
+    {
+        file.modified = std::fs::metadata(&file.path).and_then(|m| m.modified()).ok();
+    }
+    // An edited enum is written; its time on disk is taken, so the edits stay as typed.
+    if let Some(list) = changed_enum
+        && editor.dispatch("enum.set", &serde_json::json!({ "path": file.path, "values": list.values }), None).is_some()
     {
         file.modified = std::fs::metadata(&file.path).and_then(|m| m.modified()).ok();
     }

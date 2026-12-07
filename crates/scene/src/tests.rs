@@ -363,6 +363,47 @@ fn data_files_read_their_values_where_they_fit_and_the_shape_defaults_elsewhere(
 }
 
 #[test]
+fn enums_read_back_as_written_and_refuse_names_that_cannot_be_chosen() {
+    use crate::enums::{EnumList, MAX_VALUES};
+    let list = EnumList { values: vec!["Easy".to_owned(), "Normal".to_owned(), "Hard".to_owned()] };
+    assert_eq!(EnumList::from_text(&list.to_text()).unwrap(), list);
+    let names = |values: &[&str]| EnumList { values: values.iter().map(|v| (*v).to_owned()).collect() };
+    assert!(names(&["Easy", "Easy"]).validate().is_err(), "two alike");
+    assert!(names(&[" Easy"]).validate().is_err(), "spaces around");
+    assert!(names(&[""]).validate().is_err(), "empty");
+    assert!(names(&["two\nlines"]).validate().is_err(), "two lines");
+    let many: Vec<String> = (0..=MAX_VALUES).map(|i| format!("v{i}")).collect();
+    assert!(EnumList { values: many }.validate().is_err(), "too many");
+}
+
+#[test]
+fn choices_from_an_enum_are_only_for_one_text_or_whole_number() {
+    use crate::data::{DataField, DataShape};
+    let mut text = DataField::new("level", PropertyType::Text, PropertyShape::Single);
+    text.choices_from = Some("enums/difficulty.benum".to_owned());
+    assert!(DataShape { fields: vec![text.clone()], ..DataShape::default() }.validate().is_ok());
+    let mut number = DataField::new("speed", PropertyType::Number, PropertyShape::Single);
+    number.choices_from = text.choices_from.clone();
+    assert!(DataShape { fields: vec![number], ..DataShape::default() }.validate().is_err(), "a number");
+    let mut list = DataField::new("levels", PropertyType::Text, PropertyShape::List);
+    list.choices_from = text.choices_from.clone();
+    assert!(DataShape { fields: vec![list], ..DataShape::default() }.validate().is_err(), "a list");
+    text.choices_from = Some("enums/difficulty.bdata".to_owned());
+    assert!(DataShape { fields: vec![text], ..DataShape::default() }.validate().is_err(), "not an enum file");
+
+    let declared = [crate::components::DeclaredProperty {
+        name: "level".to_owned(),
+        ty: PropertyType::Text,
+        shape: PropertyShape::Single,
+        default: PropertyValue::Text(String::new()),
+    }];
+    let parse = |item: serde_json::Value| crate::inspector::parse(&serde_json::json!([item]), &declared);
+    let from = parse(serde_json::json!({"property": "level", "choicesFrom": "enums/difficulty.benum"})).unwrap();
+    assert!(matches!(&from[0], crate::inspector::InspectorItem::Property(p) if p.choices_from.as_deref() == Some("enums/difficulty.benum")));
+    assert!(parse(serde_json::json!({"property": "level", "choicesFrom": "a.benum", "choices": ["A"]})).is_err(), "both");
+}
+
+#[test]
 fn shapes_refuse_fields_that_cannot_be_read_and_lay_groups_out_together() {
     use crate::data::{DataField, DataShape};
     use crate::inspector::InspectorItem;
@@ -407,6 +448,7 @@ fn rewrite(path: &std::path::Path) -> Option<String> {
         "bpost" => crate::post::PostProcessing::load(path).map(|p| p.to_text()).unwrap_or_else(|_| refused()),
         "bshape" => crate::data::DataShape::load(path).map(|s| s.to_text()).unwrap_or_else(|_| refused()),
         "bdata" => crate::data::DataFile::load(path).map(|d| d.to_text()).unwrap_or_else(|_| refused()),
+        "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),
         "btimeline" => std::fs::read_to_string(path)
             .ok()
             .and_then(|t| crate::timeline::Timeline::from_json(&t).ok())

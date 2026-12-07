@@ -50,6 +50,9 @@ pub struct PropertyLayout {
     pub read_only: bool,
     /// A whole number chosen by its place in this list (0 first), or a text chosen from it.
     pub choices: Vec<String>,
+    /// An enum (`.benum`, see [`crate::enums`]) by its path in the project, whose names are the
+    /// choices instead of `choices`.
+    pub choices_from: Option<String>,
     pub show_if: Option<Condition>,
 }
 
@@ -105,6 +108,7 @@ struct Raw {
     slider: Option<bool>,
     read_only: Option<bool>,
     choices: Option<Vec<String>>,
+    choices_from: Option<String>,
     show_if: Option<(String, serde_json::Value)>,
     closed: Option<bool>,
     items: Option<Vec<serde_json::Value>>,
@@ -175,6 +179,7 @@ impl Checker<'_> {
                 ("slider", raw.slider.is_some()),
                 ("readOnly", raw.read_only.is_some()),
                 ("choices", raw.choices.is_some()),
+                ("choicesFrom", raw.choices_from.is_some()),
                 ("closed", raw.closed.is_some()),
                 ("items", raw.items.is_some()),
                 ("message", raw.message.is_some()),
@@ -191,7 +196,7 @@ impl Checker<'_> {
         let show_if = self.condition(raw.show_if.clone())?;
         let hint = raw.hint.clone().unwrap_or_default();
         if let Some(name) = raw.property.clone() {
-            only(&["label", "hint", "range", "slider", "readOnly", "choices"])?;
+            only(&["label", "hint", "range", "slider", "readOnly", "choices", "choicesFrom"])?;
             return self.property(name, raw, hint, show_if).map(InspectorItem::Property);
         }
         if let Some(title) = raw.group {
@@ -247,6 +252,16 @@ impl Checker<'_> {
                 short("choice", choice, MAX_LABEL)?;
             }
         }
-        Ok(PropertyLayout { name, label: raw.label, hint, range, slider, read_only: raw.read_only.unwrap_or(false), choices, show_if })
+        let choices_from = raw.choices_from.filter(|p| !p.is_empty());
+        if let Some(path) = &choices_from {
+            if !matches!(ty, PropertyType::WholeNumber | PropertyType::Text) {
+                return Err(format!("{name:?}: choices from an enum are for a whole number (by place) or a text, not a {}", ty.label()));
+            }
+            if !choices.is_empty() {
+                return Err(format!("{name:?}: give choices or choicesFrom, not both"));
+            }
+            crate::enums::check_path(path).map_err(|e| format!("{name:?}: {e}"))?;
+        }
+        Ok(PropertyLayout { name, label: raw.label, hint, range, slider, read_only: raw.read_only.unwrap_or(false), choices, choices_from, show_if })
     }
 }

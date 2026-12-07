@@ -386,7 +386,8 @@ one (its nodes follow), set where it **Starts at**, place a node that reads it (
 one (its nodes follow), set its **Default**, place a node that reads it (**Get**) or sets it while
 the game plays (**Set**), remove it, or **Add Property** of a type, and under **How the Inspector
 shows it** give it a label, a hint, a group, read-only, a range or slider (numbers), choices (whole
-numbers and text) and a property it shows only for (graph version 6, `properties[].inspector`;
+numbers and text, typed or, for one value, **Choices from** an enum of the project: graph version 10,
+`inspector.choicesFrom`) and a property it shows only for (graph version 6, `properties[].inspector`;
 `graph.property.set` takes them as `inspector` and refuses what a script's layout may not say); **Functions** lists the
 functions with their inputs and outputs (**Add Function** declares one and places its Function and
 Return nodes; **Add Input** and **Add Output** of a type; **Call** places a Call Function node),

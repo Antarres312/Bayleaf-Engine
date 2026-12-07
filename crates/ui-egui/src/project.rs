@@ -81,6 +81,8 @@ enum Kind {
     DataShape,
     /// A data file (`.bdata`): values of a shape's fields, shared by scripts and scenes.
     DataFile,
+    /// An enum (`.benum`): a named list of choices properties and fields take.
+    Enum,
     /// Animation states (`.banim`).
     AnimationStates,
     Image,
@@ -108,6 +110,7 @@ impl Kind {
             Some(bayleaf_interface::STYLE_EXTENSION) => Kind::InterfaceStyle,
             Some(bayleaf_engine::scene::data::SHAPE_EXTENSION) => Kind::DataShape,
             Some(bayleaf_engine::scene::data::DATA_EXTENSION) => Kind::DataFile,
+            Some(bayleaf_engine::scene::enums::EXTENSION) => Kind::Enum,
             Some(bayleaf_engine::scene::timeline::EXTENSION) => Kind::KeyframeAnimation,
             Some("png" | "jpg" | "jpeg" | "exr" | "webp" | "ktx2") => Kind::Image,
             Some(ext) if bayleaf_engine::render::assets::MODEL_EXTENSIONS.contains(&ext) => Kind::Model,
@@ -135,6 +138,7 @@ impl Kind {
             Kind::InterfaceStyle => "Interface Style",
             Kind::DataShape => "Data Shape",
             Kind::DataFile => "Data File",
+            Kind::Enum => "Enum",
             Kind::Image => "Image",
             Kind::Sound => "Sound",
             Kind::KeyframeAnimation => "Keyframe Animation",
@@ -332,6 +336,11 @@ impl ProjectView {
         self.files_of(&[Kind::DataFile])
     }
 
+    /// Every enum (`.benum`) in the project.
+    pub(crate) fn enum_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::Enum])
+    }
+
     /// Every 3D model (`.glb`, `.gltf`) in the project.
     pub(crate) fn model_files(&self) -> Vec<String> {
         self.files_of(&[Kind::Model])
@@ -404,7 +413,7 @@ impl ProjectView {
 
 /// What the Create panel offers: the kind, its group (none: at the top, outside the groups), its
 /// name, what it is, and the name a new one starts with.
-const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 12] = [
+const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
     (AssetKind::Folder, None, "Folder", "A folder to sort files into", "New Folder"),
     (AssetKind::Scene, None, "Scene", "A level or screen, with a camera and a light", "New Scene"),
     (AssetKind::Material, Some("Rendering"), "Material", "How a surface looks, as a graph", "New Material"),
@@ -423,6 +432,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 12] = [
     (AssetKind::InterfaceStyle, Some("Interface"), "Interface Style", "How interfaces look: rules for kinds, classes and names", "New Interface Style"),
     (AssetKind::DataShape, Some("Data"), "Data Shape", "The fields data files have: names, types and defaults", "New Data Shape"),
     (AssetKind::DataFile, Some("Data"), "Data File", "Values that scripts and scenes share, such as an enemy type's settings", "New Data File"),
+    (AssetKind::Enum, Some("Data"), "Enum", "A named list of choices, such as Easy, Normal and Hard", "New Enum"),
 ];
 
 /// The groups of the Create menu, each a submenu, in order, with what they hold. Kinds of no group
@@ -449,6 +459,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::InterfaceStyle => "interface style",
         AssetKind::DataShape => "data shape",
         AssetKind::DataFile => "data file",
+        AssetKind::Enum => "enum",
     }
 }
 
@@ -467,6 +478,7 @@ fn kind_icon(kind: AssetKind) -> Kind {
         AssetKind::InterfaceStyle => Kind::InterfaceStyle,
         AssetKind::DataShape => Kind::DataShape,
         AssetKind::DataFile => Kind::DataFile,
+        AssetKind::Enum => Kind::Enum,
     }
 }
 
@@ -878,7 +890,13 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
         AssetKind::Material | AssetKind::VisualScript => editor.open_graph(&path),
         AssetKind::Script => editor.build_script(&path),
         // An Input Map opens in the Inspector, where its actions are edited.
-        AssetKind::InputMap | AssetKind::Lighting | AssetKind::PostProcessing | AssetKind::InterfaceStyle | AssetKind::DataShape | AssetKind::DataFile => {
+        AssetKind::InputMap
+        | AssetKind::Lighting
+        | AssetKind::PostProcessing
+        | AssetKind::InterfaceStyle
+        | AssetKind::DataShape
+        | AssetKind::DataFile
+        | AssetKind::Enum => {
             editor.inspect_file(path.clone());
         }
         AssetKind::Interface => editor.open_interface(&path),
@@ -1537,7 +1555,7 @@ fn default_action(entry: &Entry) -> Option<Action> {
     let path = entry.path.clone();
     match entry.kind {
         // A click already shows an Input Map in the Inspector, where it is edited.
-        Kind::Folder | Kind::InputMap | Kind::Lighting | Kind::PostProcessing | Kind::InterfaceStyle | Kind::DataShape | Kind::DataFile => None,
+        Kind::Folder | Kind::InputMap | Kind::Lighting | Kind::PostProcessing | Kind::InterfaceStyle | Kind::DataShape | Kind::DataFile | Kind::Enum => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
         Kind::Material | Kind::VisualScript | Kind::AnimationStates => Some(Action::OpenGraph(path)),
@@ -1673,6 +1691,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::InterfaceStyle
         | Kind::DataShape
         | Kind::DataFile
+        | Kind::Enum
         | Kind::Image
         | Kind::Sound
         | Kind::Other => {
@@ -1688,7 +1707,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Lighting => t.warning,
                 Kind::PostProcessing => t.pin_vector,
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
-                Kind::DataShape | Kind::DataFile => t.pin_number,
+                Kind::DataShape | Kind::DataFile | Kind::Enum => t.pin_number,
                 Kind::Image => t.axis_y,
                 Kind::Sound => t.pin_text,
                 _ => t.text_muted,
@@ -1733,6 +1752,20 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                         } else {
                             painter.rect_stroke(value, 1.0, stroke(accent), egui::StrokeKind::Inside);
                         }
+                    }
+                }
+                Kind::Enum if s >= 24.0 => {
+                    // A list of choices: a dot and a name each, the first chosen.
+                    for i in 0..3 {
+                        let y = inner.top() + inner.height() * (0.18 + 0.32 * i as f32);
+                        let dot = egui::pos2(inner.left() + inner.width() * 0.12, y);
+                        let radius = inner.height() * 0.1;
+                        if i == 0 {
+                            painter.circle_filled(dot, radius, accent);
+                        } else {
+                            painter.circle_stroke(dot, radius, stroke(accent));
+                        }
+                        painter.line_segment([egui::pos2(inner.left() + inner.width() * 0.32, y), egui::pos2(inner.right(), y)], stroke(accent));
                     }
                 }
                 Kind::InterfaceStyle if s >= 24.0 => {

@@ -1,12 +1,17 @@
 //! The Inspector's editors for data shapes (`.bshape`: where the Create menu offers a data file of
 //! it, and fields, each with a name, a type, a default and how it shows) and data files (`.bdata`:
-//! the shape chosen, then a row per field of it). The Inspector writes what they return through
-//! `data.shape.set`, `data.set` and `data.field.set`.
+//! the shape chosen, then a row per field of it), and enums (`.benum`: a list of names). The
+//! Inspector writes what they return through `data.shape.set`, `data.set`, `data.field.set` and
+//! `enum.set`.
 
 use bayleaf_engine::scene::components::{PropertyShape, PropertyType, PropertyValue};
 use bayleaf_engine::scene::data::{DataField, DataFile, DataShape, type_code};
+use bayleaf_engine::scene::enums::{self as enums, EnumList};
 use bayleaf_engine::scene::inspector::{InspectorItem, PropertyLayout};
 
+use std::path::Path;
+
+use crate::enum_choices::EnumChoices;
 use crate::i18n::tl;
 use crate::theme::{self, ROW_HEIGHT, Tokens};
 use crate::value_editor::{self, PropertyRow};
@@ -29,9 +34,17 @@ enum Move {
     Remove,
 }
 
+/// The project's enums a field may take its choices from, and their names as read.
+pub(crate) struct Enums<'a> {
+    /// Every enum file in the project, relative to `base`.
+    pub files: &'a [String],
+    pub base: &'a Path,
+    pub names: &'a mut EnumChoices,
+}
+
 /// Edits `shape` in place. Returns it when an edit has finished and the shape reads, to be written;
 /// while it does not read (two fields of one name, say) it says why and nothing is written.
-pub(crate) fn shape_editor(ui: &mut egui::Ui, shape: &mut DataShape, files: &[String]) -> Option<DataShape> {
+pub(crate) fn shape_editor(ui: &mut egui::Ui, shape: &mut DataShape, files: &[String], enums: &mut Enums) -> Option<DataShape> {
     let t = theme::tokens(ui);
     let mut ended = false;
     let mut moved: Option<(usize, Move)> = None;
@@ -61,7 +74,7 @@ pub(crate) fn shape_editor(ui: &mut egui::Ui, shape: &mut DataShape, files: &[St
         ui.push_id(("data field", i), |ui| {
             theme::section(t).inner_margin(egui::Margin::symmetric(6, 6)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ended |= field_rows(ui, t, field, files);
+                ended |= field_rows(ui, t, field, files, enums);
                 ui.horizontal(|ui| {
                     let shown = field.name.clone();
                     if ui.add_enabled(i > 0, egui::Button::new(tl("Up"))).on_hover_text(crate::i18n::tf("Moves {field} up", &[("field", &shown)])).clicked() {
@@ -112,9 +125,76 @@ pub(crate) fn shape_editor(ui: &mut egui::Ui, shape: &mut DataShape, files: &[St
     }
 }
 
-/// A field's rows: name, type, what it holds, default, label, hint, group and (for numbers) range.
-/// Returns whether an edit finished.
-fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[String]) -> bool {
+/// Edits an enum's names in place. Returns the list when an edit has finished and it reads, to be
+/// written; while it does not (two names alike, say) it says why and nothing is written.
+pub(crate) fn enum_editor(ui: &mut egui::Ui, list: &mut EnumList) -> Option<EnumList> {
+    let t = theme::tokens(ui);
+    let mut ended = false;
+    let mut moved: Option<(usize, Move)> = None;
+    ui.label(egui::RichText::new(tl("Names")).small().color(t.text_muted));
+    let count = list.values.len();
+    for (i, name) in list.values.iter_mut().enumerate() {
+        ui.push_id(("enum name", i), |ui| {
+            ui.horizontal(|ui| {
+                let place = (i + 1).to_string();
+                let label = crate::i18n::tf("Name {place}", &[("place", &place)]);
+                let buttons = 3.0 * (ROW_HEIGHT * 2.2 + ui.spacing().item_spacing.x);
+                let width = (ui.available_width() - buttons).max(ROW_HEIGHT * 3.0);
+                let response = ui
+                    .add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(name).char_limit(enums::MAX_NAME))
+                    .on_hover_text(crate::i18n::tf("Name {place}: a whole number choosing it keeps {index}", &[("place", &place), ("index", &i.to_string())]));
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+                ended |= response.lost_focus();
+                let shown = name.clone();
+                if ui.add_enabled(i > 0, egui::Button::new(tl("Up"))).on_hover_text(crate::i18n::tf("Moves {name} up", &[("name", &shown)])).clicked() {
+                    moved = Some((i, Move::Up));
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new(tl("Down")))
+                    .on_hover_text(crate::i18n::tf("Moves {name} down", &[("name", &shown)]))
+                    .clicked()
+                {
+                    moved = Some((i, Move::Down));
+                }
+                if ui.button(tl("Remove")).on_hover_text(crate::i18n::tf("Removes the name {name}", &[("name", &shown)])).clicked() {
+                    moved = Some((i, Move::Remove));
+                }
+            });
+        });
+    }
+    if ui
+        .add_enabled(count < enums::MAX_VALUES, egui::Button::new(tl("Add Name")))
+        .on_hover_text(tl("Adds a name at the end. Values keep a name, or for a whole number its place, so add new names at the end"))
+        .clicked()
+    {
+        let name = (count + 1..).map(|n| format!("Choice {n}")).find(|n| !list.values.contains(n)).unwrap_or_default();
+        list.values.push(name);
+        ended = true;
+    }
+    match moved {
+        Some((i, Move::Up)) if i > 0 => list.values.swap(i - 1, i),
+        Some((i, Move::Down)) if i + 1 < list.values.len() => list.values.swap(i, i + 1),
+        Some((i, Move::Remove)) => {
+            list.values.remove(i);
+        }
+        _ => {}
+    }
+    ended |= moved.is_some();
+    match list.validate() {
+        Ok(()) => ended.then(|| list.clone()),
+        Err(problem) => {
+            theme::section(t).fill(t.warning).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Not saved: {problem}", &[("problem", &problem)])).color(t.on_warning)).wrap());
+            });
+            None
+        }
+    }
+}
+
+/// A field's rows: name, type, what it holds, the enum its choices come from (for one text or whole
+/// number), default, label, hint, group and (for numbers) range. Returns whether an edit finished.
+fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[String], enums: &mut Enums) -> bool {
     let mut ended = false;
     value_editor::row(ui, t, "Name", |ui, label, width| {
         let response =
@@ -152,9 +232,26 @@ fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[Str
             field.range = None;
             field.slider = false;
         }
+        if !takes_choices(chosen.0, chosen.1) {
+            field.choices_from = None;
+        }
         return true;
     }
-    let row = PropertyRow { name: "default", ty, shape, changed: field.default != ty.zero_of(shape), objects: &[], files, layout: None };
+    if takes_choices(ty, shape) && choices_from_row(ui, t, &mut field.choices_from, enums.files, "field choices from") {
+        // A text default that is none of the new enum's names becomes its first.
+        if let (Some(path), PropertyValue::Text(text)) = (&field.choices_from, &mut field.default)
+            && let Ok(names) = enums.names.names(enums.base, path)
+            && !names.contains(text)
+            && let Some(first) = names.first()
+        {
+            *text = first.clone();
+        }
+        return true;
+    }
+    // The default is one of the enum's names, when the field takes its choices from one.
+    let choices = field.choices_from.as_deref().map(|path| enums.names.names(enums.base, path).unwrap_or_default()).unwrap_or_default();
+    let layout = PropertyLayout { name: "default".to_owned(), choices, ..PropertyLayout::default() };
+    let row = PropertyRow { name: "default", ty, shape, changed: field.default != ty.zero_of(shape), objects: &[], files, layout: Some(&layout) };
     let (outcome, reset) = if shape == PropertyShape::Single {
         value_editor::named_property(ui, &row, &mut field.default, "field default")
     } else {
@@ -175,6 +272,42 @@ fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[Str
         ended |= range_rows(ui, t, field);
     }
     ended
+}
+
+/// Whether a field or property of this kind may take its choices from an enum: one text or whole number.
+pub(crate) fn takes_choices(ty: PropertyType, shape: PropertyShape) -> bool {
+    matches!(ty, PropertyType::Text | PropertyType::WholeNumber) && shape == PropertyShape::Single
+}
+
+/// The "Choices from" row: none, or one of the project's enums (`enums`). Returns whether the
+/// choice changed. An enum named that is not in the project still shows, so it can be changed.
+pub(crate) fn choices_from_row(ui: &mut egui::Ui, t: &Tokens, choices_from: &mut Option<String>, enums: &[String], salt: &str) -> bool {
+    let mut changed = false;
+    value_editor::row(ui, t, "Choices from", |ui, label, width| {
+        let shown = choices_from.clone().unwrap_or_else(|| tl("None").to_owned());
+        let combo = craft_ui::ComboBox::from_id_salt(salt).width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
+            if ui.selectable_label(choices_from.is_none(), tl("None")).clicked() && choices_from.is_some() {
+                *choices_from = None;
+                changed = true;
+            }
+            for path in enums {
+                let current = choices_from.as_deref() == Some(path.as_str());
+                if ui.selectable_label(current, path).clicked() && !current {
+                    *choices_from = Some(path.clone());
+                    changed = true;
+                }
+            }
+        });
+        let response = combo.response.labelled_by(label).on_hover_text(tl(
+            "An enum whose names are the choices: a text keeps the name chosen, a whole number its place (0 first). Make one with Create > Data > Enum.",
+        ));
+        let is_enum = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::enums::EXTENSION));
+        if let Some(dropped) = value_editor::file_drop(ui, &response, is_enum) {
+            changed |= choices_from.as_deref() != Some(dropped.as_str());
+            *choices_from = Some(dropped);
+        }
+    });
+    changed
 }
 
 /// A text row for an optional text (empty for none); returns whether its edit finished.
@@ -230,6 +363,7 @@ pub(crate) fn data_editor(
     shape: Option<&Result<DataShape, String>>,
     shapes: &[String],
     files: &[String],
+    enums: &mut Enums,
 ) -> Option<DataEdit> {
     let t = theme::tokens(ui);
     let mut edit = None;
@@ -260,7 +394,9 @@ pub(crate) fn data_editor(
             ui.add(egui::Label::new(crate::i18n::tf("Its shape does not read: {problem}", &[("problem", problem)])).wrap());
         }
         Some(Ok(shape)) => {
-            for item in shape.layout() {
+            let mut layout = shape.layout();
+            enums.names.fill(enums.base, &mut layout);
+            for item in layout {
                 if let Some(change) = layout_item(ui, data, shape, &item, files) {
                     edit = Some(change);
                 }

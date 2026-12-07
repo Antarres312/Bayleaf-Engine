@@ -28,8 +28,9 @@ pub const SHAPE_FORMAT: &str = "bayleaf.shape";
 pub const DATA_FORMAT: &str = "bayleaf.data";
 /// Current version of data files.
 pub const VERSION: u32 = 1;
-/// Current version of shape files: 2 adds the Create menu path (`menu`) and `description`.
-pub const SHAPE_VERSION: u32 = 2;
+/// Current version of shape files: 2 adds the Create menu path (`menu`) and `description`, 3 a
+/// field's `choicesFrom`.
+pub const SHAPE_VERSION: u32 = 3;
 /// Most fields a shape declares.
 pub const MAX_FIELDS: usize = 256;
 /// Largest shape or data file read, in bytes.
@@ -67,6 +68,10 @@ pub struct DataField {
     /// The group the field shows in; fields of one group show together, in the order of the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// An enum (`.benum`, see [`crate::enums`]) by its path in the project, whose names the field
+    /// takes: a text the name, a whole number its place. Only for one text or whole number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices_from: Option<String>,
 }
 
 impl DataField {
@@ -81,6 +86,7 @@ impl DataField {
             range: None,
             slider: false,
             group: None,
+            choices_from: None,
         }
     }
 
@@ -125,6 +131,12 @@ impl DataField {
         }
         if self.slider && self.range.is_none() {
             return Err(format!("field {} is a slider without a range", self.name));
+        }
+        if let Some(path) = &self.choices_from {
+            if !matches!(ty, PropertyType::WholeNumber | PropertyType::Text) || shape != PropertyShape::Single {
+                return Err(format!("field {} takes choices from an enum, but only one text or whole number does", self.name));
+            }
+            crate::enums::check_path(path).map_err(|e| format!("field {}: {e}", self.name))?;
         }
         Ok(())
     }
@@ -214,6 +226,7 @@ impl DataShape {
                 hint: f.hint.clone(),
                 range: f.range.map(|[low, high]| (low, high)),
                 slider: f.slider,
+                choices_from: f.choices_from.clone(),
                 ..PropertyLayout::default()
             })
         };
@@ -393,7 +406,7 @@ impl DataFile {
     }
 }
 
-fn read_limited(path: &Path) -> Result<String, SceneError> {
+pub(crate) fn read_limited(path: &Path) -> Result<String, SceneError> {
     let len = bayleaf_core::files::len(path).map_err(|e| SceneError::Io(format!("cannot read {}: {e}", path.display())))?;
     if len > MAX_FILE_BYTES {
         return Err(SceneError::Format(format!("{} is larger than {} MiB", path.display(), MAX_FILE_BYTES >> 20)));
@@ -401,7 +414,7 @@ fn read_limited(path: &Path) -> Result<String, SceneError> {
     bayleaf_core::files::read_to_string(path).map_err(|e| SceneError::Io(format!("cannot read {}: {e}", path.display())))
 }
 
-fn write_replacing(path: &Path, text: &str) -> Result<(), SceneError> {
+pub(crate) fn write_replacing(path: &Path, text: &str) -> Result<(), SceneError> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);

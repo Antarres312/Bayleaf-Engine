@@ -12,6 +12,7 @@ mod data_editor;
 mod dialog;
 mod dock;
 mod drag_wrap;
+mod enum_choices;
 mod export_window;
 mod file_drop;
 mod file_inspector;
@@ -119,6 +120,8 @@ pub struct Editor {
     logo: Option<(egui::TextureHandle, bool)>,
     project: project::ProjectView,
     script_info: script_info::ScriptInfo,
+    /// The names of the enums properties and fields take their choices from.
+    enums: enum_choices::EnumChoices,
     graph_view: graph_view::GraphView,
     /// The views of the open graphs other than the one in use, by graph id.
     graph_views: std::collections::HashMap<u64, graph_view::GraphView>,
@@ -195,6 +198,7 @@ impl Default for Editor {
             logo: None,
             project: project::ProjectView::default(),
             script_info: script_info::ScriptInfo::default(),
+            enums: enum_choices::EnumChoices::default(),
             graph_view: graph_view::GraphView::default(),
             graph_views: std::collections::HashMap::new(),
             graph_focus: None,
