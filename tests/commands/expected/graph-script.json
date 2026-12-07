@@ -25,7 +25,7 @@
             ]
           }
         ],
-        "version": 11
+        "version": 12
       },
       "id": 1,
       "outputTypes": [],
@@ -350,7 +350,7 @@
             "type": "text"
           }
         ],
-        "version": 11
+        "version": 12
       },
       "id": 1,
       "outputTypes": [],
@@ -612,7 +612,7 @@
             "type": "text"
           }
         ],
-        "version": 11
+        "version": 12
       },
       "id": 2,
       "outputTypes": [],
@@ -1077,7 +1077,7 @@
             "type": "number"
           }
         ],
-        "version": 11
+        "version": 12
       },
       "id": 3,
       "outputTypes": [],

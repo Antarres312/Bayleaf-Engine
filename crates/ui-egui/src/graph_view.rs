@@ -127,7 +127,7 @@ const SEARCH_KINDS: [&str; 3] = ["findWith", "countWith", "forEachWith"];
 
 /// Renamed nodes' earlier labels, by kind: the Add Node search still finds a node by them, but they
 /// are never shown (docs/feature-names.md).
-const FORMER_LABELS: [(&str, &str); 27] = [
+const FORMER_LABELS: [(&str, &str); 29] = [
     ("blend", "Blend"),
     ("numberToText", "Number to Text"),
     ("raycast", "Raycast"),
@@ -156,6 +156,9 @@ const FORMER_LABELS: [(&str, &str); 27] = [
     ("setProperty", "Set Color Property"),
     ("setProperty", "Set Text Property"),
     ("setProperty", "Set Object Property"),
+    // Before version 12, reading and setting an element's text had nodes of their own.
+    ("interfaceValue", "Interface Text"),
+    ("setInterfaceValue", "Set Interface Text"),
 ];
 
 /// Keeps the property names of nodes that name a script in step with what the script declares now:
@@ -169,6 +172,50 @@ fn refresh_script_fields(editor: &mut Editor, graph: &Graph, search: &SearchChoi
             editor.status = crate::i18n::tf(
                 "Node {id}: the properties of {script} changed, so its pins did too.",
                 &[("id", &node.id.to_string()), ("script", &script.to_string())],
+            );
+        }
+    }
+}
+
+/// What Interface Value and Set Interface Value read or set of an element: its text or its number.
+/// `None` when its kind says neither: a panel, or text bound to a game value, which may show either.
+fn interface_type(element: &bayleaf_interface::Element) -> Option<&'static str> {
+    use bayleaf_interface::Kind;
+    match element.kind {
+        Kind::Toggle | Kind::Slider | Kind::Progress => Some("Number"),
+        Kind::TextField => Some("Text"),
+        Kind::Text | Kind::Button if element.bind.is_empty() => Some("Text"),
+        _ => None,
+    }
+}
+
+/// Keeps the Type of Interface Value and Set Interface Value nodes in step with the element they
+/// name, where the project's layouts say it: every element of that name takes the same type. One
+/// edit per node that changed, so it undoes, and links that no longer fit go.
+fn refresh_interface_types(editor: &mut Editor, graph: &Graph) {
+    use bayleaf_engine::script::visual::{INTERFACE_KINDS, interface_text};
+    let nodes: Vec<&Node> = graph.nodes.iter().filter(|n| INTERFACE_KINDS.contains(&n.kind.as_str())).collect();
+    if nodes.is_empty() {
+        return;
+    }
+    let base = editor.session.script_dir();
+    // By element name: the type all its elements agree on, or `None`.
+    let mut types: std::collections::HashMap<String, Option<&'static str>> = std::collections::HashMap::new();
+    for file in editor.project.interface_files() {
+        let Ok(loaded) = crate::game_interface::loaded(&mut editor.game_interfaces, &base, &file) else { continue };
+        for element in loaded.root.walk().into_iter().filter(|e| !e.name.is_empty()) {
+            let ty = interface_type(element);
+            types.entry(element.name.clone()).and_modify(|held| *held = held.filter(|t| Some(*t) == ty)).or_insert(ty);
+        }
+    }
+    for node in nodes {
+        let Some(name) = node.values.get("element").and_then(Value::as_str) else { continue };
+        let Some(Some(ty)) = types.get(name).copied() else { continue };
+        let held = if interface_text(node) { "Text" } else { "Number" };
+        if held != ty && editor.dispatch("graph.node.set", &json!({ "node": node.id, "name": "type", "value": ty }), None).is_some() {
+            editor.status = crate::i18n::tf(
+                "Node {id}: {element} holds {type}, so the node does too.",
+                &[("id", &node.id.to_string()), ("element", name), ("type", crate::i18n::tl(if ty == "Text" { "text" } else { "a number" }))],
             );
         }
     }
@@ -447,6 +494,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         }
     }
     refresh_script_fields(editor, &doc.graph, &view.search);
+    refresh_interface_types(editor, &doc.graph);
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
     }

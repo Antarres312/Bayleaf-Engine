@@ -2828,8 +2828,10 @@ fn any_element_with_on_click_sends_its_message_to_the_scripts() {
     // A visual script: On Message openMenu sets the title.
     run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
     let on_message = node(&registry, &mut session, "message");
-    let set = node(&registry, &mut session, "setInterfaceText");
-    for (n, name, value) in [(on_message, "message", json!("openMenu")), (set, "element", json!("Title")), (set, "text", json!("Chest opened"))] {
+    let set = node(&registry, &mut session, "setInterfaceValue");
+    for (n, name, value) in
+        [(on_message, "message", json!("openMenu")), (set, "element", json!("Title")), (set, "type", json!("Text")), (set, "text", json!("Chest opened"))]
+    {
         run(&mut session, "graph.node.set", json!({"node": n, "name": name, "value": value})).unwrap();
     }
     run(&mut session, "graph.link.add", pins(on_message, "then", set, "run")).unwrap();
@@ -2903,15 +2905,17 @@ fn scripts_read_what_the_player_typed_and_set_in_the_interface() {
     // Typing a name puts it in the title; moving the slider fills the bar to match.
     run(&mut session, "graph.new", json!({"domain": "script"}));
     let typed = node(&registry, &mut session, "interfaceChanged");
-    let name = node(&registry, &mut session, "interfaceText");
-    let title = node(&registry, &mut session, "setInterfaceText");
+    let name = node(&registry, &mut session, "interfaceValue");
+    let title = node(&registry, &mut session, "setInterfaceValue");
     let moved = node(&registry, &mut session, "interfaceChanged");
     let volume = node(&registry, &mut session, "interfaceValue");
     let bar = node(&registry, &mut session, "setInterfaceValue");
     for (n, setting, value) in [
         (typed, "element", "Name"),
         (name, "element", "Name"),
+        (name, "type", "Text"),
         (title, "element", "Title"),
+        (title, "type", "Text"),
         (moved, "element", "Volume"),
         (volume, "element", "Volume"),
         (bar, "element", "Bar"),

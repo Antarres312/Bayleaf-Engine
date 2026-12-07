@@ -1,0 +1,18 @@
+{
+  "format": "bayleaf.graph",
+  "version": 11,
+  "domain": "script",
+  "nodes": [
+    { "id": 1, "kind": "interfacePressed", "position": [0, 0], "values": { "element": "Start" } },
+    { "id": 2, "kind": "interfaceText", "position": [0, 120], "values": { "element": "Name", "object": "HUD" } },
+    { "id": 3, "kind": "setInterfaceText", "position": [300, 0], "values": { "element": "Title" } },
+    { "id": 4, "kind": "interfaceValue", "position": [0, 240], "values": { "element": "Volume" } },
+    { "id": 5, "kind": "setInterfaceValue", "position": [600, 0], "values": { "element": "Bar" } }
+  ],
+  "links": [
+    { "from": { "node": 1, "pin": "then" }, "to": { "node": 3, "pin": "run" } },
+    { "from": { "node": 2, "pin": "text" }, "to": { "node": 3, "pin": "text" } },
+    { "from": { "node": 3, "pin": "then" }, "to": { "node": 5, "pin": "run" } },
+    { "from": { "node": 4, "pin": "value" }, "to": { "node": 5, "pin": "value" } }
+  ]
+}

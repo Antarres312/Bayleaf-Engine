@@ -4081,47 +4081,7 @@
         },
         {
           "category": "Interface",
-          "description": "Sets the text of the element named in Element, in the Interface of the linked object, else the first object named in Object Name, else this object. It shows after this step.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Object",
-              "name": "target",
-              "type": "object"
-            },
-            {
-              "label": "Text",
-              "name": "text",
-              "type": "text"
-            }
-          ],
-          "kind": "setInterfaceText",
-          "label": "Set Interface Text",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Element",
-              "name": "element"
-            },
-            {
-              "label": "Object Name",
-              "name": "object"
-            }
-          ]
-        },
-        {
-          "category": "Interface",
-          "description": "Sets an element's value: a toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1). Which interface: as Set Interface Text.",
+          "description": "Sets an element's value: a toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1); or, when Type is Text, its text, which shows after this step. Which element: the one named in Element, in the Interface of the linked object, else the first object named in Object Name, else this object.",
           "inputs": [
             {
               "label": "Run",
@@ -4156,12 +4116,16 @@
             {
               "label": "Object Name",
               "name": "object"
+            },
+            {
+              "label": "Type",
+              "name": "type"
             }
           ]
         },
         {
           "category": "Interface",
-          "description": "Shows or hides the element named in Element, or the whole interface when Element is empty. Which interface: as Set Interface Text.",
+          "description": "Shows or hides the element named in Element, or the whole interface when Element is empty. Which interface: as Set Interface Value.",
           "inputs": [
             {
               "label": "Run",
@@ -4245,7 +4209,7 @@
         },
         {
           "category": "Interface",
-          "description": "The value of the element named in Element as it shows now: a toggle's 0 or 1, a slider's number, a bound game value. Found is false when the interface has no such element. Which interface: the linked object's, else the first object named in Object Name, else this object's.",
+          "description": "The value of the element named in Element as it shows now: a toggle's 0 or 1, a slider's number, a bound game value; Found is false when the interface has no such element. When Type is Text, its text instead, what the player typed into a text field too (empty when there is no such element). Which interface: the linked object's, else the first object named in Object Name, else this object's.",
           "inputs": [
             {
               "label": "Object",
@@ -4275,42 +4239,16 @@
             {
               "label": "Object Name",
               "name": "object"
-            }
-          ]
-        },
-        {
-          "category": "Interface",
-          "description": "The text of the element named in Element as it shows now, what the player typed into a text field too; empty when there is no such element. Which interface: as Interface Value.",
-          "inputs": [
-            {
-              "label": "Object",
-              "name": "target",
-              "type": "object"
-            }
-          ],
-          "kind": "interfaceText",
-          "label": "Interface Text",
-          "outputs": [
-            {
-              "label": "Text",
-              "name": "text",
-              "type": "text"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Element",
-              "name": "element"
             },
             {
-              "label": "Object Name",
-              "name": "object"
+              "label": "Type",
+              "name": "type"
             }
           ]
         },
         {
           "category": "Interface",
-          "description": "Removes the element named Name, with what it holds. Which interface: as Set Interface Text.",
+          "description": "Removes the element named Name, with what it holds. Which interface: as Set Interface Value.",
           "inputs": [
             {
               "label": "Run",

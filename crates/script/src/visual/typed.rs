@@ -6,6 +6,9 @@
 //! Before version 9 each type had nodes of its own (Vector Variable, Set Whole Number Property, …);
 //! a file from then is upgraded to these nodes. The compiler still works on the typed nodes: it
 //! compiles a copy of the graph where each node is the typed node of its type again.
+//!
+//! Interface Value and Set Interface Value do the same for an element's number or text (their
+//! `type`): before version 12, Interface Text and Set Interface Text were nodes of their own.
 
 use std::borrow::Cow;
 
@@ -17,6 +20,16 @@ use super::{CATALOG, TYPED_NODES, typed_property_kinds, typed_variable_kinds};
 pub const VARIABLE_KINDS: [&str; 2] = ["variable", "setVariable"];
 /// Property (reads) and Set Property.
 pub const PROPERTY_KINDS: [&str; 2] = ["property", "setProperty"];
+
+/// Interface Value (reads) and Set Interface Value.
+pub const INTERFACE_KINDS: [&str; 2] = ["interfaceValue", "setInterfaceValue"];
+/// What they are when their `type` is Text, as nodes before version 12 were.
+const INTERFACE_TEXT_KINDS: [&str; 2] = ["interfaceText", "setInterfaceText"];
+
+/// Whether an Interface Value or Set Interface Value node reads or sets text.
+pub fn interface_text(node: &Node) -> bool {
+    node.values.get("type").and_then(serde_json::Value::as_str) == Some("Text")
+}
 
 fn is_variable(kind: &str) -> bool {
     VARIABLE_KINDS.contains(&kind)
@@ -60,6 +73,9 @@ pub fn unified_of(kind: &str) -> Option<(&'static str, VariableType)> {
 
 /// The typed kind a unified node stands for: a Variable holding a vector is `vectorVariable`.
 fn typed_kind(node: &Node) -> Option<&'static str> {
+    if let Some(at) = INTERFACE_KINDS.iter().position(|k| *k == node.kind) {
+        return Some(if interface_text(node) { INTERFACE_TEXT_KINDS[at] } else { INTERFACE_KINDS[at] });
+    }
     let ty = item_type(node);
     let pair = if is_variable(&node.kind) {
         typed_variable_kinds(ty)
@@ -144,6 +160,17 @@ pub(super) fn typed(graph: &Graph) -> Cow<'_, Graph> {
         }
     }
     Cow::Owned(copy)
+}
+
+/// Version 12: Interface Text and Set Interface Text become Interface Value and Set Interface Value
+/// of text; their pins and links stay.
+pub(super) fn upgrade_interface(graph: &mut Graph) {
+    for node in &mut graph.nodes {
+        if let Some(at) = INTERFACE_TEXT_KINDS.iter().position(|k| *k == node.kind) {
+            INTERFACE_KINDS[at].clone_into(&mut node.kind);
+            node.values.insert("type".to_owned(), serde_json::json!("Text"));
+        }
+    }
 }
 
 /// Version 9: each old typed node becomes the unified node of its job, holding its type.

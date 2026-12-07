@@ -18,7 +18,7 @@ pub use collections::adopted_item;
 mod fields;
 pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
 mod typed;
-pub use typed::{PROPERTY_KINDS, VARIABLE_KINDS, item_type, item_value, named_type, node_type, unified_of};
+pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
@@ -208,6 +208,9 @@ const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name
 const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed") };
 /// The interface element a node works on, by its name.
 const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start") };
+/// What Interface Value and Set Interface Value read or set: an element's number, or its text. The
+/// editor sets it from the kind of the element chosen.
+const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]) };
 /// What a search looks for: a component (Point Light, Character), a tag, or a script (by its name).
 const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light") };
 
@@ -942,30 +945,20 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
-            kind: "setInterfaceText",
-            label: "Set Interface Text",
-            category: "Interface",
-            description: "Sets the text of the element named in Element, in the Interface of the linked object, else the first object named in Object Name, else this object. It shows after this step.",
-            inputs: &[RUN, TARGET, text("text", "Text", "")],
-            outputs: &[THEN],
-            settings: &[ELEMENT, OBJECT_NAME],
-            unique: false,
-        },
-        NodeDef {
             kind: "setInterfaceValue",
             label: "Set Interface Value",
             category: "Interface",
-            description: "Sets an element's value: a toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1). Which interface: as Set Interface Text.",
+            description: "Sets an element's value: a toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1); or, when Type is Text, its text, which shows after this step. Which element: the one named in Element, in the Interface of the linked object, else the first object named in Object Name, else this object.",
             inputs: &[RUN, TARGET, number("value", "Value", Float, 0.0)],
             outputs: &[THEN],
-            settings: &[ELEMENT, OBJECT_NAME],
+            settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
             unique: false,
         },
         NodeDef {
             kind: "showInterface",
             label: "Show Interface",
             category: "Interface",
-            description: "Shows or hides the element named in Element, or the whole interface when Element is empty. Which interface: as Set Interface Text.",
+            description: "Shows or hides the element named in Element, or the whole interface when Element is empty. Which interface: as Set Interface Value.",
             inputs: &[RUN, TARGET, PinDef::with("visible", "Visible", Bool, PinDefault::Bool(true))],
             outputs: &[THEN],
             settings: &[SettingDef { name: "element", label: "Element", kind: SettingKind::Text("") }, OBJECT_NAME],
@@ -989,27 +982,17 @@ pub const CATALOG: Catalog = Catalog {
             kind: "interfaceValue",
             label: "Interface Value",
             category: "Interface",
-            description: "The value of the element named in Element as it shows now: a toggle's 0 or 1, a slider's number, a bound game value. Found is false when the interface has no such element. Which interface: the linked object's, else the first object named in Object Name, else this object's.",
+            description: "The value of the element named in Element as it shows now: a toggle's 0 or 1, a slider's number, a bound game value; Found is false when the interface has no such element. When Type is Text, its text instead, what the player typed into a text field too (empty when there is no such element). Which interface: the linked object's, else the first object named in Object Name, else this object's.",
             inputs: &[TARGET],
             outputs: &[pin("value", "Value", Float), pin("found", "Found", Bool)],
-            settings: &[ELEMENT, OBJECT_NAME],
-            unique: false,
-        },
-        NodeDef {
-            kind: "interfaceText",
-            label: "Interface Text",
-            category: "Interface",
-            description: "The text of the element named in Element as it shows now, what the player typed into a text field too; empty when there is no such element. Which interface: as Interface Value.",
-            inputs: &[TARGET],
-            outputs: &[pin("text", "Text", PinType::Text)],
-            settings: &[ELEMENT, OBJECT_NAME],
+            settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
             unique: false,
         },
         NodeDef {
             kind: "removeInterfaceElement",
             label: "Remove Interface Element",
             category: "Interface",
-            description: "Removes the element named Name, with what it holds. Which interface: as Set Interface Text.",
+            description: "Removes the element named Name, with what it holds. Which interface: as Set Interface Value.",
             inputs: &[RUN, TARGET, text("name", "Name", "Item")],
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
@@ -1340,10 +1323,30 @@ pub const CATALOG: Catalog = Catalog {
 };
 
 /// The nodes of one type each that Variable, Set Variable, Property and Set Property replaced
-/// (version 9): not in the catalog, so no graph adds one, but a file before version 9 is upgraded
+/// (version 9), and Interface Value and Set Interface Value (version 12): not in the catalog, so no graph adds one, but a file before version 9 is upgraded
 /// from them, and the compiler works on a copy of the graph where each unified node is the typed
 /// node of its type again (see [`typed`]).
 const TYPED_NODES: &[NodeDef] = &[
+    NodeDef {
+        kind: "setInterfaceText",
+        label: "Set Interface Text",
+        category: "Interface",
+        description: "Sets the text of the element named in Element, in the Interface of the linked object, else the first object named in Object Name, else this object. It shows after this step. Set Interface Value whose Type is Text.",
+        inputs: &[RUN, TARGET, text("text", "Text", "")],
+        outputs: &[THEN],
+        settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "interfaceText",
+        label: "Interface Text",
+        category: "Interface",
+        description: "The text of the element named in Element as it shows now, what the player typed into a text field too; empty when there is no such element. Which interface: as Interface Value. Interface Value whose Type is Text.",
+        inputs: &[TARGET],
+        outputs: &[pin("text", "Text", PinType::Text)],
+        settings: &[ELEMENT, OBJECT_NAME, INTERFACE_TYPE],
+        unique: false,
+    },
     NodeDef {
         kind: "setVectorVariable",
         label: "Set Vector Variable",
@@ -1692,6 +1695,10 @@ fn upgrade(graph: &mut Graph, read: u32) {
     // Version 9: one node per job.
     if read < 9 {
         typed::upgrade(graph);
+    }
+    // Version 12: one node per job for the interface too.
+    if read < 12 {
+        typed::upgrade_interface(graph);
     }
 }
 

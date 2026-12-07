@@ -1,0 +1,107 @@
+{
+  "format": "bayleaf.graph",
+  "version": 12,
+  "domain": "script",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "interfacePressed",
+      "position": [
+        0.0,
+        0.0
+      ],
+      "values": {
+        "element": "Start"
+      }
+    },
+    {
+      "id": 2,
+      "kind": "interfaceValue",
+      "position": [
+        0.0,
+        120.0
+      ],
+      "values": {
+        "element": "Name",
+        "object": "HUD",
+        "type": "Text"
+      }
+    },
+    {
+      "id": 3,
+      "kind": "setInterfaceValue",
+      "position": [
+        300.0,
+        0.0
+      ],
+      "values": {
+        "element": "Title",
+        "type": "Text"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "interfaceValue",
+      "position": [
+        0.0,
+        240.0
+      ],
+      "values": {
+        "element": "Volume"
+      }
+    },
+    {
+      "id": 5,
+      "kind": "setInterfaceValue",
+      "position": [
+        600.0,
+        0.0
+      ],
+      "values": {
+        "element": "Bar"
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 1,
+        "pin": "then"
+      },
+      "to": {
+        "node": 3,
+        "pin": "run"
+      }
+    },
+    {
+      "from": {
+        "node": 2,
+        "pin": "text"
+      },
+      "to": {
+        "node": 3,
+        "pin": "text"
+      }
+    },
+    {
+      "from": {
+        "node": 3,
+        "pin": "then"
+      },
+      "to": {
+        "node": 5,
+        "pin": "run"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "pin": "value"
+      },
+      "to": {
+        "node": 5,
+        "pin": "value"
+      }
+    }
+  ]
+}

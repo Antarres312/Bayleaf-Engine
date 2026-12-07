@@ -1974,6 +1974,49 @@ fn a_prefab_variable_starts_at_a_prefab_of_the_project_and_refuses_other_files()
 }
 
 #[test]
+fn interface_value_nodes_read_and_set_text_or_a_number_as_the_element_they_name_holds() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-type-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    let layout = json!({
+        "format": "bayleaf.interface", "version": 1,
+        "root": { "kind": "column", "children": [
+            { "kind": "text", "name": "Title", "text": "Who?" },
+            { "kind": "slider", "name": "Volume", "max": 1.0 }
+        ] }
+    });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "form.bui", "layout": layout }), None).unwrap();
+    harness.state_mut().dispatch("graph.new", &json!({ "domain": "script" }), None);
+    let add = |harness: &mut Harness<'static, Editor>, kind: &str| {
+        harness.state_mut().dispatch("graph.node.add", &json!({ "kind": kind, "position": [40, 40] }), None).unwrap()["node"].as_u64().unwrap() as u32
+    };
+    let (read, set) = (add(&mut harness, "interfaceValue"), add(&mut harness, "setInterfaceValue"));
+    for node in [read, set] {
+        harness.state_mut().dispatch("graph.node.set", &json!({ "node": node, "name": "element", "value": "Title" }), None).unwrap();
+    }
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let type_of = |harness: &Harness<'static, Editor>, node: u32| graph(harness).node(node).and_then(|n| n.values.get("type").cloned());
+    assert_eq!(type_of(&harness, read), Some(json!("Text")), "a text element's text is read");
+    assert_eq!(type_of(&harness, set), Some(json!("Text")));
+    // The text pins link as text does.
+    let link = json!({ "from": { "node": read, "pin": "text" }, "to": { "node": set, "pin": "text" } });
+    assert!(harness.state_mut().dispatch("graph.link.add", &link, None).is_some(), "{}", harness.state().status);
+
+    // Named a slider, the reading node holds a number again, and the text link no longer fits.
+    harness.state_mut().dispatch("graph.node.set", &json!({ "node": read, "name": "element", "value": "Volume" }), None).unwrap();
+    harness.run_steps(3);
+    assert_eq!(type_of(&harness, read), Some(json!("Number")));
+    assert!(graph(&harness).links.is_empty(), "a link from its text pin went with it");
+    // An element no layout has keeps the type chosen.
+    harness.state_mut().dispatch("graph.node.set", &json!({ "node": set, "name": "element", "value": "Nowhere" }), None).unwrap();
+    harness.run_steps(3);
+    assert_eq!(type_of(&harness, set), Some(json!("Text")));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn an_enum_value_node_picks_an_enum_of_the_project_then_a_name_or_its_flags() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-enum-value-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -3071,8 +3114,10 @@ fn with_a_gpu_clicking_a_panel_with_on_click_reaches_the_scripts() {
         editor.dispatch("graph.node.add", &json!({ "kind": kind, "position": [x, 40.0] }), None).unwrap()["node"].as_u64().unwrap()
     };
     let on_message = add_node(editor, "message", 40.0);
-    let set = add_node(editor, "setInterfaceText", 320.0);
-    for (node, setting, value) in [(on_message, "message", json!("openChest")), (set, "element", json!("Title")), (set, "text", json!("You found 50 gold"))] {
+    let set = add_node(editor, "setInterfaceValue", 320.0);
+    for (node, setting, value) in
+        [(on_message, "message", json!("openChest")), (set, "element", json!("Title")), (set, "type", json!("Text")), (set, "text", json!("You found 50 gold"))]
+    {
         editor.dispatch("graph.node.set", &json!({ "node": node, "name": setting, "value": value }), None);
     }
     editor.dispatch("graph.link.add", &json!({ "from": { "node": on_message, "pin": "then" }, "to": { "node": set, "pin": "run" } }), None);

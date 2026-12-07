@@ -566,7 +566,7 @@ fn every_node_kind_compiles_and_runs() {
     b.link(me, "object", set_target, "value");
     // The interface: its events, and building and changing it (the object has none, so nothing shows).
     let pressed = b.node("interfacePressed", json!({ "element": "Start" }));
-    let set_text = b.node("setInterfaceText", json!({ "element": "Title" }));
+    let set_text = b.node("setInterfaceValue", json!({ "element": "Title", "type": "Text" }));
     b.link(pressed, "then", set_text, "run");
     b.link(other_name, "result", set_text, "text");
     let changed = b.node("interfaceChanged", json!({ "element": "Volume" }));
@@ -581,7 +581,7 @@ fn every_node_kind_compiles_and_runs() {
     b.link(add, "then", remove_element, "run");
     // Reading the interface: a value and a text, logged.
     let read_value = b.node("interfaceValue", json!({ "element": "Volume" }));
-    let read_text = b.node("interfaceText", json!({ "element": "Name" }));
+    let read_text = b.node("interfaceValue", json!({ "element": "Name", "type": "Text" }));
     let read_log = b.node("log", json!({ "message": "read" }));
     b.link(remove_element, "then", read_log, "run");
     b.link(read_value, "value", read_log, "value");

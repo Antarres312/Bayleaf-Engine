@@ -183,9 +183,9 @@ named element) and `ui_remove` (`docs/script-abi.md`); in the Rust SDK, `Object:
 `set_interface_value`, `show_interface`, `add_interface_element` and `remove_interface_element`.
 They read an element as it shows (what scripts and the player changed, bound values, what was
 typed into a text field) with `ui_value` and `ui_text` (Rust: `Object::interface_value` and
-`interface_text`; visual scripts: **Interface Value** and **Interface Text**).
+`interface_text`; visual scripts: **Interface Value**, its Type Number or Text).
 Visual scripts have the same in the Interface category: **On Interface Pressed** and **On Interface
-Changed** (Value is the new value), **Set Interface Text**, **Set Interface Value**, **Show
+Changed** (Value is the new value), **Set Interface Value** (a number or, when its Type is Text, a text), **Show
 Interface**, **Add Interface Element** (What is a kind or a `.bui` file; the new element is named by
 the Name input, so a list of slots can be built in a loop) and **Remove Interface Element**.
 Stopping play puts every interface back as its files say.

@@ -207,12 +207,16 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
 - **Interface** nodes work on an object's Interface (`docs/interface.md`): **On Interface Pressed**
   and **On Interface Changed** run when the player presses a button (or any element with On Click)
   or changes a toggle, slider or text field named in Element; **On Message** hears an element's own
-  On Click message; **Set Interface Text**, **Set Interface Value** and **Show Interface**
+  On Click message; **Set Interface Value** and **Show Interface**
   change an element (Show Interface with no Element shows or hides it all); **Add Interface
   Element** builds the interface while playing, adding an element of a kind or a part from a `.bui`
   file, named by its Name input, into the element named in Into; **Remove Interface Element** takes
-  one away. **Interface Value** and **Interface Text** read an element as it shows (Found says
-  whether there is one).
+  one away. **Interface Value** reads an element as it shows (Found says whether there is one).
+  Both value nodes have a Type, Number or Text: a toggle's state, a slider's number or a progress
+  bar's fill, or the text of a text, button or text field. When the element named is in a layout of
+  the project, the editor sets Type from its kind, and the pin changes with it (graph version 12;
+  older files' Interface Text and Set Interface Text open as these nodes of text, and the Add Node
+  search still finds them by those names).
 - **Gamepad Stick**, **Gamepad Trigger** and **Gamepad Button Held** read the first connected gamepad
   (see `docs/script-abi.md` for the button names).
 - **Send Message** sends a message name and a number to the scripts of the first object with the

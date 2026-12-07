@@ -22,10 +22,13 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// version 9 made a visual script's typed variable and property nodes one node per job, holding the
 /// type in `item`; version 10 let a property take its choices from an enum file
 /// (`inspector.choicesFrom`); version 11 added the file types `prefab`, `sound`, `material` and `data`
-/// for variables, properties and function and event values. Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
+/// for variables, properties and function and event values; version 12 made a visual script's
+/// Interface Text and Set Interface Text nodes Interface Value and Set Interface Value of text
+/// (`type`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
-/// its typed nodes become Variable, Set Variable, Property and Set Property).
-pub const VERSION: u32 = 11;
+/// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
+/// Set Interface Value).
+pub const VERSION: u32 = 12;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
