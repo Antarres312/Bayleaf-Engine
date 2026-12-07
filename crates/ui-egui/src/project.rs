@@ -373,20 +373,36 @@ impl ProjectView {
     }
 }
 
-/// What the Create panel offers: the kind, its name, what it is, and the name a new one starts with.
-const CREATABLE: [(AssetKind, &str, &str, &str); 12] = [
-    (AssetKind::Folder, "Folder", "A folder to sort files into", "New Folder"),
-    (AssetKind::Scene, "Scene", "A level or screen, with a camera and a light", "New Scene"),
-    (AssetKind::Material, "Material", "How a surface looks, as a graph", "New Material"),
-    (AssetKind::VisualScript, "Visual Script", "Behaviour as a graph of nodes", "New Visual Script"),
-    (AssetKind::Script, "Rust Script", "Behaviour in Rust, built to WebAssembly", "New Script"),
-    (AssetKind::InputMap, "Input Map", "Actions in maps for keys, mouse and gamepads", "New Input Map"),
-    (AssetKind::Lighting, "Lighting", "A scene's sky, light, fog and sun, shared by the scenes that name it", "New Lighting"),
-    (AssetKind::PostProcessing, "Post-processing", "Bloom, tone mapping, colour, vignette and more, for a scene or a camera", "New Post-processing"),
-    (AssetKind::Interface, "Interface", "A game's menu or display: panels, text, buttons and more", "New Interface"),
-    (AssetKind::InterfaceStyle, "Interface Style", "How interfaces look: rules for kinds, classes and names", "New Interface Style"),
-    (AssetKind::DataShape, "Data Shape", "The fields data files have: names, types and defaults", "New Data Shape"),
-    (AssetKind::DataFile, "Data File", "Values that scripts and scenes share, such as an enemy type's settings", "New Data File"),
+/// What the Create panel offers: the kind, its group (none: at the top, outside the groups), its
+/// name, what it is, and the name a new one starts with.
+const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 12] = [
+    (AssetKind::Folder, None, "Folder", "A folder to sort files into", "New Folder"),
+    (AssetKind::Scene, None, "Scene", "A level or screen, with a camera and a light", "New Scene"),
+    (AssetKind::Material, Some("Rendering"), "Material", "How a surface looks, as a graph", "New Material"),
+    (AssetKind::VisualScript, Some("Gameplay"), "Visual Script", "Behaviour as a graph of nodes", "New Visual Script"),
+    (AssetKind::Script, Some("Gameplay"), "Rust Script", "Behaviour in Rust, built to WebAssembly", "New Script"),
+    (AssetKind::InputMap, Some("Gameplay"), "Input Map", "Actions in maps for keys, mouse and gamepads", "New Input Map"),
+    (AssetKind::Lighting, Some("Rendering"), "Lighting", "A scene's sky, light, fog and sun, shared by the scenes that name it", "New Lighting"),
+    (
+        AssetKind::PostProcessing,
+        Some("Rendering"),
+        "Post-processing",
+        "Bloom, tone mapping, colour, vignette and more, for a scene or a camera",
+        "New Post-processing",
+    ),
+    (AssetKind::Interface, Some("Interface"), "Interface", "A game's menu or display: panels, text, buttons and more", "New Interface"),
+    (AssetKind::InterfaceStyle, Some("Interface"), "Interface Style", "How interfaces look: rules for kinds, classes and names", "New Interface Style"),
+    (AssetKind::DataShape, Some("Data"), "Data Shape", "The fields data files have: names, types and defaults", "New Data Shape"),
+    (AssetKind::DataFile, Some("Data"), "Data File", "Values that scripts and scenes share, such as an enemy type's settings", "New Data File"),
+];
+
+/// The groups of the Create menu, each a submenu, in order, with what they hold. Kinds of no group
+/// (Folder and Scene, made most) come first, outside them.
+const CREATE_GROUPS: [(&str, &str); 4] = [
+    ("Gameplay", "Scripts and input maps"),
+    ("Rendering", "Materials, lighting and post-processing"),
+    ("Interface", "Menus and displays, and how they look"),
+    ("Data", "Data shapes and the data files that follow them"),
 ];
 
 /// The lowercase name of a kind, for "New â¦" prompts.
@@ -874,30 +890,61 @@ fn create_menu(ui: &mut egui::Ui, outcome: &mut Outcome) {
     create.response.on_hover_text(tl("Create a folder, scene, material or script in the open folder"));
 }
 
-/// The kinds of asset that can be made, each with its icon and what it is. Choosing one starts
-/// naming it in `folder` (the open folder when `None`); nothing is written before the name.
+/// Width of the Create menu and its groups: rows that grow would take all the room a menu offers.
+const CREATE_WIDTH: f32 = 300.0;
+
+/// The kinds of asset that can be made, each with its icon and what it is: Folder and Scene, then a
+/// submenu for each group ([`CREATE_GROUPS`]). Choosing one starts naming it in `folder` (the open
+/// folder when `None`); nothing is written before the name.
 fn create_panel(ui: &mut egui::Ui, folder: Option<&Path>, outcome: &mut Outcome) {
     let t = theme::tokens(ui);
-    // A fixed width: rows that grow would take all the room a menu offers.
-    const WIDTH: f32 = 300.0;
-    ui.set_width(WIDTH);
+    ui.set_width(CREATE_WIDTH);
     ui.label(egui::RichText::new(tl("Create")).small().color(t.text_muted));
-    for (kind, title, what, _) in CREATABLE {
-        let icon = egui::Atom::paint(egui::vec2(22.0, 22.0), move |ui, args| paint_icon(ui.painter(), args.rect, kind_icon(kind), t));
-        let mut job = egui::text::LayoutJob::default();
-        job.append(title, 0.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), t.text));
-        job.append("\n", 0.0, egui::TextFormat::default());
-        job.append(what, 0.0, egui::TextFormat::simple(egui::TextStyle::Small.resolve(ui.style()), t.text_muted));
-        let button = ui.add(egui::Button::new((icon, job, egui::Atom::grow())).frame_when_inactive(false).min_size(egui::vec2(WIDTH, 36.0)));
-        // The name says what is made; the description follows.
-        ui.ctx().accesskit_node_builder(button.id, |node| {
-            node.set_label(crate::i18n::tf("New {title}", &[("title", title)]));
-            node.set_description(what.to_owned());
+    for (kind, _, title, what, _) in CREATABLE.iter().filter(|(_, group, ..)| group.is_none()) {
+        create_row(ui, *kind, title, what, folder, outcome);
+    }
+    ui.separator();
+    for (group, holds) in CREATE_GROUPS {
+        // Room where the kinds have their icon, so every title starts in one column.
+        let room = egui::Atom::paint(egui::vec2(22.0, 22.0), |_, _| {});
+        let button = ui.menu_button((room, two_lines(ui, tl(group), tl(holds))), |ui| {
+            ui.set_width(CREATE_WIDTH);
+            for (kind, _, title, what, _) in CREATABLE.iter().filter(|(_, g, ..)| *g == Some(group)) {
+                create_row(ui, *kind, title, what, folder, outcome);
+            }
         });
-        if button.clicked() {
-            outcome.action = Some(Action::StartNew(kind, folder.map(Path::to_path_buf)));
-            ui.close();
-        }
+        ui.ctx().accesskit_node_builder(button.response.id, |node| {
+            node.set_label(tl(group));
+            node.set_description(tl(holds).to_owned());
+        });
+    }
+}
+
+/// A title over a small muted line saying what it is.
+fn two_lines(ui: &egui::Ui, title: &str, what: &str) -> egui::text::LayoutJob {
+    let t = theme::tokens(ui);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(title, 0.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), t.text));
+    job.append("\n", 0.0, egui::TextFormat::default());
+    job.append(what, 0.0, egui::TextFormat::simple(egui::TextStyle::Small.resolve(ui.style()), t.text_muted));
+    job
+}
+
+/// One kind in the Create menu: its icon, its name and what it is.
+fn create_row(ui: &mut egui::Ui, kind: AssetKind, title: &str, what: &str, folder: Option<&Path>, outcome: &mut Outcome) {
+    let t = theme::tokens(ui);
+    let (title, what) = (tl(title), tl(what));
+    let icon = egui::Atom::paint(egui::vec2(22.0, 22.0), move |ui, args| paint_icon(ui.painter(), args.rect, kind_icon(kind), t));
+    let job = two_lines(ui, title, what);
+    let button = ui.add(egui::Button::new((icon, job, egui::Atom::grow())).frame_when_inactive(false).min_size(egui::vec2(CREATE_WIDTH, 36.0)));
+    // The name says what is made; the description follows.
+    ui.ctx().accesskit_node_builder(button.id, |node| {
+        node.set_label(crate::i18n::tf("New {title}", &[("title", title)]));
+        node.set_description(what.to_owned());
+    });
+    if button.clicked() {
+        outcome.action = Some(Action::StartNew(kind, folder.map(Path::to_path_buf)));
+        ui.close();
     }
 }
 
@@ -1767,8 +1814,15 @@ impl ProjectView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, ProjectView, project_folder, relative_path};
+    use super::{CREATABLE, CREATE_GROUPS, Kind, ProjectView, project_folder, relative_path};
     use std::path::Path;
+
+    #[test]
+    fn every_kind_that_can_be_made_is_in_the_create_menu_or_one_of_its_groups() {
+        for (_, group, title, ..) in CREATABLE {
+            assert!(group.is_none_or(|g| CREATE_GROUPS.iter().any(|(shown, _)| *shown == g)), "{title} is in a group the menu does not show");
+        }
+    }
 
     #[test]
     fn scans_folders_first_and_skips_hidden_and_build_folders_and_the_project_file() {

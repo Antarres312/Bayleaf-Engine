@@ -652,8 +652,22 @@ fn project_harness(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf)
 fn start_new(harness: &mut Harness<'static, Editor>, item: &str) {
     harness.get_by_label("Create asset").click();
     harness.run();
+    open_create_group(harness, item);
     harness.get_by_label(item).click();
     harness.run();
+    harness.run();
+}
+
+/// Opens the Create menu's group that holds `item` (Folder and Scene are in none).
+fn open_create_group(harness: &mut Harness<'static, Editor>, item: &str) {
+    let group = match item {
+        "New Visual Script" | "New Rust Script" | "New Input Map" => "Gameplay",
+        "New Material" | "New Lighting" | "New Post-processing" => "Rendering",
+        "New Interface" | "New Interface Style" => "Interface",
+        "New Data Shape" | "New Data File" => "Data",
+        _ => return,
+    };
+    harness.get_by_label(group).click();
     harness.run();
 }
 
@@ -1109,6 +1123,7 @@ fn the_folder_menu_creates_a_named_material_and_opens_it() {
     harness.run();
     harness.get_by_label("Create").click();
     harness.run();
+    open_create_group(&mut harness, "New Material");
     harness.get_by_label("New Material").click();
     harness.run_steps(2);
     let field = harness.get_by_label("Name of the new material");
