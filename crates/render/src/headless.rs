@@ -47,6 +47,8 @@ pub struct HeadlessGpu {
     pub queue: wgpu::Queue,
     /// The drawing paths its pictures are drawn with: none until [`Self::with_paths`].
     paths: Vec<crate::path::PathMaker>,
+    /// The sample counts it can draw with ([`crate::supported_samples`]).
+    samples: Vec<u32>,
 }
 
 impl HeadlessGpu {
@@ -64,19 +66,27 @@ impl HeadlessGpu {
             .map_err(|e| RenderError::NoGpu(e.to_string()))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("bayleaf headless"),
-            // GPU time for the profiler and block-compressed images, where the adapter has them.
-            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_COMPRESSION_BC),
+            // GPU time for the profiler, block-compressed images and the adapter's own sample counts
+            // (2 and 8 as well as 4), where the adapter has them.
+            required_features: adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
         .map_err(|e| RenderError::NoGpu(e.to_string()))?;
-        Ok(Self { device, queue, paths: Vec::new() })
+        let samples = crate::supported_samples(&adapter, &device);
+        Ok(Self { device, queue, paths: Vec::new(), samples })
     }
 
     /// Draws its pictures with the paths `paths` make.
     pub fn with_paths(mut self, paths: &[crate::path::PathMaker]) -> Self {
         self.paths = paths.to_vec();
         self
+    }
+
+    /// The sample counts it can draw with, fewest first.
+    pub fn supported_samples(&self) -> &[u32] {
+        &self.samples
     }
 
     /// The paths its pictures are drawn with.
@@ -89,8 +99,10 @@ impl HeadlessGpu {
         self.render_with_samples(frame, width, height, crate::gpu::DEFAULT_SAMPLES)
     }
 
-    /// [`Self::render`] with `samples` per pixel: 1 without multisampling.
+    /// [`Self::render`] with `samples` per pixel: 1 without multisampling. A count the GPU lacks
+    /// draws with the most it has below it ([`crate::usable_samples`]).
     pub fn render_with_samples(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<Image, RenderError> {
+        let samples = crate::usable_samples(samples, &self.samples);
         let mut renderer = Renderer::with_samples(&self.device, samples, &self.paths);
         let target = RenderTarget::with_samples(&self.device, width, height, samples);
         renderer.render(&self.device, &self.queue, &target, frame);

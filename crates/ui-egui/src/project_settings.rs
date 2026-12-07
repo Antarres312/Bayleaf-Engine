@@ -75,6 +75,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let before = settings.clone();
     let input_files = editor.project.input_map_files();
     let images = editor.project.image_files();
+    let gpu_samples = editor.gpu_samples.clone();
     let mut edit = None;
     let mut modules = None;
     let mut category = editor.project_settings.category;
@@ -105,7 +106,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     Category::Modules => modules = modules_section(ui, t, &editor.session),
                     Category::Physics => physics_section(ui, t, &mut settings),
                     Category::Input => edit = input_section(ui, t, &input_files, &mut settings),
-                    Category::Graphics => graphics_section(ui, t, &mut settings),
+                    Category::Graphics => graphics_section(ui, t, &mut settings, gpu_samples.as_deref()),
                     Category::Game => game_section(ui, t, &images, &mut settings),
                     Category::Preferences => preferences_section(ui, t, &mut settings),
                 }
@@ -231,8 +232,29 @@ fn physics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectS
     });
 }
 
-/// How shadows are drawn in the Scene and Game views, scene renders and the exported game.
-fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectSettings) {
+/// The name of multisampling with `count` samples a pixel.
+fn samples_label(count: u32) -> &'static str {
+    match count {
+        1 => "Off",
+        2 => "2 Samples a Pixel",
+        4 => "4 Samples a Pixel",
+        _ => "8 Samples a Pixel",
+    }
+}
+
+/// What multisampling with `count` samples a pixel gives and costs.
+fn samples_hint(count: u32) -> &'static str {
+    match count {
+        1 => "Edges are drawn once a pixel: hardest edges, least GPU memory and time",
+        2 => "Lightly smoothed edges for little GPU memory and time",
+        4 => "Smooth edges at a moderate cost: the usual choice",
+        _ => "The smoothest edges, for the most GPU memory and time",
+    }
+}
+
+/// How shadows and edges are drawn in the Scene and Game views, scene renders and the exported game.
+/// `gpu_samples` are the sample counts this window's GPU has, once known.
+fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectSettings, gpu_samples: Option<&[u32]>) {
     let graphics = &mut settings.graphics;
     let note = |ui: &mut egui::Ui, text: &str| {
         ui.add(egui::Label::new(egui::RichText::new(tl(text)).small().color(t.text_muted)).wrap());
@@ -293,10 +315,34 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
     });
     ui.add_space(theme::GAP);
     ui.add_space(theme::SECTION_GAP);
-    theme::headed(t, "Edges").show(ui, |ui| {
-        ui.checkbox(&mut graphics.multisampling, tl("Multisampling (4 samples a pixel)"))
-            .on_hover_text(tl("Smooth edges of every shape as it is drawn; off saves GPU memory and time"));
-        note(ui, "A post-processing asset's Antialiasing smooths what is left, or does the work alone with multisampling off.");
+    theme::headed(t, "Antialiasing").show(ui, |ui| {
+        crate::value_editor::row(ui, t, "Multisampling", |ui, label, width| {
+            craft_ui::ComboBox::from_id_salt("multisampling")
+                .width((width - 1.0).max(16.0))
+                .selected_text(tl(samples_label(graphics.multisampling)))
+                .show_ui(ui, |ui| {
+                    for count in bayleaf_render::SAMPLE_COUNTS {
+                        let has = gpu_samples.is_none_or(|counts| counts.contains(&count));
+                        let choice = ui
+                            .add_enabled(has, egui::Button::selectable(graphics.multisampling == count, tl(samples_label(count))))
+                            .on_hover_text(tl(samples_hint(count)))
+                            .on_disabled_hover_text(tl("This computer's GPU cannot draw so many; a game may still use it on another"));
+                        if choice.clicked() {
+                            graphics.multisampling = count;
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label)
+                .on_hover_text(tl(samples_hint(graphics.multisampling)));
+        });
+        if let Some(drawn) = gpu_samples.map(|counts| bayleaf_render::usable_samples(graphics.multisampling, counts))
+            && drawn != graphics.multisampling
+        {
+            let text = crate::i18n::tf("This computer's GPU draws {samples} instead.", &[("samples", tl(samples_label(drawn)))]);
+            ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+        }
+        note(ui, "Each shape's edges are smoothed as it is drawn. A post-processing asset's Antialiasing smooths what is left, or does the work alone with multisampling off.");
     });
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Post-processing Effects").show(ui, |ui| {

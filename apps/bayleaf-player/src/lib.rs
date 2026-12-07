@@ -57,7 +57,7 @@ struct Player {
     profile: Option<PathBuf>,
     /// How shadows are drawn, from the project's graphics settings.
     shadows: render::ShadowSettings,
-    /// Samples per pixel (Project Settings > Graphics > Multisampling).
+    /// Samples per pixel asked for (Project Settings > Graphics > Antialiasing).
     samples: u32,
     /// The post-processing effects the project lets the game use.
     effects: render::EffectsAllowed,
@@ -111,6 +111,10 @@ impl Player {
             self.failure = Some("The game stopped.".to_owned());
         }
 
+        if self.gpu.is_none() {
+            // The project's count, or the most this GPU has below it.
+            self.samples = render::usable_samples(self.samples, &render::supported_samples(&gpu.adapter, &gpu.device));
+        }
         let samples = self.samples;
         let view = self.gpu.get_or_insert_with(|| {
             let target = RenderTarget::with_samples(&gpu.device, width, height, samples);

@@ -385,8 +385,9 @@ No crate below L6 may use egui, eframe, winit or rfd.
      MSAA. Each effect is on or off with its settings, applied in a fixed order, and the Scene view
      can show the result or the plain picture. Project Settings > Graphics sets which effects the
      game may use at all. (Done: `.bpost` assets, effects in that order, and the colour lookup image
-     (`color.lookup`, with Make Neutral Lookup to start one). Antialiasing is Off, Fast or Fine, and
-     Project Settings > Graphics turns multisampling (4 samples a pixel) on or off. Effects
+     (`color.lookup`, with Make Neutral Lookup to start one). Antialiasing is Off, Neighbor Blend
+     (`fast`) or Edge Following (`fine`), and Project Settings > Graphics > Antialiasing sets
+     multisampling to Off, 2, 4 or 8 samples a pixel, the counts the GPU lacks greyed out. Effects
      Areas: a box with its own `.bpost` whose effects blend over the camera's or the scene's while
      the eye is inside, fading in over Fade Distance outside it, by Strength, the higher Priority
      over the lower where they overlap (scene format 30); what cannot be mixed, such as tone

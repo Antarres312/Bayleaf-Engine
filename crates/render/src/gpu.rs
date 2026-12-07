@@ -19,6 +19,27 @@ pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Samples per pixel of a target made with [`RenderTarget::new`]; 1 draws without multisampling.
 pub const DEFAULT_SAMPLES: u32 = 4;
+/// The sample counts a target can be drawn with, fewest first. Every GPU has 1 and 4; 2 and 8 only
+/// where [`supported_samples`] finds them.
+pub const SAMPLE_COUNTS: [u32; 4] = [1, 2, 4, 8];
+
+/// The sample counts `device` can draw the scene with, fewest first: those of [`SAMPLE_COUNTS`] its
+/// adapter has for the scene's colour and depth, or 1 and 4 (every GPU's) when the device was made
+/// without `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`.
+pub fn supported_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
+    if !device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
+        return vec![1, DEFAULT_SAMPLES];
+    }
+    let (color, depth) = (adapter.get_texture_format_features(HDR_FORMAT).flags, adapter.get_texture_format_features(DEPTH_FORMAT).flags);
+    let resolves = color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    SAMPLE_COUNTS.into_iter().filter(|&n| n == 1 || resolves && color.sample_count_supported(n) && depth.sample_count_supported(n)).collect()
+}
+
+/// The count a target asked for `asked` samples is drawn with: the most of `supported` that is not
+/// more than asked, and at least 1.
+pub fn usable_samples(asked: u32, supported: &[u32]) -> u32 {
+    supported.iter().copied().filter(|&n| n <= asked).max().unwrap_or(1)
+}
 /// The selection mask: one channel, set where a selected shape is.
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
@@ -143,10 +164,10 @@ impl RenderTarget {
         Self::with_samples(device, width, height, DEFAULT_SAMPLES)
     }
 
-    /// A target drawn with `samples` per pixel (multisampling): 1 for none, else 4 (the count every
-    /// device supports).
+    /// A target drawn with `samples` per pixel (multisampling): 1 for none. A count not in
+    /// [`SAMPLE_COUNTS`] becomes the next one below it; the device must have it ([`supported_samples`]).
     pub fn with_samples(device: &wgpu::Device, width: u32, height: u32, samples: u32) -> Self {
-        let samples = if samples <= 1 { 1 } else { 4 };
+        let samples = usable_samples(samples, &SAMPLE_COUNTS);
         let (width, height) = (width.max(1), height.max(1));
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = |label, format, samples, usage| {
@@ -306,7 +327,7 @@ impl Renderer {
     /// A renderer for targets of `samples` per pixel. [`Self::render`] makes it again for a target
     /// of another count.
     pub fn with_samples(device: &wgpu::Device, samples: u32, paths: &[PathMaker]) -> Self {
-        let samples = if samples <= 1 { 1 } else { 4 };
+        let samples = usable_samples(samples, &SAMPLE_COUNTS);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bayleaf globals"),
             size: std::mem::size_of::<Globals>() as u64,

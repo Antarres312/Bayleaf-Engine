@@ -221,8 +221,10 @@ shadow map: 512, 1024, 2048 or 4096), `shadowCascades` (how many maps a sun's sh
 into by distance from the camera in a large scene, 1 to 4), `shadowDistance` (how far a sun's
 shadow reaches from the camera, in world units; 0 for the whole scene) and `shadowLights` (how
 many lights cast shadows at once, 1 to 4, sun-like lights first). Project format version 7.
-`multisampling` (on unless turned off; project format 9) draws each pixel's edges from 4 samples;
-off draws one, saving GPU memory and time.
+`multisampling` (project format 13; 4 unless set) is the samples drawn for each pixel's edges: 1
+(off), 2, 4 or 8; more is smoother and costs more GPU memory and time. Files before format 13 say
+`true` (4) or `false` (1). A GPU without the count draws the most it has below it; `scene.render`
+then says so in its `warnings`.
 
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its

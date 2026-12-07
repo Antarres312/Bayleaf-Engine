@@ -21,9 +21,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// (`settings.graphics.effects`); version 9 multisampling on or off (`settings.graphics.multisampling`);
 /// version 10 scripts on several threads (`settings.game.scriptThreads`); version 11 the modules the
 /// project uses (`modules`, see `crate::modules`); version 12 the drawing modules (`render3d`,
-/// `render2d`), which a version 11 list gains, as both drew before. Older files still open; opening
-/// one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 12;
+/// `render2d`), which a version 11 list gains, as both drew before; version 13 multisampling as a
+/// sample count (1, 2, 4 or 8), where on was 4 and off 1. Older files still open; opening one moves
+/// its actions.
+pub(crate) const PROJECT_VERSION: u32 = 13;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -80,10 +81,35 @@ pub struct GraphicsSettings {
     /// The post-processing effects scenes may use at all.
     #[serde(default)]
     pub effects: EffectsAllowed,
-    /// Multisampling: each pixel's edges drawn from 4 samples (smooth edges, more GPU memory and
-    /// time); off draws one.
-    #[serde(default = "yes")]
-    pub multisampling: bool,
+    /// Multisampling: samples drawn for each pixel's edges, one of [`bayleaf_render::SAMPLE_COUNTS`]
+    /// (more is smoother and takes more GPU memory and time); 1 is off. Files before version 13 say
+    /// `true` (4) or `false` (1).
+    #[serde(default = "default_samples", deserialize_with = "samples_or_switch")]
+    pub multisampling: u32,
+}
+
+fn default_samples() -> u32 {
+    bayleaf_render::DEFAULT_SAMPLES
+}
+
+/// A sample count, or the on/off switch files had before version 13.
+fn samples_or_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Samples {
+        Count(u32),
+        Switch(bool),
+    }
+    Ok(match Samples::deserialize(deserializer)? {
+        Samples::Count(count) => count,
+        Samples::Switch(on) => {
+            if on {
+                bayleaf_render::DEFAULT_SAMPLES
+            } else {
+                1
+            }
+        }
+    })
 }
 
 /// The post-processing effects a project lets its scenes use; each on unless turned off.
@@ -153,16 +179,17 @@ impl Default for GraphicsSettings {
             shadow_distance: shadows.reach,
             shadow_lights: shadows.lights,
             effects: EffectsAllowed::default(),
-            multisampling: true,
+            multisampling: bayleaf_render::DEFAULT_SAMPLES,
         }
     }
 }
 
 impl GraphicsSettings {
     /// The shadows the renderer draws for these settings.
-    /// Samples per pixel the views draw with.
+    /// Samples per pixel the views ask to draw with; a GPU without that many draws the most it has
+    /// below it ([`bayleaf_render::usable_samples`]).
     pub fn samples(&self) -> u32 {
-        if self.multisampling { bayleaf_render::DEFAULT_SAMPLES } else { 1 }
+        self.multisampling
     }
 
     pub fn shadows(&self) -> bayleaf_render::ShadowSettings {
@@ -187,6 +214,9 @@ impl GraphicsSettings {
         }
         if !(1..=4).contains(&self.shadow_lights) {
             return Err(CommandError::BadParams("graphics.shadowLights must be between 1 and 4".to_owned()));
+        }
+        if !bayleaf_render::SAMPLE_COUNTS.contains(&self.multisampling) {
+            return Err(CommandError::BadParams("graphics.multisampling must be 1 (off), 2, 4 or 8".to_owned()));
         }
         Ok(())
     }

@@ -23,7 +23,7 @@ pub use extract::{
     ShadowSettings, Skin, Sky, SpriteOrder, Viewport, WHOLE_IMAGE, bounds, camera_object, extract, extract_with, followed_worlds, game_camera, joint_matrix,
     material_preview, nearest_hit, object_bounds, object_camera, pick, post_settings, scene_camera, skeleton_lines, skin_for,
 };
-pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer};
+pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer, SAMPLE_COUNTS, supported_samples, usable_samples};
 pub use headless::{HeadlessGpu, Image};
 pub use material::{CompiledMaterial, MaterialLibrary};
 pub use wgpu;

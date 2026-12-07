@@ -20,7 +20,7 @@
             "toneMapping": true,
             "vignette": true
           },
-          "multisampling": true,
+          "multisampling": 4,
           "shadowCascades": 3,
           "shadowDistance": 0.0,
           "shadowLights": 1,
@@ -69,7 +69,7 @@
             "toneMapping": true,
             "vignette": true
           },
-          "multisampling": true,
+          "multisampling": 4,
           "shadowCascades": 3,
           "shadowDistance": 0.0,
           "shadowLights": 1,
@@ -408,7 +408,7 @@
             "toneMapping": true,
             "vignette": true
           },
-          "multisampling": false,
+          "multisampling": 1,
           "shadowCascades": 3,
           "shadowDistance": 0.0,
           "shadowLights": 2,
@@ -451,7 +451,7 @@
             "toneMapping": true,
             "vignette": true
           },
-          "multisampling": false,
+          "multisampling": 1,
           "shadowCascades": 3,
           "shadowDistance": 0.0,
           "shadowLights": 2,

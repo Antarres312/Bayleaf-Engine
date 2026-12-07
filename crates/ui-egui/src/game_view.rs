@@ -80,7 +80,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let size = ui.available_size().max(egui::vec2(16.0, 16.0));
     let ppp = ui.ctx().pixels_per_point();
     let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
-    let samples = crate::project_settings::current(editor).graphics.samples();
+    let samples = editor.view_samples();
     let paths = bayleaf_engine::draw_paths(&editor.session);
     let target = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);

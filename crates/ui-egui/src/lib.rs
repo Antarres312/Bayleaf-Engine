@@ -44,14 +44,17 @@ mod value_editor;
 pub mod world_interface;
 
 /// The window's GPU settings: egui's own, also asking for timestamp queries where the adapter has
-/// them, so the Profiler can show the GPU's time, and block-compressed images (BC) where it has those.
+/// them, so the Profiler can show the GPU's time, block-compressed images (BC) where it has those,
+/// and the adapter's own sample counts, so multisampling can use 2 or 8 where the GPU has them.
 pub fn wgpu_configuration() -> egui_wgpu::WgpuConfiguration {
     let mut config = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
         let base = std::sync::Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = base(adapter);
-            let wanted = egui_wgpu::wgpu::Features::TIMESTAMP_QUERY | egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC;
+            let wanted = egui_wgpu::wgpu::Features::TIMESTAMP_QUERY
+                | egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC
+                | egui_wgpu::wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
             descriptor.required_features |= adapter.features() & wanted;
             descriptor
         });
@@ -150,6 +153,8 @@ pub struct Editor {
     export_window: Option<export_window::ExportWindow>,
     /// The New Project window, while it is open.
     pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
+    /// The sample counts the window's GPU can draw with, once it is known.
+    pub(crate) gpu_samples: Option<Vec<u32>>,
     /// A native player building in the background, from Export Game.
     native_build: Option<export_window::Building>,
     /// The interface language setting (Window > Language).
@@ -217,6 +222,7 @@ impl Default for Editor {
             scene_selected: false,
             export_window: None,
             new_project_window: None,
+            gpu_samples: None,
             native_build: None,
             language: "en".to_owned(),
             fonts_language: "en",
@@ -230,12 +236,23 @@ impl Default for Editor {
 }
 
 impl Editor {
+    /// Samples a pixel the views draw with: the project's count, or the most the GPU has below it.
+    pub(crate) fn view_samples(&mut self) -> u32 {
+        let asked = project_settings::current(self).graphics.samples();
+        self.gpu_samples.as_deref().map_or(asked, |supported| bayleaf_render::usable_samples(asked, supported))
+    }
+
     /// Draws the editor for one frame. `gpu` is the window's wgpu state; without it the scene view
     /// shows a notice instead of the scene.
     pub fn ui(&mut self, ui: &mut egui::Ui, gpu: Option<&egui_wgpu::RenderState>) {
         if !self.theme_installed {
             theme::install(ui.ctx());
             self.theme_installed = true;
+        }
+        if self.gpu_samples.is_none()
+            && let Some(gpu) = gpu
+        {
+            self.gpu_samples = Some(bayleaf_render::supported_samples(&gpu.adapter, &gpu.device));
         }
         let t = theme::tokens(ui);
         // A new language may need another CJK face first.

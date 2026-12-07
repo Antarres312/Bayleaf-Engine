@@ -275,21 +275,29 @@ pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::p
     });
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Antialiasing").show(ui, |ui| {
-        changed |= row(ui, t, "Smooth Edges", |ui, _, _| {
+        changed |= row(ui, t, "Smooth Edges", |ui, label, width| {
+            use bayleaf_engine::scene::post::Antialiasing;
+            let choices = [
+                (Antialiasing::Off, "Off", "Only the scene's own multisampling, if it is on"),
+                (Antialiasing::Fast, "Neighbor Blend", "Blends a pixel with its neighbors where they differ sharply: the quickest, a little soft"),
+                (Antialiasing::Fine, "Edge Following", "Follows each edge's direction, sub-pixel steps and thin lines too: smoother, a little slower"),
+            ];
+            let (shown, shown_hint) = choices.iter().find(|(choice, ..)| *choice == post.antialiasing).map_or(("Off", ""), |(_, label, hint)| (*label, *hint));
             let mut picked = false;
-            ui.vertical(|ui| {
-                use bayleaf_engine::scene::post::Antialiasing;
-                for (choice, label, hint) in [
-                    (Antialiasing::Off, "Off", "Only the scene's own multisampling, if it is on"),
-                    (Antialiasing::Fast, "Fast", "Blends a pixel with its neighbours where they differ sharply: quick, a little soft"),
-                    (Antialiasing::Fine, "Fine", "Follows each edge's direction, sub-pixel steps and thin lines too: smoother, a little slower"),
-                ] {
-                    picked |= ui.radio_value(&mut post.antialiasing, choice, tl(label)).on_hover_text(tl(hint)).changed();
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("post antialiasing")
+                .width((width - 1.0).max(16.0))
+                .selected_text(tl(shown))
+                .show_ui(ui, |ui| {
+                    for (choice, label, hint) in choices {
+                        picked |= ui.selectable_value(&mut post.antialiasing, choice, tl(label)).on_hover_text(tl(hint)).changed();
+                    }
+                })
+                .response
+                .labelled_by(label)
+                .on_hover_text(tl(shown_hint));
             picked
         });
-        note(ui, "Smooths the jagged edges the scene's own multisampling leaves (Project Settings > Graphics).");
+        note(ui, "Smooths the jagged edges the scene's own multisampling leaves (Project Settings > Graphics > Antialiasing).");
     });
     changed
 }

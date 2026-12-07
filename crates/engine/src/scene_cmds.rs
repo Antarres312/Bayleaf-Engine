@@ -464,9 +464,13 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
         let mut posed = crate::animation::Posed { assets: &mut assets, poses: session.animation_poses() };
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
-    let warnings = assets.warnings;
+    let mut warnings = assets.warnings;
     let gpu = bayleaf_render::HeadlessGpu::new().map_err(|e| CommandError::Failed(e.to_string()))?.with_paths(&crate::draw_paths(session).makers());
-    let image = gpu.render_with_samples(&frame, p.width, p.height, graphics.samples()).map_err(|e| CommandError::Failed(e.to_string()))?;
+    let samples = bayleaf_render::usable_samples(graphics.samples(), gpu.supported_samples());
+    if samples != graphics.samples() {
+        warnings.push(format!("this GPU cannot draw {} samples a pixel, so the picture has {samples}", graphics.samples()));
+    }
+    let image = gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
     match path {
         Some(path) => {
             image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;

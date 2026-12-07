@@ -422,7 +422,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
     let aspect = size.x / size.y;
 
-    let samples = graphics.samples();
+    let samples = editor.view_samples();
     let gpu_view = gpu_view(&mut view.gpu, gpu, bayleaf_engine::draw_paths(&editor.session), (width, height), samples);
 
     // Every open material graph shows as it is, before it is saved.
