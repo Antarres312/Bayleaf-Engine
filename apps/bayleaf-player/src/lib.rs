@@ -291,14 +291,9 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     use anyhow::Context;
     use clap::Parser;
 
+    // The export check looks for this build's formats mark in the program: keep it there.
+    std::hint::black_box(&bayleaf_engine::export::FORMATS);
     let args = Args::parse();
-    let game = match args.game.clone() {
-        Some(game) => game,
-        None => {
-            let program = std::env::current_exe().context("cannot find this program")?;
-            bayleaf_engine::export::packaged_game(&program, embedded).map_err(|e| anyhow::anyhow!("give a project or scene to run; {e}"))?
-        }
-    };
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     session.set_sound(true);
@@ -306,13 +301,22 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
         let _ = registry.execute(&mut session, "profile.start", &json!({}));
     }
     session.set_native_scripts(natives);
-    // A project that does not open fails here, before a window appears; a game that cannot start
-    // shows why in the window.
-    let (title, failure) = match open(&registry, &mut session, &game) {
-        Ok(title) => (title, None),
-        Err(e) if session.scene_path().is_some() => ("Bayleaf game".to_owned(), Some(e)),
-        Err(e) => return Err(anyhow::anyhow!(e)),
+    let game = match args.game.clone() {
+        Some(game) => Ok(game),
+        None => std::env::current_exe()
+            .map_err(|e| format!("Cannot find this program: {e}"))
+            .and_then(|program| bayleaf_engine::export::packaged_game(&program, embedded).map_err(|e| format!("Give a project or scene to run; {e}"))),
     };
+    // A game that cannot start shows why in its window (and on the console), rather than closing
+    // with nothing said.
+    let (title, failure) = match game.and_then(|game| open(&registry, &mut session, &game)) {
+        Ok(title) => (title, None),
+        Err(e) => {
+            eprintln!("{e}");
+            ("Bayleaf game".to_owned(), Some(format!("The game cannot start.\n\n{e}")))
+        }
+    };
+    let failed = failure.is_some();
 
     let mut viewport = egui::ViewportBuilder::default().with_title(&title).with_inner_size([1280.0, 720.0]).with_fullscreen(args.fullscreen);
     // The game's own icon (Project Settings), else the engine's.
@@ -325,7 +329,11 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     let player = Player::new(session, failure, args.fullscreen, args.profile.clone());
     eframe::run_native("Bayleaf Player", options, Box::new(move |_| Ok(Box::new(player) as Box<dyn eframe::App>)))
         .map_err(|e| anyhow::anyhow!("could not open the game window: {e}"))
-        .context(title)
+        .context(title)?;
+    if failed {
+        anyhow::bail!("the game could not start");
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]

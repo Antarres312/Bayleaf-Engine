@@ -1901,7 +1901,8 @@ fn a_project_exports_as_a_game_folder_that_runs_without_the_editor() {
     std::fs::write(project.join("saves/progress.json"), "{}").unwrap();
     std::fs::write(project.join("notes.txt"), "todo").unwrap();
     let player = base.join("player-program");
-    std::fs::write(&player, b"the player").unwrap();
+    let program_bytes = [b"the player".as_slice(), &crate::export::FORMATS].concat();
+    std::fs::write(&player, &program_bytes).unwrap();
     let out = base.join("out");
 
     let missing = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": base.join("nothing")}));
@@ -1911,7 +1912,7 @@ fn a_project_exports_as_a_game_folder_that_runs_without_the_editor() {
     let result = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player})).unwrap();
     let game = out.join("Space Race");
     let program = game.join(format!("Space Race{}", std::env::consts::EXE_SUFFIX));
-    assert_eq!(std::fs::read(&program).unwrap(), b"the player", "the player under the game's name");
+    assert_eq!(std::fs::read(&program).unwrap(), program_bytes, "the player under the game's name");
     // The game's files are in one pack beside the program, not readable one by one.
     assert!(!game.join(crate::export::GAME_FOLDER).exists(), "no folder of the game's files");
     let packed = crate::pack::unpack(&std::fs::read(game.join(crate::pack::PACK_FILE)).unwrap()).unwrap();
@@ -1971,7 +1972,7 @@ fn the_export_check_says_what_stops_an_export_for_each_platform_and_script_mode(
     let project = base.join("Checked");
     registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
     let player = base.join("player-program");
-    std::fs::write(&player, b"the player").unwrap();
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
     // A built Rust script with its source beside the visual one the starter project has.
     std::fs::create_dir_all(project.join("scripts/mover/src")).unwrap();
     std::fs::write(project.join("scripts/mover/Cargo.toml"), "[package]").unwrap();
@@ -1986,6 +1987,22 @@ fn the_export_check_says_what_stops_an_export_for_each_platform_and_script_mode(
 
     let here = check(&mut session, Platform::current(), ScriptMode::Interpreted);
     assert_eq!(here["ready"], true, "a fresh project exports for this system, interpreted: {here}");
+
+    // A player built before the editor's formats changed would close as the game starts: refused,
+    // whether it carries no formats mark or an older one; a newer one plays older files.
+    let (project_version, scene_version) = crate::export::player_formats(&player).unwrap().expect("the stand-in player carries this build's mark");
+    let checked = |session: &mut Session, bytes: Vec<u8>| {
+        let stale = base.join("stale-player");
+        std::fs::write(&stale, bytes).unwrap();
+        registry.execute(session, "project.export.check", &json!({"platform": Platform::current(), "mode": ScriptMode::Interpreted, "player": stale})).unwrap()
+    };
+    let unmarked = checked(&mut session, b"an old player".to_vec());
+    assert_eq!(unmarked["ready"], false);
+    assert!(errors(&unmarked).iter().any(|e| e.contains("older than this editor")), "{unmarked}");
+    let older = checked(&mut session, [b"MZ".as_slice(), &crate::export::formats_mark(project_version, scene_version - 1)].concat());
+    assert!(errors(&older).iter().any(|e| e.contains("would close")), "{older}");
+    let newer = checked(&mut session, [b"MZ".as_slice(), &crate::export::formats_mark(project_version + 1, scene_version + 1)].concat());
+    assert_eq!(newer["ready"], true, "{newer}");
     let elsewhere = Platform::ALL.into_iter().find(|p| *p != Platform::current()).unwrap();
     // Another system takes a player built there; this "player" is not a program for it.
     assert!(errors(&check(&mut session, elsewhere, ScriptMode::Interpreted)).iter().any(|e| e.contains("not")), "other systems say what is missing");
@@ -2642,7 +2659,8 @@ fn a_game_exports_for_another_system_with_a_player_built_there() {
     let check = registry.execute(&mut session, "project.export.check", &json!({"platform": other, "mode": "interpreted", "player": wrong})).unwrap();
     assert!(errors(&check) > 0 && check.to_string().contains("is a program for"), "{check}");
     let player = base.join("bayleaf-player-other");
-    std::fs::write(&player, if other == "linux" { b"\x7fELF\x02\x01\x01rest".to_vec() } else { b"MZ\x90\x00rest".to_vec() }).unwrap();
+    let head: &[u8] = if other == "linux" { b"\x7fELF\x02\x01\x01rest" } else { b"MZ\x90\x00rest" };
+    std::fs::write(&player, [head, &crate::export::FORMATS].concat()).unwrap();
     let check = registry.execute(&mut session, "project.export.check", &json!({"platform": other, "mode": "interpreted", "player": player})).unwrap();
     assert_eq!(errors(&check), 0, "{check}");
     let out = base.join("out");
@@ -3568,4 +3586,23 @@ fn a_tile_set_cut_from_an_image_paints_a_floor_that_holds_a_body_up() {
     assert!(registry.execute(&mut session, "tileset.create", &json!({"image": "assets/tiles.png", "path": elsewhere})).is_err());
     assert!(!elsewhere.exists());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_project_from_a_newer_editor_says_it_is_newer_rather_than_failing_on_a_field() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-newer-project-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Newer");
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    let file = crate::project_cmds::project_file_in(&project).unwrap();
+    let mut text: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    // A later version may change what a field holds, as version 13 did to multisampling.
+    text["version"] = json!(text["version"].as_u64().unwrap() + 1);
+    text["settings"]["graphics"]["multisampling"] = json!({"samples": 4});
+    std::fs::write(&file, text.to_string()).unwrap();
+    let refused = registry.execute(&mut Session::default(), "project.open", &json!({"path": project})).unwrap_err().to_string();
+    assert!(refused.contains("newer than this program reads"), "{refused}");
+    std::fs::remove_dir_all(&base).ok();
 }

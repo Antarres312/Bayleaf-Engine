@@ -352,6 +352,22 @@ pub fn settings_of(session: &Session) -> ProjectSettings {
 impl ProjectFile {
     pub(crate) fn read(path: &Path) -> Result<Self, CommandError> {
         let text = bayleaf_core::files::read_to_string(path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
+        // A newer project may hold what this program cannot read: say so before reading the rest.
+        #[derive(Deserialize)]
+        struct Head {
+            format: String,
+            version: u32,
+        }
+        if let Ok(head) = serde_json::from_str::<Head>(&text)
+            && head.format == PROJECT_FORMAT
+            && head.version > PROJECT_VERSION
+        {
+            return Err(CommandError::Failed(format!(
+                "{} is a version {} Bayleaf project, newer than this program reads (up to version {PROJECT_VERSION}); open it with a newer Bayleaf, or export the game again with a player built from the same engine as the editor",
+                path.display(),
+                head.version
+            )));
+        }
         let file: ProjectFile = serde_json::from_str(&text).map_err(|e| CommandError::Failed(format!("{} is not a project file: {e}", path.display())))?;
         if file.format != PROJECT_FORMAT || !(1..=PROJECT_VERSION).contains(&file.version) {
             return Err(CommandError::Failed(format!("{} is not a version {PROJECT_VERSION} Bayleaf project", path.display())));

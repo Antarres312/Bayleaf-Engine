@@ -523,9 +523,10 @@ fn system_findings(session: &Session, platform: Platform, player: Option<&Path>)
             ),
             Some(Err(e)) => push(Severity::Error, e.to_string()),
             Some(Ok(path)) => match program_system(&path) {
-                Some(system) if system == platform => {
-                    push(Severity::Note, format!("The game uses the {} player you chose: {}.", platform.label(), path.display()));
-                }
+                Some(system) if system == platform => match stale_player(&path) {
+                    Some(stale) => push(Severity::Error, stale),
+                    None => push(Severity::Note, format!("The game uses the {} player you chose: {}.", platform.label(), path.display())),
+                },
                 Some(other) => {
                     push(Severity::Error, format!("{} is a program for {}, not for {}.", path.display(), other.label(), platform.label()));
                 }
@@ -538,6 +539,92 @@ fn system_findings(session: &Session, platform: Platform, player: Option<&Path>)
         }
     }
     findings
+}
+
+/// Where a player program says which project and scene versions it reads: this tag, the newest
+/// project and scene versions (little-endian), then [`FORMATS_END`]. The export check reads it
+/// from the program, so a player built before the editor's formats changed is not shipped with a
+/// game it cannot open.
+const FORMATS_TAG: [u8; 16] = *b"\0bayleaf formats";
+const FORMATS_END: [u8; 4] = *b"end\0";
+const FORMATS_LEN: usize = 28;
+
+/// This build's formats mark. The player keeps it in its program (`std::hint::black_box`).
+pub static FORMATS: [u8; FORMATS_LEN] = formats_mark(crate::project_cmds::PROJECT_VERSION, bayleaf_scene::doc::VERSION);
+
+/// The mark of a build reading projects up to `project` and scenes up to `scene`.
+pub const fn formats_mark(project: u32, scene: u32) -> [u8; FORMATS_LEN] {
+    let mut mark = [0u8; FORMATS_LEN];
+    let (project, scene) = (project.to_le_bytes(), scene.to_le_bytes());
+    let mut i = 0;
+    while i < FORMATS_TAG.len() {
+        mark[i] = FORMATS_TAG[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < 4 {
+        mark[16 + i] = project[i];
+        mark[20 + i] = scene[i];
+        mark[24 + i] = FORMATS_END[i];
+        i += 1;
+    }
+    mark
+}
+
+/// The project and scene versions the player program at `path` reads, from its mark; `None` when
+/// it carries none (a player built before players said so, or not a player).
+pub fn player_formats(path: &Path) -> std::io::Result<Option<(u32, u32)>> {
+    let find = |bytes: &[u8]| {
+        bytes.windows(FORMATS_LEN).find(|w| w[..16] == FORMATS_TAG && w[24..] == FORMATS_END).and_then(|w| {
+            let number = |at: usize| w.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+            Some((number(16)?, number(20)?))
+        })
+    };
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = vec![0u8; 1 << 20];
+    // Bytes kept from the chunk before, where a mark may have begun.
+    let mut kept = 0;
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buffer[kept..])?;
+        let filled = kept + read;
+        if let Some(found) = find(&buffer[..filled]) {
+            return Ok(Some(found));
+        }
+        if read == 0 {
+            return Ok(None);
+        }
+        let tail = filled.saturating_sub(FORMATS_LEN - 1);
+        buffer.copy_within(tail..filled, 0);
+        kept = filled - tail;
+    }
+}
+
+/// Why the player program at `path` cannot play what this editor writes, if it cannot.
+fn stale_player(path: &Path) -> Option<String> {
+    let (project, scene) = (crate::project_cmds::PROJECT_VERSION, bayleaf_scene::doc::VERSION);
+    let again = "build it again from this engine (cargo build --release -p bayleaf-player)";
+    match player_formats(path) {
+        Err(e) => Some(format!("Cannot read the player program {}: {e}", path.display())),
+        Ok(None) => Some(format!(
+            "The player program {} does not say which project and scene versions it reads: it is older than this editor, and the game may close as it starts; {again}.",
+            path.display()
+        )),
+        Ok(Some((p, s))) if p < project || s < scene => Some(format!(
+            "The player program {} reads projects up to version {p} and scenes up to version {s}, but this editor writes versions {project} and {scene}, so the game would close as it starts; {again}.",
+            path.display()
+        )),
+        Ok(Some(_)) => None,
+    }
+}
+
+/// What stops this system's player program (`given`, else the one beside this program) from
+/// playing the game, if anything: it is missing, or older than the editor's formats.
+fn player_problem(session: &Session, given: Option<&Path>) -> Option<String> {
+    match player_program(session, given) {
+        Ok(path) if path.is_file() => stale_player(&path),
+        Ok(path) => Some(format!("The player program {} is not there; build it first (cargo build --release -p bayleaf-player).", path.display())),
+        Err(e) => Some(e.to_string()),
+    }
 }
 
 /// Which system a program is for, by its first bytes: an ELF file is Linux's, `MZ` Windows', and
@@ -727,16 +814,10 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
             None,
         );
         found(Severity::Note, "The export builds the game's own player; the first build takes several minutes, later ones less.".to_owned(), None);
-    } else if platform == Platform::current() {
-        match player_program(session, player) {
-            Ok(path) if path.is_file() => {}
-            Ok(path) => found(
-                Severity::Error,
-                format!("The player program {} is not there; build it first (cargo build --release -p bayleaf-player).", path.display()),
-                None,
-            ),
-            Err(e) => found(Severity::Error, e.to_string(), None),
-        }
+    } else if platform == Platform::current()
+        && let Some(problem) = player_problem(session, player)
+    {
+        found(Severity::Error, problem, None);
     }
     // The scene the game starts with.
     let file =
