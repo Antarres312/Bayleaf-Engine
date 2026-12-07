@@ -362,7 +362,9 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
     };
     for &[x, y, tile] in &map.cells {
         let uv_rect = match (&tiles, &image) {
-            (Some(tiles), Some(image)) => match tile_uv(tiles, tile as u32, image) {
+            // The sprite shader reads no nearer a tile's edges than half a pixel, so a
+            // neighbouring tile never bleeds in.
+            (Some(tiles), Some(_)) => match tiles.uv_rect(tile as u32) {
                 Some(uv) => uv,
                 None => continue,
             },
@@ -373,14 +375,6 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, h, 1.0));
         items.push(DrawItem { model, uv_rect, ..base.clone() });
     }
-}
-
-/// Where tile `tile` of `tiles` is in its image, half a pixel in from each edge so a neighbouring
-/// tile never bleeds in; `None` past the last tile.
-fn tile_uv(tiles: &bayleaf_scene::tiles::TileSet, tile: u32, image: &Image) -> Option<[f32; 4]> {
-    let [u, v, du, dv] = tiles.uv_rect(tile)?;
-    let inset = [0.5 / image.width.max(1) as f32, 0.5 / image.height.max(1) as f32];
-    Some([u + inset[0], v + inset[1], (du - 2.0 * inset[0]).max(0.0), (dv - 2.0 * inset[1]).max(0.0)])
 }
 
 /// The whole image, as most items show it.
@@ -846,7 +840,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 let sheet = assets.tile_set(&animation.sheet)?;
                 let tile = assets.sprite_frame(id).or_else(|| animation.frame_at(options.time))?;
                 let image = assets.image(&sheet.image)?;
-                let uv = tile_uv(&sheet, tile, &image)?;
+                let uv = sheet.uv_rect(tile)?;
                 Some((image, uv))
             });
             let (textures, uv_rect) = match frame {

@@ -2269,6 +2269,42 @@ fn a_prefab_opens_on_its_own_and_its_copies_follow_when_it_is_saved() {
 }
 
 #[test]
+fn a_smooth_sprites_edge_shows_its_own_pixels_not_the_images_other_side() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-sprite-edge-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Edges");
+    registry.execute(&mut session, "project.new", &json!({"path": project, "start": "2d"})).unwrap();
+    // Red on the left, blue on the right: read smooth at its left edge, a repeating image would
+    // take in the blue from its other side.
+    bayleaf_render::Image { width: 2, height: 1, pixels: vec![255, 0, 0, 255, 0, 0, 255, 255] }.write_png(&project.join("halves.png")).unwrap();
+    registry.execute(&mut session, "scene.new", &json!({})).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {
+            "transform": {"position": [0, 0, 10], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+            "camera": {"projection": "orthographic", "fov": 60, "size": 2, "near": 0.1, "far": 100}}}),
+    );
+    create(&registry, &mut session, json!({"name": "Halves", "components": {"sprite": {"color": [1, 1, 1, 1], "size": [2, 2], "image": "halves.png"}}}));
+    let png = base.join("edge.png");
+    if registry.execute(&mut session, "scene.render", &json!({"path": png, "width": 64, "height": 64})).is_err() {
+        return; // no GPU here
+    }
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    let at = |x: usize, y: usize| {
+        let i = (y * image.width as usize + x) * 4;
+        [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+    };
+    // The sprite spans the middle half of the picture; its first column of pixels.
+    let (middle, left_edge) = (at(32, 32), at(16, 32));
+    assert!(middle[0] > 100 && middle[2] > 100, "the two halves meet smoothly in the middle: {middle:?}");
+    assert!(left_edge[0] > 200 && left_edge[2] < 40, "the left edge is the image's own red: {left_edge:?}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn a_scenes_post_processing_asset_changes_its_render_as_far_as_the_project_allows() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

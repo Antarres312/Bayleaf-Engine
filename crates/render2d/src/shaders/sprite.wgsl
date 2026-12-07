@@ -25,6 +25,8 @@ struct VertexOut {
     @location(0) world_pos: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) uv: vec2<f32>,
+    // The part of the image shown, as its two corners.
+    @location(3) @interpolate(flat) frame: vec4<f32>,
 };
 
 @vertex
@@ -36,6 +38,8 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     out.world_pos = world.xyz;
     out.color = i.color;
     out.uv = v.uv * i.uv_rect.zw + i.uv_rect.xy;
+    let far = i.uv_rect.xy + i.uv_rect.zw;
+    out.frame = vec4<f32>(min(i.uv_rect.xy, far), max(i.uv_rect.xy, far));
     return out;
 }
 
@@ -66,7 +70,12 @@ fn light_2d(p: vec3<f32>) -> vec3<f32> {
 }
 
 fn shade(in: VertexOut, lit: bool) -> vec4<f32> {
-    let texel = textureSample(image, image_sampler, in.uv);
+    // Read no nearer the frame's edge than half a pixel, so a smooth read there never takes in the
+    // image's other side (the sampler repeats) or the next frame of a sheet.
+    let half_pixel = 0.5 / vec2<f32>(textureDimensions(image, 0));
+    let inner = (in.frame.zw - in.frame.xy) * 0.5;
+    let margin = min(half_pixel, inner);
+    let texel = textureSample(image, image_sampler, clamp(in.uv, in.frame.xy + margin, in.frame.zw - margin));
     var color = in.color.rgb * texel.rgb;
     if (lit && globals.ambient2d.w > 0.5) {
         color = color * light_2d(in.world_pos);
