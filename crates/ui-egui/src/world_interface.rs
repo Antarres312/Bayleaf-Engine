@@ -24,9 +24,12 @@ use crate::game_interface::GameInterfaces;
 /// The pictures are sRGB with alpha, as images are.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// One panel's own egui context and the picture it draws into.
+/// One panel's own egui context, the renderer that draws its shapes and the picture it draws into.
+/// The renderer is the panel's own because each context has its own font atlas under the same
+/// texture id: panels sharing one renderer wrote over each other's glyphs.
 struct Panel {
     ctx: egui::Context,
+    painter: egui_wgpu::Renderer,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     /// The picture's size, in points (one pixel each).
@@ -40,7 +43,6 @@ struct Panel {
 /// The world panels of the scene a view shows, and the renderer that draws their interfaces.
 #[derive(Default)]
 pub struct WorldInterfaces {
-    painter: Option<egui_wgpu::Renderer>,
     panels: HashMap<StableId, Panel>,
     /// The panel the keyboard and the gamepad drive: the one last pressed on, until a press lands
     /// elsewhere.
@@ -257,7 +259,6 @@ impl WorldInterfaces {
             self.keyboard = None;
         }
         let keyboard = self.keyboard;
-        let painter = self.painter.get_or_insert_with(|| egui_wgpu::Renderer::new(&gpu.device, FORMAT, egui_wgpu::RendererOptions::default()));
         let mut blocked = false;
         for (id, component, model, points) in placed {
             let panel = self.panels.entry(id).or_insert_with(|| new_panel(&gpu.device, id, points));
@@ -298,7 +299,7 @@ impl WorldInterfaces {
             if let Some(update) = &output.platform_output.accesskit_update {
                 self.accessible.extend(world_nodes(update, id, points, model, camera, rect));
             }
-            paint(gpu, painter, panel, output);
+            paint(gpu, panel, output);
             renderer.set_texture(panel.image.id, panel.texture.clone(), panel.view.clone());
             items.push(DrawItem {
                 object: id,
@@ -339,11 +340,13 @@ fn new_panel(device: &wgpu::Device, id: StableId, points: [u32; 2]) -> Panel {
     // Its elements are put in the window's accessibility tree.
     ctx.enable_accesskit();
     let image = Arc::new(bayleaf_render::assets::Image { mipmaps: false, ..bayleaf_render::assets::Image::new(picture_id(id, points), 1, 1, vec![0; 4]) });
-    Panel { ctx, texture, view, points, image, hovered: false }
+    let painter = egui_wgpu::Renderer::new(device, FORMAT, egui_wgpu::RendererOptions::default());
+    Panel { ctx, painter, texture, view, points, image, hovered: false }
 }
 
 /// Puts what the panel's context drew into its picture.
-fn paint(gpu: &egui_wgpu::RenderState, painter: &mut egui_wgpu::Renderer, panel: &Panel, mut output: egui::FullOutput) {
+fn paint(gpu: &egui_wgpu::RenderState, panel: &mut Panel, mut output: egui::FullOutput) {
+    let painter = &mut panel.painter;
     // The texture changes are taken out and applied: none is left behind.
     let mut textures = std::mem::take(&mut output.textures_delta);
     let jobs = panel.ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);

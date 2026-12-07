@@ -3499,6 +3499,69 @@ fn a_style_file_is_edited_rule_by_rule_in_the_inspector() {
 }
 
 #[test]
+fn with_a_gpu_a_second_world_panel_leaves_the_first_ones_text_as_it_was() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-two-panels-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    // Two signs whose words share few letters, so their fonts' glyphs differ.
+    for (file, words) in [("first.bui", "Hello there"), ("second.bui", "QUIZ JAX 0123456789 wvbk")] {
+        let layout = json!({
+            "format": "bayleaf.interface", "version": 1,
+            "root": { "kind": "column", "style": { "width": "100%", "height": "100%", "background": "#203050ff", "alignItems": "center", "justify": "center" },
+                "children": [{ "kind": "text", "text": words, "style": { "fontSize": "40px", "color": "#ffffffff" } }] }
+        });
+        editor.dispatch("ui.layout.set", &json!({ "path": file, "layout": layout }), None);
+    }
+    let sign = |editor: &mut Editor, name: &str, layout: &str, x: f64| {
+        let interface =
+            json!({ "layout": layout, "visible": true, "order": 0, "space": "world", "size": [1.6, 0.6], "pointsPerUnit": 200, "faceCamera": true });
+        let transform = json!({ "position": [x, 1.8, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] });
+        let made =
+            editor.dispatch("scene.object.create", &json!({ "name": name, "components": { "transform": transform, "interface": interface } }), None).unwrap();
+        bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap()
+    };
+    let first = sign(editor, "First", "first.bui", -0.9);
+    // The first sign's middle, as the game shows it, while playing.
+    let shown = |harness: &mut Harness<'static, Editor>| -> Vec<u8> {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.run_steps(6);
+        let view = harness.get_by_label("Game view, playing").rect();
+        let at = {
+            let scene = harness.state().session.scene();
+            let camera = bayleaf_render::game_camera(scene, bayleaf_render::Viewport::shape(view.width() / view.height()));
+            let world = scene.world_matrix(first).unwrap().w_axis.truncate();
+            let clip = camera.view_proj() * camera.relative_point(world).extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+        };
+        let shot = picture(harness);
+        keep_for_review(&shot, "world-panels-two");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        harness.run_steps(2);
+        let middle = egui::Rect::from_center_size(at, egui::vec2(view.width() * 0.12, view.height() * 0.03));
+        let mut pixels = Vec::new();
+        for y in middle.top() as u32..middle.bottom() as u32 {
+            for x in middle.left() as u32..middle.right() as u32 {
+                let i = ((y * shot.width + x) * 4) as usize;
+                pixels.extend_from_slice(&shot.rgba[i..i + 3]);
+            }
+        }
+        pixels
+    };
+    let alone = shown(&mut harness);
+    let light = |p: &[u8]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+    let (darkest, lightest) = (alone.chunks(3).map(light).min().unwrap(), alone.chunks(3).map(light).max().unwrap());
+    assert!(lightest > darkest + 300, "its light words show on its dark panel: {darkest}..{lightest}");
+    sign(harness.state_mut(), "Second", "second.bui", 0.9);
+    let beside = shown(&mut harness);
+    let changed = alone.chunks(3).zip(beside.chunks(3)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 24)).count();
+    assert!(changed * 50 < alone.len() / 3, "the first sign's words look the same with a second sign beside it: {changed} pixels changed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn with_a_gpu_a_wall_keeps_the_pointer_from_a_world_panel_and_the_keyboard_types_into_one() {
     let Some((_turn, mut harness)) = gpu_harness() else { return };
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-world-keys-{}", std::process::id()));
