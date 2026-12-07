@@ -104,7 +104,7 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                     });
                     ui.horizontal(|ui| {
                         if variable.shape.is_single() {
-                            let [get, set] = bayleaf_engine::script::visual::variable_kinds(variable.ty);
+                            let [get, set] = bayleaf_engine::script::visual::VARIABLE_KINDS;
                             let read = ui.small_button(tl("Get")).on_hover_text(tl("Place a node that reads it"));
                             ui.ctx()
                                 .accesskit_node_builder(read.id, |node| node.set_label(crate::i18n::tf("Get {name}", &[("name", &variable.name.to_string())])));
@@ -209,7 +209,6 @@ fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str) 
 /// default edited here, and buttons that place a node reading it (**Get**) or setting it while the
 /// game plays (**Set**). Add Property declares one of a type.
 fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
-    use bayleaf_engine::script::visual::property_kinds;
     theme::headed(t, "Properties").show(ui, |ui| {
         if graph.properties.is_empty() {
             ui.add(
@@ -259,7 +258,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                     }
                     ui.horizontal(|ui| {
                         if property.shape.is_single() {
-                            let [get, set] = property_kinds(property.ty);
+                            let [get, set] = bayleaf_engine::script::visual::PROPERTY_KINDS;
                             let read = ui.small_button(tl("Get")).on_hover_text(tl("Place a node that reads it"));
                             ui.ctx()
                                 .accesskit_node_builder(read.id, |node| node.set_label(crate::i18n::tf("Get property {name}", &[("name", &property.name)])));

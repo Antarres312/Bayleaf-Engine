@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.graph",
-  "version": 8,
+  "version": 9,
   "domain": "script",
   "nodes": [
     {
@@ -16,67 +16,85 @@
     },
     {
       "id": 2,
-      "kind": "flagProperty",
+      "kind": "property",
       "position": [
         0.0,
         60.0
       ],
       "values": {
+        "item": [
+          "bool"
+        ],
         "name": "on"
       }
     },
     {
       "id": 3,
-      "kind": "textProperty",
+      "kind": "property",
       "position": [
         0.0,
         120.0
       ],
       "values": {
+        "item": [
+          "text"
+        ],
         "name": "label"
       }
     },
     {
       "id": 4,
-      "kind": "wholeProperty",
+      "kind": "property",
       "position": [
         0.0,
         180.0
       ],
       "values": {
+        "item": [
+          "whole"
+        ],
         "name": "count"
       }
     },
     {
       "id": 5,
-      "kind": "vectorProperty",
+      "kind": "property",
       "position": [
         0.0,
         240.0
       ],
       "values": {
+        "item": [
+          "vector"
+        ],
         "name": "aim"
       }
     },
     {
       "id": 6,
-      "kind": "colorProperty",
+      "kind": "property",
       "position": [
         0.0,
         300.0
       ],
       "values": {
+        "item": [
+          "color"
+        ],
         "name": "tint"
       }
     },
     {
       "id": 7,
-      "kind": "objectProperty",
+      "kind": "property",
       "position": [
         0.0,
         360.0
       ],
       "values": {
+        "item": [
+          "object"
+        ],
         "name": "target"
       }
     },
@@ -93,45 +111,57 @@
     },
     {
       "id": 9,
-      "kind": "flagProperty",
+      "kind": "property",
       "position": [
         0.0,
         480.0
       ],
       "values": {
+        "item": [
+          "bool"
+        ],
         "name": "lit"
       }
     },
     {
       "id": 10,
-      "kind": "setVectorProperty",
+      "kind": "setProperty",
       "position": [
         0.0,
         540.0
       ],
       "values": {
+        "item": [
+          "vector"
+        ],
         "name": "push"
       }
     },
     {
       "id": 11,
-      "kind": "setWholeProperty",
+      "kind": "setProperty",
       "position": [
         0.0,
         600.0
       ],
       "values": {
+        "item": [
+          "whole"
+        ],
         "name": "lives"
       }
     },
     {
       "id": 12,
-      "kind": "textProperty",
+      "kind": "property",
       "position": [
         0.0,
         660.0
       ],
       "values": {
+        "item": [
+          "text"
+        ],
         "name": "kept"
       }
     },

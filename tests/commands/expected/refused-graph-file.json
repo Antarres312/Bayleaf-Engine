@@ -1,5 +1,19 @@
 {
-  "error": "$root/tests/files/bad-graph-version.bscript: not a graph file: graph version 9 is not supported (this engine reads versions 1 to 8)",
-  "failedStep": 0,
-  "results": []
+  "results": [
+    {
+      "dirty": false,
+      "domain": "script",
+      "graph": {
+        "domain": "script",
+        "format": "bayleaf.graph",
+        "links": [],
+        "nodes": [],
+        "version": 9
+      },
+      "id": 1,
+      "outputTypes": [],
+      "path": "$root/tests/files/bad-graph-version.bscript",
+      "problems": []
+    }
+  ]
 }

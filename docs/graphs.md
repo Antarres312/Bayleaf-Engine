@@ -149,9 +149,10 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
 - **Properties** are values the Inspector shows per object. The script declares each in its panel
   with a name, a type (number, whole number, true/false, vector, colour, text or object) and a
   default (graph version 5; older scripts' Property nodes move their defaults there when opened).
-  A **Property** node reads one (for an Object Property, the object of the scene chosen per object,
+  A **Property** node reads one (for an object property, the object of the scene chosen per object,
   from a list or by dragging it from the hierarchy; Found is false while none is chosen), and a
-  **Set Property** node sets it on this object for the rest of play.
+  **Set Property** node sets it on this object for the rest of play. Each is one node for every
+  type: its Value takes the type of the property it names.
 - **Negate** turns the sign of a number, a whole number or a vector. **Power** raises a number, a whole
   number (staying whole) or each part of a vector; **Square Root** takes the root of a number or of each
   part (0 below 0); **Vector Length** says how long a vector is, and **Normalize** gives its
@@ -160,12 +161,15 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   numbers or each part of vectors, and **Inverse Lerp** says where a value lies from A to B (0 when
   they are equal). Get and Set Component read and set another script's number,
   whole-number, true/false, vector and colour properties as pins of those types.
-- **Set Variable** keeps a number under a name and **Variable** reads it; **Set Vector Variable**
-  and **Vector Variable** do the same for vectors, **Set True/False Variable** and **True/False
-  Variable** for true or false. **Set Text Variable** and **Text Variable** keep text (up to 1024 bytes;
-  longer text is cut at a character), **Set Object Variable** and **Object Variable** an object (with
-  Found: false before it is set and once the object is gone; unlike other object values it lasts from
-  step to step), **Set Color Variable** and **Color Variable** a colour. Each script on each object has
+- **Set Variable** keeps a value under a name and **Variable** reads it: one node for every type,
+  whose Value takes the type of the variable it names (a number, whole number, true/false, vector,
+  colour, text or object). Text keeps up to 1024 bytes (longer text is cut at a character); an object
+  variable's Variable also says Found: false before it is set and once the object is gone (unlike other
+  object values it lasts from step to step). Choosing another variable on the node, or giving the
+  variable another type, changes the pin and drops the links that no longer fit; the node stays.
+  Before graph version 9 each type had nodes of its own (Vector Variable, Set Whole Number Property,
+  …); opening such a script turns them into these, and the node search still finds them by those
+  names. Each script on each object has
   its own variables. A variable declared in the script's Variables panel starts at its **Starts at**
   value; one only named on nodes starts at 0 (0, 0, 0 for a vector, false for true/false, empty text,
   white for a colour). An object variable always starts as none.
@@ -254,8 +258,8 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   Divide on two whole numbers stay whole (they wrap past the 32-bit range; Divide keeps the whole
   part and gives 0 for a divisor of 0); a whole number links anywhere a number does. Text Length,
   Find in Text, Count Objects With and For Each Object With's Index are whole numbers, and Log and
-  To Text print whole numbers with every digit. **Set Whole Number Variable** and **Whole
-  Number Variable** keep one.
+  To Text print whole numbers with every digit. **Set Variable** and **Variable** keep one in a whole
+  number variable.
 - **Load Scene** loads a scene file after the step: in place of the playing scene (every script
   starts again, physics starts over, the game's values stay), or with **Add to This Scene** its
   objects join the playing one and their scripts start; **Unload Scene** removes what was added from
@@ -392,8 +396,10 @@ Scripts' Events** lists the events other scripts of the project declare: **Trigg
 and a Trigger Component Event, **Subscribe** a Get Component, Subscribe to Event and On Component
 Event), and
 **Script** has the **Menu path** field,
-which keeps what is typed and says why while it does not read right yet. On a variable node, Name is a list of the script's variables of that type (and names
-other nodes use without declaring them); **New Variable…** declares a new one and picks it.
+which keeps what is typed and says why while it does not read right yet. On a variable node, Name is a list of the script's variables that hold one value (and names
+other nodes use without declaring them), and the node takes the type of the one chosen; **New Variable…**
+declares a new one of the node's type and picks it. A property node lists the script's properties the
+same way.
 
 Every node, pin and field has a name for screen readers that includes its links ("Input Base Color
 (Color) of Material Output 1, linked from Color 2"). Pins differ by shape as well as colour: flow

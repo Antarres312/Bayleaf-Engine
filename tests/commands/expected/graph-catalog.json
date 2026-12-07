@@ -1371,318 +1371,7 @@
         },
         {
           "category": "Variables",
-          "description": "Keeps a vector under a name, for this script on this object. It starts where the Variables panel says, or at 0, 0, 0.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "vec3"
-            }
-          ],
-          "kind": "setVectorVariable",
-          "label": "Set Vector Variable",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "The vector Set Vector Variable last kept under this name, or 0, 0, 0.",
-          "inputs": [],
-          "kind": "vectorVariable",
-          "label": "Vector Variable",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "vec3"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "Keeps true or false under a name, for this script on this object. It starts as the Variables panel says, or false.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "bool"
-            }
-          ],
-          "kind": "setFlag",
-          "label": "Set True/False Variable",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "What Set True/False Variable last kept under this name, or false.",
-          "inputs": [],
-          "kind": "flag",
-          "label": "True/False Variable",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "bool"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "Keeps a whole number under a name, for this script on this object. It starts where the Variables panel says, or at 0.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "int"
-            }
-          ],
-          "kind": "setWholeVariable",
-          "label": "Set Whole Number Variable",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "The whole number Set Whole Number Variable last kept under this name, or what it starts at.",
-          "inputs": [],
-          "kind": "wholeVariable",
-          "label": "Whole Number Variable",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "int"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "Keeps text under a name, for this script on this object (up to 1024 bytes; longer text is cut). It starts as the Variables panel says, or empty.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "text"
-            }
-          ],
-          "kind": "setTextVariable",
-          "label": "Set Text Variable",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "The text Set Text Variable last kept under this name, or what it starts as.",
-          "inputs": [],
-          "kind": "textVariable",
-          "label": "Text Variable",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "text"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "Keeps an object under a name, for this script on this object, from step to step. It starts as none.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "object"
-            }
-          ],
-          "kind": "setObjectVariable",
-          "label": "Set Object Variable",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "The object Set Object Variable last kept under this name; none (Found false) before that, or once the object is gone.",
-          "inputs": [],
-          "kind": "objectVariable",
-          "label": "Object Variable",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "object"
-            },
-            {
-              "label": "Found",
-              "name": "found",
-              "type": "bool"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "Keeps a colour under a name, for this script on this object. It starts as the Variables panel says, or white.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "color"
-            }
-          ],
-          "kind": "setColorVariable",
-          "label": "Set Color Variable",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "The colour Set Color Variable last kept under this name, or what it starts as.",
-          "inputs": [],
-          "kind": "colorVariable",
-          "label": "Color Variable",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "color"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Name",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Variables",
-          "description": "Keeps a number under a name, for this script on this object. It starts where the Variables panel says, or at 0.",
+          "description": "Keeps a value under a name, for this script on this object: a number, whole number, true/false, vector, colour, text or object, as the variable is declared. It starts where the Variables panel says.",
           "inputs": [
             {
               "label": "Run",
@@ -1708,12 +1397,16 @@
             {
               "label": "Name",
               "name": "name"
+            },
+            {
+              "label": "Type",
+              "name": "item"
             }
           ]
         },
         {
           "category": "Variables",
-          "description": "The number Set Variable last kept under this name, or 0.",
+          "description": "The value Set Variable last kept under this name, or what it starts at; its Value takes the variable's type (an object one also says whether it is still there).",
           "inputs": [],
           "kind": "variable",
           "label": "Variable",
@@ -1728,6 +1421,10 @@
             {
               "label": "Name",
               "name": "name"
+            },
+            {
+              "label": "Type",
+              "name": "item"
             }
           ]
         },
@@ -2012,7 +1709,7 @@
         },
         {
           "category": "Properties",
-          "description": "A number property: set per object in the Inspector, else its default in the script's panel.",
+          "description": "A property of this script: set per object in the Inspector, else its default in the script's panel; its Value takes the property's type.",
           "inputs": [],
           "kind": "property",
           "label": "Property",
@@ -2027,137 +1724,16 @@
             {
               "label": "Property",
               "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "A whole-number property: set per object in the Inspector, else its default.",
-          "inputs": [],
-          "kind": "wholeProperty",
-          "label": "Whole Number Property",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "int"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "A true/false property: set per object in the Inspector, else its default.",
-          "inputs": [],
-          "kind": "flagProperty",
-          "label": "True/False Property",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "bool"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "A vector property: set per object in the Inspector, else its default.",
-          "inputs": [],
-          "kind": "vectorProperty",
-          "label": "Vector Property",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "vec3"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "A colour property: set per object in the Inspector, else its default.",
-          "inputs": [],
-          "kind": "colorProperty",
-          "label": "Color Property",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "color"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "A text property: set per object in the Inspector, else its default.",
-          "inputs": [],
-          "kind": "textProperty",
-          "label": "Text Property",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "text"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "An object property: the object of the scene chosen per object in the Inspector (by its name); none (Found false) when none is chosen or it is not there.",
-          "inputs": [],
-          "kind": "objectProperty",
-          "label": "Object Property",
-          "outputs": [
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "object"
             },
             {
-              "label": "Found",
-              "name": "found",
-              "type": "bool"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
+              "label": "Type",
+              "name": "item"
             }
           ]
         },
         {
           "category": "Properties",
-          "description": "Sets this script's number property on this object, for the rest of play.",
+          "description": "Sets a property of this script on this object, for the rest of play; its Value takes the property's type.",
           "inputs": [
             {
               "label": "Run",
@@ -2183,192 +1759,10 @@
             {
               "label": "Property",
               "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "Sets this script's whole-number property on this object, for the rest of play.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
             },
             {
-              "label": "Value",
-              "name": "value",
-              "type": "int"
-            }
-          ],
-          "kind": "setWholeProperty",
-          "label": "Set Whole Number Property",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "Sets this script's true/false property on this object, for the rest of play.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "bool"
-            }
-          ],
-          "kind": "setFlagProperty",
-          "label": "Set True/False Property",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "Sets this script's vector property on this object, for the rest of play.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "vec3"
-            }
-          ],
-          "kind": "setVectorProperty",
-          "label": "Set Vector Property",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "Sets this script's colour property on this object, for the rest of play.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "color"
-            }
-          ],
-          "kind": "setColorProperty",
-          "label": "Set Color Property",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "Sets this script's text property on this object, for the rest of play.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Value",
-              "name": "value",
-              "type": "text"
-            }
-          ],
-          "kind": "setTextProperty",
-          "label": "Set Text Property",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
-            }
-          ]
-        },
-        {
-          "category": "Properties",
-          "description": "Sets this script's object property on this object to the linked object (by its name), for the rest of play.",
-          "inputs": [
-            {
-              "label": "Run",
-              "name": "run",
-              "type": "flow"
-            },
-            {
-              "label": "Object",
-              "name": "value",
-              "type": "object"
-            }
-          ],
-          "kind": "setObjectProperty",
-          "label": "Set Object Property",
-          "outputs": [
-            {
-              "label": "Then",
-              "name": "then",
-              "type": "flow"
-            }
-          ],
-          "settings": [
-            {
-              "label": "Property",
-              "name": "name"
+              "label": "Type",
+              "name": "item"
             }
           ]
         },

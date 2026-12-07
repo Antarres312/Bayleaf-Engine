@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.graph",
-  "version": 8,
+  "version": 9,
   "domain": "script",
   "nodes": [
     {
@@ -24,12 +24,15 @@
     },
     {
       "id": 3,
-      "kind": "setObjectVariable",
+      "kind": "setVariable",
       "position": [
         300.0,
         40.0
       ],
       "values": {
+        "item": [
+          "object"
+        ],
         "name": "target"
       }
     },
@@ -43,12 +46,15 @@
     },
     {
       "id": 5,
-      "kind": "objectVariable",
+      "kind": "variable",
       "position": [
         40.0,
         480.0
       ],
       "values": {
+        "item": [
+          "object"
+        ],
         "name": "target"
       }
     },

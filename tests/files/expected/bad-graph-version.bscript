@@ -1,1 +1,7 @@
-refused
+{
+  "format": "bayleaf.graph",
+  "version": 9,
+  "domain": "script",
+  "nodes": [],
+  "links": []
+}

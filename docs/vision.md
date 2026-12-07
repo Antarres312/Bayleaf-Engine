@@ -473,7 +473,7 @@ No crate below L6 may use egui, eframe, winit or rfd.
      picks another and `graph.list` gives the open graphs. Undo goes back through every graph's
      steps where they were made. (Done; a graph's tab can be dragged beside another, and the tab
      bar of a narrow panel scrolls.)
-12. **M11 Data assets and editing comfort** (in progress: everything but one node per job is done).
+12. **M11 Data assets and editing comfort** (in progress: everything but the interface nodes of one node per job is done).
    - **Data assets.** (Done.) A project file holds plain data that scripts and scenes share, instead of
      copying the same values into every object: the settings of an enemy type, a weapon's numbers,
      a level's list of waves. A data asset's shape comes from a declaration: fields with a name, a
@@ -564,7 +564,7 @@ No crate below L6 may use egui, eframe, winit or rfd.
      6.7 ms, interpreted scripts written for many objects 7.2 → 3.7 ms, compiled per-object 4.5 →
      3.3 ms, compiled for many 2.9 → 2.8 ms; fast compiled scripts are held back by the step's
      sequential end, which applies every script's writes in order.)
-   - **One node per job, its pins following what it names.** Today Set Property is seven nodes,
+   - **One node per job, its pins following what it names.** (Done for variables and properties, graph version 9: Variable, Set Variable, Property and Set Property hold the type in `item`; still open: the interface nodes, whose pin would follow an element's kind in a layout file the node does not read.) Today Set Property is seven nodes,
      one per type (Set Property, Set Whole Property, Set Flag Property, …), and so is Property;
      the variables' Get and Set nodes are seven pairs too. Each family becomes one node: the
      property or variable chosen in it decides its Value pin's type (number, whole number, vector,

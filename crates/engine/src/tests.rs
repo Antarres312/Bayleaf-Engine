@@ -2985,13 +2985,22 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     let log = run(&mut session, "graph.node.add", json!({"kind": "log", "position": [200, 0]})).unwrap()["node"].clone();
     run(&mut session, "graph.link.add", json!({"from": {"node": get, "pin": "value"}, "to": {"node": log, "pin": "value"}})).unwrap();
 
-    // A number becomes text: its Get node becomes a Get of text, and the number link goes.
+    // A number becomes text: its Get node stays a Variable and now holds text, and the number link goes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "text"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(get.as_u64().unwrap()).unwrap();
-    assert_eq!(graph.node(id).map(|n| n.kind.as_str()), Some("textVariable"), "the node keeps its place as the new type's");
+    let node = graph.node(id).unwrap();
+    assert_eq!(node.kind, "variable", "one node per job: the kind stays");
+    assert_eq!(bayleaf_script::visual::item_type(node), bayleaf_graph::VariableType::Text, "and its Value takes the new type");
     assert_eq!(graph.variable("count").unwrap().start, json!(""), "3 is no text, so it starts empty");
     assert!(graph.links.iter().all(|l| l.from.node != id), "text does not go into a number input");
+    // Choosing another variable for a node gives it that one's type.
+    run(&mut session, "graph.variable.add", json!({"name": "aim", "type": "vector"})).unwrap();
+    let set = run(&mut session, "graph.node.add", json!({"kind": "setVariable", "position": [0, 200]})).unwrap()["node"].clone();
+    run(&mut session, "graph.node.set", json!({"node": set, "name": "name", "value": "aim"})).unwrap();
+    let set = u32::try_from(set.as_u64().unwrap()).unwrap();
+    let node = session.graph().unwrap().graph.node(set).unwrap();
+    assert_eq!(bayleaf_script::visual::item_type(node), bayleaf_graph::VariableType::Vector, "the node holds what it names");
 
     // One value becomes a list, which starts with items and gets list nodes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "shape": "list", "start": ["a", "b"]})).unwrap();

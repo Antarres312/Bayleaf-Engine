@@ -25,7 +25,7 @@
             ]
           }
         ],
-        "version": 8
+        "version": 9
       },
       "id": 1,
       "outputTypes": [],
@@ -189,6 +189,9 @@
               200.0
             ],
             "values": {
+              "item": [
+                "number"
+              ],
               "name": "scores"
             }
           },
@@ -347,7 +350,7 @@
             "type": "text"
           }
         ],
-        "version": 8
+        "version": 9
       },
       "id": 1,
       "outputTypes": [],
@@ -448,6 +451,9 @@
               200.0
             ],
             "values": {
+              "item": [
+                "number"
+              ],
               "name": "scores"
             }
           },
@@ -606,7 +612,7 @@
             "type": "text"
           }
         ],
-        "version": 8
+        "version": 9
       },
       "id": 2,
       "outputTypes": [],
@@ -1071,7 +1077,7 @@
             "type": "number"
           }
         ],
-        "version": 8
+        "version": 9
       },
       "id": 3,
       "outputTypes": [],

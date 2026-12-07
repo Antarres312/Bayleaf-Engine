@@ -18,8 +18,17 @@ impl Builder {
         Self(Graph::empty(&CATALOG))
     }
 
+    /// A node of `kind`; a typed variable or property node of before version 9 (`setVectorVariable`)
+    /// is the unified node holding that type, as a file of then opens.
     fn node(&mut self, kind: &str, values: serde_json::Value) -> u32 {
+        let (kind, item) = match super::unified_of(kind) {
+            Some((unified, ty)) if unified != kind => (unified, Some(ty)),
+            _ => (kind, None),
+        };
         let id = self.0.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+        if let Some(ty) = item {
+            self.0.set_value(&CATALOG, id, "item", super::item_value(ty)).unwrap();
+        }
         for (name, value) in values.as_object().cloned().unwrap_or_default() {
             self.0.set_value(&CATALOG, id, &name, value).unwrap();
         }
@@ -28,7 +37,7 @@ impl Builder {
 
     /// A Property node naming `name`, declaring the property with `default` if it is not yet.
     fn property(&mut self, kind: &str, name: &str, default: serde_json::Value) -> u32 {
-        let ty = super::property_type(kind).unwrap();
+        let (_, ty) = super::unified_of(kind).unwrap();
         if self.0.property(name).is_none() {
             self.0.add_property(name, ty, Some(default)).unwrap();
         }
@@ -1729,7 +1738,7 @@ fn set_property_changes_this_object_s_property_for_the_rest_of_play() {
     let wrong = b.node("setProperty", json!({ "name": "label" }));
     b.link(log, "then", wrong, "run");
     let problems = compile(&b.0).unwrap_err();
-    assert!(problems.iter().any(|p| p.node == Some(wrong) && p.message.contains("Text property")), "{problems:?}");
+    assert!(problems.iter().any(|p| p.node == Some(wrong) && p.message.contains("text property")), "{problems:?}");
     b.0.remove_node(wrong).unwrap();
 
     let (_, _, mut host) = run(&b.bytes(), &[]);

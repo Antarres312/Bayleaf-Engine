@@ -253,33 +253,33 @@ struct VariableSetParams {
     start: Option<Value>,
 }
 
-/// The node kinds that name a declaration of `ty` by their `name` setting: its Get and Set nodes
-/// (`kinds`), and the list and map nodes.
+/// The node kinds that name a declaration by their `name` setting: its Get and Set nodes (`kinds`),
+/// and the list and map nodes.
 fn naming_kinds(kinds: [&'static str; 2]) -> Vec<&'static str> {
     kinds.into_iter().chain(bayleaf_script::visual::COLLECTION_KINDS).collect()
 }
 
-/// After a declaration `name` went from `old` to `new` type and shape: its Get and Set nodes become
-/// the new type's (`kinds` gives a type's two), keeping their places and the links that still fit,
-/// and its list and map nodes take what it now holds and the type of a map's keys.
+/// After a declaration `name` went from `old` to `new` type and shape: its Get and Set nodes (`kinds`)
+/// take the new type, keeping their kind, their places and the links that still fit, and its list
+/// and map nodes take what it now holds and the type of a map's keys.
 fn follow_retype(
     graph: &mut Graph,
     name: &str,
     old: bayleaf_graph::VariableType,
     new: (bayleaf_graph::VariableType, bayleaf_graph::Shape, bayleaf_graph::VariableType),
-    kinds: fn(bayleaf_graph::VariableType) -> [&'static str; 2],
+    kinds: [&'static str; 2],
 ) -> Result<(), CommandError> {
     let catalog = &bayleaf_script::visual::CATALOG;
     if old != new.0 {
-        let (before, after) = (kinds(old), kinds(new.0));
-        let named: Vec<(u32, usize)> = graph
+        let named: Vec<u32> = graph
             .nodes
             .iter()
-            .filter(|n| n.values.get("name").and_then(Value::as_str) == Some(name))
-            .filter_map(|n| before.iter().position(|k| *k == n.kind).map(|i| (n.id, i)))
+            .filter(|n| kinds.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
+            .map(|n| n.id)
             .collect();
-        for (id, i) in named {
-            graph.change_kind(catalog, id, after[i]).map_err(failed)?;
+        for id in named {
+            graph.set_value(catalog, id, "item", bayleaf_script::visual::item_value(new.0)).map_err(failed)?;
+            graph.drop_unfit_links(catalog, id);
         }
     }
     if !new.1.is_single() {
@@ -297,9 +297,9 @@ fn variable_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let mut trial = graph.clone();
     if new != (ty, shape, key) {
         trial.retype_variable(&p.name, new.0, new.1, new.2).map_err(failed)?;
-        follow_retype(&mut trial, &p.name, ty, new, bayleaf_script::visual::variable_kinds)?;
+        follow_retype(&mut trial, &p.name, ty, new, bayleaf_script::visual::VARIABLE_KINDS)?;
     }
-    trial.set_variable(&p.name, p.rename.as_deref(), p.start, &naming_kinds(bayleaf_script::visual::variable_kinds(new.0))).map_err(failed)?;
+    trial.set_variable(&p.name, p.rename.as_deref(), p.start, &naming_kinds(bayleaf_script::visual::VARIABLE_KINDS)).map_err(failed)?;
     *graph = trial;
     Ok(json!({}))
 }
@@ -372,7 +372,7 @@ fn property_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let mut trial = graph.clone();
     if new != (ty, shape, key) {
         trial.retype_property(&p.name, new.0, new.1, new.2).map_err(failed)?;
-        follow_retype(&mut trial, &p.name, ty, new, bayleaf_script::visual::property_kinds)?;
+        follow_retype(&mut trial, &p.name, ty, new, bayleaf_script::visual::PROPERTY_KINDS)?;
         // Options of the old type that no longer fit (a range on text) go; its words stay.
         if bayleaf_script::visual::check_inspector(&trial).is_err()
             && let Some(kept) = trial.property(&p.name).map(|p| bayleaf_graph::PropertyOptions {
@@ -391,7 +391,7 @@ fn property_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     }
     // Options are checked as the script host checks them, before anything changes.
     bayleaf_script::visual::check_inspector(&trial).map_err(CommandError::BadParams)?;
-    trial.set_property(&p.name, p.rename.as_deref(), p.default, &naming_kinds(bayleaf_script::visual::property_kinds(new.0))).map_err(failed)?;
+    trial.set_property(&p.name, p.rename.as_deref(), p.default, &naming_kinds(bayleaf_script::visual::PROPERTY_KINDS)).map_err(failed)?;
     *graph = trial;
     Ok(json!({}))
 }
@@ -716,8 +716,27 @@ struct AddParams {
 fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: AddParams = parse(params)?;
     let (graph, catalog) = open(session)?;
-    let id = graph.add_node(catalog, &p.kind, p.position).map_err(failed)?;
+    let mut trial = graph.clone();
+    let id = trial.add_node(catalog, &p.kind, p.position).map_err(failed)?;
+    follow_name(&mut trial, catalog, id)?;
+    *graph = trial;
     Ok(json!({ "node": id }))
+}
+
+/// A Variable, Set Variable, Property or Set Property node takes the type the variable or property
+/// it names is declared with (its Value pin follows), dropping links that no longer fit.
+fn follow_name(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, id: u32) -> Result<(), CommandError> {
+    if catalog.domain != bayleaf_script::visual::CATALOG.domain {
+        return Ok(());
+    }
+    let Some(node) = graph.nodes.iter().find(|n| n.id == id) else { return Ok(()) };
+    let Some(ty) = bayleaf_script::visual::named_type(graph, node) else { return Ok(()) };
+    if bayleaf_script::visual::item_type(node) == ty {
+        return Ok(());
+    }
+    graph.set_value(catalog, id, "item", bayleaf_script::visual::item_value(ty)).map_err(failed)?;
+    graph.drop_unfit_links(catalog, id);
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -758,7 +777,12 @@ struct SetParams {
 fn node_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
     let (graph, catalog) = open(session)?;
-    graph.set_value(catalog, p.node, &p.name, p.value).map_err(failed)?;
+    let mut trial = graph.clone();
+    trial.set_value(catalog, p.node, &p.name, p.value).map_err(failed)?;
+    if p.name == "name" {
+        follow_name(&mut trial, catalog, p.node)?;
+    }
+    *graph = trial;
     Ok(json!({}))
 }
 

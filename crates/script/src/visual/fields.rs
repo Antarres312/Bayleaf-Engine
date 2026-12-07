@@ -321,6 +321,9 @@ fn data_variant(node: &Node) -> Option<&'static NodeDef> {
 /// Set Component node (its component's fields, or the properties of the script it names), or a
 /// Function, Return or Call Function node (its function's inputs and outputs).
 pub fn variant(node: &Node) -> Option<&'static NodeDef> {
+    if let Some(def) = super::typed::variant(node) {
+        return Some(def);
+    }
     if super::COLLECTION_KINDS.contains(&node.kind.as_str()) {
         return super::collections::variant(node);
     }

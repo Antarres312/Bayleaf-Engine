@@ -117,7 +117,36 @@ const SEARCH_KINDS: [&str; 3] = ["findWith", "countWith", "forEachWith"];
 
 /// Renamed nodes' earlier labels, by kind: the Add Node search still finds a node by them, but they
 /// are never shown (docs/feature-names.md).
-const FORMER_LABELS: [(&str, &str); 3] = [("blend", "Blend"), ("numberToText", "Number to Text"), ("raycast", "Raycast")];
+const FORMER_LABELS: [(&str, &str); 27] = [
+    ("blend", "Blend"),
+    ("numberToText", "Number to Text"),
+    ("raycast", "Raycast"),
+    // Before one node per job, each type had its own variable and property nodes.
+    ("variable", "Vector Variable"),
+    ("variable", "True/False Variable"),
+    ("variable", "Whole Number Variable"),
+    ("variable", "Text Variable"),
+    ("variable", "Object Variable"),
+    ("variable", "Color Variable"),
+    ("setVariable", "Set Vector Variable"),
+    ("setVariable", "Set True/False Variable"),
+    ("setVariable", "Set Whole Number Variable"),
+    ("setVariable", "Set Text Variable"),
+    ("setVariable", "Set Object Variable"),
+    ("setVariable", "Set Color Variable"),
+    ("property", "Whole Number Property"),
+    ("property", "True/False Property"),
+    ("property", "Vector Property"),
+    ("property", "Color Property"),
+    ("property", "Text Property"),
+    ("property", "Object Property"),
+    ("setProperty", "Set Whole Number Property"),
+    ("setProperty", "Set True/False Property"),
+    ("setProperty", "Set Vector Property"),
+    ("setProperty", "Set Color Property"),
+    ("setProperty", "Set Text Property"),
+    ("setProperty", "Set Object Property"),
+];
 
 /// Keeps the property names of nodes that name a script in step with what the script declares now:
 /// one edit per node that changed, so it undoes, and links to properties the script dropped go away.
@@ -1601,12 +1630,9 @@ fn setting_row(
     let field = Rect::from_min_max(pos2(row.left() + label_width, row.top() + 2.0), pos2(row.right(), row.bottom() - 2.0));
     let key = format!("graph set {} {} {gesture}", node.id, setting.name);
     let name = crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]);
-    // A variable node picks its variable from the script's own, of its type.
-    if setting.name == "name"
-        && let Some(ty) =
-            bayleaf_engine::graph::VariableType::ALL.into_iter().find(|ty| bayleaf_engine::script::visual::variable_kinds(*ty).contains(&node.kind.as_str()))
-    {
-        variable_picker(ui, lists.graph, node, ty, setting, field, requests);
+    // A variable node picks its variable from the script's own; its Value takes that one's type.
+    if setting.name == "name" && bayleaf_engine::script::visual::VARIABLE_KINDS.contains(&node.kind.as_str()) {
+        variable_picker(ui, lists.graph, node, bayleaf_engine::script::visual::item_type(node), setting, field, requests);
         return;
     }
     // A list or map node picks one the script declares, of its kind; it keeps what that one holds.
@@ -1635,11 +1661,9 @@ fn setting_row(
         function_picker(ui, lists.graph, node, setting, field, requests);
         return;
     }
-    // A Property or Set Property node picks a property of its type.
-    if setting.name == "name"
-        && let Some(ty) = bayleaf_engine::script::visual::property_type(&node.kind)
-    {
-        property_picker(ui, lists.graph, node, ty, setting, field, requests);
+    // A Property or Set Property node picks a property; its Value takes that one's type.
+    if setting.name == "name" && bayleaf_engine::script::visual::PROPERTY_KINDS.contains(&node.kind.as_str()) {
+        property_picker(ui, lists.graph, node, bayleaf_engine::script::visual::item_type(node), setting, field, requests);
         return;
     }
     // Get, Try Get and Set Component pick a component whose fields scripts can use; the node's
@@ -1847,9 +1871,10 @@ fn variable_picker(
         bayleaf_engine::graph::SettingKind::Name(default) => default,
         _ => "",
     };
-    let kinds = bayleaf_engine::script::visual::variable_kinds(ty);
+    let kinds = bayleaf_engine::script::visual::VARIABLE_KINDS;
     let current = node.values.get("name").and_then(Value::as_str).unwrap_or(default).to_owned();
-    let mut names: Vec<String> = graph.variables.iter().filter(|v| v.ty == ty).map(|v| v.name.clone()).collect();
+    // Every variable that holds one value, of any type: the node takes the type of the one chosen.
+    let mut names: Vec<String> = graph.variables.iter().filter(|v| v.shape.is_single()).map(|v| v.name.clone()).collect();
     for other in graph.nodes.iter().filter(|n| kinds.contains(&n.kind.as_str())) {
         if let Some(used) = other.values.get("name").and_then(Value::as_str).or(Some(default))
             && !names.iter().any(|n| n == used)
@@ -2067,7 +2092,8 @@ fn property_picker(
     requests: &mut Requests,
 ) {
     let current = node.values.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let names: Vec<String> = graph.properties.iter().filter(|p| p.ty == ty).map(|p| p.name.clone()).collect();
+    // Every property that holds one value, of any type: the node takes the type of the one chosen.
+    let names: Vec<String> = graph.properties.iter().filter(|p| p.shape.is_single()).map(|p| p.name.clone()).collect();
     let shown = if current.is_empty() { tl("Choose a property").to_owned() } else { current.clone() };
     let response = ui.put(field, |ui: &mut egui::Ui| {
         craft_ui::ComboBox::from_id_salt(("property", node.id))

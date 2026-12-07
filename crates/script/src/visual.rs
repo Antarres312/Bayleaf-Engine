@@ -17,6 +17,8 @@ mod collections;
 pub use collections::adopted_item;
 mod fields;
 pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
+mod typed;
+pub use typed::{PROPERTY_KINDS, VARIABLE_KINDS, item_type, item_value, named_type, node_type, unified_of};
 
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
@@ -84,6 +86,10 @@ pub const TEXT_VARIABLE_BYTES: u32 = 1024;
 pub(crate) const TARGET: PinDef = pin("target", "Object", PinType::Object);
 /// The property a Property or Set Property node names, declared in the script's panel.
 const PROPERTY_NAME: SettingDef = SettingDef { name: "name", label: "Property", kind: SettingKind::Name("") };
+/// The type of the variable or property a Variable, Set Variable, Property or Set Property node
+/// names (`["vector"]`; a number when left out), which its Value pin takes; kept in step with the
+/// declaration by the `graph.*` commands, and not shown.
+const TYPE_ITEM: SettingDef = SettingDef { name: "item", label: "Type", kind: SettingKind::Names };
 
 /// A Property node of one type: the property's value as an output.
 macro_rules! get_property {
@@ -95,7 +101,7 @@ macro_rules! get_property {
             description: $description,
             inputs: &[],
             outputs: &[pin("value", "Value", $ty)],
-            settings: &[PROPERTY_NAME],
+            settings: &[PROPERTY_NAME, TYPE_ITEM],
             unique: false,
         }
     };
@@ -111,7 +117,7 @@ macro_rules! set_property {
             description: $description,
             inputs: &[RUN, $value],
             outputs: &[THEN],
-            settings: &[PROPERTY_NAME],
+            settings: &[PROPERTY_NAME, TYPE_ITEM],
             unique: false,
         }
     };
@@ -306,143 +312,23 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
-            kind: "setVectorVariable",
-            label: "Set Vector Variable",
-            category: "Variables",
-            description: "Keeps a vector under a name, for this script on this object. It starts where the Variables panel says, or at 0, 0, 0.",
-            inputs: &[RUN, vector("value", "Value", [0.0; 3])],
-            outputs: &[THEN],
-            settings: &[VECTOR_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "vectorVariable",
-            label: "Vector Variable",
-            category: "Variables",
-            description: "The vector Set Vector Variable last kept under this name, or 0, 0, 0.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", Vec3)],
-            settings: &[VECTOR_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "setFlag",
-            label: "Set True/False Variable",
-            category: "Variables",
-            description: "Keeps true or false under a name, for this script on this object. It starts as the Variables panel says, or false.",
-            inputs: &[RUN, PinDef::with("value", "Value", Bool, PinDefault::Bool(false))],
-            outputs: &[THEN],
-            settings: &[FLAG],
-            unique: false,
-        },
-        NodeDef {
-            kind: "flag",
-            label: "True/False Variable",
-            category: "Variables",
-            description: "What Set True/False Variable last kept under this name, or false.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", Bool)],
-            settings: &[FLAG],
-            unique: false,
-        },
-        NodeDef {
-            kind: "setWholeVariable",
-            label: "Set Whole Number Variable",
-            category: "Variables",
-            description: "Keeps a whole number under a name, for this script on this object. It starts where the Variables panel says, or at 0.",
-            inputs: &[RUN, PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))],
-            outputs: &[THEN],
-            settings: &[WHOLE_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "wholeVariable",
-            label: "Whole Number Variable",
-            category: "Variables",
-            description: "The whole number Set Whole Number Variable last kept under this name, or what it starts at.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", PinType::Int)],
-            settings: &[WHOLE_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "setTextVariable",
-            label: "Set Text Variable",
-            category: "Variables",
-            description: "Keeps text under a name, for this script on this object (up to 1024 bytes; longer text is cut). It starts as the Variables panel says, or empty.",
-            inputs: &[RUN, text("value", "Value", "")],
-            outputs: &[THEN],
-            settings: &[TEXT_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "textVariable",
-            label: "Text Variable",
-            category: "Variables",
-            description: "The text Set Text Variable last kept under this name, or what it starts as.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", PinType::Text)],
-            settings: &[TEXT_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "setObjectVariable",
-            label: "Set Object Variable",
-            category: "Variables",
-            description: "Keeps an object under a name, for this script on this object, from step to step. It starts as none.",
-            inputs: &[RUN, pin("value", "Value", PinType::Object)],
-            outputs: &[THEN],
-            settings: &[OBJECT_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "objectVariable",
-            label: "Object Variable",
-            category: "Variables",
-            description: "The object Set Object Variable last kept under this name; none (Found false) before that, or once the object is gone.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
-            settings: &[OBJECT_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "setColorVariable",
-            label: "Set Color Variable",
-            category: "Variables",
-            description: "Keeps a colour under a name, for this script on this object. It starts as the Variables panel says, or white.",
-            inputs: &[RUN, PinDef::with("value", "Value", PinType::Color, PinDefault::Color([1.0; 3]))],
-            outputs: &[THEN],
-            settings: &[COLOR_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
-            kind: "colorVariable",
-            label: "Color Variable",
-            category: "Variables",
-            description: "The colour Set Color Variable last kept under this name, or what it starts as.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", PinType::Color)],
-            settings: &[COLOR_VARIABLE],
-            unique: false,
-        },
-        NodeDef {
             kind: "setVariable",
             label: "Set Variable",
             category: "Variables",
-            description: "Keeps a number under a name, for this script on this object. It starts where the Variables panel says, or at 0.",
+            description: "Keeps a value under a name, for this script on this object: a number, whole number, true/false, vector, colour, text or object, as the variable is declared. It starts where the Variables panel says.",
             inputs: &[RUN, number("value", "Value", Float, 0.0)],
             outputs: &[THEN],
-            settings: &[VARIABLE],
+            settings: &[VARIABLE, TYPE_ITEM],
             unique: false,
         },
         NodeDef {
             kind: "variable",
             label: "Variable",
             category: "Variables",
-            description: "The number Set Variable last kept under this name, or 0.",
+            description: "The value Set Variable last kept under this name, or what it starts at; its Value takes the variable's type (an object one also says whether it is still there).",
             inputs: &[],
             outputs: &[pin("value", "Value", Float)],
-            settings: &[VARIABLE],
+            settings: &[VARIABLE, TYPE_ITEM],
             unique: false,
         },
         NodeDef {
@@ -496,63 +382,17 @@ pub const CATALOG: Catalog = Catalog {
             &[pin("vector", "Vector", Vec3)],
             &[pin("x", "X", Float), pin("y", "Y", Float), pin("z", "Z", Float)],
         ),
-        get_property!("property", "Property", "A number property: set per object in the Inspector, else its default in the script's panel.", Float),
-        get_property!("wholeProperty", "Whole Number Property", "A whole-number property: set per object in the Inspector, else its default.", PinType::Int),
-        get_property!("flagProperty", "True/False Property", "A true/false property: set per object in the Inspector, else its default.", Bool),
-        get_property!("vectorProperty", "Vector Property", "A vector property: set per object in the Inspector, else its default.", Vec3),
-        get_property!("colorProperty", "Color Property", "A colour property: set per object in the Inspector, else its default.", PinType::Color),
-        get_property!("textProperty", "Text Property", "A text property: set per object in the Inspector, else its default.", PinType::Text),
-        NodeDef {
-            kind: "objectProperty",
-            label: "Object Property",
-            category: "Properties",
-            description: "An object property: the object of the scene chosen per object in the Inspector (by its name); none (Found false) when none is chosen or it is not there.",
-            inputs: &[],
-            outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
-            settings: &[PROPERTY_NAME],
-            unique: false,
-        },
+        get_property!(
+            "property",
+            "Property",
+            "A property of this script: set per object in the Inspector, else its default in the script's panel; its Value takes the property's type.",
+            Float
+        ),
         set_property!(
             "setProperty",
             "Set Property",
-            "Sets this script's number property on this object, for the rest of play.",
+            "Sets a property of this script on this object, for the rest of play; its Value takes the property's type.",
             number("value", "Value", Float, 0.0)
-        ),
-        set_property!(
-            "setWholeProperty",
-            "Set Whole Number Property",
-            "Sets this script's whole-number property on this object, for the rest of play.",
-            PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))
-        ),
-        set_property!(
-            "setFlagProperty",
-            "Set True/False Property",
-            "Sets this script's true/false property on this object, for the rest of play.",
-            PinDef::with("value", "Value", Bool, PinDefault::Bool(false))
-        ),
-        set_property!(
-            "setVectorProperty",
-            "Set Vector Property",
-            "Sets this script's vector property on this object, for the rest of play.",
-            vector("value", "Value", [0.0; 3])
-        ),
-        set_property!(
-            "setColorProperty",
-            "Set Color Property",
-            "Sets this script's colour property on this object, for the rest of play.",
-            PinDef::with("value", "Value", PinType::Color, PinDefault::Color([1.0; 3]))
-        ),
-        set_property!(
-            "setTextProperty",
-            "Set Text Property",
-            "Sets this script's text property on this object, for the rest of play.",
-            text("value", "Value", "")
-        ),
-        set_property!(
-            "setObjectProperty",
-            "Set Object Property",
-            "Sets this script's object property on this object to the linked object (by its name), for the rest of play.",
-            pin("value", "Object", PinType::Object)
         ),
         NodeDef {
             kind: "functionStart",
@@ -1459,6 +1299,179 @@ pub const CATALOG: Catalog = Catalog {
     ],
 };
 
+/// The nodes of one type each that Variable, Set Variable, Property and Set Property replaced
+/// (version 9): not in the catalog, so no graph adds one, but a file before version 9 is upgraded
+/// from them, and the compiler works on a copy of the graph where each unified node is the typed
+/// node of its type again (see [`typed`]).
+const TYPED_NODES: &[NodeDef] = &[
+    NodeDef {
+        kind: "setVectorVariable",
+        label: "Set Vector Variable",
+        category: "Variables",
+        description: "Keeps a vector under a name, for this script on this object. It starts where the Variables panel says, or at 0, 0, 0.",
+        inputs: &[RUN, vector("value", "Value", [0.0; 3])],
+        outputs: &[THEN],
+        settings: &[VECTOR_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "vectorVariable",
+        label: "Vector Variable",
+        category: "Variables",
+        description: "The vector Set Vector Variable last kept under this name, or 0, 0, 0.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", Vec3)],
+        settings: &[VECTOR_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "setFlag",
+        label: "Set True/False Variable",
+        category: "Variables",
+        description: "Keeps true or false under a name, for this script on this object. It starts as the Variables panel says, or false.",
+        inputs: &[RUN, PinDef::with("value", "Value", Bool, PinDefault::Bool(false))],
+        outputs: &[THEN],
+        settings: &[FLAG],
+        unique: false,
+    },
+    NodeDef {
+        kind: "flag",
+        label: "True/False Variable",
+        category: "Variables",
+        description: "What Set True/False Variable last kept under this name, or false.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", Bool)],
+        settings: &[FLAG],
+        unique: false,
+    },
+    NodeDef {
+        kind: "setWholeVariable",
+        label: "Set Whole Number Variable",
+        category: "Variables",
+        description: "Keeps a whole number under a name, for this script on this object. It starts where the Variables panel says, or at 0.",
+        inputs: &[RUN, PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))],
+        outputs: &[THEN],
+        settings: &[WHOLE_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "wholeVariable",
+        label: "Whole Number Variable",
+        category: "Variables",
+        description: "The whole number Set Whole Number Variable last kept under this name, or what it starts at.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Int)],
+        settings: &[WHOLE_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "setTextVariable",
+        label: "Set Text Variable",
+        category: "Variables",
+        description: "Keeps text under a name, for this script on this object (up to 1024 bytes; longer text is cut). It starts as the Variables panel says, or empty.",
+        inputs: &[RUN, text("value", "Value", "")],
+        outputs: &[THEN],
+        settings: &[TEXT_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "textVariable",
+        label: "Text Variable",
+        category: "Variables",
+        description: "The text Set Text Variable last kept under this name, or what it starts as.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Text)],
+        settings: &[TEXT_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "setObjectVariable",
+        label: "Set Object Variable",
+        category: "Variables",
+        description: "Keeps an object under a name, for this script on this object, from step to step. It starts as none.",
+        inputs: &[RUN, pin("value", "Value", PinType::Object)],
+        outputs: &[THEN],
+        settings: &[OBJECT_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "objectVariable",
+        label: "Object Variable",
+        category: "Variables",
+        description: "The object Set Object Variable last kept under this name; none (Found false) before that, or once the object is gone.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
+        settings: &[OBJECT_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "setColorVariable",
+        label: "Set Color Variable",
+        category: "Variables",
+        description: "Keeps a colour under a name, for this script on this object. It starts as the Variables panel says, or white.",
+        inputs: &[RUN, PinDef::with("value", "Value", PinType::Color, PinDefault::Color([1.0; 3]))],
+        outputs: &[THEN],
+        settings: &[COLOR_VARIABLE],
+        unique: false,
+    },
+    NodeDef {
+        kind: "colorVariable",
+        label: "Color Variable",
+        category: "Variables",
+        description: "The colour Set Color Variable last kept under this name, or what it starts as.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Color)],
+        settings: &[COLOR_VARIABLE],
+        unique: false,
+    },
+    get_property!("wholeProperty", "Whole Number Property", "A whole-number property: set per object in the Inspector, else its default.", PinType::Int),
+    get_property!("flagProperty", "True/False Property", "A true/false property: set per object in the Inspector, else its default.", Bool),
+    get_property!("vectorProperty", "Vector Property", "A vector property: set per object in the Inspector, else its default.", Vec3),
+    get_property!("colorProperty", "Color Property", "A colour property: set per object in the Inspector, else its default.", PinType::Color),
+    get_property!("textProperty", "Text Property", "A text property: set per object in the Inspector, else its default.", PinType::Text),
+    NodeDef {
+        kind: "objectProperty",
+        label: "Object Property",
+        category: "Properties",
+        description: "An object property: the object of the scene chosen per object in the Inspector (by its name); none (Found false) when none is chosen or it is not there.",
+        inputs: &[],
+        outputs: &[pin("value", "Value", PinType::Object), pin("found", "Found", Bool)],
+        settings: &[PROPERTY_NAME],
+        unique: false,
+    },
+    set_property!(
+        "setWholeProperty",
+        "Set Whole Number Property",
+        "Sets this script's whole-number property on this object, for the rest of play.",
+        PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))
+    ),
+    set_property!(
+        "setFlagProperty",
+        "Set True/False Property",
+        "Sets this script's true/false property on this object, for the rest of play.",
+        PinDef::with("value", "Value", Bool, PinDefault::Bool(false))
+    ),
+    set_property!(
+        "setVectorProperty",
+        "Set Vector Property",
+        "Sets this script's vector property on this object, for the rest of play.",
+        vector("value", "Value", [0.0; 3])
+    ),
+    set_property!(
+        "setColorProperty",
+        "Set Color Property",
+        "Sets this script's colour property on this object, for the rest of play.",
+        PinDef::with("value", "Value", PinType::Color, PinDefault::Color([1.0; 3]))
+    ),
+    set_property!("setTextProperty", "Set Text Property", "Sets this script's text property on this object, for the rest of play.", text("value", "Value", "")),
+    set_property!(
+        "setObjectProperty",
+        "Set Object Property",
+        "Sets this script's object property on this object to the linked object (by its name), for the rest of play.",
+        pin("value", "Object", PinType::Object)
+    ),
+];
+
 /// Most WebAssembly text one graph may produce (shared chains are copied, so this can grow).
 const MAX_TEXT: usize = 8 << 20;
 /// Where static text starts in the module's memory. Bytes 0..36 hold the transform.
@@ -1513,7 +1526,7 @@ struct Compiler<'g> {
 
 /// Compiles a visual script into a WebAssembly module.
 /// The node kinds that read and set a variable of `ty`, by their `name` setting: the Get node first.
-pub fn variable_kinds(ty: VariableType) -> [&'static str; 2] {
+fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
     match ty {
         VariableType::Number => ["variable", "setVariable"],
         VariableType::Vector => ["vectorVariable", "setVectorVariable"],
@@ -1526,7 +1539,7 @@ pub fn variable_kinds(ty: VariableType) -> [&'static str; 2] {
 }
 
 /// The Property and Set Property node kinds for each property type.
-pub fn property_kinds(ty: VariableType) -> [&'static str; 2] {
+fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
     match ty {
         VariableType::Number => ["property", "setProperty"],
         VariableType::WholeNumber => ["wholeProperty", "setWholeProperty"],
@@ -1539,8 +1552,8 @@ pub fn property_kinds(ty: VariableType) -> [&'static str; 2] {
 }
 
 /// The property type a Property or Set Property node kind reads or sets.
-pub fn property_type(kind: &str) -> Option<VariableType> {
-    VariableType::ALL.into_iter().find(|ty| property_kinds(*ty).contains(&kind))
+fn typed_property_type(kind: &str) -> Option<VariableType> {
+    VariableType::ALL.into_iter().find(|ty| typed_property_kinds(*ty).contains(&kind))
 }
 
 /// How the scene and the Inspector call a property of this type.
@@ -1615,12 +1628,20 @@ const OLD_PROPERTY_NAMES: [(&str, &str); 7] = [
 /// Moves what visual scripts before version 5 kept on their Property nodes (each one's name and
 /// default) into the script's declared properties; the first node of a name gives its default.
 fn upgrade(graph: &mut Graph, read: u32) {
-    if read >= 5 {
-        return;
+    if read < 5 {
+        move_property_defaults(graph);
     }
+    // Version 9: one node per job.
+    if read < 9 {
+        typed::upgrade(graph);
+    }
+}
+
+/// Before version 5: what each Property node kept goes to the declared properties (see [`upgrade`]).
+fn move_property_defaults(graph: &mut Graph) {
     let mut declared = Vec::new();
     for node in &mut graph.nodes {
-        let Some(ty) = property_type(&node.kind) else { continue };
+        let Some(ty) = typed_property_type(&node.kind) else { continue };
         let old_name = OLD_PROPERTY_NAMES.iter().find(|(k, _)| *k == node.kind).map_or("speed", |(_, n)| *n);
         let name = node.values.get("name").and_then(serde_json::Value::as_str).unwrap_or(old_name).to_owned();
         node.values.insert("name".to_owned(), serde_json::json!(name));
@@ -1654,6 +1675,14 @@ pub fn compile(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
 /// The WebAssembly text of a visual script.
 pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     graph.check(&CATALOG).map_err(|e| vec![Problem::graph(e.to_string())])?;
+    let mismatched = typed::mismatched(graph);
+    if !mismatched.is_empty() {
+        return Err(mismatched);
+    }
+    // The compiler reads each Variable, Set Variable, Property and Set Property as the typed node of
+    // its type.
+    let typed = typed::typed(graph);
+    let graph: &Graph = &typed;
     let mut c = Compiler {
         graph,
         data: Vec::new(),
@@ -1729,14 +1758,14 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     }
     let functions = compile_functions(&mut c, &mut problems);
     // A variable node names one value, never a list or map.
-    for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| variable_kinds(*ty).contains(&n.kind.as_str()))) {
+    for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| typed_variable_kinds(*ty).contains(&n.kind.as_str()))) {
         let name = c.setting_text(node.id, "name", "");
         if let Some(v) = graph.variable(&name).filter(|v| !v.shape.is_single()) {
             problems.push(Problem::on(node.id, format!("{name} is a {}: use the list and map nodes", v.shape.label().to_lowercase())));
         }
     }
     // Nodes naming a property that is not declared still declare it, at the type's zero.
-    for node in graph.nodes.iter().filter(|n| property_type(&n.kind).is_some()) {
+    for node in graph.nodes.iter().filter(|n| typed_property_type(&n.kind).is_some()) {
         if let Err(p) = c.property_of(node.id) {
             problems.push(p);
         }
@@ -1758,7 +1787,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     // One global per variable name; names are letters, digits and _, so they are valid identifiers.
     // Declared variables start at their values; names nodes use without a declaration start at zero.
     let named = |ty: VariableType, default: &str| -> std::collections::BTreeMap<String, serde_json::Value> {
-        let kinds = variable_kinds(ty);
+        let kinds = typed_variable_kinds(ty);
         let mut names: std::collections::BTreeMap<String, serde_json::Value> =
             graph.nodes.iter().filter(|n| kinds.contains(&n.kind.as_str())).map(|n| (c.setting_text(n.id, "name", default), ty.zero())).collect();
         names.extend(graph.variables.iter().filter(|v| v.ty == ty && v.shape.is_single()).map(|v| (v.name.clone(), v.start.clone())));
@@ -2209,7 +2238,7 @@ impl Compiler<'_> {
     /// The property a Property or Set Property node names, after checking its type: a declared one,
     /// or one the node declares at the type's zero.
     fn property_of(&mut self, node: u32) -> Result<String, Problem> {
-        let ty = self.graph.node(node).and_then(|n| property_type(&n.kind)).unwrap_or(VariableType::Number);
+        let ty = self.graph.node(node).and_then(|n| typed_property_type(&n.kind)).unwrap_or(VariableType::Number);
         let name = self.setting_text(node, "name", "");
         if name.is_empty() {
             return Err(Problem::on(node, "choose a property"));
@@ -2557,7 +2586,7 @@ impl Compiler<'_> {
             }
             "setProperty" | "setWholeProperty" | "setFlagProperty" | "setVectorProperty" | "setColorProperty" | "setTextProperty" | "setObjectProperty" => {
                 let name = self.property_of(next)?;
-                let ty = property_type(&n.kind).unwrap_or(VariableType::Number);
+                let ty = typed_property_type(&n.kind).unwrap_or(VariableType::Number);
                 let (at, len) = self.text(name.as_bytes());
                 let key = format!("(i32.const {at}) (i32.const {len})");
                 let value = self.input(next, "value")?;
@@ -3142,7 +3171,7 @@ fn declare_storage(c: &mut Compiler<'_>) {
     let mut starts: std::collections::BTreeMap<String, String> = graph
         .nodes
         .iter()
-        .filter(|n| variable_kinds(VariableType::Text).contains(&n.kind.as_str()))
+        .filter(|n| typed_variable_kinds(VariableType::Text).contains(&n.kind.as_str()))
         .map(|n| (c.setting_text(n.id, "name", "label"), String::new()))
         .collect();
     starts.extend(

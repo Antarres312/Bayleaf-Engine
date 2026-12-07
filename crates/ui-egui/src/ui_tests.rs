@@ -1859,7 +1859,13 @@ fn text_and_object_variables_are_added_in_the_panel_with_their_own_start_values(
     assert_eq!(declared(&harness, "text").map(|(_, start)| start), Some(json!("Ready")), "the start is typed in the panel");
     harness.get_by_label("Set text").click();
     harness.run();
-    assert!(graph(&harness).nodes.iter().any(|n| n.kind == "setTextVariable"), "Set places a Set Text Variable node");
+    assert!(
+        graph(&harness)
+            .nodes
+            .iter()
+            .any(|n| n.kind == "setVariable" && bayleaf_engine::script::visual::item_type(n) == bayleaf_engine::graph::VariableType::Text),
+        "Set places a Set Variable node holding text"
+    );
 
     harness.get_by_label("Add Variable").click();
     harness.run();
@@ -2080,8 +2086,17 @@ fn a_typed_property_is_added_in_the_panel_and_edited_with_its_own_field_in_the_i
     harness.run();
     harness.get_by_label("Set property label").click();
     harness.run();
-    let kinds: Vec<String> = graph(&harness).nodes.iter().filter(|n| n.values.get("name") == Some(&json!("label"))).map(|n| n.kind.clone()).collect();
-    assert!(kinds.contains(&"textProperty".to_owned()) && kinds.contains(&"setTextProperty".to_owned()), "{kinds:?}");
+    let kinds: Vec<(String, bayleaf_engine::graph::VariableType)> = graph(&harness)
+        .nodes
+        .iter()
+        .filter(|n| n.values.get("name") == Some(&json!("label")))
+        .map(|n| (n.kind.clone(), bayleaf_engine::script::visual::item_type(n)))
+        .collect();
+    assert!(
+        kinds.contains(&("property".to_owned(), bayleaf_engine::graph::VariableType::Text))
+            && kinds.contains(&("setProperty".to_owned(), bayleaf_engine::graph::VariableType::Text)),
+        "{kinds:?}"
+    );
     // The default is edited in the panel.
     harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Start of label").click();
     harness.run();
@@ -3727,7 +3742,10 @@ fn a_variables_type_changes_from_its_menu_and_its_nodes_follow() {
     harness.run();
     let g = graph(&harness);
     assert_eq!(g.variable("number").map(|v| v.ty), Some(bayleaf_engine::graph::VariableType::Text));
-    assert!(g.nodes.iter().any(|n| n.kind == "textVariable"), "its Get node reads text now");
+    assert!(
+        g.nodes.iter().any(|n| n.kind == "variable" && bayleaf_engine::script::visual::item_type(n) == bayleaf_engine::graph::VariableType::Text),
+        "its Get node reads text now"
+    );
     assert!(harness.query_by_label_contains("this visual script compiles").is_some(), "{}", harness.state().status);
 }
 
