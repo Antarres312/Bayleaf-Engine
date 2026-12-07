@@ -48,8 +48,12 @@ pub fn module_bytes(path: &Path) -> Result<Vec<u8>, ScriptError> {
 
 /// ABI version the host implements.
 pub const ABI_VERSION: i32 = 1;
-/// Instructions one call may run before it is stopped.
+/// Instructions one call may run before it is stopped, unless the game sets another limit
+/// ([`ScriptHost::set_fuel_per_call`]).
 pub const FUEL_PER_CALL: u64 = 10_000_000;
+/// The least and the most a game may let one call run.
+pub const MIN_FUEL_PER_CALL: u64 = 100_000;
+pub const MAX_FUEL_PER_CALL: u64 = 1_000_000_000;
 /// Largest linear memory a script may grow to.
 pub const MEMORY_LIMIT: usize = 64 << 20;
 /// Longest text a single `log` call may pass.
@@ -838,6 +842,8 @@ fn object_kinds(scene: &Scene, id: StableId) -> Vec<String> {
 struct HostState<L> {
     /// The object this instance belongs to.
     object: StableId,
+    /// Instructions each of its calls may run (`ScriptHost::set_fuel_per_call`).
+    fuel: u64,
     world: Arc<WorldView>,
     /// Transforms of other objects this call set, applied after it.
     writes: Vec<(StableId, [f32; 9], [f64; 3])>,
@@ -1143,6 +1149,7 @@ impl<L> HostState<L> {
     fn new(object: StableId, transform: [f32; 9], properties: Properties, time: f64, input: &Arc<Input>, limits: L) -> Self {
         Self {
             object,
+            fuel: FUEL_PER_CALL,
             world: Arc::new(WorldView::default()),
             writes: Vec::new(),
             position: [transform[0], transform[1], transform[2]].map(f64::from),

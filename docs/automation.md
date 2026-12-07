@@ -224,6 +224,9 @@ it out: no physics world, sounds silent, no meshes or sprites in the views, the 
 Data that uses it is kept as written and comes back when the module is on again; play mode says
 what it left out in the console.
 
+`settings.game.scriptFuel` in `project.settings.set` (project format 14) is how many WebAssembly
+instructions one call of a script may run before the script is stopped: 100,000 to 1,000,000,000,
+10 million unless set (see `docs/script-abi.md`).
 `settings.graphics` in `project.settings.set` sets how every scene's shadows are drawn, in the
 editor's views, `scene.render` and the exported game: `shadowResolution` (texels per side of each
 shadow map: 512, 1024, 2048 or 4096), `shadowCascades` (how many maps a sun's shadow is split

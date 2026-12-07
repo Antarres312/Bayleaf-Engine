@@ -251,6 +251,14 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_parallel(on))
     }
 
+    /// How many WebAssembly instructions each call of the scripts loaded from now on may run before
+    /// it is stopped, kept between [`crate::MIN_FUEL_PER_CALL`] and [`crate::MAX_FUEL_PER_CALL`]
+    /// ([`crate::FUEL_PER_CALL`] unless set). A module that runs many objects gets this much for
+    /// each of them a step. The answer is the limit kept.
+    pub fn set_fuel_per_call(&mut self, fuel: u64) -> u64 {
+        each!(&mut self.0, host => host.set_fuel_per_call(fuel))
+    }
+
     /// How long each script's update took since this was last asked (for the profiler).
     pub fn take_timings(&mut self) -> Vec<(String, std::time::Duration)> {
         each!(&mut self.0, host => host.take_timings())

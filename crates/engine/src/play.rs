@@ -427,7 +427,9 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
         })
         .with_natives(session.native_scripts.clone());
     // Before any script loads: a module that runs many objects is split for several threads then.
-    host.set_parallel(crate::project_cmds::settings_of(session).game.script_threads);
+    let game = crate::project_cmds::settings_of(session).game;
+    host.set_parallel(game.script_threads);
+    host.set_fuel_per_call(game.script_fuel);
     match project_input(session) {
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
         Err(problem) => problems.push(format!("The project's Input Map: {problem}")),

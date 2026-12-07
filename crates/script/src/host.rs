@@ -18,10 +18,10 @@ use super::{Error, LinkError, error, instantiate, limits, out_of_fuel, trap_mess
 use super::{from_val, to_val};
 use crate::{
     ABI_VERSION, DeclaredEvent, Description, EVERY_OBJECT, EventArg, FUEL_PER_CALL, GameState, Input, LogLine, MAX_COLLECTION_ITEMS, MAX_DECLARED_EVENTS,
-    MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL, MAX_OBJECT_REFS,
-    MAX_REQUESTS_PER_CALL, MAX_STORED_COLLECTIONS, MAX_SUBSCRIPTIONS, MapKey, Message, Ordered, Properties, PropertyWrite, Request, Scope, ScriptError,
-    ScriptFault, ScriptValues, SharedData, SharedState, Stored, Subscription, Velocities, WorldView, actions, field_numbers, kind_key, lock, menu_path,
-    merged_position, module_bytes, read_position, read_transform, readable_component, script_keys, transform_from, visual,
+    MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_FUEL_PER_CALL, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL,
+    MAX_OBJECT_REFS, MAX_REQUESTS_PER_CALL, MAX_STORED_COLLECTIONS, MAX_SUBSCRIPTIONS, MIN_FUEL_PER_CALL, MapKey, Message, Ordered, Properties, PropertyWrite,
+    Request, Scope, ScriptError, ScriptFault, ScriptValues, SharedData, SharedState, Stored, Subscription, Velocities, WorldView, actions, field_numbers,
+    kind_key, lock, menu_path, merged_position, module_bytes, read_position, read_transform, readable_component, script_keys, transform_from, visual,
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
@@ -41,7 +41,8 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
         return Ok(Description::default());
     };
     let invalid = |message: String| ScriptError::Invalid(name.to_owned(), format!("bayleaf_describe: {message}"));
-    store.set_fuel(FUEL_PER_CALL).map_err(|e| invalid(e.to_string()))?;
+    let fuel = store.data().fuel;
+    store.set_fuel(fuel).map_err(|e| invalid(e.to_string()))?;
     let packed = describe.call(&mut *store, ()).map_err(|e| ScriptError::Trapped { module: name.to_owned(), message: trap_message(&e) })? as u64;
     let (ptr, len) = ((packed >> 32) as u32, packed as u32);
     if len > MAX_DESCRIPTION_BYTES {
@@ -206,7 +207,8 @@ impl Instance {
         let Calls::Batch { detach, .. } = &self.calls else { return };
         let mut store = self.store();
         store.data_mut().running = false;
-        let _ = store.set_fuel(FUEL_PER_CALL);
+        let fuel = store.data().fuel;
+        let _ = store.set_fuel(fuel);
         let _ = detach.call(&mut *store, self.slot as i32);
     }
 }
@@ -288,6 +290,8 @@ pub struct ScriptHost {
     /// Whether a step's updates run in stages, on several threads where the build can (see
     /// [`ScriptHost::set_parallel`]).
     parallel: bool,
+    /// Instructions each call of a script loaded from now may run ([`ScriptHost::set_fuel_per_call`]).
+    fuel: u64,
 }
 
 impl ScriptHost {
@@ -325,6 +329,7 @@ impl ScriptHost {
             version: 0,
             groups: Groups::default(),
             parallel: false,
+            fuel: FUEL_PER_CALL,
         }
     }
 
@@ -426,7 +431,8 @@ impl ScriptHost {
         let module = Module::new(&self.engine, bytes).map_err(|e| ScriptError::Invalid(name.to_owned(), e.to_string()))?;
         let mut store = Store::new(&self.engine, HostState::new(StableId::from_u128(0), [0.0; 9], BTreeMap::new(), 0.0, &Arc::new(Input::default()), limits()));
         store.limiter(|state| &mut state.limits);
-        store.set_fuel(FUEL_PER_CALL).map_err(|e| ScriptError::Trapped { module: name.to_owned(), message: trap_message(&e) })?;
+        store.data_mut().fuel = self.fuel;
+        store.set_fuel(self.fuel).map_err(|e| ScriptError::Trapped { module: name.to_owned(), message: trap_message(&e) })?;
         let instance =
             instantiate(&self.linker, &mut store, &module).map_err(|e| ScriptError::Trapped { module: name.to_owned(), message: trap_message(&e) })?;
         describe_instance(&mut store, &instance, name)
@@ -593,7 +599,8 @@ impl ScriptHost {
             let on_message = instance.get_typed_func::<(i32, f32), ()>(&mut *locked, "bayleaf_message_slot").ok();
             let init = instance.get_typed_func::<i32, ()>(&mut *locked, "bayleaf_init_slot").ok().map(Phase::Slot);
             let start = instance.get_typed_func::<i32, ()>(&mut *locked, "bayleaf_start_slot").ok().map(Phase::Slot);
-            locked.set_fuel(FUEL_PER_CALL).map_err(|e| trapped(&module_name, e))?;
+            let fuel = locked.data().fuel;
+            locked.set_fuel(fuel).map_err(|e| trapped(&module_name, e))?;
             attach.call(&mut *locked, slot as i32).map_err(|e| trapped(&module_name, e))?;
             (Calls::Batch { update_all, on_message, detach }, init, start)
         } else {
@@ -648,13 +655,14 @@ impl ScriptHost {
         state.state = Arc::clone(&self.state);
         state.input_maps = Arc::clone(&self.input_maps);
         state.data = Arc::clone(&self.data);
+        state.fuel = self.fuel;
         // The world view comes before each call (init, start, every step), so a script just loaded
         // keeps none: loading stays linear in the scene, not objects times scripts.
         state.world = Arc::default();
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
         let trapped = |e: Error| ScriptError::Trapped { module: module_name.to_owned(), message: trap_message(&e) };
-        store.set_fuel(FUEL_PER_CALL).map_err(trapped)?;
+        store.set_fuel(self.fuel).map_err(trapped)?;
         let instance = instantiate(&self.linker, &mut store, module).map_err(trapped)?;
         store.data_mut().native = native.map(|script| script.create());
         let abi = instance
@@ -703,7 +711,7 @@ impl ScriptHost {
                 state.time = time;
                 state.input = Arc::clone(input);
             }
-            let result = call(&mut store, &entry.module_name, FUEL_PER_CALL, |store| match &phase {
+            let result = call(&mut store, &entry.module_name, 1, |store| match &phase {
                 Phase::Own(start) => start.call(store, ()),
                 Phase::Slot(start) => start.call(store, entry.slot as i32),
             });
@@ -795,6 +803,15 @@ impl ScriptHost {
         self.apply_property_writes();
         self.deliver(scene, time, input);
         self.apply_property_writes();
+    }
+
+    /// How many instructions each call of the scripts loaded from now on may run before it is
+    /// stopped, kept between [`MIN_FUEL_PER_CALL`] and [`MAX_FUEL_PER_CALL`]; [`FUEL_PER_CALL`]
+    /// unless set. A module that runs many objects gets this much for each of them a step. The
+    /// limit kept is the answer.
+    pub fn set_fuel_per_call(&mut self, fuel: u64) -> u64 {
+        self.fuel = fuel.clamp(MIN_FUEL_PER_CALL, MAX_FUEL_PER_CALL);
+        self.fuel
     }
 
     /// Runs the step's updates in stages that may run on several threads (true), or in turn (false,
@@ -996,7 +1013,7 @@ impl ScriptHost {
                     state.message_args = Arc::clone(&message.args);
                     state.message_from = message.from;
                 }
-                let result = call(&mut store, &entry.module_name, FUEL_PER_CALL, |store| match &on_message {
+                let result = call(&mut store, &entry.module_name, 1, |store| match &on_message {
                     Phase2::Own(f) => f.call(store, message.value),
                     Phase2::Slot(f) => f.call(store, (entry.slot as i32, message.value)),
                 });
@@ -1318,16 +1335,18 @@ fn take_subscribing(instances: &[Instance], subscriptions: &mut Vec<Subscription
     subscriptions.retain(|s| live.contains(&s.subscriber));
 }
 
-/// Runs one guest call with a fuel budget and turns a trap into a [`ScriptError`].
-fn call(store: &mut Store<HostState>, module_name: &str, fuel: u64, run: impl FnOnce(&mut Store<HostState>) -> Result<(), Error>) -> Result<(), ScriptError> {
+/// Runs one guest call with the fuel of `calls` calls (one, or one per object of a module that
+/// runs many) and turns a trap into a [`ScriptError`].
+fn call(store: &mut Store<HostState>, module_name: &str, calls: u64, run: impl FnOnce(&mut Store<HostState>) -> Result<(), Error>) -> Result<(), ScriptError> {
     let trapped = |message: String| ScriptError::Trapped { module: module_name.to_owned(), message };
-    store.set_fuel(fuel).map_err(|e| trapped(e.to_string()))?;
+    let per_call = store.data().fuel;
+    store.set_fuel(per_call.saturating_mul(calls.max(1))).map_err(|e| trapped(e.to_string()))?;
     store.data_mut().fault = None;
     match run(store) {
         Ok(()) => Ok(()),
         Err(error) => {
             let reason = store.data_mut().fault.take().unwrap_or_else(|| {
-                if out_of_fuel(&error) { format!("ran longer than the limit of {FUEL_PER_CALL} instructions in one call") } else { trap_message(&error) }
+                if out_of_fuel(&error) { format!("ran longer than the limit of {per_call} instructions in one call") } else { trap_message(&error) }
             });
             Err(ScriptError::Trapped { module: module_name.to_owned(), message: reason })
         }
@@ -3115,9 +3134,8 @@ mod step {
     //! one thread.
 
     use super::{
-        Batch, Calls, FRAME_CHANGED, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_RUNNING, FUEL_PER_CALL, Instance, LogLine, Message, PropertyWrite, Request,
-        ScriptError, ScriptFault, Shares, StableId, StepFrame, add_timing, call, drain_logs, failing_object, frame_finite, handle_copy, merged_position,
-        release_view, rt,
+        Batch, Calls, FRAME_CHANGED, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_RUNNING, Instance, LogLine, Message, PropertyWrite, Request, ScriptError,
+        ScriptFault, Shares, StableId, StepFrame, add_timing, call, drain_logs, failing_object, frame_finite, handle_copy, merged_position, release_view, rt,
     };
 
     /// A transform a script set: its object's place in the view, the single-precision transform and
@@ -3194,7 +3212,7 @@ mod step {
             }
             let started = self.timing.then(bayleaf_core::time::Instant::now);
             let dt = self.dt;
-            let result = call(&mut store, &entry.module_name, FUEL_PER_CALL, |store| update.call(store, dt));
+            let result = call(&mut store, &entry.module_name, 1, |store| update.call(store, dt));
             if let Some(started) = started {
                 out.took = Some((entry.script_name.clone(), started.elapsed()));
             }
@@ -3253,9 +3271,9 @@ mod step {
             };
             let (module_name, script_name) = (first.module_name.clone(), first.script_name.clone());
             let started = self.timing.then(bayleaf_core::time::Instant::now);
-            let fuel = FUEL_PER_CALL.saturating_mul(batch.places.len() as u64);
+            let calls = batch.places.len() as u64;
             let dt = self.dt;
-            let mut result = call(&mut store, &module_name, fuel, |store| batch.update_all.call(store, dt));
+            let mut result = call(&mut store, &module_name, calls, |store| batch.update_all.call(store, dt));
             // The frame the module gave back, read where it is in the module's memory.
             let memory = first.module.get_export(&mut *store, "memory").and_then(rt::Extern::into_memory);
             let returned = store.data_mut().step.returned_at.take().zip(memory);

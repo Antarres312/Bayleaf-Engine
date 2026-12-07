@@ -22,9 +22,9 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// version 10 scripts on several threads (`settings.game.scriptThreads`); version 11 the modules the
 /// project uses (`modules`, see `crate::modules`); version 12 the drawing modules (`render3d`,
 /// `render2d`), which a version 11 list gains, as both drew before; version 13 multisampling as a
-/// sample count (1, 2, 4 or 8), where on was 4 and off 1. Older files still open; opening one moves
-/// its actions.
-pub(crate) const PROJECT_VERSION: u32 = 13;
+/// sample count (1, 2, 4 or 8), where on was 4 and off 1; version 14 how long a script's call may
+/// run (`settings.game.scriptFuel`). Older files still open; opening one moves its actions.
+pub(crate) const PROJECT_VERSION: u32 = 14;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -223,7 +223,7 @@ impl GraphicsSettings {
 }
 
 /// How the exported game shows itself.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GameSettings {
     /// A PNG image, relative to the project folder, for the game's window; empty for the engine's.
@@ -237,6 +237,26 @@ pub struct GameSettings {
     /// game's state as the stage began. Off: every script in turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub script_threads: bool,
+    /// How many WebAssembly instructions one call of a script may run before play mode and the game
+    /// stop that script (`ScriptHost::set_fuel_per_call`), between
+    /// [`bayleaf_script::MIN_FUEL_PER_CALL`] and [`bayleaf_script::MAX_FUEL_PER_CALL`]. Native scripts
+    /// have no limit.
+    #[serde(default = "default_fuel", skip_serializing_if = "is_default_fuel")]
+    pub script_fuel: u64,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self { icon: String::new(), script_modes: Default::default(), script_threads: false, script_fuel: default_fuel() }
+    }
+}
+
+fn default_fuel() -> u64 {
+    bayleaf_script::FUEL_PER_CALL
+}
+
+fn is_default_fuel(fuel: &u64) -> bool {
+    *fuel == bayleaf_script::FUEL_PER_CALL
 }
 
 /// How the editor shows this project. Play mode does not read these.
@@ -335,6 +355,13 @@ impl ProjectSettings {
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));
+        }
+        if !(bayleaf_script::MIN_FUEL_PER_CALL..=bayleaf_script::MAX_FUEL_PER_CALL).contains(&self.game.script_fuel) {
+            return Err(CommandError::BadParams(format!(
+                "game.scriptFuel must be between {} and {} instructions",
+                bayleaf_script::MIN_FUEL_PER_CALL,
+                bayleaf_script::MAX_FUEL_PER_CALL
+            )));
         }
         let map = &self.input.map;
         if !(map.is_empty() || (map.len() <= 512 && map.ends_with(&format!(".{}", crate::input_cmds::INPUT_EXTENSION)))) {

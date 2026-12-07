@@ -281,9 +281,13 @@ about the object of the item given out last. Nor do `Object::this`, a kept objec
 
 ## Limits
 
-- Each call may run about 10 million WebAssembly instructions ("fuel"). A script that runs out,
-  traps, panics, or reads or writes outside its memory is stopped for the rest of play mode. The
-  error is reported in the console and in `play.status`. Other scripts keep running.
+- Each call may run about 10 million WebAssembly instructions ("fuel"); a module that runs many
+  objects gets that much for each of them in its update of all. A project sets another limit in
+  Project Settings > Scripts > Longest call (`settings.game.scriptFuel` in `project.settings.set`,
+  project format 14), from 100 thousand to 1 billion; play mode and the exported game read it when
+  they start. A script that runs out, traps, panics, or reads or writes outside its memory is
+  stopped for the rest of play mode. The error, naming the limit, is reported in the console and in
+  `play.status`. Other scripts keep running.
 - Linear memory may grow to 64 MiB.
 - Scripts reach the world only through these imports: no files, network or clock beyond `time`.
 - The editor interprets scripts (wasmi). A game exported in the mode "Compiled to machine code"

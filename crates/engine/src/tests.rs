@@ -972,6 +972,13 @@ fn project_settings_are_kept_in_the_project_file_and_checked() {
     ] {
         assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": {"graphics": graphics}})).is_err(), "{graphics} is refused");
     }
+    for fuel in [bayleaf_script::MIN_FUEL_PER_CALL - 1, bayleaf_script::MAX_FUEL_PER_CALL + 1] {
+        let game = json!({"settings": {"game": {"scriptFuel": fuel}}});
+        assert!(registry.execute(&mut session, "project.settings.set", &game).is_err(), "a script limit of {fuel} is refused");
+    }
+    let game = json!({"settings": {"game": {"scriptFuel": 50_000_000}}});
+    registry.execute(&mut session, "project.settings.set", &game).unwrap();
+    assert_eq!(crate::project_cmds::settings_of(&session).game.script_fuel, 50_000_000, "a script limit within the range is kept");
     let graphics = json!({"settings": {"physics": {"enabled": false, "gravity": [0, -3.7, 0]}, "editor": {"hideExtensions": false}, "graphics": {"shadowResolution": 4096, "shadowLights": 3}}});
     registry.execute(&mut session, "project.settings.set", &graphics).unwrap();
 

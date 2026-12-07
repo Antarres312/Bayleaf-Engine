@@ -498,6 +498,28 @@ fn game_section(ui: &mut egui::Ui, t: &theme::Tokens, images: &[String], setting
             )
             .wrap(),
         );
+        // The limit in millions of instructions, as people think of it; kept whole in the file.
+        crate::value_editor::row(ui, t, "Longest call", |ui, label, _| {
+            let (least, most) = (bayleaf_engine::script::MIN_FUEL_PER_CALL as f64 / 1e6, bayleaf_engine::script::MAX_FUEL_PER_CALL as f64 / 1e6);
+            let mut millions = settings.game.script_fuel as f64 / 1e6;
+            let response = ui
+                .add(egui::DragValue::new(&mut millions).range(least..=most).speed(0.5).max_decimals(1).suffix(tl(" million instructions")))
+                .labelled_by(label)
+                .on_hover_text(tl("How long one call of a script may run before the script is stopped"));
+            if response.changed() {
+                settings.game.script_fuel = (millions * 1e6).round() as u64;
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl(
+                    "A script whose call runs longer stops, with a message in the Console, so a loop that never ends cannot freeze the game. Raise it for heavy work done at once, such as making a level when the game starts. Native scripts have no limit. Takes effect when play starts.",
+                ))
+                .small()
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
     });
 }
 

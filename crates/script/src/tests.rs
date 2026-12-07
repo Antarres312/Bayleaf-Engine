@@ -104,6 +104,30 @@ fn an_endless_loop_is_stopped_and_other_scripts_keep_running() {
 }
 
 #[test]
+fn the_game_sets_how_long_a_call_may_run() {
+    // Two million turns of a loop: past the least limit, well within the most.
+    let busy = r#"(func (export "bayleaf_update") (param f32) (local $i i32)
+        (loop $more
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $more (i32.lt_u (local.get $i) (i32.const 2000000)))))"#;
+    let run = |fuel: u64| {
+        let (mut scene, id, script) = setup(&[]);
+        let mut host = super::test_host();
+        let kept = host.set_fuel_per_call(fuel);
+        load(&mut host, &mut scene, id, &script, &module(1, busy)).unwrap();
+        host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+        (kept, host.take_faults())
+    };
+    let (kept, faults) = run(1);
+    assert_eq!(kept, crate::MIN_FUEL_PER_CALL, "a limit below the least is raised to it");
+    assert_eq!(faults.len(), 1, "a low limit stops the busy call");
+    assert!(faults[0].error.to_string().contains(&format!("limit of {kept} instructions")), "the fault names the limit set: {}", faults[0].error);
+    let (kept, faults) = run(u64::MAX);
+    assert_eq!(kept, crate::MAX_FUEL_PER_CALL, "a limit above the most is lowered to it");
+    assert!(faults.is_empty(), "a high limit lets it finish: {faults:?}");
+}
+
+#[test]
 fn memory_stays_within_the_limit() {
     let (mut scene, id, script) = setup(&[]);
     let mut host = super::test_host();
