@@ -1,0 +1,25 @@
+[package]
+name = "bayleaf-render3d"
+description = "L4: the renderer's 3D path: lit shapes and models with their materials, outlines, added light, the sky and shadows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bayleaf-core = { workspace = true }
+bayleaf-render = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+
+[dev-dependencies]
+bayleaf-render2d = { workspace = true }
+bayleaf-scene = { workspace = true }
+bayleaf-graph = { workspace = true }
+serde_json = { workspace = true }
+bayleaf-assets = { workspace = true }
+png = { workspace = true }
+
+[lints]
+workspace = true

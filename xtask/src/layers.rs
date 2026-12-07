@@ -12,6 +12,9 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("bayleaf-interface", 2),
     ("bayleaf-render", 3),
     ("bayleaf-animation", 3),
+    // The renderer's drawing paths, on the base in bayleaf-render.
+    ("bayleaf-render3d", 4),
+    ("bayleaf-render2d", 4),
     ("bayleaf-script", 4),
     ("bayleaf-gameplay", 4),
     ("bayleaf-streaming", 4),

@@ -115,10 +115,16 @@ in the world too.
      image's import setting `sharp` (import format 2) keeps its pixels sharp when shown larger. The
      Scene view's 2D button looks straight at the XY plane without perspective; dragging pans.
      2D handles wait for later.
-   - 2c. The split, as moves that keep behaviour: the renderer's base (device, targets, frame,
-     images, post-processing, headless pictures) stays in `bayleaf-render`; the 3D path (meshes,
-     lit materials, shadows, sky, skins) moves to `bayleaf-render3d` and the 2D path to
-     `bayleaf-render2d`, each a module of the manifest and a cargo feature.
+   - 2c (built). The split, as moves that keep behaviour (the rendered pictures stay the same
+     bytes): the renderer's base (device, targets, the frame's values, instances, meshes, images,
+     skins, the grid, post-processing, the selection outline, headless pictures) stays in
+     `bayleaf-render` and offers drawing paths one interface (`bayleaf_render::path`), by stages:
+     background, opaque, world, transparent, overlay. The 3D path (lit materials, outlines, added
+     light, the sky, shadows) is `bayleaf-render3d`, the 2D path `bayleaf-render2d`; a renderer
+     draws with the paths it is given, and `bayleaf_engine::DRAW_PATHS` gives both. The pictures
+     drawn on the GPU are tested in `bayleaf-render3d`.
+   - 2d. Each path a module of the manifest and a cargo feature: a project without `render3d`
+     makes its renderers without the 3D path, and its 3D components wait as other modules' do.
 3. `physics2d`, `tilemap`, `animation2d`.
 4. Players built per set, then per project at export.
 5. `splines`.

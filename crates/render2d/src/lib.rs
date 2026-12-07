@@ -3,25 +3,32 @@
 //! whole 3D scene. Either way sprites draw by layer, then by order in the layer, then farthest first,
 //! so a 2D game sets what covers what instead of leaving it to distances.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 use std::cmp::Ordering;
 
 use bayleaf_core::math::Vec3;
+use bayleaf_render::path::{
+    DEPTH_FORMAT, DrawPath, Drawn, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, texture_key,
+    with_common,
+};
+use bayleaf_render::{DrawItem, Frame, SpriteOrder};
 
-use crate::extract::{DrawItem, Frame, SpriteOrder};
-use crate::gpu::{DEPTH_FORMAT, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, VERTEX_ATTRIBUTES, indices, texture_key, with_common};
-use crate::mesh::Vertex;
-use crate::path::{DrawPath, Drawn, Layouts, Shared, Stage};
+/// Makes the 2D path for a renderer: a [`bayleaf_render::path::PathMaker`].
+pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
+    Box::new(Path2d::new(device, layouts))
+}
 
 /// The 2D path: sprites in the world ([`Stage::World`]), and sprites over the 3D scene
 /// ([`Stage::Overlay`]).
-pub(crate) struct Path2d {
+struct Path2d {
     world: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
 }
 
 impl Path2d {
     /// Its pipelines use the scene's layout: the frame's values in group 0, images in group 2.
-    pub(crate) fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
+    fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf sprite shader"),
             source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/sprite.wgsl")).into()),
@@ -71,7 +78,7 @@ impl DrawPath for Path2d {
 
 /// Sprites in the order they draw: those in the world first, then overlays; within each, by layer,
 /// then order in the layer, then farthest from `eye` first.
-pub(crate) fn sorted<'a>(items: impl Iterator<Item = &'a DrawItem>, eye: Vec3) -> Vec<&'a DrawItem> {
+fn sorted<'a>(items: impl Iterator<Item = &'a DrawItem>, eye: Vec3) -> Vec<&'a DrawItem> {
     let mut sprites: Vec<&DrawItem> = items.filter(|i| i.sprite.is_some()).collect();
     sprites.sort_by(|a, b| draw_order(a, b, eye));
     sprites

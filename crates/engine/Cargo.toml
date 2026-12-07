@@ -29,6 +29,8 @@ bayleaf-graph = { workspace = true }
 bayleaf-interface = { workspace = true }
 bayleaf-scene = { workspace = true }
 bayleaf-render = { workspace = true }
+bayleaf-render3d = { workspace = true }
+bayleaf-render2d = { workspace = true }
 bayleaf-animation = { workspace = true }
 bayleaf-script = { workspace = true }
 bayleaf-particles = { workspace = true }

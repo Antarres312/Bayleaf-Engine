@@ -42,6 +42,10 @@ pub use bayleaf_animation as anim;
 pub use bayleaf_graph as graph;
 pub use bayleaf_particles as particles;
 pub use bayleaf_render as render;
+
+/// The renderer's drawing paths, in the order they draw within a stage: 3D shapes, then sprites.
+/// Every renderer and headless picture of the editor, the player and the commands draws with them.
+pub const DRAW_PATHS: &[render::path::PathMaker] = &[bayleaf_render3d::path, bayleaf_render2d::path];
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;

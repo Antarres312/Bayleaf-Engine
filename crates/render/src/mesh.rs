@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub(crate) struct Vertex {
+pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     /// Texture coordinates: 0..1 across a face, (0, 0) at the top left of an image.

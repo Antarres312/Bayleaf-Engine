@@ -10,13 +10,13 @@ use wgpu::util::DeviceExt;
 use crate::extract::{DrawItem, Frame, MAX_LIGHTS, normal_matrix};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
-use crate::path::{DrawPath, Drawn, Layouts, Meshes, Placed, Shared, Stage};
+use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
 
 /// Colour format of [`RenderTarget`]. sRGB, so shaders write linear colour.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The scene's own colour, before post-processing makes the displayed picture: high range, linear.
-pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Samples per pixel of a target made with [`RenderTarget::new`]; 1 draws without multisampling.
 pub const DEFAULT_SAMPLES: u32 = 4;
 /// The selection mask: one channel, set where a selected shape is.
@@ -24,58 +24,58 @@ const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct LightRaw {
-    pub(crate) direction: [f32; 4],
-    pub(crate) position: [f32; 4],
-    pub(crate) radiance: [f32; 4],
-    pub(crate) extra: [f32; 4],
+pub struct LightRaw {
+    pub direction: [f32; 4],
+    pub position: [f32; 4],
+    pub radiance: [f32; 4],
+    pub extra: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct Globals {
-    pub(crate) view_proj: [[f32; 4]; 4],
-    pub(crate) camera_pos: [f32; 4],
-    pub(crate) ambient: [f32; 4],
-    pub(crate) light_view_proj: [[f32; 4]; 4],
+pub struct Globals {
+    pub view_proj: [[f32; 4]; 4],
+    pub camera_pos: [f32; 4],
+    pub ambient: [f32; 4],
+    pub light_view_proj: [[f32; 4]; 4],
     // x: lights casting shadows, y: one shadow-map texel in uv.
-    pub(crate) shadow_count: [f32; 4],
-    pub(crate) ambient_ground: [f32; 4],
-    pub(crate) inv_view_proj: [[f32; 4]; 4],
-    pub(crate) sky_zenith: [f32; 4],
-    pub(crate) sky_horizon: [f32; 4],
-    pub(crate) sky_ground: [f32; 4],
-    pub(crate) fog: [f32; 4],
+    pub shadow_count: [f32; 4],
+    pub ambient_ground: [f32; 4],
+    pub inv_view_proj: [[f32; 4]; 4],
+    pub sky_zenith: [f32; 4],
+    pub sky_horizon: [f32; 4],
+    pub sky_ground: [f32; 4],
+    pub fog: [f32; 4],
     // Per light casting shadows: x: its index in `lights`, y: depth bias, z: how far to push tested
     // points along their normal, w: its first layer of the shadow map.
-    pub(crate) shadow_lights: [[f32; 4]; MAX_SHADOW_LIGHTS],
+    pub shadow_lights: [[f32; 4]; MAX_SHADOW_LIGHTS],
     // Per light casting shadows: x: its layers, y: 0 one face, 1 six faces around a point light,
     // 2 sun cascades by view depth.
-    pub(crate) shadow_modes: [[f32; 4]; MAX_SHADOW_LIGHTS],
+    pub shadow_modes: [[f32; 4]; MAX_SHADOW_LIGHTS],
     // Per light casting shadows: the view depths where its second, third and fourth cascades start.
-    pub(crate) shadow_splits: [[f32; 4]; MAX_SHADOW_LIGHTS],
+    pub shadow_splits: [[f32; 4]; MAX_SHADOW_LIGHTS],
     // World to each layer of the shadow map.
-    pub(crate) shadow_faces: [[[f32; 4]; 4]; MAX_SHADOW_LAYERS],
+    pub shadow_faces: [[[f32; 4]; 4]; MAX_SHADOW_LAYERS],
     // The ground grid in view coordinates: x, z: the world's position modulo 10 under the eye (the
     // grid's pattern), y: the height of the ground (world y = 0) from the eye.
-    pub(crate) grid: [f32; 4],
+    pub grid: [f32; 4],
     // x, y: where the world's X and Z axes (world z = 0 and x = 0) are from the eye, along z and x.
-    pub(crate) grid_axes: [f32; 4],
+    pub grid_axes: [f32; 4],
     // The world point the frame's coordinates start from, for materials that read world positions.
-    pub(crate) origin: [f32; 4],
-    pub(crate) lights: [LightRaw; MAX_LIGHTS],
+    pub origin: [f32; 4],
+    pub lights: [LightRaw; MAX_LIGHTS],
 }
 
-pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Faces of a point light's shadow: six around it.
-pub(crate) const SHADOW_FACES: usize = 6;
+pub const SHADOW_FACES: usize = 6;
 /// Most lights that cast shadows at once, and most shadow-map layers they use together.
-pub(crate) const MAX_SHADOW_LIGHTS: usize = 4;
-pub(crate) const MAX_SHADOW_LAYERS: usize = MAX_SHADOW_LIGHTS * SHADOW_FACES;
+pub const MAX_SHADOW_LIGHTS: usize = 4;
+pub const MAX_SHADOW_LAYERS: usize = MAX_SHADOW_LIGHTS * SHADOW_FACES;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct InstanceRaw {
+pub struct InstanceRaw {
     model: [[f32; 4]; 4],
     normal: [[f32; 4]; 3],
     color: [f32; 4],
@@ -99,12 +99,12 @@ impl InstanceRaw {
     }
 }
 
-pub(crate) struct GpuMesh {
-    pub(crate) vertices: wgpu::Buffer,
-    pub(crate) indices: wgpu::Buffer,
-    pub(crate) index_count: u32,
+pub struct GpuMesh {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    pub index_count: u32,
     /// The model's version its vertices are of.
-    pub(crate) version: u64,
+    pub version: u64,
 }
 
 /// What a frame drew and what the renderer keeps on the GPU.
@@ -251,6 +251,8 @@ impl RenderTarget {
 /// values, instances, meshes, images, the editor's grid, post-processing and the selection
 /// outline), and the paths themselves, the 3D one and the 2D one.
 pub struct Renderer {
+    /// What makes the drawing paths, to make them again for another sample count.
+    makers: Vec<PathMaker>,
     /// Samples per pixel the pipelines draw with; a target of another count makes them again.
     samples: u32,
     globals: wgpu::Buffer,
@@ -296,13 +298,14 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_samples(device, DEFAULT_SAMPLES)
+    /// A renderer drawing with the paths `paths` make.
+    pub fn new(device: &wgpu::Device, paths: &[PathMaker]) -> Self {
+        Self::with_samples(device, DEFAULT_SAMPLES, paths)
     }
 
     /// A renderer for targets of `samples` per pixel. [`Self::render`] makes it again for a target
     /// of another count.
-    pub fn with_samples(device: &wgpu::Device, samples: u32) -> Self {
+    pub fn with_samples(device: &wgpu::Device, samples: u32, paths: &[PathMaker]) -> Self {
         let samples = if samples <= 1 { 1 } else { 4 };
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bayleaf globals"),
@@ -402,8 +405,8 @@ impl Renderer {
         let (mask_pipeline, outline_pipeline, outline_layout) = outline_pipelines(device, &globals_layout);
         let post = crate::post::Post::new(device, &globals_layout, with_common(include_str!("shaders/post.wgsl")), samples);
         let layouts = Layouts { scene: &layout, globals: &globals_layout, light: &light_layout, samples };
-        let paths: Vec<Box<dyn DrawPath>> =
-            vec![Box::new(crate::path3d::Path3d::new(device, &layouts)), Box::new(crate::sprites::Path2d::new(device, &layouts))];
+        let makers = paths.to_vec();
+        let paths: Vec<Box<dyn DrawPath>> = makers.iter().map(|make| make(device, &layouts)).collect();
 
         let shapes = Shape::ALL
             .iter()
@@ -454,6 +457,7 @@ impl Renderer {
             timer: None,
             samples,
             paths,
+            makers,
         }
     }
 
@@ -473,7 +477,7 @@ impl Renderer {
         // off) needs them made again, and the images and models are uploaded again with them.
         if target.samples() != self.samples {
             let cpu_skinning = self.cpu_skinning;
-            *self = Self::with_samples(device, target.samples());
+            *self = Self::with_samples(device, target.samples(), &self.makers.clone());
             self.cpu_skinning |= cpu_skinning;
         }
         let posed;
@@ -926,7 +930,7 @@ fn outline_pipelines(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayo
 }
 
 /// The indices an item draws: its part of the mesh, or all of it.
-pub(crate) fn indices(item: &DrawItem, mesh: &GpuMesh) -> std::ops::Range<u32> {
+pub fn indices(item: &DrawItem, mesh: &GpuMesh) -> std::ops::Range<u32> {
     match item.part {
         Some((first, count)) => first.min(mesh.index_count)..first.saturating_add(count).min(mesh.index_count),
         None => 0..mesh.index_count,
@@ -935,7 +939,7 @@ pub(crate) fn indices(item: &DrawItem, mesh: &GpuMesh) -> std::ops::Range<u32> {
 
 /// A shadow map of `layers` layers, `size` texels a side, as the shapes read it (with the comparison
 /// sampler), and a view of each layer to draw into.
-pub(crate) fn shadow_map(
+pub fn shadow_map(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
@@ -995,7 +999,7 @@ fn globals_for(frame: &Frame) -> Globals {
 }
 
 /// The comparison sampler shadow maps are read with.
-pub(crate) fn shadow_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+pub fn shadow_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("bayleaf shadow sampler"),
         mag_filter: wgpu::FilterMode::Linear,
@@ -1018,9 +1022,9 @@ fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
-pub(crate) const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x2, 13 => Uint16x4, 14 => Float32x4];
-pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
+pub const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
     6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
     9 => Float32x4, 10 => Float32x4, 12 => Float32x4, 15 => Float32x4,
@@ -1091,7 +1095,7 @@ fn grid_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &
 }
 
 /// `shader` with the shared per-frame values in front.
-pub(crate) fn with_common(shader: &str) -> String {
+pub fn with_common(shader: &str) -> String {
     format!(
         "{}
 {shader}",
@@ -1196,7 +1200,7 @@ fn gpu_skeleton(mesh: &bayleaf_assets::MeshData) -> Option<&bayleaf_assets::skel
 }
 
 /// Which mesh an item draws: a built-in shape (its index) or a model (its id, with the top bit set).
-pub(crate) fn mesh_key(item: &DrawItem) -> u64 {
+pub fn mesh_key(item: &DrawItem) -> u64 {
     match &item.mesh {
         Some(mesh) => mesh.id | (1 << 63),
         None => shape_index(item.shape) as u64,
@@ -1204,7 +1208,7 @@ pub(crate) fn mesh_key(item: &DrawItem) -> u64 {
 }
 
 /// The images in an item's four texture slots; 0 for an empty or missing slot.
-pub(crate) fn texture_key(item: &DrawItem) -> TextureKey {
+pub fn texture_key(item: &DrawItem) -> TextureKey {
     // The built-in surface reads a normal map in slot 2, so an empty one there is flat, not white;
     // its slots 1 and 2 (metallic and roughness, normals) hold plain numbers whatever the image says.
     let built_in = item.material.is_none();
@@ -1226,7 +1230,7 @@ pub(crate) fn texture_key(item: &DrawItem) -> TextureKey {
 
 /// The images in a bind group's four slots, and a bit for each slot read as plain numbers, and
 /// [`SHARP`].
-pub(crate) type TextureKey = ([u64; 4], u8);
+pub type TextureKey = ([u64; 4], u8);
 
 /// The bit of a [`TextureKey`] set when its images are sampled sharp (the first image says so).
 const SHARP: u8 = 1 << 7;

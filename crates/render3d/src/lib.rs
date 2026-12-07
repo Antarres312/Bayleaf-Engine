@@ -1,23 +1,27 @@
 //! The 3D path: lit shapes and models with their materials, material outlines, shapes that add
 //! their light, the sky, and the shadows of the lights that cast them.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 use std::collections::HashMap;
 
 use bayleaf_core::math::{Mat4, Vec3};
-
-use crate::extract::{DrawItem, Frame, LightKind, MAX_LIGHTS};
-use crate::gpu::{
-    DEPTH_FORMAT, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, SHADOW_FORMAT, VERTEX_ATTRIBUTES,
-    indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
+use bayleaf_render::material::CompiledMaterial;
+use bayleaf_render::path::{
+    DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, Placed,
+    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
 };
-use crate::material::CompiledMaterial;
-use crate::mesh::Vertex;
-use crate::path::{DrawPath, Drawn, Layouts, Placed, Shared, Stage};
+use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
+
+/// Makes the 3D path for a renderer: a [`bayleaf_render::path::PathMaker`].
+pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
+    Box::new(Path3d::new(device, layouts))
+}
 
 /// The GPU's answer on whether it takes a material's shader: no error, or why not.
 type ShaderCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Option<wgpu::Error>>>>;
 
-pub(crate) struct Path3d {
+struct Path3d {
     samples: u32,
     layout: wgpu::PipelineLayout,
     /// Opaque and transparent pipelines by material key; 0 is the built-in surface, `None` a
@@ -46,7 +50,7 @@ pub(crate) struct Path3d {
 }
 
 impl Path3d {
-    pub(crate) fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
+    fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
         let samples = layouts.samples;
         // Each layer's matrix, at its own offset, for the shadow pass.
         let shadow_faces = device.create_buffer(&wgpu::BufferDescriptor {
@@ -240,7 +244,7 @@ impl DrawPath for Path3d {
             };
         }
         let count = frame.lights.len().min(MAX_LIGHTS) as f32;
-        let sky = frame.sky.unwrap_or(crate::extract::Sky { zenith: Vec3::ZERO, horizon: Vec3::ZERO, ground: Vec3::ZERO });
+        let sky = frame.sky.unwrap_or(Sky { zenith: Vec3::ZERO, horizon: Vec3::ZERO, ground: Vec3::ZERO });
         let shadows = &self.views;
         let mut first = 0usize;
         for (slot, view) in shadows.iter().take(MAX_SHADOW_LIGHTS).enumerate() {
@@ -396,13 +400,13 @@ struct ShadowView {
 /// nearest), with their faces: a directional light is seen orthographically so the map covers every
 /// drawn shape (or in cascades by view depth), a spot light through its cone, a point light through
 /// six faces around it.
-fn shadow_views(frame: &Frame, settings: &crate::extract::ShadowSettings) -> Vec<ShadowView> {
+fn shadow_views(frame: &Frame, settings: &bayleaf_render::ShadowSettings) -> Vec<ShadowView> {
     let size = settings.resolution.max(1) as f32;
     let mut views = Vec::new();
     for (index, light) in frame.lights.iter().enumerate().filter(|(_, l)| l.shadows).take(settings.lights as usize) {
         let view = match light.kind {
             LightKind::Directional => {
-                let Some((center, radius)) = crate::extract::item_bounds(frame.items.iter().filter(|i| !i.unlit)) else { continue };
+                let Some((center, radius)) = bayleaf_render::path::item_bounds(frame.items.iter().filter(|i| !i.unlit)) else { continue };
                 let radius = radius.max(0.5);
                 let dir = light.direction.normalize_or(Vec3::NEG_Y);
                 // Cascades follow the camera in a large scene, or when the shadow reaches less far than the scene.
@@ -461,7 +465,7 @@ fn cascade_splits(count: u32) -> &'static [f32] {
 /// Shadow maps for a sun, one per cascade: each covers a slice of what the camera sees, nearer
 /// slices smaller, so shadows close by stay sharp in a large world. They reach to the far side of
 /// the scene, or as far as the settings say.
-fn cascades(frame: &Frame, index: usize, dir: Vec3, scene_center: Vec3, scene_radius: f32, settings: &crate::extract::ShadowSettings) -> ShadowView {
+fn cascades(frame: &Frame, index: usize, dir: Vec3, scene_center: Vec3, scene_radius: f32, settings: &bayleaf_render::ShadowSettings) -> ShadowView {
     let camera = &frame.camera;
     let forward = camera.view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
     let inverse = camera.view_proj().inverse();

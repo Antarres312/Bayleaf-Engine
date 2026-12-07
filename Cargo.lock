@@ -620,6 +620,8 @@ dependencies = [
  "bayleaf-particles",
  "bayleaf-physics",
  "bayleaf-render",
+ "bayleaf-render2d",
+ "bayleaf-render3d",
  "bayleaf-scene",
  "bayleaf-script",
  "bayleaf-streaming",
@@ -711,6 +713,31 @@ dependencies = [
  "pollster 1.0.3",
  "serde_json",
  "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
+name = "bayleaf-render2d"
+version = "0.3.0"
+dependencies = [
+ "bayleaf-core",
+ "bayleaf-render",
+ "wgpu",
+]
+
+[[package]]
+name = "bayleaf-render3d"
+version = "0.3.0"
+dependencies = [
+ "bayleaf-assets",
+ "bayleaf-core",
+ "bayleaf-graph",
+ "bayleaf-render",
+ "bayleaf-render2d",
+ "bayleaf-scene",
+ "bytemuck",
+ "png",
+ "serde_json",
  "wgpu",
 ]
 

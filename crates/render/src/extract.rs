@@ -903,7 +903,7 @@ fn world_bounds(scene: &Scene, only: Option<StableId>) -> Option<(DVec3, f32)> {
     let (center, radius) = item_bounds(frame.items.iter().filter(|i| only.is_none_or(|id| i.object == id)))?;
     Some((origin + center.as_dvec3(), radius))
 }
-pub(crate) fn item_bounds<'a>(items: impl Iterator<Item = &'a DrawItem>) -> Option<(Vec3, f32)> {
+pub fn item_bounds<'a>(items: impl Iterator<Item = &'a DrawItem>) -> Option<(Vec3, f32)> {
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut any = false;

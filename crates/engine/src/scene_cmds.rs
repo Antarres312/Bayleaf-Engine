@@ -465,7 +465,7 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     let warnings = assets.warnings;
-    let gpu = bayleaf_render::HeadlessGpu::new().map_err(|e| CommandError::Failed(e.to_string()))?;
+    let gpu = bayleaf_render::HeadlessGpu::new().map_err(|e| CommandError::Failed(e.to_string()))?.with_paths(crate::DRAW_PATHS);
     let image = gpu.render_with_samples(&frame, p.width, p.height, graphics.samples()).map_err(|e| CommandError::Failed(e.to_string()))?;
     match path {
         Some(path) => {

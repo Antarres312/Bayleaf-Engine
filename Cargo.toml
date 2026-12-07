@@ -23,6 +23,8 @@ bayleaf-graph = { path = "crates/graph" }
 bayleaf-interface = { path = "crates/interface" }
 bayleaf-assets = { path = "crates/assets" }
 bayleaf-render = { path = "crates/render" }
+bayleaf-render3d = { path = "crates/render3d" }
+bayleaf-render2d = { path = "crates/render2d" }
 bayleaf-animation = { path = "crates/animation" }
 bayleaf-script = { path = "crates/script" }
 bayleaf-script-sdk = { path = "crates/script-sdk" }

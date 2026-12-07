@@ -394,7 +394,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let gpu_view = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
         let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
-        GpuView { renderer: Renderer::with_samples(&gpu.device, samples), target, texture, preview: None }
+        GpuView { renderer: Renderer::with_samples(&gpu.device, samples, bayleaf_engine::DRAW_PATHS), target, texture, preview: None }
     });
     if gpu_view.target.size() != (width, height) || gpu_view.target.samples() != samples {
         gpu_view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);

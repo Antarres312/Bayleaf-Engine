@@ -45,6 +45,8 @@ impl Image {
 pub struct HeadlessGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// The drawing paths its pictures are drawn with: none until [`Self::with_paths`].
+    paths: Vec<crate::path::PathMaker>,
 }
 
 impl HeadlessGpu {
@@ -68,7 +70,18 @@ impl HeadlessGpu {
             ..Default::default()
         }))
         .map_err(|e| RenderError::NoGpu(e.to_string()))?;
-        Ok(Self { device, queue })
+        Ok(Self { device, queue, paths: Vec::new() })
+    }
+
+    /// Draws its pictures with the paths `paths` make.
+    pub fn with_paths(mut self, paths: &[crate::path::PathMaker]) -> Self {
+        self.paths = paths.to_vec();
+        self
+    }
+
+    /// The paths its pictures are drawn with.
+    pub fn paths(&self) -> &[crate::path::PathMaker] {
+        &self.paths
     }
 
     /// Renders `frame` at `width` × `height` and reads the pixels back.
@@ -78,7 +91,7 @@ impl HeadlessGpu {
 
     /// [`Self::render`] with `samples` per pixel: 1 without multisampling.
     pub fn render_with_samples(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<Image, RenderError> {
-        let mut renderer = Renderer::with_samples(&self.device, samples);
+        let mut renderer = Renderer::with_samples(&self.device, samples, &self.paths);
         let target = RenderTarget::with_samples(&self.device, width, height, samples);
         renderer.render(&self.device, &self.queue, &target, frame);
         if let Some(error) = renderer.material_error() {
@@ -87,7 +100,8 @@ impl HeadlessGpu {
         self.read_back(&target)
     }
 
-    pub(crate) fn read_back(&self, target: &RenderTarget) -> Result<Image, RenderError> {
+    /// Reads what was last drawn into `target` back as pixels.
+    pub fn read_back(&self, target: &RenderTarget) -> Result<Image, RenderError> {
         let (width, height) = target.size();
         let unpadded = width * 4;
         let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;

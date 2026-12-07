@@ -489,7 +489,13 @@ fn material_preview(editor: &mut Editor, ui: &egui::Ui, graph: &Graph, gpu: Opti
         let preview = view.preview.get_or_insert_with(|| {
             let target = bayleaf_render::RenderTarget::new(&gpu.device, pixels, pixels);
             let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
-            Preview { renderer: bayleaf_render::Renderer::new(&gpu.device), target, texture, compiled: None, started: std::time::Instant::now() }
+            Preview {
+                renderer: bayleaf_render::Renderer::new(&gpu.device, bayleaf_engine::DRAW_PATHS),
+                target,
+                texture,
+                compiled: None,
+                started: std::time::Instant::now(),
+            }
         });
         if preview.target.size() != (pixels, pixels) {
             preview.target = bayleaf_render::RenderTarget::new(&gpu.device, pixels, pixels);

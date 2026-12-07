@@ -131,7 +131,8 @@ impl Thumbnails {
         old: Option<egui::TextureId>,
     ) -> Thumb {
         let frame = bayleaf_render::material_preview(std::sync::Arc::clone(&material), textures, 1.0, 0.0);
-        let (renderer, target) = self.gpu.get_or_insert_with(|| (Renderer::new(&gpu.device), RenderTarget::new(&gpu.device, PIXELS, PIXELS)));
+        let (renderer, target) =
+            self.gpu.get_or_insert_with(|| (Renderer::new(&gpu.device, bayleaf_engine::DRAW_PATHS), RenderTarget::new(&gpu.device, PIXELS, PIXELS)));
         renderer.render(&gpu.device, &gpu.queue, target, &frame);
         if renderer.refused(&material) {
             return Thumb::Failed(format!("the graphics adapter refused its shader: {}", renderer.material_error().unwrap_or_default()));

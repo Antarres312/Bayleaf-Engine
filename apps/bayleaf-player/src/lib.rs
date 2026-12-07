@@ -115,7 +115,7 @@ impl Player {
         let view = self.gpu.get_or_insert_with(|| {
             let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
             let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), render::wgpu::FilterMode::Linear);
-            Gpu { renderer: Renderer::with_samples(&gpu.device, samples), target, texture }
+            Gpu { renderer: Renderer::with_samples(&gpu.device, samples, bayleaf_engine::DRAW_PATHS), target, texture }
         });
         if view.target.size() != (width, height) {
             view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);

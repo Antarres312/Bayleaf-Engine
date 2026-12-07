@@ -1,6 +1,6 @@
-//! L3: wgpu renderer for scenes: lit meshes (the 3D path, `path3d`), sprites (the 2D path,
-//! `sprites`), the editor ground grid, picking and headless images. The renderer is a base that
-//! drawing paths draw on (`path`).
+//! L3: the base of the wgpu renderer for scenes: the frame, picking, the editor ground grid,
+//! post-processing and headless images. Drawing paths draw on it ([`path`]): the 3D path
+//! (`bayleaf-render3d`) and the 2D path (`bayleaf-render2d`).
 //!
 //! [`extract`] turns a scene into a GPU-independent [`Frame`]; [`Renderer`] draws a frame into a
 //! [`RenderTarget`]. The editor shows the target's texture; [`HeadlessGpu`] reads it back as pixels.
@@ -11,10 +11,8 @@ mod extract;
 mod gpu;
 mod headless;
 pub mod material;
-mod path;
-mod path3d;
+pub mod path;
 mod post;
-mod sprites;
 mod timing;
 pub use post::PostSettings;
 mod mesh;
