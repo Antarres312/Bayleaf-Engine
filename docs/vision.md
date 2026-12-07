@@ -33,7 +33,8 @@ If we want to join later, that goes through an RFC in craft-contrib.
    and the editor is a thin shell over it.
 2. **Opt-in everything above the core.** Gameplay framework, streaming, visual scripting, physics and
    audio are separate crates behind cargo features. The core runtime has to stay usable for a
-   tiny 2D game.
+   tiny 2D game. A project chooses its modules; the rules and the 2D set are in
+   `docs/modules.md`.
 3. **One runtime for edit and play.** Play mode runs the same scheduler and script host as the
    standalone player.
 4. **Headless parity.** Anything the editor can do, `bayleaf-cli` and the MCP server can do (AA 14).

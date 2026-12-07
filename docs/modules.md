@@ -1,0 +1,114 @@
+# Modules
+
+Status: rules decided 2026-12-07 (see Decisions at the end); nothing here is built yet.
+
+A project chooses which modules it uses. A module is a part of the engine that a game may not need:
+2D drawing, 3D drawing, physics, splines, world streaming, sound, gameplay roles. The core is
+always there. A game exported from a project carries only the modules that project turned on, so a
+2D game pays nothing for 3D.
+
+Today modules exist only at build time: `bayleaf-engine` has the cargo features `physics`,
+`gameplay`, `audio` and `streaming`. The editor and the player are built with all of them, and a
+project cannot turn one off.
+
+## The core (always on)
+
+- `core`, `ecs`, `scene` (objects, the hierarchy, Transform), `assets`, `graph`
+- `script` (WebAssembly scripts and visual scripts)
+- `interface` (game menus and displays), input maps, data files and enums
+- the command engine, automation and the MCP server
+- the drawing base: the GPU device, textures, the frame, the game interface's drawing, and
+  pictures for headless checks (`scene.render`)
+
+The core builds, runs and passes its tests with no module on (Principle 2 in `docs/vision.md`).
+
+## Rules
+
+1. **One module, one crate (or a few), one cargo feature.** A module's code lives in its own crates.
+   `bayleaf-engine` turns it on with a cargo feature of the same id, and so do `bayleaf-ui-egui` (its
+   panels and Inspector editors) and the apps. Every crate is registered in `xtask/src/layers.rs`.
+   A module's crates never depend on another module's crates unless the manifest says the first
+   needs the second.
+2. **A manifest says what a module is.** For each module the engine knows:
+   - its id (`render2d`) and its name and one-line description for the editor
+   - the modules it needs (`physics2d` needs `render2d`'s Transform rules, say)
+   - what it adds: components, commands, visual script node kinds, asset kinds (Create menu
+     entries), Project Settings sections, Inspector editors, editor tools.
+
+   Everything a module adds is registered through the manifest, never by editing core lists, so
+   turning the module off takes all of it away.
+3. **The project file lists the modules it uses** (`modules: ["render2d", "physics2d"]`, a project
+   format change). A new project picks a starting set (2D game, 3D game, empty). Project Settings >
+   Modules turns them on and off, saying what each one adds and what needs it; the command
+   `project.modules.set` does the same for agents and the CLI.
+4. **A module that is off is gone from the editor, not from the files.**
+   - Its components are not in Add Component, its nodes not in the node menu, its kinds not in the
+     Create menu, its commands refuse with a message naming the module.
+   - Data that uses it (a component on an object, a node in a graph, a file of its kind) is kept as
+     written and reported as a problem ("Sprite needs the 2D Drawing module"), never dropped. Turning
+     the module back on brings it back as it was.
+   - Turning off a module others need is refused, naming them.
+5. **Exported games carry only their modules.** The player is built with the project's modules'
+   features. Until export can build a player from source on the user's machine, the editor ships
+   prebuilt players for the starting sets (2D, 3D, everything) and picks the smallest one that holds
+   the project's modules.
+6. **Every module works without the editor**, through its commands (AA 14), has its tests run
+   with only it and what it needs turned on, and is described in `docs/modules/<id>.md`. Its
+   user-visible name is checked and recorded in `docs/feature-names.md`.
+7. **Modules are ours; plugins are later.** Modules are first-party Rust code built into the
+   engine. Third-party plugins (code from others, loaded into the editor or the game) need their own
+   model: what they may touch, how they are sandboxed (likely WebAssembly, as scripts are) and how
+   they are loaded. That is decided separately, before any plugin is loaded.
+
+## The 2D set
+
+What a 2D game needs, without the 3D drawing path (meshes, lit materials, shadow maps, the sky,
+skeletons):
+
+| Module | Adds |
+|---|---|
+| `render2d` 2D Drawing | Sprites and sprite sheets, layers and order in a layer, a 2D camera (orthographic, pixel snapping), 2D materials. The Scene view's 2D mode: a flat view of the XY plane, 2D move, rotate and scale handles. |
+| `tilemap` Tile Maps | Tile sets from images, painting tiles in the Scene view, tile collision shapes for `physics2d` |
+| `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one |
+| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts |
+| `lights2d` 2D Lights (later) | Point and area lights and shadows for sprites |
+
+The 3D set splits the same way: `render3d` (meshes, lit materials, shadows, sky, lighting assets),
+`physics` (3D), `animation` (skeletons), `particles`, `streaming`.
+
+Objects keep one Transform. 2D modules use X and Y, the rotation about Z, and Z for depth order,
+so prefabs, scripts and the hierarchy work the same in both.
+
+**2D and 3D in one game.** `render2d` and `render3d` are separate drawing paths on the shared base,
+so a 2D game carries only the first. A game may turn both on and mix them in one frame: 3D objects
+draw first with depth; sprites then draw either in the world (on the same depth, so a sprite can
+stand behind a 3D wall) or in screen layers over it, as each sprite's layer says; the game
+interface draws last. A 2D camera sees the world on the XY plane; a 3D camera can look at sprites
+in the world too.
+
+## Other modules planned
+
+- `splines` Splines: curves of points with handles, edited in the Scene view; nodes and SDK calls
+  that sample a point, a direction or a length along one; objects that follow or spread along one.
+- Later candidates: navigation, cinematic cameras, terrain.
+
+## Order of work
+
+1. The manifest, the project's module list and Project Settings > Modules, with today's features
+   (`physics`, `gameplay`, `audio`, `streaming`) as the first modules; scenes that use a module
+   that is off keep their data and say so.
+2. Split drawing into the base, `render3d` and `render2d`, with the 2D camera and sprites
+   (Sprite exists today on the 3D path).
+3. `physics2d`, `tilemap`, `animation2d`.
+4. Players built per set, then per project at export.
+5. `splines`.
+
+## Decisions (2026-12-07)
+
+1. The editor calls them **Modules**. "Plugins" is kept for third-party code, decided later
+   (rule 7).
+2. Drawing splits into a shared base, `render2d` and `render3d`: the lightest way that still lets a
+   game mix 2D and 3D (see "2D and 3D in one game").
+3. One Transform for 2D and 3D.
+4. Exported games use prebuilt players per set (2D, 3D, everything) first; building a player per
+   project comes later.
