@@ -112,9 +112,23 @@ impl Projector {
     }
 }
 
-/// The world size of the handles at `origin`: a fixed share of the distance to the camera, so
-/// they keep their size on screen.
+/// Share of the view's height the handles take in a view without perspective: about what they
+/// take with it (a share of the distance to the camera, over the height a 50° view shows there).
+const FLAT_HANDLE_SHARE: f32 = 0.17;
+
+/// The world size of the handles at `origin`, so they keep their size on screen: a fixed share of
+/// the distance to the camera, or without perspective (the 2D view, whose eye is far back from
+/// the plane) a fixed share of the height the view shows.
 pub(crate) fn handle_length(projector: &Projector, origin: Vec3) -> f32 {
+    let m = projector.view_proj;
+    if m.row(3).truncate().length_squared() < 1e-12 {
+        // The same height of the world shows at every depth; the view only turns, so the row that
+        // gives the screen's height scales by that height alone.
+        let up = m.row(1).truncate().length();
+        if up > 1e-9 {
+            return 2.0 / up * FLAT_HANDLE_SHARE;
+        }
+    }
     projector.eye.distance(origin).max(0.01) * 0.16
 }
 
@@ -329,7 +343,7 @@ fn apply(change: Change, start: &Start) -> Transform {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drag, Handle, Projector, Start, Tool, drag_to, hit, plane_points};
+    use super::{Drag, Handle, Projector, Start, Tool, drag_to, handle_points, hit, plane_points};
     use bayleaf_core::math::{Mat4, Vec3};
     use bayleaf_engine::scene::components::Transform;
     use egui::{Rect, pos2, vec2};
@@ -367,6 +381,32 @@ mod tests {
         let moved = first(&p, &drag(Tool::Move, 0, Transform::default(), Mat4::IDENTITY), pos2(260.0, 230.0));
         assert!(moved.position[0] > 0.1, "dragging right moves +X");
         assert!(moved.position[1].abs() < 1e-5 && moved.position[2].abs() < 1e-5, "and only along X: {:?}", moved.position);
+    }
+
+    #[test]
+    fn in_the_2d_view_the_handles_fit_on_screen_and_move_turn_and_resize() {
+        // The 2D view: no perspective, its eye far back from the plane, 10 units tall.
+        let camera = bayleaf_render::CameraView::flat(bayleaf_core::math::DVec3::ZERO, 5.0, 1.0);
+        let p = Projector {
+            view_proj: camera.view_proj(),
+            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            eye: camera.position,
+            origin: camera.origin,
+        };
+        let world = p.relative(bayleaf_core::math::DMat4::IDENTITY);
+        let end = handle_points(&p, world, Handle::new(Tool::Move, 0)).last().copied().expect("the X arrow shows");
+        assert!(end.x > 220.0 && end.x < 400.0, "the arrow reaches out from the centre and ends inside the view: {end:?}");
+        assert_eq!(hit(&p, world, Tool::Move, pos2(240.0, 200.0), 6.0).map(|h| h.axis), Some(0));
+        assert_eq!(hit(&p, world, Tool::Move, pos2(200.0, 160.0), 6.0).map(|h| h.axis), Some(1));
+
+        let at =
+            |tool, axis| Drag { handle: Handle::new(tool, axis), objects: vec![start(1, Transform::default(), Mat4::IDENTITY)], start: pos2(240.0, 200.0) };
+        let moved = first(&p, &at(Tool::Move, 0), pos2(280.0, 200.0));
+        assert!((moved.position[0] - 1.0).abs() < 0.01, "40 points is a tenth of the 10-unit view: {:?}", moved.position);
+        let ring = handle_points(&p, world, Handle::new(Tool::Rotate, 2));
+        assert!(ring.iter().all(|q| p.rect.contains(*q)), "the turn ring about Z shows whole");
+        assert!(first(&p, &at(Tool::Rotate, 2), pos2(200.0, 160.0)).rotation[2] > 45.0, "a quarter turn anticlockwise turns about +Z");
+        assert!(first(&p, &at(Tool::Scale, 0), pos2(280.0, 200.0)).scale[0] > 1.5, "dragging the X handle out widens it");
     }
 
     #[test]
