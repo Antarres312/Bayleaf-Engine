@@ -160,10 +160,8 @@ pub struct Editor {
     native_build: Option<export_window::Building>,
     /// The interface language setting (Window > Language).
     language: String,
-    /// How the editor looks to the person using it (Window > Personalization).
+    /// How the editor looks to the person using it (Project Settings > Preferences).
     pub(crate) personalization: personalization::Personalization,
-    /// The Personalization window is open.
-    pub(crate) personalization_open: bool,
     /// The language the fonts were last installed for.
     fonts_language: &'static str,
     /// Closing was confirmed; the next close request is let through.
@@ -231,7 +229,6 @@ impl Default for Editor {
             native_build: None,
             language: "en".to_owned(),
             personalization: personalization::Personalization::default(),
-            personalization_open: false,
             fonts_language: "en",
             close_confirmed: false,
             builds: Vec::new(),
@@ -342,7 +339,6 @@ impl Editor {
         export_window::poll_build(self, ui.ctx());
         export_window::show(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
-        personalization::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -668,10 +664,6 @@ impl Editor {
                 }
             }
             ui.separator();
-            if ui.button(tl("Personalization…")).on_hover_text(tl("How the editor looks to you, such as lines and striped rows in lists")).clicked() {
-                self.personalization_open = true;
-                ui.close();
-            }
             ui.menu_button(tl("Language"), |ui| {
                 let automatic = crate::i18n::tf("Automatic ({language})", &[("language", crate::i18n::system_language_name())]);
                 if ui.radio(self.language == crate::i18n::AUTOMATIC, automatic).clicked() {

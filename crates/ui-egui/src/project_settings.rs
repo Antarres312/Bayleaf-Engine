@@ -53,7 +53,7 @@ impl Category {
             Category::Input => "The project's Input Map",
             Category::Graphics => "How sharp shadows are, how far they reach and how many lights cast them",
             Category::Game => "How the exported game shows itself",
-            Category::Preferences => "How the editor shows this project",
+            Category::Preferences => "How the editor looks to you, and how it shows this project",
         }
     }
 }
@@ -79,6 +79,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut edit = None;
     let mut modules = None;
     let mut category = editor.project_settings.category;
+    let mut personalization = editor.personalization;
     // The categories on the left; the chosen one's settings on the right.
     egui::Panel::left("project settings categories").resizable(true).default_size(150.0).min_size(100.0).frame(egui::Frame::new()).show(ui, |ui| {
         ui.add_space(4.0);
@@ -101,6 +102,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 );
                 ui.add_space(theme::GAP);
             }
+            if category == Category::Preferences {
+                crate::personalization::section(ui, t, &mut personalization);
+                ui.add_space(theme::GAP);
+            }
             ui.add_enabled_ui(project.is_some(), |ui| {
                 match category {
                     Category::Modules => modules = modules_section(ui, t, &editor.session),
@@ -118,6 +123,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         });
     });
     editor.project_settings.category = category;
+    if personalization != editor.personalization {
+        editor.personalization = personalization;
+        crate::personalization::apply(ui.ctx(), personalization);
+        ui.ctx().request_repaint();
+    }
     if settings != before {
         let params = json!({ "settings": settings });
         if editor.dispatch("project.settings.set", &params, None).is_some() {

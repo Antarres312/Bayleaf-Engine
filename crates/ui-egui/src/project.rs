@@ -1251,7 +1251,8 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
         ViewMode::Icons => {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                let gap = if crate::personalization::current(ui.ctx()).compact { 2.0 } else { 4.0 };
+                ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                 if let Some(kind) = new_here {
                     naming_tile(ui, kind_icon(kind), view.icon(), naming, outcome);
                 }
@@ -1292,7 +1293,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
 /// A tile whose name is being typed: the icon, and the name field where the name goes.
 fn naming_tile(ui: &mut egui::Ui, kind: Kind, icon_size: f32, naming: &mut Option<Naming>, outcome: &mut Outcome) {
     let t = theme::tokens(ui);
-    let tile_size = egui::vec2((icon_size + 36.0).max(72.0), icon_size + 38.0);
+    let tile_size = tile_size(ui, icon_size);
     ui.allocate_ui_with_layout(tile_size, egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.set_min_size(tile_size);
         ui.painter().rect_filled(ui.max_rect(), theme::RADIUS, t.surface_hover);
@@ -1345,12 +1346,22 @@ fn paint_picture(painter: &egui::Painter, rect: egui::Rect, kind: Kind, picture:
     }
 }
 
+/// A tile's size in the icon view: room for the icon, a little padding, and two lines of name
+/// below. The compact view (Project Settings > Preferences) keeps less room beside the icon, so
+/// more files fit in a row; long names take their second line sooner.
+fn tile_size(ui: &egui::Ui, icon_size: f32) -> egui::Vec2 {
+    if crate::personalization::current(ui.ctx()).compact {
+        egui::vec2((icon_size + 24.0).max(64.0), icon_size + 34.0)
+    } else {
+        egui::vec2((icon_size + 36.0).max(72.0), icon_size + 38.0)
+    }
+}
+
 /// One file or folder in the icon view: drawn icon (a material's picture), name below.
 fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_size: f32, hide: bool) -> egui::Response {
     let name = entry.shown(hide);
     let t = theme::tokens(ui);
-    // Room for the icon, a little padding, and two lines of name below.
-    let tile_size = egui::vec2((icon_size + 36.0).max(72.0), icon_size + 38.0);
+    let tile_size = tile_size(ui, icon_size);
     let (rect, response) = ui.allocate_exact_size(tile_size, egui::Sense::click_and_drag());
     let label = spoken(entry, name, picture);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));

@@ -4186,6 +4186,39 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
 }
 
 #[test]
+fn the_compact_view_puts_the_project_panels_files_closer_together() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-compact-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().project.current = dir.clone();
+    harness.run_steps(2);
+    let spacing = |harness: &Harness<'static, Editor>| {
+        let (a, b) = (harness.get_by_label("assets, Folder").rect(), harness.get_by_label("input, Folder").rect());
+        assert!((a.top() - b.top()).abs() < 1.0, "the two folders share a row");
+        b.left() - a.left()
+    };
+    let roomy = spacing(&harness);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Preferences")))
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("Compact view").click();
+    harness.run_steps(2);
+    assert!(harness.state().personalization.compact, "the switch turned it on");
+    crate::dock::set_open(&mut harness.state_mut().dock, crate::Panel::ProjectSettings, false);
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(3);
+    let compact = spacing(&harness);
+    assert!(compact < roomy - 8.0, "files sit closer together: {roomy} then {compact}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn personalization_turns_the_hierarchys_lines_to_nested_objects_and_its_striped_rows_off() {
     let Some((_turn, mut harness)) = gpu_harness() else { return };
     let holder = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Holder" }), None).unwrap()["id"].clone();
@@ -4207,15 +4240,18 @@ fn personalization_turns_the_hierarchys_lines_to_nested_objects_and_its_striped_
     let before = picture(&mut harness);
     keep_for_review(&before, "personalization-on");
 
-    harness.state_mut().personalization_open = true;
+    // Project Settings > Preferences, with no project open: the switches are the person's own.
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Preferences").click();
     harness.run_steps(2);
     harness.get_by_label("Lines to nested objects").click();
     harness.get_by_label("Striped rows").click();
     harness.run_steps(2);
     let chosen = harness.state().personalization;
     assert!(!chosen.tree_lines && !chosen.stripes, "both switches turned off");
-    // Closed, so the window covers nothing.
-    harness.state_mut().personalization_open = false;
+    // Closed again, so the picture shows the Hierarchy as before.
+    crate::dock::set_open(&mut harness.state_mut().dock, crate::Panel::ProjectSettings, false);
     harness.run_steps(3);
     let after = picture(&mut harness);
     keep_for_review(&after, "personalization-off");
