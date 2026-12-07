@@ -1950,6 +1950,30 @@ fn a_scene_file_is_dragged_onto_a_load_scene_node() {
 }
 
 #[test]
+fn a_prefab_variable_starts_at_a_prefab_of_the_project_and_refuses_other_files() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-file-variable-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("level.bscene") }), None);
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Goblin" }), None);
+    let goblin = harness.state().session.scene().children(None)[0];
+    harness.state_mut().dispatch("scene.prefab.create", &json!({ "id": goblin, "path": dir.join("goblin.bprefab") }), None);
+    harness.state_mut().dispatch("graph.new", &json!({ "domain": "script" }), None);
+    harness.state_mut().dispatch("graph.variable.add", &json!({ "name": "enemy", "type": "prefab" }), None);
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let start = |harness: &Harness<'static, Editor>| graph(harness).variable("enemy").map(|v| v.start.clone());
+    assert_eq!(start(&harness), Some(json!("")), "a prefab variable starts as none");
+    // A scene is no prefab: dropped there, it changes nothing.
+    drag_entry(&mut harness, "level, Scene", "Start of enemy");
+    assert_eq!(start(&harness), Some(json!("")));
+    drag_entry(&mut harness, "goblin, Prefab", "Start of enemy");
+    assert_eq!(start(&harness), Some(json!("goblin.bprefab")), "a prefab dragged from the Project panel");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn split_into_streamed_areas_asks_with_a_form_that_takes_the_keyboard() {
     let mut harness = harness();
     let base = std::env::temp_dir().join(format!("bayleaf-ui-split-{}", std::process::id()));

@@ -2644,3 +2644,33 @@ fn data_file_nodes_read_the_fields_of_the_file_named_or_linked() {
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
     assert_eq!(logs, ["hp 40", "Gob", "again 40"]);
 }
+
+/// A variable or property of a file type holds a path of a file of its kind: nodes read it as text,
+/// and the Inspector is told its kind, so it offers the project's files of that kind.
+#[test]
+fn file_variables_and_properties_hold_paths_of_their_kind_and_read_as_text() {
+    let mut b = Builder::new();
+    b.0.add_variable("enemy", VariableType::Prefab, Some(json!("enemies/goblin.bprefab"))).unwrap();
+    b.0.add_property("hit", VariableType::Sound, Some(json!("sfx/hit.wav"))).unwrap();
+    let start = b.node("start", json!({}));
+    let enemy = b.node("variable", json!({ "name": "enemy", "item": ["prefab"] }));
+    let say = b.node("log", json!({ "message": "spawns" }));
+    b.link(start, "then", say, "run");
+    b.link(enemy, "value", say, "text");
+    // Spawn Prefab takes the variable's prefab before its own.
+    let spawn = b.node("spawn", json!({ "prefab": "other.bprefab" }));
+    b.link(say, "then", spawn, "run");
+    b.link(enemy, "value", spawn, "file");
+    let bytes = b.bytes();
+    let declared = ScriptHost::new().describe("files.bscript", &bytes).unwrap();
+    assert_eq!(declared.iter().map(|p| (p.name.as_str(), p.ty)).collect::<Vec<_>>(), [("hit", PropertyType::Sound)]);
+    let (_, id, mut host) = run(&bytes, &[]);
+    assert_eq!(host.take_logs()[0].text, "spawns enemies/goblin.bprefab");
+    assert_eq!(host.take_requests(), [crate::Request::Spawn { by: id, prefab: "enemies/goblin.bprefab".into(), position: [0.0; 3] }]);
+
+    // A path of another kind, and a map keyed by files, are refused.
+    assert!(b.0.add_variable("other", VariableType::Prefab, Some(json!("goblin.png"))).is_err(), "not a prefab");
+    assert!(b.0.retype_variable("enemy", VariableType::Number, Shape::Map, VariableType::Prefab).is_err(), "files are no map keys");
+    // The graph's sound files are the scene's.
+    assert_eq!(bayleaf_graph::SOUND_EXTENSIONS, bayleaf_scene::components::SOUND_EXTENSIONS);
+}

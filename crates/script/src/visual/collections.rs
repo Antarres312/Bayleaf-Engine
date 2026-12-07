@@ -17,13 +17,14 @@ static VARIANTS: std::sync::Mutex<Variants> = std::sync::Mutex::new(Vec::new());
 /// map's keys; kept in step with the declaration by `graph.variable.set` and `graph.property.set`).
 fn item_of(node: &Node) -> Option<VariableType> {
     let code = node.values.get("item")?.as_array()?.first()?.as_str()?;
-    VariableType::from_code(code)
+    // A list of files is a list of text to its nodes.
+    VariableType::from_code(code).map(VariableType::stored)
 }
 
 /// The type of a map node's keys, from its `item` setting; text when it says none.
 fn key_of(node: &Node) -> VariableType {
     let code = node.values.get("item").and_then(|v| v.as_array()?.get(1)?.as_str().map(str::to_owned));
-    code.and_then(|c| VariableType::from_code(&c)).unwrap_or(VariableType::Text)
+    code.and_then(|c| VariableType::from_code(&c)).map_or(VariableType::Text, VariableType::stored)
 }
 
 /// A pin of one value of `ty`, named `name`, with its type's default when it is an input.
@@ -34,7 +35,7 @@ fn typed_pin(name: &'static str, label: &'static str, ty: VariableType, input: b
         VariableType::TrueFalse => (PinType::Bool, PinDefault::Bool(false)),
         VariableType::Vector => (PinType::Vec3, PinDefault::Vec3([0.0; 3])),
         VariableType::Color => (PinType::Color, PinDefault::Color([1.0; 3])),
-        VariableType::Text => (PinType::Text, PinDefault::Text("")),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => (PinType::Text, PinDefault::Text("")),
         VariableType::Object => (PinType::Object, PinDefault::None),
     };
     PinDef { name, label, ty: pin, default: if input { default } else { PinDefault::None } }
@@ -103,7 +104,9 @@ fn slot(node: u32, ty: VariableType, value: Val) -> Result<String, Problem> {
             let [x, y, z] = as_vec(node, value)?;
             format!("(call $slot_v {x} {y} {z})")
         }
-        VariableType::Text => format!("(call $slot_t {})", as_text(node, value)?),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+            format!("(call $slot_t {})", as_text(node, value)?)
+        }
     })
 }
 
@@ -116,7 +119,9 @@ fn from_slot(ty: VariableType, at: &str) -> Val {
         VariableType::TrueFalse => Val::B(format!("(i32.load offset=4 {at})")),
         VariableType::Object => Val::O(format!("(i32.load offset=4 {at})")),
         VariableType::Vector | VariableType::Color => Val::V([4, 8, 12].map(|o| format!("(f32.load offset={o} {at})"))),
-        VariableType::Text => Val::T(format!("(call $mk (i32.load offset=4 {at}) (i32.load offset=8 {at}))")),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+            Val::T(format!("(call $mk (i32.load offset=4 {at}) (i32.load offset=8 {at}))"))
+        }
     }
 }
 

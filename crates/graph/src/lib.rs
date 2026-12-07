@@ -21,10 +21,11 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// added declared `events`; version 8 let variables and properties hold lists or maps (`shape`);
 /// version 9 made a visual script's typed variable and property nodes one node per job, holding the
 /// type in `item`; version 10 let a property take its choices from an enum file
-/// (`inspector.choicesFrom`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
+/// (`inspector.choicesFrom`); version 11 added the file types `prefab`, `sound`, `material` and `data`
+/// for variables, properties and function and event values. Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property).
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -35,6 +36,16 @@ pub const MAX_NODES: usize = 2000;
 pub const MAX_LINKS: usize = 8000;
 /// Longest text value.
 pub const MAX_TEXT: usize = 256;
+/// Longest file path a variable or property holds, in bytes (as script properties keep them).
+pub const MAX_PATH: usize = 512;
+/// The extensions of sound files, as the scene's sound properties take them.
+pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
+
+/// Whether `path` ends in `.extension`, in any case.
+fn has_extension(path: &str, extension: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(extension))
+}
+
 /// Positions are kept inside ±this many canvas units.
 pub const MAX_COORD: f32 = 1.0e6;
 
@@ -521,10 +532,33 @@ pub enum VariableType {
     /// An object of the scene; it starts as none and is set while the game plays.
     Object,
     Color,
+    /// A prefab file (`.bprefab`) by its path in the project; empty for none. Nodes read it as text.
+    Prefab,
+    /// A sound file by its path in the project; empty for none. Nodes read it as text.
+    Sound,
+    /// A material graph (`.bmaterial`) by its path in the project; empty for none. Nodes read it as text.
+    Material,
+    /// A data file (`.bdata`) by its path in the project; empty for none. Nodes read it as text.
+    Data,
 }
 
 impl VariableType {
-    pub const ALL: [VariableType; 7] = [
+    pub const ALL: [VariableType; 11] = [
+        VariableType::Number,
+        VariableType::WholeNumber,
+        VariableType::Vector,
+        VariableType::TrueFalse,
+        VariableType::Text,
+        VariableType::Object,
+        VariableType::Color,
+        VariableType::Prefab,
+        VariableType::Sound,
+        VariableType::Material,
+        VariableType::Data,
+    ];
+
+    /// The types a map's keys may be: all but the files.
+    pub const KEYS: [VariableType; 7] = [
         VariableType::Number,
         VariableType::WholeNumber,
         VariableType::Vector,
@@ -534,8 +568,18 @@ impl VariableType {
         VariableType::Color,
     ];
 
+    /// Whether values of this type name a file of the project (a path, empty for none).
+    pub fn is_file(self) -> bool {
+        matches!(self, VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data)
+    }
+
+    /// The type a value of this one is kept and passed as: text for a file, the type itself otherwise.
+    pub fn stored(self) -> VariableType {
+        if self.is_file() { VariableType::Text } else { self }
+    }
+
     /// The word nodes keep a pin's type as (`name:type`): `number`, `vector`, `bool`, `whole`,
-    /// `text`, `object` or `color`.
+    /// `text`, `object`, `color`, `prefab`, `sound`, `material` or `data`.
     pub fn code(self) -> &'static str {
         match self {
             VariableType::Number => "number",
@@ -545,6 +589,10 @@ impl VariableType {
             VariableType::Text => "text",
             VariableType::Object => "object",
             VariableType::Color => "color",
+            VariableType::Prefab => "prefab",
+            VariableType::Sound => "sound",
+            VariableType::Material => "material",
+            VariableType::Data => "data",
         }
     }
 
@@ -562,6 +610,21 @@ impl VariableType {
             VariableType::Text => "Text",
             VariableType::Object => "Object",
             VariableType::Color => "Color",
+            VariableType::Prefab => "Prefab",
+            VariableType::Sound => "Sound",
+            VariableType::Material => "Material",
+            VariableType::Data => "Data File",
+        }
+    }
+
+    /// The file extensions a file type's paths end in (lower case); empty for the other types.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            VariableType::Prefab => &["bprefab"],
+            VariableType::Sound => SOUND_EXTENSIONS,
+            VariableType::Material => &["bmaterial"],
+            VariableType::Data => &["bdata"],
+            _ => &[],
         }
     }
 
@@ -572,7 +635,7 @@ impl VariableType {
             VariableType::Vector => serde_json::json!([0.0, 0.0, 0.0]),
             VariableType::TrueFalse => Value::Bool(false),
             VariableType::WholeNumber => Value::from(0),
-            VariableType::Text => Value::from(""),
+            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Value::from(""),
             VariableType::Object => Value::Null,
             VariableType::Color => serde_json::json!([1.0, 1.0, 1.0]),
         }
@@ -589,6 +652,8 @@ impl VariableType {
             VariableType::WholeNumber => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
             VariableType::Text => value.as_str().is_some_and(|t| t.chars().count() <= MAX_TEXT),
             VariableType::Object => value.is_null(),
+            // A file's path, or empty for none.
+            _ => value.as_str().is_some_and(|t| t.is_empty() || t.len() <= MAX_PATH && self.extensions().iter().any(|e| has_extension(t, e))),
         }
     }
 
@@ -602,6 +667,10 @@ impl VariableType {
             VariableType::Text => "List of Text",
             VariableType::Object => "List of Object",
             VariableType::Color => "List of Color",
+            VariableType::Prefab => "List of Prefab",
+            VariableType::Sound => "List of Sound",
+            VariableType::Material => "List of Material",
+            VariableType::Data => "List of Data File",
         }
     }
 
@@ -619,19 +688,19 @@ impl VariableType {
     }
 
     /// The pin type of this type in `shape`: one value's, or a list's or map's of it (a map's keys
-    /// of type `key`).
+    /// of type `key`). A file's pins are text's.
     pub fn pin(self, shape: Shape, key: VariableType) -> PinType {
         match shape {
-            Shape::List => PinType::List(self),
-            Shape::Map => PinType::Map(key, self),
-            Shape::Single => match self {
+            Shape::List => PinType::List(self.stored()),
+            Shape::Map => PinType::Map(key.stored(), self.stored()),
+            Shape::Single => match self.stored() {
                 VariableType::Number => PinType::Float,
                 VariableType::Vector => PinType::Vec3,
                 VariableType::TrueFalse => PinType::Bool,
                 VariableType::WholeNumber => PinType::Int,
-                VariableType::Text => PinType::Text,
                 VariableType::Object => PinType::Object,
                 VariableType::Color => PinType::Color,
+                _ => PinType::Text,
             },
         }
     }
@@ -666,6 +735,8 @@ impl VariableType {
         let number = |t: &str| t.trim().parse::<f32>().is_ok_and(f32::is_finite);
         match self {
             VariableType::Text | VariableType::Object => key.chars().count() <= MAX_TEXT,
+            // A map's keys are never files ([`Self::KEYS`]).
+            VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => false,
             VariableType::Number => number(key),
             VariableType::WholeNumber => key.trim().parse::<i32>().is_ok(),
             VariableType::TrueFalse => matches!(key, "true" | "false"),
@@ -680,7 +751,9 @@ impl VariableType {
     /// text and objects, `0`, `1`… for numbers, `false` then `true`, `0,0,0`, `1,0,0`… for vectors.
     pub fn fresh_key(self, taken: impl Fn(&str) -> bool) -> Option<String> {
         let candidates: Vec<String> = match self {
-            VariableType::Text | VariableType::Object => (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect(),
+            VariableType::Text | VariableType::Object | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                (1..=MAX_ITEMS + 1).map(|n| if n == 1 { "key".to_owned() } else { format!("key{n}") }).collect()
+            }
             VariableType::Number | VariableType::WholeNumber => (0..=MAX_ITEMS).map(|n| n.to_string()).collect(),
             VariableType::TrueFalse => vec!["false".to_owned(), "true".to_owned()],
             VariableType::Vector | VariableType::Color => (0..=MAX_ITEMS).map(|n| format!("{n},0,0")).collect(),
@@ -854,6 +927,14 @@ pub struct Variable {
 
 /// Most variables a graph declares.
 pub const MAX_VARIABLES: usize = 256;
+
+/// A map's keys are of one of [`VariableType::KEYS`]: not files.
+fn check_key(shape: Shape, key: VariableType) -> Result<(), String> {
+    if shape == Shape::Map && !VariableType::KEYS.contains(&key) {
+        return Err(format!("a map's keys cannot be of type {}", key.label()));
+    }
+    Ok(())
+}
 
 /// A variable name: 1 to 64 letters, digits or `_`.
 pub fn check_variable_name(name: &str) -> Result<(), String> {
@@ -1033,6 +1114,7 @@ impl Graph {
     /// back to the new type's zero (an empty list or map). Returns the old type and shape. Its
     /// nodes are the caller's to follow (they depend on the domain's node kinds).
     pub fn retype_variable(&mut self, name: &str, ty: VariableType, shape: Shape, key: VariableType) -> Result<(VariableType, Shape), GraphError> {
+        check_key(shape, key).map_err(GraphError::Refused)?;
         let variable = self.variables.iter_mut().find(|v| v.name == name).ok_or_else(|| GraphError::Refused(format!("there is no variable {name}")))?;
         let old = (variable.ty, variable.shape);
         (variable.ty, variable.shape, variable.key) = (ty, shape, key);
@@ -1044,6 +1126,7 @@ impl Graph {
 
     /// Gives a property another type or shape, as [`Graph::retype_variable`] does a variable.
     pub fn retype_property(&mut self, name: &str, ty: VariableType, shape: Shape, key: VariableType) -> Result<(VariableType, Shape), GraphError> {
+        check_key(shape, key).map_err(GraphError::Refused)?;
         let property = self.properties.iter_mut().find(|p| p.name == name).ok_or_else(|| GraphError::Refused(format!("there is no property {name}")))?;
         let old = (property.ty, property.shape);
         (property.ty, property.shape, property.key) = (ty, shape, key);
@@ -1312,6 +1395,7 @@ impl Graph {
         }
         for (index, variable) in self.variables.iter().enumerate() {
             check_variable_name(&variable.name).map_err(GraphError::Format)?;
+            check_key(variable.shape, variable.key).map_err(GraphError::Format)?;
             if !variable.ty.fits_shape(variable.shape, variable.key, &variable.start) {
                 return Err(GraphError::Format(format!("variable {} starts at a value that is not a {}", variable.name, variable.ty.label())));
             }
@@ -1324,6 +1408,7 @@ impl Graph {
         }
         for (index, property) in self.properties.iter().enumerate() {
             check_variable_name(&property.name).map_err(GraphError::Format)?;
+            check_key(property.shape, property.key).map_err(GraphError::Format)?;
             if !property.ty.fits_shape(property.shape, property.key, &property.default) {
                 return Err(GraphError::Format(format!("property {} defaults to a value that is not a {}", property.name, property.ty.label())));
             }

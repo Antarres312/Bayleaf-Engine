@@ -64,8 +64,10 @@ not change what the graph compiles to. Each has an `id`, `text` (at most 2000 ch
 the field out. Limit: 500 comments.
 
 A visual script may also have `variables`: each with a `name`, a `type` (`number`, `wholeNumber`, `vector`,
-`trueFalse`, `text`, `object` or `color`) and a `start` value that fits the type (text of at most 256
-characters; `null` for an object). A graph without them leaves the field out.
+`trueFalse`, `text`, `object`, `color`, or since graph version 11 a file type: `prefab`, `sound`,
+`material` or `data`) and a `start` value that fits the type (text of at most 256 characters; `null`
+for an object; for a file type the path of a file of that kind in the project, at most 512 bytes, or
+`""` for none). A graph without them leaves the field out.
 Limit: 256 variables. Version 1 files, which have no variables, still open.
 
 A visual script may also have a `menu`: where Add Component lists it, folders then its name
@@ -173,6 +175,11 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   its own variables. A variable declared in the script's Variables panel starts at its **Starts at**
   value; one only named on nodes starts at 0 (0, 0, 0 for a vector, false for true/false, empty text,
   white for a colour). An object variable always starts as none.
+- **File types.** A variable or property may hold a file of the project by its path: a **Prefab**,
+  **Sound**, **Material** or **Data File**. The panel's Starts at (or Default) and the Inspector
+  offer the project's files of that kind, and take one dragged from the Project panel; nodes read the
+  value as text, so it goes into a file input such as Spawn's or Play Sound's. A list holds files too;
+  a map's keys are never files.
 - **Action** gives an input action's value by its kind (a trigger 1 in the step it goes down, held 1
   while down, value how far it is pressed) and whether it is down; **On Action Pressed** runs once
   when it goes down. Name it `Jump` for the active map or `Player/Jump`; only the active map's

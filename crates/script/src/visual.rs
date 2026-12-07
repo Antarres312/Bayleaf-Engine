@@ -84,6 +84,9 @@ pub const TEXT_VARIABLE_BYTES: u32 = 1024;
 /// The object an action works on or a value is read from, from a search or This Object; when it is not
 /// linked, the node uses the object named in Object Name (or its own default).
 pub(crate) const TARGET: PinDef = pin("target", "Object", PinType::Object);
+/// A file a node works on, by its path, from a pin (a file variable or property, say); while
+/// nothing is linked there, the node's own file setting says which.
+const FILE_PIN: PinDef = pin("file", "File", PinType::Text);
 /// The property a Property or Set Property node names, declared in the script's panel.
 const PROPERTY_NAME: SettingDef = SettingDef { name: "name", label: "Property", kind: SettingKind::Name("") };
 /// The type of the variable or property a Variable, Set Variable, Property or Set Property node
@@ -617,8 +620,8 @@ pub const CATALOG: Catalog = Catalog {
             kind: "spawn",
             label: "Spawn Prefab",
             category: "Actions",
-            description: "Places a copy of a prefab file at a world position, after this step.",
-            inputs: &[RUN, vector("position", "Position", [0.0; 3])],
+            description: "Places a copy of a prefab file at a world position, after this step. A prefab linked into File (a Prefab variable or property, say) comes before the one chosen here.",
+            inputs: &[RUN, FILE_PIN, vector("position", "Position", [0.0; 3])],
             outputs: &[THEN],
             settings: &[SettingDef { name: "prefab", label: "Prefab File", kind: SettingKind::Text("") }],
             unique: false,
@@ -732,8 +735,8 @@ pub const CATALOG: Catalog = Catalog {
             kind: "playSoundAt",
             label: "Play Sound At",
             category: "Actions",
-            description: "Plays a sound file once from a world position, after this step, heard from the first camera.",
-            inputs: &[RUN, vector("position", "Position", [0.0; 3]), number("volume", "Volume", Float, 1.0)],
+            description: "Plays a sound file once from a world position, after this step, heard from the first camera. A sound linked into File (a Sound variable or property, say) comes before the one chosen here.",
+            inputs: &[RUN, FILE_PIN, vector("position", "Position", [0.0; 3]), number("volume", "Volume", Float, 1.0)],
             outputs: &[THEN],
             settings: &[SettingDef { name: "sound", label: "Sound File", kind: SettingKind::Text("") }],
             unique: false,
@@ -1556,7 +1559,7 @@ fn typed_variable_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::Vector => ["vectorVariable", "setVectorVariable"],
         VariableType::TrueFalse => ["flag", "setFlag"],
         VariableType::WholeNumber => ["wholeVariable", "setWholeVariable"],
-        VariableType::Text => ["textVariable", "setTextVariable"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textVariable", "setTextVariable"],
         VariableType::Object => ["objectVariable", "setObjectVariable"],
         VariableType::Color => ["colorVariable", "setColorVariable"],
     }
@@ -1570,7 +1573,7 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
         VariableType::TrueFalse => ["flagProperty", "setFlagProperty"],
         VariableType::Vector => ["vectorProperty", "setVectorProperty"],
         VariableType::Color => ["colorProperty", "setColorProperty"],
-        VariableType::Text => ["textProperty", "setTextProperty"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => ["textProperty", "setTextProperty"],
         VariableType::Object => ["objectProperty", "setObjectProperty"],
     }
 }
@@ -1590,6 +1593,10 @@ pub fn scene_property_type(ty: VariableType) -> PropertyType {
         VariableType::Color => PropertyType::Color,
         VariableType::Text => PropertyType::Text,
         VariableType::Object => PropertyType::Object,
+        VariableType::Prefab => PropertyType::Prefab,
+        VariableType::Sound => PropertyType::Sound,
+        VariableType::Material => PropertyType::Material,
+        VariableType::Data => PropertyType::Data,
     }
 }
 
@@ -2097,7 +2104,9 @@ impl Compiler<'_> {
             VariableType::Number => Val::F(format!("(call $event_number {at})")),
             VariableType::WholeNumber => Val::I(format!("(call $event_whole {at})")),
             VariableType::TrueFalse => Val::B(format!("(call $event_flag {at})")),
-            VariableType::Text => Val::T(format!("(call $event_string {at})")),
+            VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                Val::T(format!("(call $event_string {at})"))
+            }
             VariableType::Object => Val::O(format!("(call $event_object {at})")),
             VariableType::Vector | VariableType::Color => Val::V([0, 1, 2].map(|j| format!("(call $event_vector {at} (i32.const {j}))"))),
         })
@@ -2172,7 +2181,7 @@ impl Compiler<'_> {
                 VariableType::WholeNumber => 1,
                 VariableType::TrueFalse => 2,
                 VariableType::Vector | VariableType::Color => 3,
-                VariableType::Text => 4,
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => 4,
                 VariableType::Object => 5,
             };
             let _ = writeln!(code, "{indent}(i32.store {} (i32.const {kind}))", place(0));
@@ -2194,7 +2203,7 @@ impl Compiler<'_> {
                         let _ = writeln!(code, "{indent}(f32.store {} {part})", place(4 + j * 4));
                     }
                 }
-                VariableType::Text => {
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
                     // The text once, then where it is and how long.
                     let kept = format!("$event_text_{node}_{k}");
                     self.global(format!("(global {kept} (mut i64) (i64.const 0))"));
@@ -2206,6 +2215,32 @@ impl Compiler<'_> {
         }
         let _ = writeln!(code, "{indent}(drop {send} (i32.const {at}) (i32.const {len}) (global.get {list}) (i32.const {})))", params.len());
         Ok(())
+    }
+
+    /// Where the file a node works on is, and how long its path: the text linked into its File pin,
+    /// kept once in `code` before the call, or else its `setting`, which must be one `fits` takes.
+    fn file(
+        &mut self,
+        node: u32,
+        setting: &str,
+        fits: impl Fn(&str) -> bool,
+        missing: &str,
+        code: &mut String,
+        indent: &str,
+    ) -> Result<(String, String), Problem> {
+        if self.graph.link_into(node, "file").is_some() {
+            let text = self.input(node, "file").and_then(|v| as_text(node, v))?;
+            let kept = format!("$file_{node}");
+            self.global(format!("(global {kept} (mut i64) (i64.const 0))"));
+            let _ = writeln!(code, "{indent}(global.set {kept} {text})");
+            return Ok((format!("(call $tp (global.get {kept}))"), format!("(call $tl (global.get {kept}))")));
+        }
+        let path = self.setting_text(node, setting, "");
+        if !fits(&path) {
+            return Err(Problem::on(node, missing));
+        }
+        let (at, len) = self.text(path.as_bytes());
+        Ok((format!("(i32.const {at})"), format!("(i32.const {len})")))
     }
 
     fn target(&mut self, node: u32, otherwise: Result<&str, &str>) -> Result<String, Problem> {
@@ -2383,13 +2418,10 @@ impl Compiler<'_> {
                 );
             }
             "spawn" => {
-                let prefab = self.setting_text(next, "prefab", "");
-                if !prefab.ends_with(".bprefab") {
-                    return Err(Problem::on(next, "choose a .bprefab file to spawn"));
-                }
-                let (at, len) = self.text(prefab.as_bytes());
+                let fits = |path: &str| path.ends_with(".bprefab");
+                let (at, len) = self.file(next, "prefab", fits, "choose a .bprefab file to spawn, or link one into File", &mut code, &indent)?;
                 let [x, y, z] = vec3(self, "position")?;
-                let _ = writeln!(code, "{indent}(drop (call $spawn (i32.const {at}) (i32.const {len}) {x} {y} {z}))");
+                let _ = writeln!(code, "{indent}(drop (call $spawn {at} {len} {x} {y} {z}))");
             }
             "playSound" | "stopSound" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
@@ -2400,15 +2432,15 @@ impl Compiler<'_> {
                 let _ = writeln!(code, "{indent}(drop (call $timeline_{} {handle}))", if n.kind == "playKeyframes" { "play" } else { "stop" });
             }
             "playSoundAt" => {
-                let sound = self.setting_text(next, "sound", "");
-                let extension = sound.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-                if !bayleaf_scene::components::SOUND_EXTENSIONS.contains(&extension.as_str()) {
-                    return Err(Problem::on(next, format!("choose a sound file ({})", bayleaf_scene::components::SOUND_EXTENSIONS.join(", "))));
-                }
-                let (at, len) = self.text(sound.as_bytes());
+                let fits = |path: &str| {
+                    let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                    bayleaf_scene::components::SOUND_EXTENSIONS.contains(&extension.as_str())
+                };
+                let missing = format!("choose a sound file ({}), or link one into File", bayleaf_scene::components::SOUND_EXTENSIONS.join(", "));
+                let (at, len) = self.file(next, "sound", fits, &missing, &mut code, &indent)?;
                 let [x, y, z] = vec3(self, "position")?;
                 let volume = self.input(next, "volume").and_then(|v| as_float(next, v))?;
-                let _ = writeln!(code, "{indent}(drop (call $sound_play_at (i32.const {at}) (i32.const {len}) {x} {y} {z} {volume}))");
+                let _ = writeln!(code, "{indent}(drop (call $sound_play_at {at} {len} {x} {y} {z} {volume}))");
             }
             "loadScene" | "unloadScene" => {
                 let scene = self.setting_text(next, "scene", "");
@@ -2616,7 +2648,9 @@ impl Compiler<'_> {
                 let value = self.input(next, "value")?;
                 let zero = lit(0.0);
                 let set = match ty {
-                    VariableType::Text => format!("(call $property_set_string {key} {})", as_text(next, value)?),
+                    VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                        format!("(call $property_set_string {key} {})", as_text(next, value)?)
+                    }
                     VariableType::Object => format!("(call $property_set_string {key} (call $name {}))", as_object(next, value)?),
                     VariableType::Number => format!("(call $property_set {key} {} {zero} {zero})", as_float(next, value)?),
                     VariableType::WholeNumber => format!("(call $property_set {key} (f32.convert_i32_s {}) {zero} {zero})", as_int(next, value)?),
@@ -3215,7 +3249,7 @@ fn declare_storage(c: &mut Compiler<'_>) {
         graph
             .variables
             .iter()
-            .filter(|v| v.ty == VariableType::Text && v.shape.is_single())
+            .filter(|v| v.ty.stored() == VariableType::Text && v.shape.is_single())
             .map(|v| (v.name.clone(), v.start.as_str().unwrap_or_default().to_owned())),
     );
     for (name, start) in starts {
@@ -3282,7 +3316,7 @@ fn wasm_types(param: &bayleaf_graph::Param) -> &'static [&'static str] {
     match param.ty {
         VariableType::Number => &["f32"],
         VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Object => &["i32"],
-        VariableType::Text => &["i64"],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => &["i64"],
         VariableType::Vector | VariableType::Color => &["f32", "f32", "f32"],
     }
 }
@@ -3299,7 +3333,7 @@ fn val_of(param: &bayleaf_graph::Param, mut parts: Vec<String>) -> Val {
         VariableType::Number => Val::F(next()),
         VariableType::WholeNumber => Val::I(next()),
         VariableType::TrueFalse => Val::B(next()),
-        VariableType::Text => Val::T(next()),
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => Val::T(next()),
         VariableType::Object => Val::O(next()),
         VariableType::Vector | VariableType::Color => Val::V([next(), next(), next()]),
     }
@@ -3316,7 +3350,7 @@ fn parts_of(node: u32, param: &bayleaf_graph::Param, value: Val) -> Result<Vec<S
         VariableType::Number => vec![as_float(node, value)?],
         VariableType::WholeNumber => vec![as_int(node, value)?],
         VariableType::TrueFalse => vec![as_bool(node, value)?],
-        VariableType::Text => vec![as_text(node, value)?],
+        VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => vec![as_text(node, value)?],
         VariableType::Object => vec![as_object(node, value)?],
         VariableType::Vector | VariableType::Color => as_vec(node, value)?.to_vec(),
     })

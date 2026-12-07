@@ -132,7 +132,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.variable.add",
             "Add Variable",
-            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text) of that type, starting empty or with start ([...] or {...})",
+            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...})",
             Mutates::Graph,
             variable_add,
         ),

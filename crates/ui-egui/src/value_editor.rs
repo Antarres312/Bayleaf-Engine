@@ -813,9 +813,30 @@ fn reset_button(ui: &mut egui::Ui, enabled: bool, name: &str) -> egui::Response 
 /// dragged from the Project panel and dropped on it chooses it too.
 fn file_choice(ui: &mut egui::Ui, ty: PropertyType, chosen: &mut String, files: &[String], label: egui::Id, width: f32) -> Outcome {
     let fits = |path: &str| PropertyValue::Text(path.to_owned()).fits(ty);
-    let shown = if chosen.is_empty() { tl("None").to_owned() } else { chosen.clone() };
+    let (response, picked) = file_combo(ui, ("file", ty.code()), chosen, files, fits, width);
+    response.labelled_by(label);
+    match picked {
+        Some(path) => {
+            *chosen = path;
+            Outcome { changed: true, ended: true }
+        }
+        None => Outcome::default(),
+    }
+}
+
+/// A drop-down of None and the files of `files` that `fits` takes, which also takes such a file
+/// dragged from the Project panel. Gives its response and the file picked, when it is another.
+pub(crate) fn file_combo(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    chosen: &str,
+    files: &[String],
+    fits: impl Fn(&str) -> bool,
+    width: f32,
+) -> (egui::Response, Option<String>) {
+    let shown = if chosen.is_empty() { tl("None").to_owned() } else { chosen.to_owned() };
     let mut picked = None;
-    let combo = egui::ComboBox::from_id_salt(("file", ty.code())).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
+    let combo = egui::ComboBox::from_id_salt(salt).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
         if ui.selectable_label(chosen.is_empty(), tl("None")).clicked() {
             picked = Some(String::new());
         }
@@ -830,17 +851,10 @@ fn file_choice(ui: &mut egui::Ui, ty: PropertyType, chosen: &mut String, files: 
             ui.label(tl("No files of this kind in the project."));
         }
     });
-    let response = combo.response.labelled_by(label);
-    if let Some(dropped) = file_drop(ui, &response, fits) {
+    if let Some(dropped) = file_drop(ui, &combo.response, &fits) {
         picked = Some(dropped);
     }
-    match picked {
-        Some(path) if path != *chosen => {
-            *chosen = path;
-            Outcome { changed: true, ended: true }
-        }
-        _ => Outcome::default(),
-    }
+    (combo.response, picked.filter(|path| path != chosen))
 }
 
 #[cfg(test)]

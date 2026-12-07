@@ -94,8 +94,9 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                     ui.horizontal(|ui| {
                         row_label(ui, t, "Starts at");
                         let key = format!("variable {}", variable.name);
+                        let files = files_for(editor, variable.ty);
                         if let Some(start) =
-                            shaped_editor(ui, panel, &key, Holds::of(variable.ty, variable.shape, variable.key), &variable.start, &variable.name)
+                            shaped_editor(ui, panel, &key, Holds::of(variable.ty, variable.shape, variable.key), &variable.start, &variable.name, &files)
                         {
                             let key = format!("variable start {} {}", variable.name, editor.gesture);
                             editor.dispatch("graph.variable.set", &json!({ "name": variable.name, "start": start }), Some(&key));
@@ -143,6 +144,10 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                         VariableType::Text => "text",
                         VariableType::Object => "object",
                         VariableType::Color => "color",
+                        VariableType::Prefab => "prefab",
+                        VariableType::Sound => "sound",
+                        VariableType::Material => "material",
+                        VariableType::Data => "data",
                     };
                     let name = free_name(stem, |n| graph.variable(n).is_some());
                     editor.dispatch("graph.variable.add", &json!({ "name": name, "type": ty }), None);
@@ -159,8 +164,9 @@ fn field_size(ui: &egui::Ui, count: usize) -> [f32; 2] {
     [((ui.available_width() - gaps - 1.0) / count as f32).floor().max(32.0), ROW_HEIGHT - 4.0]
 }
 
-/// An editor for a starting value of `ty`. Returns the new value when it changed.
-fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str) -> Option<Value> {
+/// An editor for a starting value of `ty`; a file's is chosen from `files` (the project's files of
+/// its kind) or dropped from the Project panel. Returns the new value when it changed.
+fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, files: &[String]) -> Option<Value> {
     // Fields are sized to the row here; the theme's least width for a control would wrap them.
     ui.spacing_mut().interact_size.x = 32.0;
     match ty {
@@ -211,6 +217,25 @@ fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str) 
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(rgb))
         }
+        VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+            let chosen = start.as_str().unwrap_or_default();
+            let fits = |path: &str| ty.fits(&json!(path));
+            let (field, picked) = crate::value_editor::file_combo(ui, ("start file", name), chosen, files, fits, field_size(ui, 1)[0]);
+            ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
+            picked.map(|path| json!(path))
+        }
+    }
+}
+
+/// The project's files a value of `ty` may name: its prefabs, sounds, materials or data files; none
+/// for the types that are not files.
+fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
+    match ty {
+        VariableType::Prefab => editor.project.prefab_files(),
+        VariableType::Sound => editor.project.sound_files(),
+        VariableType::Material => editor.project.material_files(),
+        VariableType::Data => editor.project.data_files(),
+        _ => Vec::new(),
     }
 }
 
@@ -253,9 +278,15 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                                 "empty; filled per object in the Inspector"
                             };
                             ui.label(egui::RichText::new(tl(note)).color(t.text_muted));
-                        } else if let Some(value) =
-                            shaped_editor(ui, panel, &key, Holds::of(property.ty, property.shape, property.key), &property.default, &property.name)
-                        {
+                        } else if let Some(value) = shaped_editor(
+                            ui,
+                            panel,
+                            &key,
+                            Holds::of(property.ty, property.shape, property.key),
+                            &property.default,
+                            &property.name,
+                            &files_for(editor, property.ty),
+                        ) {
                             let key = format!("property default {} {}", property.name, editor.gesture);
                             editor.dispatch("graph.property.set", &json!({ "name": property.name, "default": value }), Some(&key));
                         }
@@ -304,6 +335,10 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                         VariableType::Color => "tint",
                         VariableType::Text => "label",
                         VariableType::Object => "target",
+                        VariableType::Prefab => "spawns",
+                        VariableType::Sound => "sound",
+                        VariableType::Material => "material",
+                        VariableType::Data => "data",
                     };
                     let name = free_name(stem, |n| graph.property(n).is_some());
                     editor.dispatch("graph.property.add", &json!({ "name": name, "type": ty }), None);
@@ -686,7 +721,7 @@ fn holds_fields(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Opti
     if holds.shape == Shape::Map {
         let key = tl(holds.key.label()).to_owned();
         choice_row(ui, t, "Keys", ("key", name), &key, &crate::i18n::tf("Keys of {name}: {type}", &[("name", name), ("type", &key)]), |ui| {
-            for other in VariableType::ALL {
+            for other in VariableType::KEYS {
                 if ui.selectable_label(other == holds.key, tl(other.label())).clicked() {
                     picked = Some(Holds { key: other, ..holds });
                 }
@@ -737,11 +772,11 @@ fn choice_row(ui: &mut egui::Ui, t: &Tokens, label: &str, id: (&str, &str), show
 /// each with a button that takes it out, and one that adds another. A map's key is typed as text
 /// (`3`, `true`, `1,2,3`) and kept only when it is a key of the map's keys' type. `key` keeps a map
 /// key's typing apart from other fields. The new value when it changed.
-fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: Holds, value: &Value, name: &str) -> Option<Value> {
+fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: Holds, value: &Value, name: &str, files: &[String]) -> Option<Value> {
     use bayleaf_engine::graph::MAX_ITEMS;
     let ty = holds.ty;
     match holds.shape {
-        Shape::Single => start_editor(ui, ty, value, name),
+        Shape::Single => start_editor(ui, ty, value, name, files),
         Shape::List => {
             let mut items = value.as_array().cloned().unwrap_or_default();
             let mut changed = false;
@@ -753,7 +788,7 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
                         // The field in the room × leaves: a field as wide as the row with × after
                         // it would widen the panel a little more every frame.
                         fitted(ui, BUTTON_ROOM, |ui| {
-                            if let Some(new) = start_editor(ui, ty, item, &label) {
+                            if let Some(new) = start_editor(ui, ty, item, &label, files) {
                                 *item = new;
                                 changed = true;
                             }
@@ -795,7 +830,7 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
                         });
                         // The value in the room the key and × leave.
                         fitted(ui, BUTTON_ROOM, |ui| {
-                            if let Some(new) = start_editor(ui, ty, item, &label) {
+                            if let Some(new) = start_editor(ui, ty, item, &label, files) {
                                 *item = new;
                                 changed = true;
                             }

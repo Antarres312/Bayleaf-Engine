@@ -2365,13 +2365,19 @@
       },
       {
         "category": "Actions",
-        "description": "Places a copy of a prefab file at a world position, after this step.",
+        "description": "Places a copy of a prefab file at a world position, after this step. A prefab linked into File (a Prefab variable or property, say) comes before the one chosen here.",
         "inputs": [
           {
             "default": null,
             "label": "Run",
             "name": "run",
             "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "File",
+            "name": "file",
+            "type": "text"
           },
           {
             "default": {
@@ -2871,13 +2877,19 @@
       },
       {
         "category": "Actions",
-        "description": "Plays a sound file once from a world position, after this step, heard from the first camera.",
+        "description": "Plays a sound file once from a world position, after this step, heard from the first camera. A sound linked into File (a Sound variable or property, say) comes before the one chosen here.",
         "inputs": [
           {
             "default": null,
             "label": "Run",
             "name": "run",
             "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "File",
+            "name": "file",
+            "type": "text"
           },
           {
             "default": {
