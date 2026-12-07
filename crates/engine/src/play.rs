@@ -179,7 +179,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Cast Physics Ray",
             menu: "",
             shortcut: "",
-            params: "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is: {hit, object?, name?, distance?, point?, normal?}",
+            params: "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -430,7 +430,9 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
     (host, assets, problems)
 }
 
-/// The physics world for the playing scene, as Project Settings say; `None` when they turn it off.
+/// The physics worlds for the playing scene, as Project Settings and the project's modules say:
+/// 3D with the 3D Physics module, 2D with the 2D Physics module; `None` when the settings turn
+/// physics off or neither module is on.
 #[cfg(feature = "physics")]
 fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
     let settings = crate::project_cmds::settings_of(session).physics;
@@ -438,8 +440,12 @@ fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
         crate::project_cmds::PhysicsPrecision::Single => bayleaf_physics::Precision::Single,
         crate::project_cmds::PhysicsPrecision::Double => bayleaf_physics::Precision::Double,
     };
-    (settings.enabled && crate::modules::is_on(session, "physics"))
-        .then(|| bayleaf_physics::Physics::build(&session.scene, settings.gravity.map(f64::from), precision))
+    let worlds = bayleaf_physics::Worlds {
+        three: crate::modules::is_on(session, "physics"),
+        two: cfg!(feature = "physics2d") && crate::modules::is_on(session, "physics2d"),
+    };
+    (settings.enabled && (worlds.three || worlds.two))
+        .then(|| bayleaf_physics::Physics::build_worlds(&session.scene, settings.gravity.map(f64::from), precision, worlds))
 }
 
 /// Reads a scene file of the project for play: a `.bscene`, relative to the project folder.
@@ -1025,15 +1031,10 @@ fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> 
     let hit = match session.play.as_ref().and_then(|play| play.physics.as_ref()) {
         Some(physics) => physics.raycast(origin, direction, p.distance, None),
         None => {
-            let settings = crate::project_cmds::settings_of(session).physics;
-            if !settings.enabled {
+            if !crate::project_cmds::settings_of(session).physics.enabled {
                 return Err(CommandError::Failed("physics is off in the project settings".to_owned()));
             }
-            let precision = match settings.precision {
-                crate::project_cmds::PhysicsPrecision::Single => bayleaf_physics::Precision::Single,
-                crate::project_cmds::PhysicsPrecision::Double => bayleaf_physics::Precision::Double,
-            };
-            bayleaf_physics::Physics::build(&session.scene, settings.gravity.map(f64::from), precision).raycast(origin, direction, p.distance, None)
+            build_physics(session).and_then(|physics| physics.raycast(origin, direction, p.distance, None))
         }
     };
     Ok(match hit {

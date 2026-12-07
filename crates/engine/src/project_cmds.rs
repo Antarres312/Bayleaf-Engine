@@ -649,6 +649,7 @@ const FLAT_SCENE: &str = r#"{
       "components": {
         "name": "Ground",
         "sprite": { "color": [0.3, 0.55, 0.32, 1.0], "size": [14.0, 1.0], "layer": 0, "order": 0, "overlay": false },
+        "collider2d": { "shape": "box", "size": [14.0, 1.0], "offset": [0.0, 0.0], "points": [], "friction": 0.5, "restitution": 0.0, "trigger": false },
         "transform": { "position": [0.0, -3.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
       }
     },
@@ -658,6 +659,8 @@ const FLAT_SCENE: &str = r#"{
       "components": {
         "name": "Player",
         "sprite": { "color": [0.85, 0.45, 0.25, 1.0], "size": [1.0, 1.0], "layer": 1, "order": 0, "overlay": false },
+        "rigidBody2d": { "kind": "dynamic", "mass": 1.0, "gravityScale": 1.0, "lockRotation": true },
+        "collider2d": { "shape": "box", "size": [1.0, 1.0], "offset": [0.0, 0.0], "points": [], "friction": 0.5, "restitution": 0.0, "trigger": false },
         "transform": { "position": [0.0, -2.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
       }
     }

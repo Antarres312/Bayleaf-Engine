@@ -352,7 +352,7 @@ fn add_component_menu_lists_components_and_scripts_in_folders_by_their_menu_path
     harness.run_steps(2);
     harness.get_by_label("Add Component").click();
     harness.run();
-    for folder in ["Rendering", "Light", "Physics", "Scripts"] {
+    for folder in ["Rendering", "Light", "Physics 3D", "Scripts"] {
         assert!(harness.query_by_label(folder).is_some(), "the menu has the folder {folder:?}");
     }
     assert!(harness.query_by_label("Point Light").is_none(), "components sit in their folders");
@@ -2240,7 +2240,7 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     assert!(harness.state().new_project_window.is_none(), "making the project closes the window");
     let project = bayleaf_engine::project_cmds::project_file_in(&dir.join("My Game")).expect("the project is made in its own folder");
     let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
-    assert_eq!(file["modules"], json!(["audio", "gameplay", "streaming"]), "with the starting point's modules and the one ticked by hand");
+    assert_eq!(file["modules"], json!(["physics2d", "audio", "gameplay", "streaming"]), "with the starting point's modules and the one ticked by hand");
     let scene = harness.state().session.scene();
     let flat = scene.world_matrices().into_iter().filter_map(|(id, _)| scene.component(id, "camera").ok()).any(|c| c["projection"] == "orthographic");
     assert!(flat, "the 2D starting point opens its flat scene");
@@ -4016,7 +4016,7 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
     harness.run_steps(2);
     harness.get_by_label("Modules").click();
     harness.run();
-    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Physics").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").click();
     harness.run_steps(2);
     let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
     let physics = listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == "physics").unwrap().clone();
@@ -4025,9 +4025,9 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
 
     harness.state_mut().show_panel(crate::Panel::Inspector);
     harness.run_steps(2);
-    assert!(harness.query_by_label_contains("Needs the Physics module").is_some(), "the kept Rigid Body says why it does nothing");
-    // Other panels may show the word too; the open menu adds no Physics folder of its own.
-    let physics_labels = |harness: &Harness<'static, Editor>| harness.query_all_by_label("Physics").count();
+    assert!(harness.query_by_label_contains("Needs the 3D Physics module").is_some(), "the kept Rigid Body says why it does nothing");
+    // Other panels may show the words too; the open menu adds no Physics 3D folder of its own.
+    let physics_labels = |harness: &Harness<'static, Editor>| harness.query_all_by_label("Physics 3D").count();
     let before = physics_labels(&harness);
     harness.get_by_label("Add Component").click();
     harness.run();

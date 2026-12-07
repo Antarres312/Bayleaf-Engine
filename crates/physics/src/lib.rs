@@ -1,10 +1,15 @@
 //! L4: rigid-body physics for play mode, on Rapier, in single or double precision.
 //!
 //! [`Physics::build`] makes a body for every object with a Rigid Body or a Collider (a Collider
-//! alone is a static obstacle). Each [`Physics::step`] advances in fixed steps of 1/60 s, moves
-//! kinematic bodies to their objects' transforms, writes dynamic bodies' places back to the scene,
-//! and returns the collisions and trigger contacts that began or ended. Objects that appear or
-//! disappear during play are picked up on the next step.
+//! alone is a static obstacle), in a 3D world, and for every object with a Rigid Body 2D or a
+//! Collider 2D, in a 2D world of its own. Each [`Physics::step`] advances in fixed steps of 1/60 s,
+//! moves kinematic bodies to their objects' transforms, writes dynamic bodies' places back to the
+//! scene, and returns the collisions and trigger contacts that began or ended. Objects that appear
+//! or disappear during play are picked up on the next step.
+//!
+//! The 2D world lays every 2D body on one plane, whatever its object's Z (which only orders the
+//! drawing): bodies move along X and Y and turn about Z, and their shapes are slabs as deep as
+//! [`FLAT_DEPTH`]. 2D and 3D bodies do not meet.
 //!
 //! On desktops a step runs on a pool of worker threads that every world shares ([`threads`]:
 //! the processor's threads up to [`MAX_THREADS`], or [`THREADS_VARIABLE`]); the web player steps
@@ -19,7 +24,9 @@ use std::sync::mpsc::{Receiver, channel};
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DQuat, DVec3};
 use bayleaf_scene::Scene;
-use bayleaf_scene::components::{BodyKind, CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody, Transform};
+use bayleaf_scene::components::{
+    BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Joint, JointKind, RigidBody, RigidBody2d, Transform, convex_outline,
+};
 
 /// Length of one physics step, in seconds.
 pub const STEP: f32 = 1.0 / 60.0;
@@ -27,6 +34,9 @@ pub const STEP: f32 = 1.0 / 60.0;
 pub const MAX_STEPS_PER_FRAME: u32 = 5;
 /// Earth's gravity, in metres per second squared, pointing down.
 pub const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
+/// How deep, along Z, the 2D world's shapes are. Every 2D body lies on the same plane, so any depth
+/// works; it only has to be more than none.
+pub const FLAT_DEPTH: f64 = 1.0;
 
 /// Most worker threads physics takes by default, however many the processor has.
 pub const MAX_THREADS: usize = 8;
@@ -116,8 +126,8 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 
 mod single {
     use super::{
-        BodyKind, CharacterBody, Collider, ColliderShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Joint, JointKind, MAX_STEPS_PER_FRAME, Receiver,
-        RigidBody, STEP, Scene, StableId, Transform, channel,
+        BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH, HashMap, Joint,
+        JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
     };
     use rapier3d::control as ctl;
     use rapier3d::prelude as rp;
@@ -137,8 +147,8 @@ mod single {
 
 mod double {
     use super::{
-        BodyKind, CharacterBody, Collider, ColliderShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Joint, JointKind, MAX_STEPS_PER_FRAME, Receiver,
-        RigidBody, STEP, Scene, StableId, Transform, channel,
+        BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH, HashMap, Joint,
+        JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
     };
     use rapier3d_f64::control as ctl;
     use rapier3d_f64::prelude as rp;
@@ -162,34 +172,72 @@ enum Backend {
     Double(Box<double::World>),
 }
 
-/// The physics world of one play session.
-pub struct Physics {
-    backend: Backend,
+/// Runs `$body` with `$world` bound to the backend's world, whichever precision it has.
+macro_rules! on {
+    ($backend:expr, $world:ident => $body:expr) => {
+        match $backend {
+            Backend::Single($world) => $body,
+            Backend::Double($world) => $body,
+        }
+    };
 }
 
-macro_rules! both {
-    ($self:expr, $world:ident => $body:expr) => {
-        match &$self.backend {
-            Backend::Single($world) => $body,
-            Backend::Double($world) => $body,
+impl Backend {
+    fn build(scene: &Scene, gravity: [f64; 3], precision: Precision, flat: bool) -> Self {
+        match precision {
+            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, flat))),
+            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, flat))),
         }
-    };
-    (mut $self:expr, $world:ident => $body:expr) => {
-        match &mut $self.backend {
-            Backend::Single($world) => $body,
-            Backend::Double($world) => $body,
-        }
-    };
+    }
+}
+
+/// Which worlds [`Physics::build_worlds`] makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Worlds {
+    /// Bodies of Rigid Bodies, Colliders, Characters and Joints.
+    pub three: bool,
+    /// Bodies of Rigid Bodies 2D and Colliders 2D.
+    pub two: bool,
+}
+
+impl Worlds {
+    pub const BOTH: Self = Self { three: true, two: true };
+}
+
+/// The physics of one play session: a 3D world and a 2D world, each as the project turns it on.
+pub struct Physics {
+    three: Option<Backend>,
+    two: Option<Backend>,
+    precision: Precision,
 }
 
 impl Physics {
-    /// A world with `gravity` and a body for every object that has a Rigid Body or a Collider.
+    /// Both worlds, with `gravity`, and a body for every object that has a Rigid Body or a
+    /// Collider, 2D or 3D.
     pub fn build(scene: &Scene, gravity: [f64; 3], precision: Precision) -> Self {
-        let backend = match precision {
-            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity))),
-            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity))),
-        };
-        Self { backend }
+        Self::build_worlds(scene, gravity, precision, Worlds::BOTH)
+    }
+
+    /// The worlds `worlds` asks for, with `gravity` (the 2D world leaves out its Z).
+    pub fn build_worlds(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds) -> Self {
+        Self {
+            three: worlds.three.then(|| Backend::build(scene, gravity, precision, false)),
+            two: worlds.two.then(|| Backend::build(scene, gravity, precision, true)),
+            precision,
+        }
+    }
+
+    /// Which worlds it has.
+    pub fn worlds(&self) -> Worlds {
+        Worlds { three: self.three.is_some(), two: self.two.is_some() }
+    }
+
+    fn backends(&self) -> impl Iterator<Item = &Backend> {
+        self.three.iter().chain(self.two.iter())
+    }
+
+    fn backends_mut(&mut self) -> impl Iterator<Item = &mut Backend> {
+        self.three.iter_mut().chain(self.two.iter_mut())
     }
 
     /// Steps this world on its own pool of `threads` workers (1 to [`THREADS_LIMIT`]) instead of
@@ -199,7 +247,9 @@ impl Physics {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let made = pool::make(threads);
-            both!(mut self, w => w.set_pool(made.clone()));
+            for backend in self.backends_mut() {
+                on!(backend, w => w.set_pool(made.clone()));
+            }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = threads;
@@ -208,73 +258,76 @@ impl Physics {
 
     /// The worker threads a step of this world runs on.
     pub fn threads(&self) -> usize {
-        both!(self, w => w.threads())
+        self.backends().next().map_or(1, |b| on!(b, w => w.threads()))
     }
 
     pub fn precision(&self) -> Precision {
-        match self.backend {
-            Backend::Single(_) => Precision::Single,
-            Backend::Double(_) => Precision::Double,
-        }
+        self.precision
     }
 
     /// Advances by `dt` seconds in fixed steps. Kinematic bodies follow their objects' transforms;
     /// dynamic bodies' places are written back to the scene. Returns the contacts that began or ended.
     pub fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
-        both!(mut self, w => w.step(scene, dt))
+        let mut contacts = Vec::new();
+        for backend in self.backends_mut() {
+            contacts.extend(on!(backend, w => w.step(scene, dt)));
+        }
+        contacts
     }
 
     /// Pushes a dynamic body by an impulse (mass times change of velocity), in world space.
     pub fn apply_impulse(&mut self, id: StableId, impulse: [f32; 3]) -> bool {
-        both!(mut self, w => w.apply_impulse(id, impulse))
+        self.backends_mut().any(|b| on!(b, w => w.apply_impulse(id, impulse)))
     }
 
     /// Sets a dynamic body's velocity, in world units per second.
     pub fn set_velocity(&mut self, id: StableId, velocity: [f32; 3]) -> bool {
-        both!(mut self, w => w.set_velocity(id, velocity))
+        self.backends_mut().any(|b| on!(b, w => w.set_velocity(id, velocity)))
     }
 
     /// A body's velocity, if the object has one.
     pub fn velocity(&self, id: StableId) -> Option<[f32; 3]> {
-        both!(self, w => w.velocity(id))
+        self.backends().find_map(|b| on!(b, w => w.velocity(id)))
     }
 
     /// Sets the walking velocity of a character (world units per second). False when the object is not one.
     pub fn walk(&mut self, id: StableId, velocity: [f32; 3]) -> bool {
-        both!(mut self, w => w.walk(id, velocity))
+        self.backends_mut().any(|b| on!(b, w => w.walk(id, velocity)))
     }
 
     /// Makes a character on the ground jump with an upward speed. False when it is not a character or is in the air.
     pub fn jump(&mut self, id: StableId, speed: f32) -> bool {
-        both!(mut self, w => w.jump(id, speed))
+        self.backends_mut().any(|b| on!(b, w => w.jump(id, speed)))
     }
 
     /// Moves a body to a world place at once and stops it. False when the object has no body.
     pub fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
-        both!(mut self, w => w.teleport(id, world))
+        self.backends_mut().any(|b| on!(b, w => w.teleport(id, world)))
     }
 
     /// True when the object is a character.
     pub fn is_character(&self, id: StableId) -> bool {
-        both!(self, w => w.is_character(id))
+        self.backends().any(|b| on!(b, w => w.is_character(id)))
     }
 
     /// Characters standing on something.
     pub fn grounded(&self) -> Vec<StableId> {
-        both!(self, w => w.grounded())
+        self.backends().flat_map(|b| on!(b, w => w.grounded())).collect()
     }
 
     /// The first collider a ray hits within `max` (`direction` need not be unit length), leaving out
     /// `skip`'s body and triggers: the object, the distance, the hit point and the surface normal.
+    /// In the 2D world the ray goes along its X and Y at every Z, as 2D bodies meet.
     pub fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<RayHit> {
         let direction = direction.try_normalize()?;
-        let (object, distance, normal) = both!(self, w => w.raycast(origin, direction, max, skip))?;
+        let (object, distance, normal) =
+            self.backends().filter_map(|b| on!(b, w => w.raycast(origin, direction, max, skip))).min_by(|a, b| a.1.total_cmp(&b.1))?;
         Some(RayHit { object, distance, point: origin + direction * distance, normal })
     }
 
     /// Every body's velocity, for scripts to read during a step.
     pub fn velocities(&self) -> HashMap<StableId, [f32; 3]> {
-        both!(self, w => w.ids().filter_map(|id| Some((id, w.velocity(id)?))).collect())
+        self.backends().flat_map(|b| on!(b, w => w.ids().filter_map(|id| Some((id, w.velocity(id)?))).collect::<Vec<_>>())).collect()
     }
 
     /// True when single precision is used and a moving body is farther than
@@ -285,12 +338,12 @@ impl Physics {
 
     /// The largest distance of a moving body from the world's centre.
     pub fn farthest(&self) -> f64 {
-        both!(self, w => w.farthest())
+        self.backends().map(|b| on!(b, w => w.farthest())).fold(0.0, f64::max)
     }
 
     /// Number of bodies.
     pub fn len(&self) -> usize {
-        both!(self, w => w.ids().count())
+        self.backends().map(|b| on!(b, w => w.ids().count())).sum()
     }
 
     pub fn is_empty(&self) -> bool {

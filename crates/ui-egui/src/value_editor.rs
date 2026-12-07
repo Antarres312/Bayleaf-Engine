@@ -217,6 +217,9 @@ fn first_point(field: &str) -> Option<Value> {
     } else if field == "events" {
         // A Model Animation's marked moment.
         Some(serde_json::json!({ "clip": "", "time": 0.0, "event": "footstep" }))
+    } else if field == "points" {
+        // A polygon collider's corner.
+        Some(serde_json::json!([0.0, 0.0]))
     } else {
         None
     }
@@ -225,7 +228,8 @@ fn first_point(field: &str) -> Option<Value> {
 fn edit_list(ui: &mut egui::Ui, items: &mut Vec<Value>, label: egui::Id, width: f32, field: &str) -> Outcome {
     let mut outcome = Outcome::default();
     // Texts, and points of a curve, are added and removed one by one.
-    let point_list = first_point(field).is_some() && items.iter().all(Value::is_object);
+    let point_list =
+        first_point(field).is_some_and(|first| items.iter().all(|item| item.is_object() == first.is_object() && item.is_array() == first.is_array()));
     let text_list = !point_list && items.iter().all(Value::is_string);
     let can_remove = text_list || point_list;
     let mut remove = None;

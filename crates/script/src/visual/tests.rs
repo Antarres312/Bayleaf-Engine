@@ -943,6 +943,45 @@ fn a_raycast_finds_a_child_where_its_parent_was_moved_between_steps() {
 }
 
 #[test]
+fn a_raycast_meets_2d_colliders_at_any_depth_by_their_outline() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "direction": [1.0, 0.0, 0.0], "distance": 50.0 }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log, "run");
+    b.link(ray, "distance", log, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    let collider = |changes: serde_json::Value| {
+        let mut c = json!({"shape": "box", "size": [1, 1], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+        for (field, value) in changes.as_object().unwrap() {
+            c[field] = value.clone();
+        }
+        c
+    };
+    let place = |scene: &mut Scene, name: &str, value: serde_json::Value, at: [f64; 3]| {
+        let id = scene.create_object(None, name).unwrap();
+        scene.add_component(id, "collider2d").unwrap();
+        scene.set_component(id, "collider2d", value).unwrap();
+        scene.set(id, Transform { position: at, rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+        id
+    };
+    // A trigger in the way, then an arrow pointing back at the ray, both at other depths.
+    place(&mut scene, "Zone", collider(json!({"trigger": true})), [2.0, 0.0, -4.0]);
+    let arrow = place(&mut scene, "Arrow", collider(json!({"shape": "polygon", "points": [[-1, -1], [1, 0], [-1, 1]]})), [5.0, 0.0, 3.0]);
+    let input = Arc::new(Input::default());
+    let mut distance = |scene: &mut Scene| -> f32 {
+        host.update(scene, 0.1, 0.0, &input);
+        host.take_logs()[0].text.parse().unwrap()
+    };
+    let to_arrow = distance(&mut scene);
+    assert!((to_arrow - 4.0).abs() < 1e-3, "the ray passes the trigger and meets the arrow's back edge: {to_arrow}");
+    // A circle half a unit wide whose centre is one unit past the object.
+    scene.set_component(arrow, "collider2d", collider(json!({"shape": "circle", "offset": [1, 0]}))).unwrap();
+    let to_circle = distance(&mut scene);
+    assert!((to_circle - 5.5).abs() < 1e-3, "the circle is met where its offset puts it: {to_circle}");
+}
+
+#[test]
 fn move_by_keeps_small_steps_far_from_the_centre() {
     // Single precision rounds to 1/16 of a unit at 1000 km; double precision keeps every millimetre.
     let mut b = Builder::new();

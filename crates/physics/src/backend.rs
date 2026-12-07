@@ -8,6 +8,8 @@ struct Body {
     scale: DVec3,
     /// A walking character, moved by its controller rather than by forces.
     character: Option<Walker>,
+    /// In the 2D world, the object's world Z, which the body leaves as it is.
+    depth: Option<f64>,
 }
 
 /// A character's controller and what scripts asked of it.
@@ -33,6 +35,8 @@ pub(crate) struct World {
     joints: HashMap<StableId, (rp::ImpulseJointHandle, Joint)>,
     /// A fixed body at the origin that joints to the world hold on to, once one does.
     ground: Option<rp::RigidBodyHandle>,
+    /// The 2D world: bodies of Rigid Bodies 2D and Colliders 2D, on the XY plane.
+    flat: bool,
 }
 
 fn vector(v: DVec3) -> rp::Vector {
@@ -50,13 +54,33 @@ fn pose_of(world: DMat4) -> (rp::Pose, DVec3) {
     (rp::Pose::from_parts(vector(translation), rotation), scale)
 }
 
+/// A world matrix as a pose on the 2D world's plane (its X and Y, and its turn about Z), the scale
+/// it leaves out and the Z it leaves out.
+fn flat_pose_of(world: DMat4) -> (rp::Pose, DVec3, f64) {
+    let (scale, rotation, translation) = world.to_scale_rotation_translation();
+    let x = rotation * DVec3::X;
+    let turn = DQuat::from_rotation_z(x.y.atan2(x.x));
+    let rotation = rp::Rotation::from_xyzw(real(turn.x), real(turn.y), real(turn.z), real(turn.w));
+    (rp::Pose::from_parts(vector(DVec3::new(translation.x, translation.y, 0.0)), rotation), scale, translation.z)
+}
+
+/// What a body is made with, from a Rigid Body or a Rigid Body 2D.
+struct Settings {
+    kind: BodyKind,
+    mass: f32,
+    gravity_scale: f32,
+    lock_rotation: bool,
+}
+
 impl World {
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3]) -> Self {
+    /// A world with `gravity`; `flat` for the 2D world.
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], flat: bool) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
         let mut world = rp::PhysicsWorld::new();
-        world.gravity = vector(DVec3::from(gravity));
+        let gravity = if flat { DVec3::new(gravity[0], gravity[1], 0.0) } else { DVec3::from(gravity) };
+        world.gravity = vector(gravity);
         world.integration_parameters.dt = real(f64::from(STEP));
         let mut physics = Self {
             world,
@@ -67,6 +91,7 @@ impl World {
             pending: 0.0,
             joints: HashMap::new(),
             ground: None,
+            flat,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -95,17 +120,7 @@ impl World {
             if self.bodies.contains_key(&id) {
                 continue;
             }
-            let (pose, scale) = pose_of(world);
-            if let Some(character) = scene.get::<CharacterBody>(id) {
-                self.add_character(id, character, pose, scale);
-                continue;
-            }
-            let body = scene.get::<RigidBody>(id);
-            let collider = scene.get::<Collider>(id);
-            if body.is_none() && collider.is_none() {
-                continue;
-            }
-            let settings = body.cloned().unwrap_or(RigidBody { kind: BodyKind::Static, ..RigidBody::default() });
+            let Some((settings, pose, scale, depth, shape)) = self.wanted(scene, id, world) else { continue };
             let builder = match settings.kind {
                 BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
                 BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
@@ -114,15 +129,54 @@ impl World {
             .pose(pose)
             .gravity_scale(real(f64::from(settings.gravity_scale)))
             .ccd_enabled(settings.kind == BodyKind::Dynamic);
-            let builder = if settings.lock_rotation { builder.lock_rotations() } else { builder };
+            let builder = match (settings.lock_rotation, self.flat) {
+                (true, _) => builder.lock_rotations(),
+                // On the plane: along X and Y, turning about Z.
+                (false, true) => builder.enabled_rotations(false, false, true),
+                (false, false) => builder,
+            };
+            let builder = if self.flat { builder.enabled_translations(true, true, false) } else { builder };
             let handle = self.world.bodies.insert(builder);
-            let shape = collider.cloned().unwrap_or_default();
-            let made = collider_for(&shape, scale.abs()).mass(real(f64::from(settings.mass)));
-            let collider_handle = self.world.insert_collider(made, Some(handle));
+            let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(settings.mass))), Some(handle));
             self.owners.insert(collider_handle, id);
-            self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None });
+            self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None, depth });
         }
-        self.sync_joints(scene);
+        if !self.flat {
+            self.sync_joints(scene);
+        }
+    }
+
+    /// The body the object asks for in this world, if any: its settings, its pose, the scale and
+    /// (in the 2D world) the Z the pose leaves out, and its collider. A character is added here.
+    fn wanted(&mut self, scene: &Scene, id: StableId, world: DMat4) -> Option<(Settings, rp::Pose, DVec3, Option<f64>, rp::ColliderBuilder)> {
+        let fixed = |b: Option<(BodyKind, f32, f32, bool)>| {
+            let (kind, mass, gravity_scale, lock_rotation) = b.unwrap_or((BodyKind::Static, 1.0, 1.0, false));
+            Settings { kind, mass, gravity_scale, lock_rotation }
+        };
+        if self.flat {
+            let body = scene.get::<RigidBody2d>(id);
+            let collider = scene.get::<Collider2d>(id);
+            if body.is_none() && collider.is_none() {
+                return None;
+            }
+            let (pose, scale, depth) = flat_pose_of(world);
+            let settings = fixed(body.map(|b| (b.kind, b.mass, b.gravity_scale, b.lock_rotation)));
+            let shape = flat_collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
+            return Some((settings, pose, scale, Some(depth), shape));
+        }
+        let (pose, scale) = pose_of(world);
+        if let Some(character) = scene.get::<CharacterBody>(id) {
+            self.add_character(id, character, pose, scale);
+            return None;
+        }
+        let body = scene.get::<RigidBody>(id);
+        let collider = scene.get::<Collider>(id);
+        if body.is_none() && collider.is_none() {
+            return None;
+        }
+        let settings = fixed(body.map(|b| (b.kind, b.mass, b.gravity_scale, b.lock_rotation)));
+        let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
+        Some((settings, pose, scale, None, shape))
     }
 
     pub(crate) fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
@@ -133,7 +187,7 @@ impl World {
                 && let Some(world) = scene.world_matrix(*id)
                 && let Some(rb) = self.world.bodies.get_mut(body.handle)
             {
-                rb.set_next_kinematic_position(pose_of(world).0);
+                rb.set_next_kinematic_position(if body.depth.is_some() { flat_pose_of(world).0 } else { pose_of(world).0 });
             }
         }
         self.pending = (self.pending + dt.max(0.0)).min(STEP * MAX_STEPS_PER_FRAME as f32);
@@ -149,7 +203,11 @@ impl World {
             let Some(rb) = self.world.bodies.get(body.handle) else { continue };
             let r = rb.rotation();
             let rotation = DQuat::from_xyzw(wide(r.x), wide(r.y), wide(r.z), wide(r.w));
-            let world = DMat4::from_scale_rotation_translation(body.scale, rotation, from_vector(rb.translation()));
+            let mut translation = from_vector(rb.translation());
+            if let Some(depth) = body.depth {
+                translation.z = depth;
+            }
+            let world = DMat4::from_scale_rotation_translation(body.scale, rotation, translation);
             let local = match scene.parent(*id).and_then(|p| scene.world_matrix(p)) {
                 Some(parent) => parent.inverse() * world,
                 None => world,
@@ -252,7 +310,7 @@ impl World {
             ..ctl::KinematicCharacterController::default()
         };
         let walker = Walker { controller, shape, walk: DVec3::ZERO, vertical: 0.0, grounded: false };
-        self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, character: Some(walker) });
+        self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, character: Some(walker), depth: None });
     }
 
     /// Moves every character by one step: its walking velocity, its jump and gravity, stopped and
@@ -308,8 +366,11 @@ impl World {
         if let Some(walker) = body.character.as_mut() {
             walker.vertical = 0.0;
         }
+        let pose = if body.depth.is_some() { flat_pose_of(world).0 } else { pose_of(world).0 };
+        if let Some(depth) = body.depth.as_mut() {
+            *depth = world.w_axis.z;
+        }
         let Some(rb) = self.world.bodies.get_mut(body.handle) else { return false };
-        let pose = pose_of(world).0;
         rb.set_position(pose, true);
         rb.set_next_kinematic_position(pose);
         rb.set_linvel(vector(DVec3::ZERO), true);
@@ -327,14 +388,27 @@ impl World {
 
     /// The first collider a ray from `origin` along `direction` (unit length) hits within `max`,
     /// leaving out `skip`'s own body and triggers: the object, the distance and the surface normal.
+    /// In the 2D world the ray goes along its X and Y on the plane, and the distance is still
+    /// measured along `direction`.
     pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<(StableId, f64, DVec3)> {
         let mut filter = rp::QueryFilter::default().exclude_sensors();
         if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
             filter = filter.exclude_rigid_body(body.handle);
         }
+        // How far the ray goes on the plane for each unit along `direction`.
+        let (origin, direction, along) = if self.flat {
+            let planar = DVec3::new(direction.x, direction.y, 0.0);
+            let along = planar.length();
+            if along < 1e-9 {
+                return None;
+            }
+            (DVec3::new(origin.x, origin.y, 0.0), planar / along, along)
+        } else {
+            (origin, direction, 1.0)
+        };
         let ray = rp::Ray::new(vector(origin), vector(direction));
-        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max), true, filter)?;
-        Some((*self.owners.get(&collider)?, wide(hit.time_of_impact), from_vector(hit.normal)))
+        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max * along), true, filter)?;
+        Some((*self.owners.get(&collider)?, wide(hit.time_of_impact) / along, from_vector(hit.normal)))
     }
 
     fn dynamic_body(&mut self, id: StableId) -> Option<&mut rp::RigidBody> {
@@ -346,6 +420,7 @@ impl World {
 /// The Rapier collider for a Collider component, scaled by the object's world scale.
 fn collider_for(shape: &Collider, scale: DVec3) -> rp::ColliderBuilder {
     let size = DVec3::from(shape.size.map(f64::from)) * scale;
+    let offset = DVec3::from(shape.offset.map(f64::from)) * scale;
     let builder = match shape.shape {
         ColliderShape::Box => rp::ColliderBuilder::cuboid(real(size.x * 0.5), real(size.y * 0.5), real(size.z * 0.5)),
         ColliderShape::Sphere => rp::ColliderBuilder::ball(real(size.x.max(size.y).max(size.z) * 0.5)),
@@ -354,11 +429,45 @@ fn collider_for(shape: &Collider, scale: DVec3) -> rp::ColliderBuilder {
             rp::ColliderBuilder::capsule_y(real((size.y * 0.5 - radius).max(0.0)), real(radius))
         }
     };
+    finish(builder.translation(vector(offset)), shape.friction, shape.restitution, shape.trigger)
+}
+
+/// What every collider is made with: friction, bounciness, whether it is a trigger, and its events.
+fn finish(builder: rp::ColliderBuilder, friction: f32, restitution: f32, trigger: bool) -> rp::ColliderBuilder {
     builder
-        .friction(real(f64::from(shape.friction)))
-        .restitution(real(f64::from(shape.restitution)))
-        .sensor(shape.trigger)
+        .friction(real(f64::from(friction)))
+        .restitution(real(f64::from(restitution)))
+        .sensor(trigger)
         .active_events(rp::ActiveEvents::COLLISION_EVENTS)
+}
+
+/// The 2D world's collider for a Collider 2D component, scaled by the object's world X and Y
+/// scale: a slab [`FLAT_DEPTH`] deep on the plane (a circle as a ball, whose cut through the plane
+/// is the circle).
+fn flat_collider_for(shape: &Collider2d, scale: DVec3) -> rp::ColliderBuilder {
+    let (sx, sy) = (scale.x, scale.y);
+    let (w, h) = (f64::from(shape.size[0]) * sx, f64::from(shape.size[1]) * sy);
+    let offset = DVec3::new(f64::from(shape.offset[0]) * sx, f64::from(shape.offset[1]) * sy, 0.0);
+    let half_depth = real(FLAT_DEPTH * 0.5);
+    let slab = |w: f64, h: f64| rp::ColliderBuilder::cuboid(real(w * 0.5), real(h * 0.5), half_depth);
+    let builder = match shape.shape {
+        ColliderShape2d::Box => slab(w, h),
+        ColliderShape2d::Circle => rp::ColliderBuilder::ball(real(w * 0.5)),
+        ColliderShape2d::Capsule => {
+            let radius = w * 0.5;
+            rp::ColliderBuilder::capsule_y(real((h * 0.5 - radius).max(0.0)), real(radius))
+        }
+        ColliderShape2d::Polygon => {
+            let corners: Vec<rp::Vector> = convex_outline(&shape.points)
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|[x, y]| [-0.5, 0.5].map(|z| vector(DVec3::new(x * sx, y * sy, z * FLAT_DEPTH))))
+                .collect();
+            // Validation keeps polygons that make an outline; a box of their size stands in otherwise.
+            rp::ColliderBuilder::convex_hull(&corners).unwrap_or_else(|| slab(w, h))
+        }
+    };
+    finish(builder.translation(vector(offset)), shape.friction, shape.restitution, shape.trigger)
 }
 
 /// The joint a Joint component asks for, between the object's body (world matrix `world1`) and

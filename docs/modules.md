@@ -9,7 +9,7 @@ A project chooses which modules it uses. A module is a part of the engine that a
 always there. A game exported from a project carries only the modules that project turned on, so a
 2D game pays nothing for 3D.
 
-Today's modules are `physics`, `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
+Today's modules are `physics` (3D Physics), `physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
 also a cargo feature of `bayleaf-engine`. The editor and the player are built with all of them; a
 project turns them on and off in Project Settings > Modules or with `project.modules.set`.
 
@@ -79,7 +79,7 @@ skeletons):
 | `render2d` 2D Drawing | Sprites and sprite sheets, layers and order in a layer, a 2D camera (orthographic, pixel snapping), 2D materials. The Scene view's 2D mode: a flat view of the XY plane, 2D move, rotate and scale handles. |
 | `tilemap` Tile Maps | Tile sets from images, painting tiles in the Scene view, tile collision shapes for `physics2d` |
 | `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one |
-| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts |
+| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts (joints and shape casts later) |
 | `lights2d` 2D Lights (later) | Point and area lights and shadows for sprites |
 
 The 3D set splits the same way: `render3d` (meshes, lit materials, shadows, sky, lighting assets),
@@ -127,7 +127,15 @@ in the world too.
      drawn on the GPU are tested in `bayleaf-render3d`.
    - 2d. Each path a module of the manifest and a cargo feature: a project without `render3d`
      makes its renderers without the 3D path, and its 3D components wait as other modules' do.
-3. `physics2d`, `tilemap`, `animation2d`.
+3. `physics2d`, `tilemap`, `animation2d`:
+   - 3a (built). `physics2d` 2D Physics: the Rigid Body 2D and the Collider 2D (box, circle,
+     capsule and polygon, with an offset; scene format 29, which also gives the 3D Collider an
+     offset). 2D bodies are a world of their own: they move along X and Y, turn about Z and meet
+     whatever their Z, and do not meet 3D bodies. Contacts, pushes, velocities and rays work as in
+     3D; `physics.raycast` and scripts' rays meet 2D colliders by the ray's path across X and Y.
+     The 2D world steps on the Rapier build 3D physics uses, with bodies kept on the plane, so the
+     `physics2d` feature brings in `physics`; a 2D-only Rapier build waits until a player is built
+     per set (step 4). 2D joints and shape casts come later.
 4. Players built per set, then per project at export.
 5. `splines`.
 

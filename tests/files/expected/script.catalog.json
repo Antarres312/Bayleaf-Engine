@@ -5805,6 +5805,26 @@
     },
     {
       "fields": [
+        "mass",
+        "gravityScale",
+        "lockRotation"
+      ],
+      "label": "Rigid Body 2D",
+      "name": "rigidBody2d",
+      "settable": false
+    },
+    {
+      "fields": [
+        "friction",
+        "restitution",
+        "trigger"
+      ],
+      "label": "Collider 2D",
+      "name": "collider2d",
+      "settable": false
+    },
+    {
+      "fields": [
         "height",
         "radius",
         "maxSlope",

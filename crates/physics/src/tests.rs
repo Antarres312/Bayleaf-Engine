@@ -364,3 +364,90 @@ fn the_same_scene_steps_to_the_same_places_on_any_number_of_threads() {
         }
     }
 }
+
+fn z(scene: &Scene, id: StableId) -> f64 {
+    scene.get::<Transform>(id).unwrap().position[2]
+}
+
+/// A unit 2D box collider with the fields of `changes` changed.
+fn collider_2d(changes: serde_json::Value) -> serde_json::Value {
+    let mut collider = json!({"shape": "box", "size": [1, 1], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    for (field, value) in changes.as_object().unwrap() {
+        collider[field] = value.clone();
+    }
+    collider
+}
+
+/// A wide static 2D floor whose top is at y = 0, at depth `depth`.
+fn floor_2d(scene: &mut Scene, depth: f32) -> StableId {
+    object(scene, "Floor 2D", json!({"collider2d": collider_2d(json!({}))}), [0.0, -0.5, depth], [20.0, 1.0, 1.0])
+}
+
+/// A dynamic 2D body with a collider changed by `changes`, at height `height` and depth `depth`.
+fn body_2d(scene: &mut Scene, name: &str, changes: serde_json::Value, height: f32, depth: f32) -> StableId {
+    let components = json!({"rigidBody2d": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider2d": collider_2d(changes)});
+    object(scene, name, components, [0.0, height, depth], [1.0; 3])
+}
+
+#[test]
+fn bodies_in_2d_meet_whatever_their_depth_keep_it_and_leave_3d_bodies_alone() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let floor = floor_2d(&mut scene, -3.0);
+        let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle"}), 3.0, 5.0);
+        let crate_id = crate_box(&mut scene, "Crate 3D", 3.0);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        let mut contacts = Vec::new();
+        for _ in 0..180 {
+            contacts.extend(physics.step(&mut scene, STEP));
+        }
+        assert!((y(&scene, ball) - 0.5).abs() < 0.05, "the ball rests on the floor at another depth: y = {}", y(&scene, ball));
+        assert_eq!(z(&scene, ball), 5.0, "it keeps its depth");
+        assert!(contacts.iter().any(|c| c.object == ball && c.other == floor && c.kind == ContactKind::CollisionStart));
+        assert!(y(&scene, crate_id) < -1.0, "a 3D body falls through the 2D floor: y = {}", y(&scene, crate_id));
+        assert!(physics.apply_impulse(ball, [0.0, 0.0, 50.0]), "2D bodies take pushes");
+        for _ in 0..30 {
+            physics.step(&mut scene, STEP);
+        }
+        assert_eq!(z(&scene, ball), 5.0, "a push along Z does not move it off its depth");
+    }
+}
+
+#[test]
+fn polygons_and_offset_shapes_rest_where_their_outlines_touch_the_floor() {
+    let mut scene = Scene::new();
+    floor_2d(&mut scene, 0.0);
+    floor(&mut scene);
+    // A triangle with its base 0.5 below the object's place, and boxes whose centre is 1 above it.
+    let triangle = body_2d(&mut scene, "Triangle", json!({"shape": "polygon", "points": [[-0.5, -0.5], [0.5, -0.5], [0, 0.5]]}), 3.0, 0.0);
+    let raised = body_2d(&mut scene, "Raised", json!({"offset": [0, 1]}), 3.0, 0.0);
+    let raised_3d = object(
+        &mut scene,
+        "Raised 3D",
+        json!({"rigidBody": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": true}, "collider": {"shape": "box", "size": [1, 1, 1], "offset": [0, 1, 0], "friction": 0.5, "restitution": 0, "trigger": false}}),
+        [4.0, 3.0, 0.0],
+        [1.0; 3],
+    );
+    scene.set(raised, Transform { position: [-4.0, 3.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..240 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, triangle) - 0.5).abs() < 0.05, "the triangle stands on its base: y = {}", y(&scene, triangle));
+    assert!((y(&scene, raised) + 0.5).abs() < 0.05, "the raised box rests on its shape, below its place: y = {}", y(&scene, raised));
+    assert!((y(&scene, raised_3d) + 0.5).abs() < 0.05, "the same in 3D: y = {}", y(&scene, raised_3d));
+}
+
+#[test]
+fn rays_in_2d_hit_shapes_at_any_depth_but_not_along_z() {
+    let mut scene = Scene::new();
+    let floor = floor_2d(&mut scene, -2.0);
+    let physics = Physics::build_worlds(&scene, GRAVITY, Precision::Single, super::Worlds { three: false, two: true });
+    let down = physics.raycast([0.0, 10.0, 7.0].into(), [0.0, -2.0, 0.0].into(), 100.0, None).expect("the floor is under the ray");
+    assert_eq!(down.object, floor);
+    assert!((down.distance - 10.0).abs() < 1e-3, "{}", down.distance);
+    assert!(down.normal.y > 0.99, "{:?}", down.normal);
+    let slanted = physics.raycast([0.0, 10.0, 0.0].into(), [0.0, -1.0, 1.0].into(), 100.0, None).expect("a slanted ray meets it too");
+    assert!(slanted.distance > down.distance && (slanted.point.y).abs() < 1e-3, "the distance runs along the ray: {slanted:?}");
+    assert!(physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, None).is_none(), "a ray along Z has no length on the plane");
+}

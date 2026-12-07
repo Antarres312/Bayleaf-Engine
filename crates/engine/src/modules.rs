@@ -42,13 +42,24 @@ pub struct Module {
 pub const MODULES: &[Module] = &[
     Module {
         id: "physics",
-        name: "Physics",
-        description: "Rigid bodies, colliders, characters and joints that move and collide in play mode",
+        name: "3D Physics",
+        description: "Rigid bodies, colliders, characters and joints that move and collide in 3D in play mode",
         needs: &[],
         components: &["rigidBody", "collider", "characterBody", "joint"],
         nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
         commands: &["physics.raycast"],
         built: cfg!(feature = "physics"),
+    },
+    Module {
+        id: "physics2d",
+        name: "2D Physics",
+        description: "Rigid bodies and colliders (boxes, circles, capsules and polygons) that move and collide on the XY plane in play mode",
+        needs: &[],
+        components: &["rigidBody2d", "collider2d"],
+        // Contacts, pushes, velocities and rays work the same in 2D; walking and jumping are for 3D characters.
+        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast"],
+        commands: &["physics.raycast"],
+        built: cfg!(feature = "physics2d"),
     },
     Module {
         id: "audio",
@@ -112,21 +123,21 @@ pub const STARTS: &[Start] = &[
     Start {
         id: "3d",
         name: "3D Game",
-        description: "A lit 3D scene, with Physics, Sound and Gameplay",
+        description: "A lit 3D scene, with 3D Physics, Sound and Gameplay",
         modules: &["physics", "audio", "gameplay"],
         scene: StartScene::Lit,
     },
     Start {
         id: "2d",
         name: "2D Game",
-        description: "A flat scene of sprites seen by a 2D camera in whole pixels, with Sound and Gameplay",
-        modules: &["audio", "gameplay"],
+        description: "A flat scene of sprites seen by a 2D camera in whole pixels, with 2D Physics, Sound and Gameplay",
+        modules: &["physics2d", "audio", "gameplay"],
         scene: StartScene::Flat,
     },
     Start {
         id: "largeWorld",
         name: "Large World",
-        description: "A lit 3D scene with Physics, Sound, Gameplay and World Streaming, for worlds too large to load at once",
+        description: "A lit 3D scene with 3D Physics, Sound, Gameplay and World Streaming, for worlds too large to load at once",
         modules: &["physics", "audio", "gameplay", "streaming"],
         scene: StartScene::Lit,
     },
@@ -148,14 +159,21 @@ pub fn of_component(name: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.components.contains(&name))
 }
 
-/// The module that adds the visual script node kind `kind`.
+/// The module that adds the visual script node kind `kind` (the first, when several do).
 pub fn of_node(kind: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.nodes.contains(&kind))
 }
 
-/// The module that adds the command `id`.
+/// The module that adds the command `id` (the first, when several do).
 pub fn of_command(id: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.commands.contains(&id))
+}
+
+/// The first module that adds something, when the project has every module that adds it turned off.
+fn all_off(session: &Session, adds: impl Fn(&Module) -> bool) -> Option<&'static Module> {
+    let mut adding = MODULES.iter().filter(|m| adds(m)).peekable();
+    let first = *adding.peek()?;
+    adding.all(|m| !is_on(session, m.id)).then_some(first)
 }
 
 /// Whether the open project uses the module `id`.
@@ -168,9 +186,10 @@ pub fn component_off(session: &Session, name: &str) -> Option<&'static Module> {
     of_component(name).filter(|m| !is_on(session, m.id))
 }
 
-/// The module that adds the node kind `kind` when the open project has it turned off.
+/// The module that adds the node kind `kind` when the open project has it turned off (every one
+/// that adds it, when several do).
 pub fn node_off(session: &Session, kind: &str) -> Option<&'static Module> {
-    of_node(kind).filter(|m| !is_on(session, m.id))
+    all_off(session, |m| m.nodes.contains(&kind))
 }
 
 /// Why something `what` names cannot be used: its module is off.
@@ -180,7 +199,7 @@ pub fn off_message(what: &str, module: &Module) -> String {
 
 /// Refuses a command whose module the project has turned off.
 pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), String> {
-    match of_command(id).filter(|m| !is_on(session, m.id)) {
+    match all_off(session, |m| m.commands.contains(&id)) {
         Some(module) => Err(off_message("This command", module)),
         None => Ok(()),
     }

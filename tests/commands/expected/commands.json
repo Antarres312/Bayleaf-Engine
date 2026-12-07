@@ -363,7 +363,7 @@
     "label": "Cast Physics Ray",
     "menu": "",
     "shortcut": "",
-    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is: {hit, object?, name?, distance?, point?, normal?}",
+    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}",
     "prompt": "none",
     "enabled": true
   },

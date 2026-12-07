@@ -168,7 +168,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 28
+      "version": 29
     },
     {
       "ids": [
@@ -290,6 +290,16 @@
       {
         "label": "Joint",
         "name": "joint",
+        "removable": true
+      },
+      {
+        "label": "Rigid Body 2D",
+        "name": "rigidBody2d",
+        "removable": true
+      },
+      {
+        "label": "Collider 2D",
+        "name": "collider2d",
         "removable": true
       },
       {
@@ -454,7 +464,7 @@
             "parent": null
           }
         ],
-        "version": 28
+        "version": 29
       }
     }
   ]

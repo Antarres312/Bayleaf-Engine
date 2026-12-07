@@ -42,10 +42,10 @@ pub struct ComponentNodes {
 }
 
 impl ComponentNodes {
-    /// Whether Set Component can change it while the game plays. Physics reads Rigid Body,
-    /// Collider and Character once, when play starts, so those are read only.
+    /// Whether Set Component can change it while the game plays. Physics reads Rigid Bodies,
+    /// Colliders (2D and 3D) and Character once, when play starts, so those are read only.
     pub fn settable(&self) -> bool {
-        !matches!(self.name, "rigidBody" | "collider" | "characterBody")
+        !matches!(self.name, "rigidBody" | "collider" | "characterBody" | "rigidBody2d" | "collider2d")
     }
 
     /// Its fields, as Get Component shows them.
@@ -135,6 +135,8 @@ pub const COMPONENTS: &[ComponentNodes] = &[
         "Collider",
         [("size", "Size", Vec3), ("friction", "Friction", Float), ("restitution", "Restitution", Float), ("trigger", "Trigger", Bool)]
     ),
+    component!("rigidBody2d", "Rigid Body 2D", [("mass", "Mass", Float), ("gravityScale", "Gravity Scale", Float), ("lockRotation", "Lock Rotation", Bool)]),
+    component!("collider2d", "Collider 2D", [("friction", "Friction", Float), ("restitution", "Restitution", Float), ("trigger", "Trigger", Bool)]),
     component!(
         "characterBody",
         "Character",

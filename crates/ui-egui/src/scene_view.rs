@@ -707,61 +707,107 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
 
 /// Cameras as a body with a lens, lights as a sun; the selected one in the accent colour with a
 /// line toward where it looks or shines.
-/// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings; triggers in
-/// the warning colour (the Inspector's Trigger switch says which they are without colour).
+/// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
+/// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
+/// Trigger switch says which they are without colour).
 fn paint_colliders(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{CharacterBody, Collider, ColliderShape};
+    use bayleaf_engine::scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, convex_outline};
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
+    let ring = |center: Vec3, a: Vec3, b: Vec3, from: f32, to: f32, lines: &mut Vec<(Vec3, Vec3)>| {
+        const SEGMENTS: usize = 24;
+        for i in 0..SEGMENTS {
+            let (s, e) = (from + (to - from) * i as f32 / SEGMENTS as f32, from + (to - from) * (i + 1) as f32 / SEGMENTS as f32);
+            lines.push((center + a * s.cos() + b * s.sin(), center + a * e.cos() + b * e.sin()));
+        }
+    };
+    let (tau, pi) = (std::f32::consts::TAU, std::f32::consts::PI);
     for (id, world) in scene.world_matrices() {
         if !all && editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
-        let (shape, size, trigger) = match (scene.get::<Collider>(id), scene.get::<CharacterBody>(id)) {
-            (_, Some(c)) => (ColliderShape::Capsule, [c.radius * 2.0, c.height, c.radius * 2.0], false),
-            (Some(c), None) => (c.shape, c.size, c.trigger),
-            (None, None) => continue,
-        };
-        let m = projector.relative(world);
-        let size = Vec3::from(size);
+        // Physics sizes shapes by the object's scale and does not skew them: the lines are drawn
+        // unscaled, at the scaled size.
+        let (scale, rotation, translation) = world.to_scale_rotation_translation();
+        let (scale, m) = (scale.abs().as_vec3(), projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation)));
         let mut lines: Vec<(Vec3, Vec3)> = Vec::new();
-        let ring = |center: Vec3, a: Vec3, b: Vec3, from: f32, to: f32, lines: &mut Vec<(Vec3, Vec3)>| {
-            const SEGMENTS: usize = 24;
-            for i in 0..SEGMENTS {
-                let (s, e) = (from + (to - from) * i as f32 / SEGMENTS as f32, from + (to - from) * (i + 1) as f32 / SEGMENTS as f32);
-                lines.push((center + a * s.cos() + b * s.sin(), center + a * e.cos() + b * e.sin()));
-            }
-        };
-        let tau = std::f32::consts::TAU;
-        match shape {
-            ColliderShape::Box => {
-                let h = size * 0.5;
-                let corner =
-                    |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
-                for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
-                    lines.push((corner(a), corner(b)));
+        let mut trigger = false;
+        if let Some(c) = scene.get::<Collider2d>(id) {
+            trigger = c.trigger;
+            let scale = scale.with_z(1.0);
+            let center = Vec3::new(c.offset[0], c.offset[1], 0.0) * scale;
+            let size = Vec3::new(c.size[0], c.size[1], 0.0) * scale;
+            let corners: Vec<Vec3> = match c.shape {
+                ColliderShape2d::Box => {
+                    let h = size * 0.5;
+                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(x, y)| center + Vec3::new(h.x * x, h.y * y, 0.0)).collect()
                 }
-            }
-            ColliderShape::Sphere => {
-                let r = size.max_element() * 0.5;
-                ring(Vec3::ZERO, Vec3::X * r, Vec3::Y * r, 0.0, tau, &mut lines);
-                ring(Vec3::ZERO, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                ring(Vec3::ZERO, Vec3::Y * r, Vec3::Z * r, 0.0, tau, &mut lines);
-            }
-            ColliderShape::Capsule => {
-                let r = size.x.max(size.z) * 0.5;
-                let half = (size.y * 0.5 - r).max(0.0);
-                let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
-                ring(top, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                ring(bottom, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
-                for side in [Vec3::X, Vec3::Z] {
-                    ring(top, side * r, Vec3::Y * r, 0.0, std::f32::consts::PI, &mut lines);
-                    ring(bottom, side * r, -Vec3::Y * r, 0.0, std::f32::consts::PI, &mut lines);
+                ColliderShape2d::Polygon => {
+                    convex_outline(&c.points).unwrap_or_default().iter().map(|p| center + Vec3::new(p[0] as f32, p[1] as f32, 0.0) * scale).collect()
+                }
+                ColliderShape2d::Circle => {
+                    ring(center, Vec3::X * size.x * 0.5, Vec3::Y * size.x * 0.5, 0.0, tau, &mut lines);
+                    Vec::new()
+                }
+                ColliderShape2d::Capsule => {
+                    let r = size.x * 0.5;
+                    let half = (size.y * 0.5 - r).max(0.0);
+                    let (top, bottom) = (center + Vec3::Y * half, center - Vec3::Y * half);
+                    ring(top, Vec3::X * r, Vec3::Y * r, 0.0, pi, &mut lines);
+                    ring(bottom, -Vec3::X * r, -Vec3::Y * r, 0.0, pi, &mut lines);
                     for s in [-1.0, 1.0] {
-                        lines.push((top + side * r * s, bottom + side * r * s));
+                        lines.push((top + Vec3::X * r * s, bottom + Vec3::X * r * s));
+                    }
+                    Vec::new()
+                }
+            };
+            for (i, a) in corners.iter().enumerate() {
+                lines.push((*a, corners[(i + 1) % corners.len()]));
+            }
+        }
+        let shape = match (scene.get::<Collider>(id), scene.get::<CharacterBody>(id)) {
+            (_, Some(c)) => Some((ColliderShape::Capsule, Vec3::new(c.radius * 2.0, c.height, c.radius * 2.0), Vec3::ZERO)),
+            (Some(c), None) => {
+                trigger |= c.trigger;
+                Some((c.shape, Vec3::from(c.size) * scale, Vec3::from(c.offset) * scale))
+            }
+            (None, None) => None,
+        };
+        if let Some((shape, size, center)) = shape {
+            let start = lines.len();
+            match shape {
+                ColliderShape::Box => {
+                    let h = size * 0.5;
+                    let corner =
+                        |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
+                    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                        lines.push((corner(a), corner(b)));
                     }
                 }
+                ColliderShape::Sphere => {
+                    let r = size.max_element() * 0.5;
+                    ring(Vec3::ZERO, Vec3::X * r, Vec3::Y * r, 0.0, tau, &mut lines);
+                    ring(Vec3::ZERO, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
+                    ring(Vec3::ZERO, Vec3::Y * r, Vec3::Z * r, 0.0, tau, &mut lines);
+                }
+                ColliderShape::Capsule => {
+                    let r = size.x.max(size.z) * 0.5;
+                    let half = (size.y * 0.5 - r).max(0.0);
+                    let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
+                    ring(top, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
+                    ring(bottom, Vec3::X * r, Vec3::Z * r, 0.0, tau, &mut lines);
+                    for side in [Vec3::X, Vec3::Z] {
+                        ring(top, side * r, Vec3::Y * r, 0.0, pi, &mut lines);
+                        ring(bottom, side * r, -Vec3::Y * r, 0.0, pi, &mut lines);
+                        for s in [-1.0, 1.0] {
+                            lines.push((top + side * r * s, bottom + side * r * s));
+                        }
+                    }
+                }
+            }
+            for line in &mut lines[start..] {
+                *line = (line.0 + center, line.1 + center);
             }
         }
         let color = if trigger { t.warning } else { t.axis_y };

@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 28,
+  "version": 29,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -202,6 +202,11 @@
         },
         "collider": {
           "friction": 0.699999988079071,
+          "offset": [
+            0.0,
+            0.5,
+            0.0
+          ],
           "restitution": 0.10000000149011612,
           "shape": "capsule",
           "size": [
@@ -210,6 +215,38 @@
             0.5
           ],
           "trigger": false
+        },
+        "collider2d": {
+          "friction": 0.20000000298023224,
+          "offset": [
+            0.25,
+            0.0
+          ],
+          "points": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ],
+          "restitution": 0.5,
+          "shape": "polygon",
+          "size": [
+            1.0,
+            1.0
+          ],
+          "trigger": true
         },
         "gameRules": {
           "playerPrefab": "prefabs/player.bprefab",
@@ -256,6 +293,12 @@
           "kind": "kinematic",
           "lockRotation": true,
           "mass": 2.5
+        },
+        "rigidBody2d": {
+          "gravityScale": 0.5,
+          "kind": "dynamic",
+          "lockRotation": false,
+          "mass": 3.0
         },
         "transform": {
           "position": [

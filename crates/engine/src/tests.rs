@@ -1010,6 +1010,41 @@ fn play_mode_follows_the_physics_settings() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A 2D project has 2D physics without the 3D module: bodies fall onto the ground in play, rays
+/// find 2D colliders at any depth, and the nodes both modules share stay in the menu.
+#[cfg(feature = "physics2d")]
+#[test]
+fn a_2d_project_plays_2d_physics_without_the_3d_module() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-physics2d-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    assert!(crate::modules::is_on(&session, "physics2d") && !crate::modules::is_on(&session, "physics"));
+    assert!(crate::modules::node_off(&session, "addImpulse").is_none(), "a node both modules add stays while one is on");
+    assert!(crate::modules::node_off(&session, "walk").is_some(), "a 3D character's node leaves");
+
+    let crate_box = create(&registry, &mut session, json!({"name": "Crate"}));
+    let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": crate_box, "component": component}));
+    assert!(add(&mut session, "rigidBody").is_err(), "3D bodies wait for the 3D module");
+    add(&mut session, "rigidBody2d").unwrap();
+    add(&mut session, "collider2d").unwrap();
+    let id = bayleaf_core::StableId::parse_hex(&crate_box).unwrap();
+    session.scene.set(id, bayleaf_scene::components::Transform { position: [3.0, 5.0, 4.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+
+    // The starting scene's ground is 1 tall, with its top at y = -2.5.
+    let ray = registry.execute(&mut session, "physics.raycast", &json!({"origin": [-3, 0, 9], "direction": [0, -1, 0]})).unwrap();
+    assert_eq!(ray["name"], "Ground", "{ray}");
+    assert!((ray["distance"].as_f64().unwrap() - 2.5).abs() < 1e-3, "{ray}");
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();
+    let place = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!((place[1] + 2.0).abs() < 0.05 && place[2] == 4.0, "the crate rests on the ground at its own depth: {place:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A character with a visual script walks across the floor in play mode, and an agent's
 /// physics.raycast finds the floor and the character.
 #[cfg(feature = "physics")]

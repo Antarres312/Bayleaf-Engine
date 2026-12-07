@@ -512,3 +512,31 @@ fn file_properties_hold_paths_of_their_kind_or_nothing() {
         assert!(ty.zero().fits(ty), "{}'s none fits", ty.code());
     }
 }
+
+#[test]
+fn a_polygon_collider_takes_only_an_outline_that_does_not_bend_inward() {
+    use crate::components::{Collider2d, ColliderShape2d, SceneComponent, convex_outline};
+    let polygon = |points: &[[f32; 2]]| Collider2d { shape: ColliderShape2d::Polygon, points: points.to_vec(), ..Collider2d::default() }.validate();
+    let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    assert!(polygon(&square).is_ok());
+    let mut clockwise = square;
+    clockwise.reverse();
+    let (turned, outline) = (convex_outline(&clockwise).unwrap(), convex_outline(&square).unwrap());
+    let same_round = (0..outline.len()).any(|start| {
+        let mut from = turned.clone();
+        from.rotate_left(start);
+        from == outline
+    });
+    assert!(same_round, "either way round gives the counter-clockwise outline: {turned:?} and {outline:?}");
+    assert_eq!(
+        convex_outline(&[[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).map(|c| c.len()),
+        Some(4),
+        "a corner on a straight edge is dropped"
+    );
+    assert!(polygon(&[[0.0, 0.0], [1.0, 0.0], [0.2, 0.2], [0.0, 1.0]]).is_err(), "a dart bends inward");
+    assert!(polygon(&[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]).is_err(), "a bow tie crosses itself");
+    assert!(polygon(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]).is_err(), "a line has no area");
+    assert!(polygon(&[[0.0, 0.0], [1.0, 0.0]]).is_err());
+    let box_with_a_dart = Collider2d { shape: ColliderShape2d::Box, points: vec![[0.0, 0.0], [1.0, 0.0], [0.2, 0.2], [0.0, 1.0]], ..Collider2d::default() };
+    assert!(box_with_a_dart.validate().is_ok(), "other shapes leave the points alone");
+}

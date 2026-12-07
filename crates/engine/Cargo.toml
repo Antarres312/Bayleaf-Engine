@@ -13,6 +13,9 @@ default = []
 streaming = ["dep:bayleaf-streaming"]
 # Rigid-body physics in play mode (Rapier). Projects without physics leave it off.
 physics = ["dep:bayleaf-physics"]
+# 2D physics in play mode. It steps on the same Rapier build as 3D physics (with bodies kept on the
+# XY plane), so it brings that in too.
+physics2d = ["physics"]
 # Gameplay roles (Player Control). Projects without them leave it off.
 gameplay = ["dep:bayleaf-gameplay", "bayleaf-gameplay/controller", "bayleaf-gameplay/rules"]
 # Sound in play mode (cpal output, craft-audio decoding). Projects without sound leave it off.

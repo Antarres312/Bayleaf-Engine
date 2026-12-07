@@ -969,7 +969,7 @@ impl Default for RigidBody {
 impl SceneComponent for RigidBody {
     const NAME: &'static str = "rigidBody";
     const LABEL: &'static str = "Rigid Body";
-    const MENU: &'static str = "Physics/Rigid Body";
+    const MENU: &'static str = "Physics 3D/Rigid Body";
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
@@ -1007,6 +1007,9 @@ pub enum ColliderShape {
 pub struct Collider {
     pub shape: ColliderShape,
     pub size: [f32; 3],
+    /// Where the shape's centre is, in the object's own space before its scale.
+    #[serde(default)]
+    pub offset: [f32; 3],
     /// 0 slippery to 1 grippy (up to 10).
     pub friction: f32,
     /// Bounciness: 0 none, 1 keeps all its speed.
@@ -1017,29 +1020,194 @@ pub struct Collider {
 
 impl Default for Collider {
     fn default() -> Self {
-        Self { shape: ColliderShape::Box, size: [1.0, 1.0, 1.0], friction: 0.5, restitution: 0.0, trigger: false }
+        Self { shape: ColliderShape::Box, size: [1.0, 1.0, 1.0], offset: [0.0; 3], friction: 0.5, restitution: 0.0, trigger: false }
     }
 }
 
 impl SceneComponent for Collider {
     const NAME: &'static str = "collider";
     const LABEL: &'static str = "Collider";
-    const MENU: &'static str = "Physics/Collider";
+    const MENU: &'static str = "Physics 3D/Collider";
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
-        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 10_000.0) {
-            return Err("size values must be more than 0 and at most 10000".to_owned());
-        }
-        if !(self.friction.is_finite() && (0.0..=10.0).contains(&self.friction)) {
-            return Err("friction must be between 0 and 10".to_owned());
-        }
-        unit_range("restitution", &[self.restitution])
+        collider_values(&self.size, &self.offset, self.friction, self.restitution)
     }
 
     fn options(field: &str) -> &'static [&'static str] {
         if field == "shape" { &["box", "sphere", "capsule"] } else { &[] }
     }
+}
+
+/// Checks what every collider has: its size, where its centre is, its friction and bounciness.
+fn collider_values(size: &[f32], offset: &[f32], friction: f32, restitution: f32) -> Result<(), String> {
+    if !size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= MAX_COLLIDER_SIZE) {
+        return Err("size values must be more than 0 and at most 10000".to_owned());
+    }
+    if !offset.iter().all(|o| o.is_finite() && o.abs() <= MAX_COLLIDER_SIZE) {
+        return Err("offset values must be between -10000 and 10000".to_owned());
+    }
+    if !(friction.is_finite() && (0.0..=10.0).contains(&friction)) {
+        return Err("friction must be between 0 and 10".to_owned());
+    }
+    unit_range("restitution", &[restitution])
+}
+
+/// Largest size, and farthest offset either way, a collider may have.
+pub const MAX_COLLIDER_SIZE: f32 = 10_000.0;
+
+/// Makes the object a 2D physics body in play mode: it moves along X and Y and turns about Z, and
+/// meets only other 2D bodies, whatever their Z (Z only orders the drawing). Its Collider 2D gives
+/// it a shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RigidBody2d {
+    pub kind: BodyKind,
+    /// Kilograms, more than 0.
+    pub mass: f32,
+    /// How strongly gravity pulls it: 1 normal, 0 floating, negative upwards.
+    pub gravity_scale: f32,
+    /// Keeps it upright: collisions move it but do not turn it.
+    pub lock_rotation: bool,
+}
+
+impl Default for RigidBody2d {
+    fn default() -> Self {
+        Self { kind: BodyKind::Dynamic, mass: 1.0, gravity_scale: 1.0, lock_rotation: false }
+    }
+}
+
+impl SceneComponent for RigidBody2d {
+    const NAME: &'static str = "rigidBody2d";
+    const LABEL: &'static str = "Rigid Body 2D";
+    const MENU: &'static str = "Physics 2D/Rigid Body 2D";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        RigidBody { kind: self.kind, mass: self.mass, gravity_scale: self.gravity_scale, lock_rotation: self.lock_rotation }.validate()
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        RigidBody::options(field)
+    }
+}
+
+/// A 2D collider's shape, in the object's X and Y before its scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColliderShape2d {
+    /// `size` is the box's width and height.
+    #[default]
+    Box,
+    /// `size[0]` is the diameter.
+    Circle,
+    /// Upright: `size[0]` is the width, `size[1]` the whole height.
+    Capsule,
+    /// The outline `points` give, in order; it may not bend inward.
+    Polygon,
+}
+
+/// Most points a polygon collider has.
+pub const MAX_POLYGON_POINTS: usize = 16;
+
+/// The 2D shape physics uses for the object: what it collides with, or, as a trigger, what it
+/// notices entering and leaving it. Without a Rigid Body 2D the object is a static obstacle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Collider2d {
+    pub shape: ColliderShape2d,
+    pub size: [f32; 2],
+    /// Where the shape's centre is, in the object's own X and Y before its scale.
+    pub offset: [f32; 2],
+    /// The polygon's corners, in the object's own X and Y around the offset; other shapes leave
+    /// them out.
+    pub points: Vec<[f32; 2]>,
+    /// 0 slippery to 1 grippy (up to 10).
+    pub friction: f32,
+    /// Bounciness: 0 none, 1 keeps all its speed.
+    pub restitution: f32,
+    /// Notices other colliders passing through instead of blocking them.
+    pub trigger: bool,
+}
+
+impl Default for Collider2d {
+    fn default() -> Self {
+        Self {
+            shape: ColliderShape2d::Box,
+            size: [1.0, 1.0],
+            offset: [0.0; 2],
+            points: vec![[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]],
+            friction: 0.5,
+            restitution: 0.0,
+            trigger: false,
+        }
+    }
+}
+
+impl SceneComponent for Collider2d {
+    const NAME: &'static str = "collider2d";
+    const LABEL: &'static str = "Collider 2D";
+    const MENU: &'static str = "Physics 2D/Collider 2D";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        collider_values(&self.size, &self.offset, self.friction, self.restitution)?;
+        if self.points.len() > MAX_POLYGON_POINTS || !self.points.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_COLLIDER_SIZE) {
+            return Err(format!("points must be at most {MAX_POLYGON_POINTS} corners, each between -10000 and 10000"));
+        }
+        if self.shape == ColliderShape2d::Polygon && convex_outline(&self.points).is_none() {
+            return Err("a polygon's points must be at least 3 corners in order around an outline that does not bend inward".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "shape" { &["box", "circle", "capsule", "polygon"] } else { &[] }
+    }
+}
+
+/// The corners of an outline that does not bend inward, counter-clockwise, without corners that lie
+/// on a straight edge or repeat; `None` when there are fewer than 3, it bends inward, crosses
+/// itself or has no area.
+pub fn convex_outline(points: &[[f32; 2]]) -> Option<Vec<[f64; 2]>> {
+    let mut corners: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for p in points {
+        let p = [f64::from(p[0]), f64::from(p[1])];
+        if corners.last() != Some(&p) {
+            corners.push(p);
+        }
+    }
+    while corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    let n = corners.len();
+    if n < 3 {
+        return None;
+    }
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    let area: f64 = (0..n).map(|i| corners[i][0] * corners[(i + 1) % n][1] - corners[(i + 1) % n][0] * corners[i][1]).sum::<f64>() * 0.5;
+    if area.abs() < 1e-9 {
+        return None;
+    }
+    if area < 0.0 {
+        corners.reverse();
+    }
+    // Every turn goes the same way (straight runs are dropped), and the outline goes round once.
+    let mut kept = Vec::with_capacity(n);
+    let mut turned = 0.0;
+    for i in 0..n {
+        let (a, b, c) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+        let turn = cross(a, b, c);
+        if turn < -1e-12 {
+            return None;
+        }
+        if turn > 1e-12 {
+            kept.push(b);
+        }
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        turned += (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+    }
+    ((turned - std::f64::consts::TAU).abs() < 1e-6 && kept.len() >= 3).then_some(kept)
 }
 
 /// The file extensions an Audio Source's clip may have.
@@ -1424,7 +1592,7 @@ impl Default for Joint {
 impl SceneComponent for Joint {
     const NAME: &'static str = "joint";
     const LABEL: &'static str = "Joint";
-    const MENU: &'static str = "Physics/Joint";
+    const MENU: &'static str = "Physics 3D/Joint";
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
@@ -1476,7 +1644,7 @@ impl Default for CharacterBody {
 impl SceneComponent for CharacterBody {
     const NAME: &'static str = "characterBody";
     const LABEL: &'static str = "Character";
-    const MENU: &'static str = "Physics/Character";
+    const MENU: &'static str = "Physics 3D/Character";
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {

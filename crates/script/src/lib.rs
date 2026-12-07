@@ -1293,34 +1293,81 @@ pub const MAX_DECLARED_EVENTS: usize = 64;
 /// A menu path as written: see [`bayleaf_core::menu_path`].
 pub use bayleaf_core::menu_path;
 
+/// The corners of a 2D polygon collider, counter-clockwise.
+type Outline = Arc<[[f64; 2]]>;
+
 /// What a ray can hit on one object, in the space of its pose.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum RayShape {
     Box(DVec3, DVec3),
     Sphere(f64),
     /// Upright: half the straight part's height, and the radius.
     Capsule(f64, f64),
+    /// 2D shapes, endless along Z as 2D bodies meet at any Z: a circle's centre and radius.
+    Disc(DVec3, f64),
+    /// An upright 2D capsule's centre, half its straight part's height and its radius.
+    Stadium(DVec3, f64, f64),
+    /// A 2D polygon's outline.
+    Polygon(Outline),
+}
+
+/// The smallest `t >= 0` where the ray `o + t d` is inside the box from `lo` to `hi`.
+fn box_hit(o: DVec3, d: DVec3, lo: DVec3, hi: DVec3) -> Option<f64> {
+    let (mut near, mut far) = (0.0f64, f64::INFINITY);
+    for axis in 0..3 {
+        if d[axis].abs() < 1e-12 {
+            if o[axis] < lo[axis] || o[axis] > hi[axis] {
+                return None;
+            }
+        } else {
+            let (a, b) = ((lo[axis] - o[axis]) / d[axis], (hi[axis] - o[axis]) / d[axis]);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+    }
+    (near <= far).then_some(near)
+}
+
+/// The smallest `t >= 0` where the ray's path across X and Y is inside a circle there.
+fn disc_hit(o: DVec3, d: DVec3, center: DVec3, r: f64) -> Option<f64> {
+    sphere_hit(o.with_z(0.0), d.with_z(0.0), center.with_z(0.0), r)
+}
+
+/// The smallest `t >= 0` where the ray's path across X and Y is inside a counter-clockwise outline
+/// that does not bend inward: past every edge it enters by, before every edge it leaves by.
+fn polygon_hit(o: DVec3, d: DVec3, corners: &[[f64; 2]]) -> Option<f64> {
+    let (mut near, mut far) = (0.0f64, f64::INFINITY);
+    for (i, a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        // Outward, for a counter-clockwise outline.
+        let normal = [b[1] - a[1], a[0] - b[0]];
+        let room = normal[0] * (a[0] - o.x) + normal[1] * (a[1] - o.y);
+        let closing = normal[0] * d.x + normal[1] * d.y;
+        if closing.abs() < 1e-12 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if closing < 0.0 {
+            near = near.max(room / closing);
+        } else {
+            far = far.min(room / closing);
+        }
+    }
+    (near <= far).then_some(near)
 }
 
 impl RayShape {
     /// The smallest parameter `t >= 0` where the ray `o + t d` meets the shape.
-    fn hit(self, o: DVec3, d: DVec3) -> Option<f64> {
-        match self {
-            RayShape::Box(lo, hi) => {
-                let (mut near, mut far) = (0.0f64, f64::INFINITY);
-                for axis in 0..3 {
-                    if d[axis].abs() < 1e-12 {
-                        if o[axis] < lo[axis] || o[axis] > hi[axis] {
-                            return None;
-                        }
-                    } else {
-                        let (a, b) = ((lo[axis] - o[axis]) / d[axis], (hi[axis] - o[axis]) / d[axis]);
-                        near = near.max(a.min(b));
-                        far = far.min(a.max(b));
-                    }
-                }
-                (near <= far).then_some(near)
+    fn hit(&self, o: DVec3, d: DVec3) -> Option<f64> {
+        match *self {
+            RayShape::Box(lo, hi) => box_hit(o, d, lo, hi),
+            RayShape::Disc(center, r) => disc_hit(o, d, center, r),
+            RayShape::Stadium(center, half, r) => {
+                let ends = [disc_hit(o, d, center + DVec3::Y * half, r), disc_hit(o, d, center - DVec3::Y * half, r)];
+                let side = box_hit(o, d, center + DVec3::new(-r, -half, f64::NEG_INFINITY), center + DVec3::new(r, half, f64::INFINITY));
+                ends.into_iter().chain([side]).flatten().reduce(f64::min)
             }
+            RayShape::Polygon(ref corners) => polygon_hit(o, d, corners),
             RayShape::Sphere(r) => sphere_hit(o, d, DVec3::ZERO, r),
             RayShape::Capsule(half, r) => {
                 // The side (an upright cylinder between the ends), then the two end spheres.
@@ -1363,23 +1410,31 @@ fn sphere_hit(o: DVec3, d: DVec3, center: DVec3, r: f64) -> Option<f64> {
 /// What a ray hits on an object apart from where it is (that comes from its world matrix each step):
 /// a character's capsule or a collider's shape (triggers are left out, as physics leaves them
 /// out), else its mesh shape or sprite.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ShapeSpec {
     /// A character's capsule: its height and radius, unscaled.
     Character(f64, f64),
-    /// A collider's shape and size, scaled by the object's world scale as physics scales it.
-    Collider(bayleaf_scene::components::ColliderShape, DVec3),
+    /// A collider's shape, size and offset, scaled by the object's world scale as physics scales it.
+    Collider(bayleaf_scene::components::ColliderShape, DVec3, DVec3),
+    /// A 2D collider's shape, size and offset (X and Y), and a polygon's outline before its scale
+    /// and offset.
+    Collider2d(bayleaf_scene::components::ColliderShape2d, DVec3, DVec3, Outline),
     /// A mesh's or sprite's box: its half size, in the object's own (scaled) space.
     Half(DVec3),
 }
 
 fn shape_spec(scene: &Scene, id: StableId) -> Option<ShapeSpec> {
-    use bayleaf_scene::components::{CharacterBody, Collider, Mesh, Shape, Sprite};
+    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, Mesh, Shape, Sprite, convex_outline};
     if let Some(c) = scene.get::<CharacterBody>(id) {
         return Some(ShapeSpec::Character(f64::from(c.height), f64::from(c.radius)));
     }
     if let Some(c) = scene.get::<Collider>(id) {
-        return (!c.trigger).then(|| ShapeSpec::Collider(c.shape, DVec3::from(c.size.map(f64::from))));
+        return (!c.trigger).then(|| ShapeSpec::Collider(c.shape, DVec3::from(c.size.map(f64::from)), DVec3::from(c.offset.map(f64::from))));
+    }
+    if let Some(c) = scene.get::<Collider2d>(id) {
+        let outline: Outline = convex_outline(&c.points).unwrap_or_default().into();
+        let flat = |v: [f32; 2]| DVec3::new(f64::from(v[0]), f64::from(v[1]), 0.0);
+        return (!c.trigger).then(|| ShapeSpec::Collider2d(c.shape, flat(c.size), flat(c.offset), outline));
     }
     let half = if let Some(mesh) = scene.get::<Mesh>(id) {
         // A mesh with a model counts as its shape's unit box; models do not keep their exact size here.
@@ -1398,17 +1453,17 @@ fn shape_spec(scene: &Scene, id: StableId) -> Option<ShapeSpec> {
 impl ShapeSpec {
     /// The shape where the object's world matrix puts it, and the pose it is in. Colliders are sized
     /// as physics sizes them: by the object's world scale, without skewing.
-    fn placed(self, world: DMat4) -> (DMat4, RayShape) {
+    fn placed(&self, world: DMat4) -> (DMat4, RayShape) {
         use bayleaf_scene::components::ColliderShape;
         let unscaled = || {
             let (scale, rotation, translation) = world.to_scale_rotation_translation();
             (DMat4::from_rotation_translation(rotation, translation), scale.abs())
         };
-        match self {
+        match *self {
             ShapeSpec::Character(height, r) => (unscaled().0, RayShape::Capsule((height * 0.5 - r).max(0.0), r)),
-            ShapeSpec::Collider(shape, size) => {
+            ShapeSpec::Collider(shape, size, offset) => {
                 let (pose, scale) = unscaled();
-                let size = size * scale;
+                let (size, pose) = (size * scale, pose * DMat4::from_translation(offset * scale));
                 match shape {
                     ColliderShape::Box => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
                     ColliderShape::Sphere => (pose, RayShape::Sphere(size.max_element() * 0.5)),
@@ -1417,6 +1472,25 @@ impl ShapeSpec {
                         (pose, RayShape::Capsule((size.y * 0.5 - r).max(0.0), r))
                     }
                 }
+            }
+            ShapeSpec::Collider2d(shape, size, offset, ref outline) => {
+                use bayleaf_scene::components::ColliderShape2d;
+                let (pose, scale) = unscaled();
+                let scale = scale.with_z(1.0);
+                let (size, center) = (size * scale, offset * scale);
+                let shape = match shape {
+                    ColliderShape2d::Box => {
+                        let half = (size * 0.5).with_z(f64::INFINITY);
+                        RayShape::Box(center - half, center + half)
+                    }
+                    ColliderShape2d::Circle => RayShape::Disc(center, size.x * 0.5),
+                    ColliderShape2d::Capsule => {
+                        let r = size.x * 0.5;
+                        RayShape::Stadium(center, (size.y * 0.5 - r).max(0.0), r)
+                    }
+                    ColliderShape2d::Polygon => RayShape::Polygon(outline.iter().map(|c| [c[0] * scale.x + center.x, c[1] * scale.y + center.y]).collect()),
+                };
+                (pose, shape)
             }
             ShapeSpec::Half(half) => (world, RayShape::Box(-half, half)),
         }
