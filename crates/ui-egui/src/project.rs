@@ -1648,8 +1648,8 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
             painter.rect_filled(body, s * 0.06, t.warning);
         }
         Kind::Scene | Kind::Project | Kind::Prefab | Kind::Model => {
-            // An outlined cube seen from above and in front; filled for a project file, in the
-            // accent colour for a prefab.
+            // A cube seen from above and in front: outlined for a scene, filled for a project file,
+            // a prefab and a model, each in its own colour.
             let filled = kind != Kind::Scene;
             let color = match kind {
                 Kind::Prefab => t.pin_vector,
@@ -1658,10 +1658,19 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
             };
             let (top, left, right, mid, bottom, lb, rb) =
                 (at(0.5, 0.12), at(0.14, 0.32), at(0.86, 0.32), at(0.5, 0.52), at(0.5, 0.9), at(0.14, 0.7), at(0.86, 0.7));
-            let side = if filled { color.gamma_multiply(0.6) } else { egui::Color32::TRANSPARENT };
-            painter.add(egui::Shape::convex_polygon(vec![top, right, mid, left], color.gamma_multiply(if filled { 0.9 } else { 0.35 }), stroke(color)));
-            painter.add(egui::Shape::convex_polygon(vec![left, mid, bottom, lb], side, stroke(color)));
-            painter.add(egui::Shape::convex_polygon(vec![mid, right, rb, bottom], side, stroke(color)));
+            // Faces first, without lines; then the outline and the inner edges as whole paths, so
+            // the corners join cleanly instead of lines overlapping.
+            let (lid, near, far) = if filled {
+                (color.gamma_multiply(0.9), color.gamma_multiply(0.6), color.gamma_multiply(0.45))
+            } else {
+                (color.gamma_multiply(0.35), t.surface_active, t.surface_active)
+            };
+            painter.add(egui::Shape::convex_polygon(vec![top, right, mid, left], lid, egui::Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![left, mid, bottom, lb], near, egui::Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(vec![mid, right, rb, bottom], far, egui::Stroke::NONE));
+            painter.add(egui::Shape::closed_line(vec![top, right, rb, bottom, lb, left], stroke(color)));
+            painter.add(egui::Shape::line(vec![left, mid, right], stroke(color)));
+            painter.line_segment([mid, bottom], stroke(color));
         }
         Kind::KeyframeAnimation => {
             // A time line with keys on it.
