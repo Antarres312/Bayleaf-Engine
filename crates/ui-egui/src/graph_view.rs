@@ -1551,7 +1551,7 @@ fn pin_ui(
 
 /// Draws a pin of type `ty` at `center`, `r` across from its middle: filled while it is linked. Each
 /// kind of pin has a shape of its own as well as a colour.
-fn paint_pin(painter: &egui::Painter, t: &Tokens, ty: PinType, center: Pos2, r: f32, filled: bool) {
+pub(crate) fn paint_pin(painter: &egui::Painter, t: &Tokens, ty: PinType, center: Pos2, r: f32, filled: bool) {
     let color = pin_color(t, ty);
     if ty == PinType::Flow {
         // Flow pins are arrows, so they differ from data pins by shape as well as colour.
