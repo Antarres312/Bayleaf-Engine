@@ -90,6 +90,8 @@ impl Orbit {
 
 struct GpuView {
     renderer: Renderer,
+    /// The drawing paths the renderer was made with: the project's, when it was made.
+    paths: bayleaf_engine::DrawPaths,
     target: RenderTarget,
     texture: egui::TextureId,
     /// The selected camera's view, shown in a corner of the scene view.
@@ -380,6 +382,36 @@ pub(crate) fn play_controls(ui: &mut egui::Ui, session: &bayleaf_engine::Session
     command
 }
 
+/// The view's renderer and target, made at the view's size, sample count and drawing paths, and
+/// made again when they change (turning a drawing module on or off in Project Settings, say).
+fn gpu_view<'a>(
+    slot: &'a mut Option<GpuView>,
+    gpu: &egui_wgpu::RenderState,
+    paths: bayleaf_engine::DrawPaths,
+    (width, height): (u32, u32),
+    samples: u32,
+) -> &'a mut GpuView {
+    let gpu_view = slot.get_or_insert_with(|| {
+        let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
+        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
+        GpuView { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, preview: None }
+    });
+    if gpu_view.paths != paths {
+        gpu_view.renderer = Renderer::with_samples(&gpu.device, samples, &paths.makers());
+        gpu_view.paths = paths;
+    }
+    if gpu_view.target.size() != (width, height) || gpu_view.target.samples() != samples {
+        gpu_view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
+        gpu.renderer.write().update_egui_texture_from_wgpu_texture(
+            &gpu.device,
+            gpu_view.target.view(),
+            bayleaf_render::wgpu::FilterMode::Linear,
+            gpu_view.texture,
+        );
+    }
+    gpu_view
+}
+
 fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
     let graphics = crate::project_settings::current(editor).graphics;
     let shadows = graphics.shadows();
@@ -391,20 +423,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let aspect = size.x / size.y;
 
     let samples = graphics.samples();
-    let gpu_view = view.gpu.get_or_insert_with(|| {
-        let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
-        GpuView { renderer: Renderer::with_samples(&gpu.device, samples, bayleaf_engine::DRAW_PATHS), target, texture, preview: None }
-    });
-    if gpu_view.target.size() != (width, height) || gpu_view.target.samples() != samples {
-        gpu_view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        gpu.renderer.write().update_egui_texture_from_wgpu_texture(
-            &gpu.device,
-            gpu_view.target.view(),
-            bayleaf_render::wgpu::FilterMode::Linear,
-            gpu_view.texture,
-        );
-    }
+    let gpu_view = gpu_view(&mut view.gpu, gpu, bayleaf_engine::draw_paths(&editor.session), (width, height), samples);
 
     // Every open material graph shows as it is, before it is saved.
     view.materials.set_lives(editor.session.live_materials());

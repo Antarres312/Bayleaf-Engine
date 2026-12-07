@@ -2240,7 +2240,11 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     assert!(harness.state().new_project_window.is_none(), "making the project closes the window");
     let project = bayleaf_engine::project_cmds::project_file_in(&dir.join("My Game")).expect("the project is made in its own folder");
     let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
-    assert_eq!(file["modules"], json!(["physics2d", "audio", "gameplay", "streaming"]), "with the starting point's modules and the one ticked by hand");
+    assert_eq!(
+        file["modules"],
+        json!(["render2d", "physics2d", "audio", "gameplay", "streaming"]),
+        "with the starting point's modules and the one ticked by hand"
+    );
     let scene = harness.state().session.scene();
     let flat = scene.world_matrices().into_iter().filter_map(|(id, _)| scene.component(id, "camera").ok()).any(|c| c["projection"] == "orthographic");
     assert!(flat, "the 2D starting point opens its flat scene");

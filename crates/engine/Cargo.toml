@@ -8,7 +8,13 @@ rust-version.workspace = true
 publish = false
 
 [features]
-default = []
+# The drawing paths. Builds have both unless they leave one out (a 2D-only player, say):
+# `cargo clippy -p bayleaf-engine --no-default-features` checks the core without them.
+default = ["render3d", "render2d"]
+# The 3D drawing path: meshes, lit materials, lights, shadows, the sky, particles and models.
+render3d = ["dep:bayleaf-render3d"]
+# The 2D drawing path: sprites.
+render2d = ["dep:bayleaf-render2d"]
 # Optional world streaming. Small or specialised projects leave it off.
 streaming = ["dep:bayleaf-streaming"]
 # Rigid-body physics in play mode (Rapier). Projects without physics leave it off.
@@ -32,8 +38,8 @@ bayleaf-graph = { workspace = true }
 bayleaf-interface = { workspace = true }
 bayleaf-scene = { workspace = true }
 bayleaf-render = { workspace = true }
-bayleaf-render3d = { workspace = true }
-bayleaf-render2d = { workspace = true }
+bayleaf-render3d = { workspace = true, optional = true }
+bayleaf-render2d = { workspace = true, optional = true }
 bayleaf-animation = { workspace = true }
 bayleaf-script = { workspace = true }
 bayleaf-particles = { workspace = true }

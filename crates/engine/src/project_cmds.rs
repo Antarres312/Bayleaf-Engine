@@ -20,9 +20,13 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// shadow quality (`settings.graphics`); version 8 the post-processing effects games may use
 /// (`settings.graphics.effects`); version 9 multisampling on or off (`settings.graphics.multisampling`);
 /// version 10 scripts on several threads (`settings.game.scriptThreads`); version 11 the modules the
-/// project uses (`modules`, see `crate::modules`). Older files still open; opening one moves its
-/// actions.
-pub(crate) const PROJECT_VERSION: u32 = 11;
+/// project uses (`modules`, see `crate::modules`); version 12 the drawing modules (`render3d`,
+/// `render2d`), which a version 11 list gains, as both drew before. Older files still open; opening
+/// one moves its actions.
+pub(crate) const PROJECT_VERSION: u32 = 12;
+/// The modules a list written before they existed gains, as what they hold was always on then:
+/// the drawing paths, before version 12.
+const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
 
 /// A project file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -321,6 +325,16 @@ impl ProjectFile {
         let file: ProjectFile = serde_json::from_str(&text).map_err(|e| CommandError::Failed(format!("{} is not a project file: {e}", path.display())))?;
         if file.format != PROJECT_FORMAT || !(1..=PROJECT_VERSION).contains(&file.version) {
             return Err(CommandError::Failed(format!("{} is not a version {PROJECT_VERSION} Bayleaf project", path.display())));
+        }
+        let mut file = file;
+        if let Some(modules) = file.modules.as_mut() {
+            for (since, added) in MODULES_SINCE {
+                if file.version < *since {
+                    modules.extend(added.iter().map(|m| (*m).to_owned()).filter(|m| !modules.contains(m)).collect::<Vec<_>>());
+                }
+            }
+            // In the manifest's order, as the list is written.
+            modules.sort_by_key(|id| crate::modules::MODULES.iter().position(|m| m.id == id).unwrap_or(usize::MAX));
         }
         Ok(file)
     }

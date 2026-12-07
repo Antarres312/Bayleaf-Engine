@@ -490,7 +490,7 @@ fn material_preview(editor: &mut Editor, ui: &egui::Ui, graph: &Graph, gpu: Opti
             let target = bayleaf_render::RenderTarget::new(&gpu.device, pixels, pixels);
             let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
             Preview {
-                renderer: bayleaf_render::Renderer::new(&gpu.device, bayleaf_engine::DRAW_PATHS),
+                renderer: bayleaf_render::Renderer::new(&gpu.device, &bayleaf_engine::all_draw_paths()),
                 target,
                 texture,
                 compiled: None,

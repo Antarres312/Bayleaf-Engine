@@ -3296,7 +3296,8 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
     let off = registry.execute(&mut session, "project.modules.set", &json!({"modules": ["audio"]})).unwrap();
     let id = bayleaf_core::StableId::parse_hex(&object).unwrap();
     assert!(session.scene().component(id, "rigidBody").is_ok(), "turning a module off keeps its data");
-    assert!(off["problems"][0].as_str().is_some_and(|p| p.contains("Rigid Body") && p.contains("Physics")), "{off}");
+    let problems = off["problems"].as_array().unwrap();
+    assert!(problems.iter().filter_map(Value::as_str).any(|p| p.contains("Rigid Body") && p.contains("Physics")), "{off}");
     registry.execute(&mut session, "play.start", &Value::Null).unwrap();
     assert!(session.console().iter().any(|line| line.text.contains("Rigid Body")), "play mode says what it leaves out");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
@@ -3314,6 +3315,34 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
     let mut old = Session::default();
     registry.execute(&mut old, "project.open", &json!({"path": dir})).unwrap();
     assert!(crate::modules::MODULES.iter().all(|m| on(&mut old, m.id)), "a project from before modules uses them all");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn views_draw_with_the_drawing_modules_a_project_has_on_and_older_lists_keep_both() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    assert_eq!(crate::draw_paths(&session).makers().len(), crate::DRAW_PATHS.len(), "outside a project every path draws");
+    let dir = std::env::temp_dir().join(format!("bayleaf-draw-modules-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    assert_eq!(crate::draw_paths(&session).modules, ["render2d"], "a 2D project draws sprites only");
+    let object = create(&registry, &mut session, json!({"name": "Box"}));
+    let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": object, "component": component}));
+    assert!(add(&mut session, "mesh").is_err_and(|e| e.to_string().contains("3D Drawing")), "meshes wait for 3D Drawing");
+    assert!(registry.execute(&mut session, "animation.get", &json!({"id": object})).is_err(), "so do model animations");
+    add(&mut session, "sprite").unwrap();
+
+    // A list written before the drawing modules existed gains both: they always drew then.
+    let file = crate::project_cmds::project_file_in(&dir).unwrap();
+    let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    written["modules"] = json!(["physics", "audio"]);
+    written["version"] = json!(11);
+    std::fs::write(&file, written.to_string()).unwrap();
+    let mut old = Session::default();
+    registry.execute(&mut old, "project.open", &json!({"path": dir})).unwrap();
+    assert_eq!(crate::draw_paths(&old).modules, ["render3d", "render2d"], "an older project draws as it did");
+    assert!(crate::modules::is_on(&old, "physics") && !crate::modules::is_on(&old, "gameplay"), "and keeps its other choices");
     std::fs::remove_dir_all(&dir).ok();
 }
 

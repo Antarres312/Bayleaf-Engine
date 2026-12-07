@@ -9,8 +9,9 @@ A project chooses which modules it uses. A module is a part of the engine that a
 always there. A game exported from a project carries only the modules that project turned on, so a
 2D game pays nothing for 3D.
 
-Today's modules are `physics` (3D Physics), `physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
-also a cargo feature of `bayleaf-engine`. The editor and the player are built with all of them; a
+Today's modules are `render3d` (3D Drawing), `render2d` (2D Drawing), `physics` (3D Physics),
+`physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
+also a cargo feature of `bayleaf-engine` (the drawing ones on by default). The editor and the player are built with all of them; a
 project turns them on and off in Project Settings > Modules or with `project.modules.set`.
 
 Until each module is split into its own crates (rule 1), its manifest names what it adds (component
@@ -125,8 +126,15 @@ in the world too.
      light, the sky, shadows) is `bayleaf-render3d`, the 2D path `bayleaf-render2d`; a renderer
      draws with the paths it is given, and `bayleaf_engine::DRAW_PATHS` gives both. The pictures
      drawn on the GPU are tested in `bayleaf-render3d`.
-   - 2d. Each path a module of the manifest and a cargo feature: a project without `render3d`
-     makes its renderers without the 3D path, and its 3D components wait as other modules' do.
+   - 2d (built). Each path a module of the manifest and a cargo feature of `bayleaf-engine`
+     (`render3d`, `render2d`, both default; `--no-default-features` builds the core without
+     them). The Scene and Game views, the player and `scene.render` draw with the paths of the
+     project's modules that are on (`bayleaf_engine::draw_paths`), and the views make their
+     renderers again when that changes; asset previews (thumbnails, material graphs) draw with
+     every path the build has. 3D Drawing also holds what only the 3D path shows: lights,
+     particles and model animations (their nodes and `animation.*` commands), until those become
+     modules of their own. A project file's module list from before (project format 12) gains
+     both drawing modules, as both drew then.
 3. `physics2d`, `tilemap`, `animation2d`:
    - 3a (built). `physics2d` 2D Physics: the Rigid Body 2D and the Collider 2D (box, circle,
      capsule and polygon, with an offset; scene format 29, which also gives the 3D Collider an

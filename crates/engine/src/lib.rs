@@ -43,9 +43,48 @@ pub use bayleaf_graph as graph;
 pub use bayleaf_particles as particles;
 pub use bayleaf_render as render;
 
-/// The renderer's drawing paths, in the order they draw within a stage: 3D shapes, then sprites.
-/// Every renderer and headless picture of the editor, the player and the commands draws with them.
-pub const DRAW_PATHS: &[render::path::PathMaker] = &[bayleaf_render3d::path, bayleaf_render2d::path];
+/// A drawing path this build has, and the module that turns it on.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawPathModule {
+    pub module: &'static str,
+    pub make: render::path::PathMaker,
+}
+
+/// The renderer's drawing paths this build has, in the order they draw within a stage: 3D shapes,
+/// then sprites. Previews of assets (thumbnails, material graphs) draw with every one of them;
+/// views of the project draw with [`draw_paths`].
+pub const DRAW_PATHS: &[DrawPathModule] = &[
+    #[cfg(feature = "render3d")]
+    DrawPathModule { module: "render3d", make: bayleaf_render3d::path },
+    #[cfg(feature = "render2d")]
+    DrawPathModule { module: "render2d", make: bayleaf_render2d::path },
+];
+
+/// Every drawing path this build has.
+pub fn all_draw_paths() -> Vec<render::path::PathMaker> {
+    DRAW_PATHS.iter().map(|p| p.make).collect()
+}
+
+/// The drawing paths a project's views draw with: those of its modules that are on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawPaths {
+    /// The modules whose paths draw, in drawing order.
+    pub modules: Vec<&'static str>,
+}
+
+impl DrawPaths {
+    /// The paths, to make a renderer with.
+    pub fn makers(&self) -> Vec<render::path::PathMaker> {
+        DRAW_PATHS.iter().filter(|p| self.modules.contains(&p.module)).map(|p| p.make).collect()
+    }
+}
+
+/// The drawing paths of the open project's modules that are on (every one this build has outside a
+/// project). The Scene and Game views, the player and `scene.render` draw with them, so a project
+/// without 3D Drawing draws no meshes, and one without 2D Drawing no sprites.
+pub fn draw_paths(session: &Session) -> DrawPaths {
+    DrawPaths { modules: DRAW_PATHS.iter().map(|p| p.module).filter(|m| modules::is_on(session, m)).collect() }
+}
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;

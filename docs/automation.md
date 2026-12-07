@@ -193,7 +193,8 @@ the project (`choicesFrom`); the Inspector then offers its names. A text keeps t
 whole number its place (0 first). A name renamed or removed leaves the values that held it as they
 were: the Inspector shows such a value as not a choice. `choicesFrom` and `choices` do not mix.
 
-A project chooses the modules it uses (`docs/modules.md`): today `physics` (3D Physics),
+A project chooses the modules it uses (`docs/modules.md`): today `render3d` (3D Drawing: meshes,
+lights, particles, model animations), `render2d` (2D Drawing: sprites), `physics` (3D Physics),
 `physics2d` (2D Physics), `audio` (Sound), `gameplay` (Player Control, Game Rules, Player Start)
 and `streaming` (World Streaming). A visual script node or a command two modules add (contacts,
 pushes, velocities, `physics.raycast`) stays while either is on.
@@ -202,14 +203,15 @@ has it (`built`), what it adds (component keys, visual script node kinds, comman
 objects of the open scene use its components, and `problems`: what the scene keeps of modules that
 are off, and `starts`: the starting points a new project can take (`{id, name, description,
 modules}`). `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format
-version 11); it refuses unknown ids and a module whose needs are off. `project.new` takes a
+version 11; version 12 adds the drawing modules to an older list, as both drew before); it refuses unknown ids and a module whose needs are off. `project.new` takes a
 starting point as `start` (`3d`, `2d`, `largeWorld` or `empty`: its first scene and its modules) and
 the starting list as `modules` (the starting point's, or every module when neither is given); a 2D
 start opens a scene of sprites under a camera in whole pixels, with 2D Physics: the player falls
 onto the ground. A project file without a list uses
 every module. While a module is off its commands refuse (disabled, naming the module),
 `scene.component.add` refuses its components and `graph.node.add` its nodes, and play mode leaves
-it out: no physics world, sounds silent, Player Control and Game Rules idle, Streamed Areas empty.
+it out: no physics world, sounds silent, no meshes or sprites in the views, the player and
+`scene.render`, Player Control and Game Rules idle, Streamed Areas empty.
 Data that uses it is kept as written and comes back when the module is on again; play mode says
 what it left out in the console.
 
