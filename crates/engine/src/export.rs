@@ -599,10 +599,14 @@ pub fn player_formats(path: &Path) -> std::io::Result<Option<(u32, u32)>> {
     }
 }
 
+/// The command that builds the player program beside this one: the player is looked for in this
+/// program's own folder, so it is built with the same profile (a debug editor sits in `target/debug`).
+const BUILD_PLAYER: &str = if cfg!(debug_assertions) { "cargo build -p bayleaf-player" } else { "cargo build --release -p bayleaf-player" };
+
 /// Why the player program at `path` cannot play what this editor writes, if it cannot.
 fn stale_player(path: &Path) -> Option<String> {
     let (project, scene) = (crate::project_cmds::PROJECT_VERSION, bayleaf_scene::doc::VERSION);
-    let again = "build it again from this engine (cargo build --release -p bayleaf-player)";
+    let again = format!("build it again from this engine ({})", BUILD_PLAYER);
     match player_formats(path) {
         Err(e) => Some(format!("Cannot read the player program {}: {e}", path.display())),
         Ok(None) => Some(format!(
@@ -622,7 +626,7 @@ fn stale_player(path: &Path) -> Option<String> {
 fn player_problem(session: &Session, given: Option<&Path>) -> Option<String> {
     match player_program(session, given) {
         Ok(path) if path.is_file() => stale_player(&path),
-        Ok(path) => Some(format!("The player program {} is not there; build it first (cargo build --release -p bayleaf-player).", path.display())),
+        Ok(path) => Some(format!("The player program {} is not there; build it first ({BUILD_PLAYER}).", path.display())),
         Err(e) => Some(e.to_string()),
     }
 }
