@@ -93,7 +93,7 @@ impl<T: Script> Native<T> {
 
 impl<T: Script> NativeObject for Native<T> {
     fn describe(&self) -> String {
-        crate::describe(T::PROPERTIES, T::MENU, T::INSPECTOR, T::EVENTS)
+        crate::describe(T::PROPERTIES, T::MENU, T::INSPECTOR, T::EVENTS, T::ALONE)
     }
 
     fn init(&mut self) {

@@ -21,11 +21,16 @@ wasmi = { workspace = true }
 wasmtime = { workspace = true, optional = true }
 # Assembles the WebAssembly text that visual scripts compile to.
 wat = { workspace = true }
+# The thread pool a step's updates run on with the `parallel` feature (MIT OR Apache-2.0).
+rayon = { workspace = true, optional = true }
 
 [features]
 default = []
 # Runs scripts compiled to machine code (wasmtime) as well as interpreted.
 compiled = ["dep:wasmtime"]
+# Runs a step's updates on several threads when the host is told to (`ScriptHost::set_parallel`).
+# Has no effect on WebAssembly, which has no pool.
+parallel = ["dep:rayon"]
 
 [lints]
 workspace = true

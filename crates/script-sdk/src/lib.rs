@@ -906,6 +906,13 @@ pub trait Script: Default + Send + 'static {
     /// Events this script declares: what other scripts (Rust or visual) and the interface can
     /// trigger on its component, and subscribe to. They arrive in [`Script::message`] under their name.
     const EVENTS: &'static [Event] = &[];
+    /// Runs alone: when the engine runs a step's updates on several threads, this script waits for
+    /// the updates before it and runs by itself, with all its objects in one call, seeing what they
+    /// set this step, as on one thread. Otherwise its objects may be split across several instances
+    /// of the module that run at once, each with its own `static`s and its own [`Script::update_many`].
+    /// Set it when the script reads, in the same step, what scripts of other objects set (other
+    /// objects' transforms, or the game's state), or works on all its objects together.
+    const ALONE: bool = false;
 
     /// Reads the properties the script uses into its own fields. Runs before `init`, and again
     /// before the script next runs whenever they may have changed: set in the Inspector during
@@ -967,6 +974,7 @@ macro_rules! script {
                     <$ty as $crate::Script>::MENU,
                     <$ty as $crate::Script>::INSPECTOR,
                     <$ty as $crate::Script>::EVENTS,
+                    <$ty as $crate::Script>::ALONE,
                 )
             });
             $crate::pack(text)
@@ -1534,7 +1542,7 @@ pub mod batch {
 
 /// The `bayleaf_describe` text for `properties` (used by [`script!`]).
 #[doc(hidden)]
-pub fn describe(properties: &[Property], menu: &str, inspector: &[Layout], events: &[Event]) -> String {
+pub fn describe(properties: &[Property], menu: &str, inspector: &[Layout], events: &[Event], alone: bool) -> String {
     let number = |v: f32| if v.is_finite() { v } else { 0.0 };
     let three = |v: [f32; 3]| format!("[{:?}, {:?}, {:?}]", number(v[0]), number(v[1]), number(v[2]));
     let entries: Vec<String> = properties
@@ -1571,7 +1579,8 @@ pub fn describe(properties: &[Property], menu: &str, inspector: &[Layout], event
             .collect();
         format!(", \"events\": [{}]", listed.join(", "))
     };
-    format!("{{\"properties\": [{}]{menu}{inspector}{events}}}", entries.join(", "))
+    let alone = if alone { ", \"alone\": true" } else { "" };
+    format!("{{\"properties\": [{}]{menu}{inspector}{events}{alone}}}", entries.join(", "))
 }
 
 /// Text inside a JSON string: quotes and backslashes escaped, control characters left out.
@@ -1597,13 +1606,14 @@ mod tests {
 
     #[test]
     fn descriptions_are_json_the_host_can_read() {
-        let text = super::describe(&[Property::Number("speed", 90.0), Property::Text("odd \"name\"", "a\\b"), Property::Object("target")], "", &[], &[]);
+        let text = super::describe(&[Property::Number("speed", 90.0), Property::Text("odd \"name\"", "a\\b"), Property::Object("target")], "", &[], &[], false);
         assert_eq!(text, r#"{"properties": [["speed", 90.0, "number"], ["odd \"name\"", "a\\b", "text"], ["target", "", "object"]]}"#);
-        let text = super::describe(&[], "Light/\"Flicker\"", &[], &[]);
+        let text = super::describe(&[], "Light/\"Flicker\"", &[], &[], false);
         assert_eq!(text, r#"{"properties": [], "menu": "Light/\"Flicker\""}"#);
         let events = [super::Event { name: "Died", values: &[("by", super::ValueKind::Object), ("amount", super::ValueKind::Number)] }];
-        let text = super::describe(&[], "", &[], &events);
+        let text = super::describe(&[], "", &[], &events, false);
         assert_eq!(text, r#"{"properties": [], "events": [{"name": "Died", "params": ["by:object", "amount:number"]}]}"#, "events as visual scripts list them");
+        assert_eq!(super::describe(&[], "", &[], &[], true), r#"{"properties": [], "alone": true}"#, "a script that runs alone says so");
     }
 
     #[test]

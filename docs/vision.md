@@ -473,8 +473,8 @@ No crate below L6 may use egui, eframe, winit or rfd.
      picks another and `graph.list` gives the open graphs. Undo goes back through every graph's
      steps where they were made. (Done; a graph's tab can be dragged beside another, and the tab
      bar of a narrow panel scrolls.)
-12. **M11 Data assets and editing comfort** (planned).
-   - **Data assets.** A project file holds plain data that scripts and scenes share, instead of
+12. **M11 Data assets and editing comfort** (in progress: everything but one node per job is done).
+   - **Data assets.** (Done.) A project file holds plain data that scripts and scenes share, instead of
      copying the same values into every object: the settings of an enemy type, a weapon's numbers,
      a level's list of waves. A data asset's shape comes from a declaration: fields with a name, a
      type (the variable types, lists and maps of them, and references to other files: prefabs,
@@ -486,25 +486,25 @@ No crate below L6 may use egui, eframe, winit or rfd.
      while playing, a data asset reads as it was saved, and play mode never writes it. Shapes and
      files go through `data.*` commands, so agents make and fill them without the editor. The
      feature's name is checked and recorded in `docs/feature-names.md` before it ships.
-   - **Number fields keep dragging at the screen's edge.** Dragging a number field changes the
+   - **Number fields keep dragging at the screen's edge.** (Done.) Dragging a number field changes the
      value while the pointer moves; today the drag stops when the pointer reaches the edge of the
      screen. The pointer jumps to the opposite edge instead and the drag goes on, so a value changes
      as far as it needs in one drag. The jump does not change the value; the pointer comes back to
      where the drag began, or stays where it was let go, as the platform allows. Where the
      platform cannot move the pointer (the web), the drag keeps reading the pointer's movement
      instead of its place. Keyboard editing of the field is unchanged.
-   - **Reset a component to its defaults.** A component card's menu in the Inspector (beside Edit
+   - **Reset a component to its defaults.** (Done.) A component card's menu in the Inspector (beside Edit
      Script and Remove) gets Reset: every field of the component goes back to its default (a
      script's properties to their declared defaults), in one undo step, through a command (for
      example `scene.component.reset`) so agents can do it too. On a prefab copy, Reset returns the
      component to the prefab's values rather than the defaults, and says which it does.
-   - **Adding objects from the hierarchy's menus.** A right-click on the empty part of the
+   - **Adding objects from the hierarchy's menus.** (Done.) A right-click on the empty part of the
      hierarchy opens the menu for adding a new object (the same entries as the Add menu: empty
      object, shapes, lights, camera, …), placed at the top level. An object's own context menu
      gets an Add entry with the same list, which makes the new object a child of the object
      clicked. Both select the new object and start renaming it, and undo as one step; both work by
      keyboard (the menu key, Shift+F10) as well as by mouse.
-   - **Skeletal animation.** Today a glTF model's animations play through the Model Animation
+   - **Skeletal animation.** (Done.) Today a glTF model's animations play through the Model Animation
      component, one clip at a time, posed on the CPU. They grow into full skeletal animation:
      - *Skinning on the GPU*: joint matrices go to the vertex shader (up to four joints per vertex),
        so thousands of animated characters stay cheap; the CPU path stays for tests and machines
@@ -526,7 +526,7 @@ No crate below L6 may use egui, eframe, winit or rfd.
      - The Inspector previews a clip on the model (scrub, play, pause) without play mode, and the
        scene view can draw the skeleton. Each new feature name is checked and recorded in
        `docs/feature-names.md`; behaviour is learned only from public docs and papers.
-   - **Timeline animation.** An animation file of its own (for example `.btimeline`) made for a
+   - **Timeline animation.** (Done.) An animation file of its own (for example `.btimeline`) made for a
      prefab: it lists the prefab's parts (objects of its hierarchy, by their stable ids) that take
      part, and has a length in seconds. Each part gets tracks for the values it animates: its
      position, rotation and scale, a component's fields (a light's colour, a material's value) and
@@ -539,11 +539,11 @@ No crate below L6 may use egui, eframe, winit or rfd.
      other clip. Every edit goes through `timeline.*` commands and undoes as one step, so agents
      build timelines without the editor; it all works by keyboard (moving between tracks and keys,
      nudging a key in time).
-   - **Physics on several cores.** Rapier steps the world on one thread today. Its parallel
+   - **Physics on several cores.** (Done; measured in `bench/README.md`, "Physics on several cores".) Rapier steps the world on one thread today. Its parallel
      feature spreads the step over the machine's cores; the step stays deterministic for the same
      input, so replays and tests read the same. The web player, which has one thread, keeps the
      single-threaded step. Measured before and after on scenes of 5,000 to 20,000 bodies.
-   - **The ECS on several cores.** Systems that touch different components, and queries over many
+   - **The ECS on several cores.** (Done, as an option; measured in `bench/README.md`, "The ECS on several cores".) Systems that touch different components, and queries over many
      entities, can run on a pool of threads (as an option, off by default until measured), with the
      same results as one thread. Writes that must be ordered stay on the main thread. Each crate
      still builds and runs single-threaded, and on the web.
@@ -554,7 +554,16 @@ No crate below L6 may use egui, eframe, winit or rfd.
      does not depend on which core ran what. Reads see the world as the step began. The design
      settles what a script may do directly during the step, how visual scripts and native Rust
      scripts fit it, and how a script says it must run alone; it is measured against the benchmark
-     scenes before it becomes the default.
+     scenes before it becomes the default. (Done, as the project setting Scripts on several threads,
+     off by default; `docs/script-abi.md`, "Updates on several threads". A step runs in stages: tasks
+     of different objects at once, each script of one object in turn; a module that runs many
+     objects is split across up to 8 instances by object id; writes to the game's state and Input
+     Maps wait for the stage's end; `"alone": true` runs a script by itself. Without a thread pool
+     (the web) the same stages run on one thread with the same results. Measured with
+     `bayleaf-bench --parallel`, 20,000 objects, 8 cores: interpreted per-object scripts 23.2 →
+     6.7 ms, interpreted scripts written for many objects 7.2 → 3.7 ms, compiled per-object 4.5 →
+     3.3 ms, compiled for many 2.9 → 2.8 ms; fast compiled scripts are held back by the step's
+     sequential end, which applies every script's writes in order.)
    - **One node per job, its pins following what it names.** Today Set Property is seven nodes,
      one per type (Set Property, Set Whole Property, Set Flag Property, …), and so is Property;
      the variables' Get and Set nodes are seven pairs too. Each family becomes one node: the

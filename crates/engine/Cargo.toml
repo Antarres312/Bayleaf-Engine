@@ -19,6 +19,9 @@ gameplay = ["dep:bayleaf-gameplay", "bayleaf-gameplay/controller", "bayleaf-game
 audio = ["dep:bayleaf-audio"]
 # Scripts compiled to machine code (wasmtime) in play mode, for exported desktop games.
 compiled-scripts = ["bayleaf-script/compiled"]
+# A step's script updates on a thread pool when the project asks for it (`game.scriptThreads`).
+# Without it the same stages run on one thread, with the same results.
+script-threads = ["bayleaf-script/parallel"]
 
 [dependencies]
 bayleaf-core = { workspace = true }

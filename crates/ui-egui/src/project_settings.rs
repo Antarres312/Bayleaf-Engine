@@ -361,6 +361,21 @@ fn game_section(ui: &mut egui::Ui, t: &theme::Tokens, images: &[String], setting
             .wrap(),
         );
     });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Scripts").show(ui, |ui| {
+        ui.checkbox(&mut settings.game.script_threads, tl("Scripts on several threads"))
+            .on_hover_text(tl("Scripts of different objects run at once, in play mode and in the game"));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl(
+                    "Each script then reads other objects and the game's values as the step began, apart from what scripts of its own object set; a script that must see them change in the same step can ask to run alone. Takes effect when play starts.",
+                ))
+                .small()
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
+    });
 }
 
 /// Reads the settings again the next time the panel shows, after something else changed them.

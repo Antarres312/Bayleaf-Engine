@@ -587,7 +587,8 @@ fn a_layout_the_sdk_writes_is_one_the_host_reads() {
         Layout::button("Jump now", "jump"),
         Layout::warning("Careful \"here\""),
     ];
-    let text = bayleaf_script_sdk::describe(&[Property::Number("speed", 3.0), Property::Number("boost", 1.0), Property::Whole("mode", 0)], "", LAYOUT, &[]);
+    let text =
+        bayleaf_script_sdk::describe(&[Property::Number("speed", 3.0), Property::Number("boost", 1.0), Property::Whole("mode", 0)], "", LAYOUT, &[], false);
     let bytes = text.as_bytes();
     let wat = format!(
         r#"(module (memory (export "memory") 1) (data (i32.const 0) "{}")
@@ -1075,4 +1076,161 @@ fn scripts_read_data_files_fields_lists_and_maps_and_nothing_from_files_that_are
     let t = scene.get::<Transform>(id).unwrap();
     assert_eq!(t.position, [40.0, 2.0, 7.0], "a number, a list's length and its second item");
     assert_eq!(&t.rotation, &[5.0, 3.0, -1.0], "a map's value by key, a text's length, and a file that is not there");
+}
+
+/// Moves the object one unit along X each step.
+const MOVE_X: &str = r#"
+  (func (export "bayleaf_update") (param $dt f32)
+    (call $get (i32.const 0))
+    (f32.store (i32.const 0) (f32.add (f32.load (i32.const 0)) (f32.const 1)))
+    (call $set (i32.const 0)))"#;
+
+#[test]
+fn updates_in_stages_give_what_updates_in_turn_give() {
+    // 64 objects, each with two scripts: one turns it, one moves it, and the second reads what the
+    // first set this step.
+    let run = |staged: bool| {
+        let mut scene = Scene::new();
+        let mut host = super::test_host();
+        host.set_parallel(staged);
+        let mut ids = Vec::new();
+        for n in 0..64 {
+            let id = scene.create_object(None, &format!("Object {n}")).unwrap();
+            let script = ScriptRef { module: "test.wasm".into(), properties: [("speed".to_owned(), PropertyValue::Number(f64::from(n)))].into() };
+            load_at(&mut host, &mut scene, id, 0, &script, &module(1, ROTATE)).unwrap();
+            load_at(&mut host, &mut scene, id, 1, &script, &module(1, MOVE_X)).unwrap();
+            ids.push(id);
+        }
+        let input = Arc::new(Input::default());
+        for _ in 0..10 {
+            host.update(&mut scene, 0.1, 0.0, &input);
+        }
+        assert!(host.take_faults().is_empty());
+        ids.iter().map(|id| scene.get::<Transform>(*id).cloned().unwrap()).collect::<Vec<_>>()
+    };
+    let in_turn = run(false);
+    assert!(in_turn.iter().all(|t| t.position[0] > 9.0), "the second script of each object moved it");
+    assert!(in_turn.iter().skip(1).all(|t| t.rotation[1] > 0.0), "and kept the turn the first one set");
+    assert_eq!(run(true), in_turn, "the same, whether the updates run in turn or in stages");
+}
+
+/// A module that keeps `n` = 1 in the game's state, or reads `n` into its object's X; the reader
+/// may ask to run alone.
+fn state_module(write: bool, alone: bool) -> Vec<u8> {
+    let description = r#"{"properties": [], "alone": true}"#;
+    let describe = if alone {
+        format!(
+            r#"(data (i32.const 400) "{}")
+               (func (export "bayleaf_describe") (result i64) (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const {})))"#,
+            description.replace('"', "\\\""),
+            description.len()
+        )
+    } else {
+        String::new()
+    };
+    let update = if write {
+        r#"(func (export "bayleaf_update") (param $dt f32)
+             (drop (call $state_set (i32.const 0) (i32.const 0) (i32.const 200) (i32.const 1) (f64.const 1))))"#
+    } else {
+        r#"(func (export "bayleaf_update") (param $dt f32)
+             (drop (call $state_get (i32.const 0) (i32.const 0) (i32.const 200) (i32.const 1) (i32.const 300)))
+             (call $get (i32.const 0))
+             (f32.store (i32.const 0) (f32.demote_f64 (f64.load (i32.const 300))))
+             (call $set (i32.const 0)))"#
+    };
+    let text = format!(
+        r#"(module
+            (import "bayleaf" "transform_get" (func $get (param i32)))
+            (import "bayleaf" "transform_set" (func $set (param i32)))
+            (import "bayleaf" "state_get" (func $state_get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 200) "n")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            {describe}
+            {update})"#
+    );
+    wat::parse_str(text).unwrap()
+}
+
+#[test]
+fn in_stages_a_script_reads_the_state_as_the_step_began_unless_it_runs_alone() {
+    // The writer loads first, so in turn the reader sees its write in the same step.
+    let read_after_one_step = |staged: bool, alone: bool| {
+        let mut scene = Scene::new();
+        let mut host = super::test_host();
+        host.set_parallel(staged);
+        let script = ScriptRef { module: "test.wasm".into(), properties: BTreeMap::new() };
+        let writer = scene.create_object(None, "Writer").unwrap();
+        load(&mut host, &mut scene, writer, &script, &state_module(true, false)).unwrap();
+        let reader = scene.create_object(None, "Reader").unwrap();
+        load(&mut host, &mut scene, reader, &script, &state_module(false, alone)).unwrap();
+        host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+        assert!(host.take_faults().is_empty());
+        assert_eq!(host.state().get(crate::Scope::Game, "n"), Some(1.0), "the write lands by the step's end either way");
+        scene.get::<Transform>(reader).unwrap().position[0]
+    };
+    assert_eq!(read_after_one_step(false, false), 1.0, "in turn, the reader sees the write before it");
+    assert_eq!(read_after_one_step(true, false), 0.0, "in stages, the state as the step began");
+    assert_eq!(read_after_one_step(true, true), 1.0, "alone, it runs after the stage before it");
+}
+
+#[test]
+fn in_stages_a_module_that_runs_many_objects_is_split_by_object_with_the_same_results() {
+    // Two modules that run many objects, both on every object: one turns it, the second moves it
+    // and reads the turn the first set this step.
+    let turner = batched_turner(false);
+    let mover = wat::parse_str(batched_mover_text()).unwrap();
+    let run = |staged: bool| {
+        let mut scene = Scene::new();
+        let mut host = super::test_host();
+        host.set_parallel(staged);
+        let script = ScriptRef { module: "test.wasm".into(), properties: BTreeMap::new() };
+        let ids: Vec<StableId> = (0..64).map(|n| scene.create_object(None, &format!("Object {n}")).unwrap()).collect();
+        for id in &ids {
+            load_at(&mut host, &mut scene, *id, 0, &script, &turner).unwrap();
+            load_at(&mut host, &mut scene, *id, 1, &script, &mover).unwrap();
+        }
+        let input = Arc::new(Input::default());
+        host.update(&mut scene, 0.1, 0.0, &input);
+        let calls = host.take_logs().len();
+        for _ in 0..4 {
+            host.update(&mut scene, 0.1, 0.0, &input);
+        }
+        assert!(host.take_faults().is_empty());
+        (calls, ids.iter().map(|id| scene.get::<Transform>(*id).cloned().unwrap()).collect::<Vec<_>>())
+    };
+    let (in_turn_calls, in_turn) = run(false);
+    let (staged_calls, staged) = run(true);
+    assert_eq!(in_turn_calls, 2, "in turn, one call per module");
+    assert!(staged_calls > 2, "in stages, each module's objects are split across calls: {staged_calls}");
+    assert!(in_turn.iter().all(|t| (t.rotation[1] - 5.0).abs() < 1e-6 && (t.position[0] - 5.0).abs() < 1e-9), "turned and moved every step");
+    assert_eq!(staged, in_turn, "the same, whether split or not");
+}
+
+/// The text of a module that runs many objects and moves each one unit along X a step, logging
+/// "all" once per call.
+fn batched_mover_text() -> String {
+    format!(
+        r#"(module {IMPORTS}
+            (import "bayleaf" "slot_select" (func $select (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 120) "all")
+            (global $n (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_attach") (param $slot i32)
+              (if (i32.ge_u (local.get $slot) (global.get $n)) (then (global.set $n (i32.add (local.get $slot) (i32.const 1))))))
+            (func (export "bayleaf_detach") (param $slot i32))
+            (func (export "bayleaf_update_all") (param $dt f32) (local $k i32) (local $logged i32)
+              (block $done (loop $next
+                (br_if $done (i32.ge_u (local.get $k) (global.get $n)))
+                (if (call $select (local.get $k))
+                  (then
+                    (if (i32.eqz (local.get $logged)) (then (call $log (i32.const 120) (i32.const 3)) (local.set $logged (i32.const 1))))
+                    (call $get (i32.const 0))
+                    (f32.store (i32.const 0) (f32.add (f32.load (i32.const 0)) (f32.const 1)))
+                    (call $set (i32.const 0))))
+                (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                (br $next)))))"#
+    )
 }

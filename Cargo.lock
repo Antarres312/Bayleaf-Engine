@@ -733,6 +733,7 @@ dependencies = [
  "bayleaf-graph",
  "bayleaf-scene",
  "bayleaf-script-sdk",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

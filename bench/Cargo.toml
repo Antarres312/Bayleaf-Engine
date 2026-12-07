@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 bayleaf-core = { workspace = true }
 bayleaf-scene = { workspace = true }
-bayleaf-script = { workspace = true, features = ["compiled"] }
+bayleaf-script = { workspace = true, features = ["compiled", "parallel"] }
 bayleaf-script-sdk = { workspace = true }
 # Without physics, gameplay, audio and streaming: the play step as the core runs it.
 bayleaf-engine = { workspace = true, features = ["compiled-scripts"] }

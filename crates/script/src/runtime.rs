@@ -240,6 +240,17 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_timing(on))
     }
 
+    /// Runs a step's updates on several threads (true), or in turn on this one, the default. With
+    /// several, scripts of different objects run at once: each sees the objects as the step began
+    /// (apart from what scripts of its own object set), and the game's state and Input Map
+    /// switches change when every update ended; the result is the same whichever thread ran what.
+    /// A script with `"alone": true` in its description runs by itself, after the updates before
+    /// it. A build without a thread pool (no `parallel` feature, or WebAssembly) runs the same stages
+    /// on this thread, with the same results: the answer is whether several threads run them.
+    pub fn set_parallel(&mut self, on: bool) -> bool {
+        each!(&mut self.0, host => host.set_parallel(on))
+    }
+
     /// How long each script's update took since this was last asked (for the profiler).
     pub fn take_timings(&mut self) -> Vec<(String, std::time::Duration)> {
         each!(&mut self.0, host => host.take_timings())

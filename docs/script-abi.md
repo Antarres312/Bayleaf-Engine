@@ -16,7 +16,7 @@ so module-level state belongs to that one script slot. Any language that compile
 | `bayleaf_start` | `() -> ()` | no | once, after every script loaded with it ran `bayleaf_init`: when play mode starts, or after a hot reload |
 | `bayleaf_update` | `(dt: f32) -> ()` | no | every simulation step; `dt` is in seconds |
 | `bayleaf_message` | `(value: f32) -> ()` | no | for each message sent to this object or to every object, after the step; `message_name` or `message_is` tell which |
-| `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), at most 64 KiB |
+| `bayleaf_describe` | `() -> i64` | no | when the editor or play mode loads the module; returns `(ptr << 32) \| len` of UTF-8 JSON `{"properties": [["speed", 90.0], ["label", "Hi", "text"], ...], "menu": "Light/Flicker"}`: the properties the editor shows, each a name (1 to 64 bytes, no `:`), a default and a type (`number` when left out; `whole`, `bool`, `vector`, `color`, `text` or `object`; the default is a number, a whole number, `true`/`false`, three numbers (a colour from 0 to 1), text, or `""` for an object). A type `list:<type>`, `map:<type>` (text keys) or `map:<key type>:<type>` makes the property a list or map of that type, its default an array or an object of such values (at most 1,024; a map's keys always written as text: `3`, `true`, `1,2,3`, an object's name); it fills the list or map of that name that the `list_*` and `map_*` functions keep, with what the object sets in the scene (saved as `{"list": [...]}` or `{"map": {...}}`) or else the default. `"variables"` lists, the same way, the lists and maps a visual script's variables start with. And optionally where Add Component lists the script (1 to 4 names of up to 64 characters separated by `/`; without it, under Scripts), and `"alone": true` for a script that runs by itself when updates run on several threads (see *Updates on several threads*); at most 64 KiB |
 
 ### How properties show in the Inspector
 
@@ -212,6 +212,35 @@ The transform is the object's local transform, relative to its parent. Positions
 precision; `transform_get` gives them rounded to `f32`, and a `transform_set` that leaves the
 position as it was read keeps the exact one. Far from the world's centre (beyond about 10 km), move
 objects with `position_get_of` and `position_set_of`, as visual scripts' Move By does.
+
+### Updates on several threads
+
+The engine may run a step's updates in stages (`ScriptHost::set_parallel`; off by default), on
+several threads where the build has a thread pool and on one where it has none (a browser), with
+the same results either way. Within a stage, updates of different objects run at once:
+
+- An update reads the objects as the stage began, apart from what the updates of its own object
+  set before it (an object's scripts run in turn, in load order, so a second script still sees the
+  transform the first set) and what its own call set.
+- What it changes reaches the others when the stage ends, in the order the step lists the scripts,
+  as with one thread: transforms (a later write to the same object wins), spawns, messages and
+  other requests, property writes, and writes to what every script shares: `state_set`, `game_end`
+  and `input_map_set` wait too, and `state_get` reads the state as the stage began, apart from the
+  call's own waiting writes. `state_set` answers `1` for a valid name and number; one that would
+  not fit in a full state is refused when the stage ends. `game_end` answers `1` when the game had
+  not ended as the stage began and the call had not asked already; the first in the step's order
+  ends it.
+- Modules that run many objects run in a stage after the modules of their own, as with one thread;
+  modules that share an object run in turn. Each such module is split across up to 8 instances,
+  each running the objects whose ids fall to it (the same split for every module, so modules on the
+  same objects line up): `bayleaf_update_all` is called once per instance, and the instances run at
+  once. What a module keeps for all its objects together (a `static` in Rust, or an `update_many`
+  that looks at every object at once) then sees only the objects of its instance.
+- A script whose `bayleaf_describe` says `"alone": true` ends the stage before it and runs by
+  itself, seeing what every update before it set, as with one thread (a Rust script sets
+  `const ALONE: bool = true`); its module is never split. It is for a script that must read, in
+  the same step, what scripts of other objects set (their transforms, or the game's state), or that
+  works on all its objects together.
 
 ## Modules that run many objects
 

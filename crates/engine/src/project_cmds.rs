@@ -18,9 +18,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// (`settings.input.map`); version 4 added the editor preferences (`settings.editor`); version 5 added the game's icon
 /// (`settings.game.icon`); version 6 the script mode per platform (`settings.game.scriptModes`); version 7 the
 /// shadow quality (`settings.graphics`); version 8 the post-processing effects games may use
-/// (`settings.graphics.effects`); version 9 multisampling on or off (`settings.graphics.multisampling`). Older
-/// files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 9;
+/// (`settings.graphics.effects`); version 9 multisampling on or off (`settings.graphics.multisampling`);
+/// version 10 scripts on several threads (`settings.game.scriptThreads`). Older files still open;
+/// opening one moves its actions.
+pub(crate) const PROJECT_VERSION: u32 = 10;
 
 /// A project file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,6 +193,11 @@ pub struct GameSettings {
     /// How exported games run their scripts, per platform; a platform not listed interprets them.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub script_modes: std::collections::BTreeMap<crate::export::Platform, crate::export::ScriptMode>,
+    /// Play mode and the game run a step's script updates in stages, on several threads where it can
+    /// (`ScriptHost::set_parallel`): scripts of different objects run at once, and each reads the
+    /// game's state as the stage began. Off: every script in turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub script_threads: bool,
 }
 
 /// How the editor shows this project. Play mode does not read these.

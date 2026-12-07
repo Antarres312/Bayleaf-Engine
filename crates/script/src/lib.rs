@@ -868,6 +868,11 @@ struct HostState<L> {
     properties_pending: Vec<usize>,
     /// The runtime's memory and instance limits for this store.
     limits: L,
+    /// Set while the step's updates run on several threads: writes to what every script shares (the
+    /// game's state, Input Maps) wait in `deferred` until every update ended, so what a script reads
+    /// never depends on which thread ran first. It reads its own waiting writes.
+    defer: bool,
+    deferred: Vec<Deferred>,
 }
 
 /// Bytes of one object's entry in a frame (`frame_get`, `frame_set`): its transform (nine `f32`),
@@ -1140,6 +1145,92 @@ impl<L> HostState<L> {
             slot_handles: Vec::new(),
             step: StepFrame::default(),
             properties_pending: Vec::new(),
+            defer: false,
+            deferred: Vec::new(),
+        }
+    }
+
+    /// A value of the game's state as this call sees it: what it set itself while its writes wait
+    /// (see [`HostState::defer`]), else the shared state.
+    fn state_value(&self, scope: Scope, name: &str) -> Option<f64> {
+        let own = self.deferred.iter().rev().find_map(|d| match d {
+            Deferred::State(s, n, v) if *s == scope && n == name => Some(*v),
+            _ => None,
+        });
+        own.or_else(|| lock(&self.state).get(scope, name))
+    }
+
+    /// Sets a value of the game's state, or keeps the write for the step's end while writes wait.
+    fn set_state_value(&mut self, scope: Scope, name: &str, value: f64) -> bool {
+        if !self.defer {
+            return lock(&self.state).set(scope, name, value);
+        }
+        // Refused as the shared state would refuse it now; a full state is known only at the end.
+        if !valid_value(name, value) {
+            return false;
+        }
+        self.deferred.push(Deferred::State(scope, name.to_owned(), value));
+        true
+    }
+
+    /// Ends the game, or keeps the ending for the step's end while writes wait. True when this call
+    /// ended it (while writes wait: when it had not ended as the step began and this call had not
+    /// already asked).
+    fn end_game(&mut self, won: bool) -> bool {
+        if !self.defer {
+            return lock(&self.state).end(won);
+        }
+        let asked = self.deferred.iter().any(|d| matches!(d, Deferred::End(_)));
+        if asked || lock(&self.state).outcome.is_some() {
+            return false;
+        }
+        self.deferred.push(Deferred::End(won));
+        true
+    }
+
+    /// Makes `map` the active Input Map of `object` (the project's for `None`), or keeps the switch
+    /// for the step's end while writes wait. False when there is no such map.
+    fn switch_input_map(&mut self, object: Option<StableId>, map: &str) -> bool {
+        let mut maps = actions::lock(&self.input_maps);
+        if !self.defer {
+            return maps.get_mut(object).is_some_and(|state| state.set_active(map));
+        }
+        let known = maps.get_mut(object).is_some_and(|state| state.maps().maps().iter().any(|m| m == map));
+        drop(maps);
+        if known {
+            self.deferred.push(Deferred::InputMap(object, map.to_owned()));
+        }
+        known
+    }
+}
+
+/// A write to what every script shares, kept while a step's updates run on several threads and
+/// applied when they all ended, in the order the step lists its scripts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Deferred {
+    /// `state_set`: a value of the game's state.
+    State(Scope, String, f64),
+    /// `game_end`: won or lost.
+    End(bool),
+    /// `input_map_set`: an object's Input Map (`None` for the project's) and the map to make active.
+    InputMap(Option<StableId>, String),
+}
+
+/// Applies deferred writes to the shared state and Input Maps, in their order.
+pub(crate) fn apply_deferred(deferred: Vec<Deferred>, state: &SharedState, input_maps: &actions::SharedInput) {
+    for write in deferred {
+        match write {
+            Deferred::State(scope, name, value) => {
+                lock(state).set(scope, &name, value);
+            }
+            Deferred::End(won) => {
+                lock(state).end(won);
+            }
+            Deferred::InputMap(object, map) => {
+                if let Some(maps) = actions::lock(input_maps).get_mut(object) {
+                    maps.set_active(&map);
+                }
+            }
         }
     }
 }
@@ -1184,6 +1275,9 @@ pub struct Description {
     pub events: Vec<DeclaredEvent>,
     /// The lists and maps a visual script's variables start with (as properties, by name).
     pub kept: Vec<DeclaredProperty>,
+    /// The script runs alone: when updates run on several threads, after every update before it and
+    /// by itself, seeing what they set (`"alone": true`).
+    pub alone: bool,
 }
 
 /// An event a script declares: its name and its values, each `name:type` (`amount:number`).

@@ -14,9 +14,10 @@ bayleaf-ui-egui = { workspace = true }
 eframe = { workspace = true }
 serde_json = { workspace = true }
 
-# Desktop systems: world streaming (worker threads) and scripts compiled to machine code.
+# Desktop systems: world streaming (worker threads), scripts compiled to machine code, and scripts on
+# several threads.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bayleaf-engine = { workspace = true, features = ["streaming", "compiled-scripts"] }
+bayleaf-engine = { workspace = true, features = ["streaming", "compiled-scripts", "script-threads"] }
 anyhow = { workspace = true }
 clap = { workspace = true }
 

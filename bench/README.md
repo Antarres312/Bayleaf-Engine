@@ -579,3 +579,37 @@ cargo build --release -p bayleaf-bench-physics -j 2
 ```
 
 One case by hand: `target\release\bayleaf-bench-physics.exe --bodies 20000 --threads 8`.
+
+## Scripts on several threads (2026-12-07)
+
+`ScriptHost::set_parallel` runs a step's script updates in stages (the project setting Scripts on
+several threads; `docs/script-abi.md`, "Updates on several threads"). The scripts of one object run
+in turn in one task; tasks of different objects run at once on the thread pool, and every outcome
+is applied in the step's order afterwards. A module that runs many objects is split across up to 8
+instances by object id, so the three Rust scripts of the benchmark run as 8 tasks.
+
+**Method.** `bayleaf-bench --part scripts --seconds 2`, with and without `--parallel`, AMD Ryzen 7 260
+(8 cores), Windows 11, release build, one run each (single runs vary by about 10 %). Milliseconds per
+step, median.
+
+| Scripts | Objects | In turn | In stages | |
+|---|---:|---:|---:|---:|
+| Interpreted, `rust` | 5000 | 5.74 | 1.36 | 4.2× |
+| Interpreted, `rust` | 20,000 | 23.2 | 6.67 | 3.5× |
+| Interpreted, `rust-many` | 5000 | 1.79 | 0.67 | 2.7× |
+| Interpreted, `rust-many` | 20,000 | 7.20 | 3.66 | 2.0× |
+| Compiled, `rust` | 5000 | 1.03 | 0.57 | 1.8× |
+| Compiled, `rust` | 20,000 | 4.47 | 3.31 | 1.35× |
+| Compiled, `rust-many` | 5000 | 0.63 | 0.45 | 1.4× |
+| Compiled, `rust-many` | 20,000 | 2.88 | 2.78 | 1.0× |
+
+**Reading.** The editor's play mode interprets scripts, and there the stages give 2 to 4 times.
+Compiled scripts are fast enough that the step's sequential parts (applying each script's writes in
+order, then writing the transforms to the scene) take most of what is left, so they gain less. The
+checksums differ between runs because each run times as many steps as fit in two seconds; that the
+results are the same is what the tests in `crates/script/src/tests.rs` check
+(`updates_in_stages_give_what_updates_in_turn_give` and the split module's test).
+
+```powershell
+target\release\bayleaf-bench.exe --mode interpreted --scripts rust --objects 20000 --parallel
+```

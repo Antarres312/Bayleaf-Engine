@@ -113,6 +113,9 @@ struct Args {
     /// (slow past a few thousand objects; see `load_against_target`).
     #[arg(long)]
     full_load: bool,
+    /// Scripts part: run the step's updates in stages on the thread pool (`ScriptHost::set_parallel`).
+    #[arg(long)]
+    parallel: bool,
     /// The built Rust scripts (`.wasm`).
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/target/wasm32-unknown-unknown/release"))]
     wasm: PathBuf,
@@ -314,6 +317,7 @@ fn time_scripts(args: &Args, work: &Path, mut scene: Scene) -> anyhow::Result<se
     if args.mode == Mode::Native {
         host = host.with_natives(natives());
     }
+    let threads = host.set_parallel(args.parallel);
     let input = Arc::new(Input::default());
     let before = probe(&scene);
     let loading = Instant::now();
@@ -344,6 +348,7 @@ fn time_scripts(args: &Args, work: &Path, mut scene: Scene) -> anyhow::Result<se
     let mut out = label(args);
     out["loadSeconds"] = json!(load_s);
     out["fullLoad"] = json!(args.full_load);
+    out["parallel"] = json!(threads);
     out["instances"] = json!(instances);
     out["running"] = json!(host.running());
     out["moved"] = json!(moved(&before, &probe(&scene)));

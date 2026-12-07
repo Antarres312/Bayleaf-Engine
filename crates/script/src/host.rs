@@ -25,8 +25,10 @@ use crate::{
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
+
 #[cfg(not(target_arch = "wasm32"))]
 use bayleaf_script_sdk::native::{Bridge, Value};
+use step::{Done, PARALLEL_AVAILABLE, Plan, Run, run_plan};
 
 /// What one instance's host functions see, with this runtime's store limits.
 type HostState = crate::HostState<rt::StoreLimits>;
@@ -61,7 +63,12 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
         None => Vec::new(),
     };
     let events = described_events(value.get("events")).map_err(invalid)?;
-    Ok(Description { properties: out, menu, inspector, events, kept })
+    let alone = match value.get("alone") {
+        None => false,
+        Some(serde_json::Value::Bool(alone)) => *alone,
+        Some(other) => return Err(invalid(format!("alone must be true or false, not {other}"))),
+    };
+    Ok(Description { properties: out, menu, inspector, events, kept, alone })
 }
 
 /// Properties (or variables) a description lists: each `[name, default]` or `[name, default, type]`,
@@ -175,6 +182,10 @@ struct Instance {
     /// Its object's place in the view of the scene with this structure (`u64::MAX`: not found yet).
     view_index: usize,
     view_structure: u64,
+    /// Its script asks to run alone (`"alone": true` in its description): when a step's updates run
+    /// on several threads, the step waits for every update before it and runs it by itself, as with
+    /// one thread.
+    alone: bool,
 }
 
 impl Instance {
@@ -203,6 +214,17 @@ impl Instance {
 /// A copy of a runtime handle: `Copy` in one runtime, `Clone` in the other, so the same code serves both.
 fn handle_copy<T: Clone>(value: &T) -> T {
     value.clone()
+}
+
+/// How many stores a module that runs many objects is split across when a step's updates run in
+/// stages: each object goes to the one its id picks, the same for every module, so modules on the
+/// same objects line up and the stores of one module run at once. Fixed, so a game behaves the same
+/// on any machine.
+const SHARDS: u128 = 8;
+
+/// The store an object of a module that runs many objects goes to when steps run in stages.
+fn shard_of(object: StableId) -> usize {
+    (object.as_u128() % SHARDS) as usize
 }
 
 /// A key for module bytes (within one run of the program).
@@ -258,10 +280,14 @@ pub struct ScriptHost {
     /// the instances for one to replace only when there is one.
     placed: bayleaf_core::hash::IdSet<(StableId, usize)>,
     /// The modules that run many objects, by their bytes' key and file, for more objects to join.
-    shared: HashMap<u64, Vec<(PathBuf, SharedModule)>>,
+    /// With the shard each is (see [`SHARDS`]).
+    shared: HashMap<u64, Vec<(PathBuf, usize, SharedModule)>>,
     /// Counts instances coming, going and stopping, so the step's grouping is made again only then.
     version: u64,
     groups: Groups,
+    /// Whether a step's updates run in stages, on several threads where the build can (see
+    /// [`ScriptHost::set_parallel`]).
+    parallel: bool,
 }
 
 impl ScriptHost {
@@ -298,6 +324,7 @@ impl ScriptHost {
             shared: HashMap::new(),
             version: 0,
             groups: Groups::default(),
+            parallel: false,
         }
     }
 
@@ -497,7 +524,12 @@ impl ScriptHost {
             self.instances.retain(|i| !(i.object == object && i.index == index));
         }
         self.version += 1;
-        let shared = if batched { self.shared.get(&key).and_then(|files| files.iter().find(|(file, _)| file == path)).map(|(_, module)| module) } else { None };
+        // With steps in stages, the module's objects are split by their ids across stores of their
+        // own, unless the script runs alone.
+        let files = if batched { self.shared.get(&key) } else { None };
+        let alone = files.and_then(|files| files.iter().find(|(file, _, _)| file == path)).map(|(_, _, module)| module.description.alone);
+        let shard = if self.parallel && alone != Some(true) { shard_of(object) } else { 0 };
+        let shared = files.and_then(|files| files.iter().find(|(file, s, _)| file == path && *s == shard)).map(|(_, _, module)| module);
         let (store, slot, instance, description) = match shared {
             Some(other) => {
                 let store = Arc::clone(&other.store);
@@ -514,7 +546,8 @@ impl ScriptHost {
                 let (store, description) = (Arc::new(std::sync::Mutex::new(store)), Arc::new(description));
                 if batched {
                     let module = SharedModule { store: Arc::clone(&store), module: handle_copy(&instance), description: Arc::clone(&description) };
-                    self.shared.entry(key).or_default().push((path.to_path_buf(), module));
+                    let shard = if description.alone { 0 } else { shard };
+                    self.shared.entry(key).or_default().push((path.to_path_buf(), shard, module));
                 }
                 (store, 0, instance, description)
             }
@@ -588,6 +621,7 @@ impl ScriptHost {
             pending_start: start,
             view_index: 0,
             view_structure: u64::MAX,
+            alone: description.alone,
         });
         self.placed.insert((object, index));
         self.version += 1;
@@ -693,8 +727,6 @@ impl ScriptHost {
     /// once per object for a module of its own, `bayleaf_update_all(dt)` once for all the objects of
     /// a module that runs many.
     pub fn update(&mut self, scene: &mut Scene, dt: f32, time: f64, input: &Arc<Input>) {
-        let mut faults = Vec::new();
-        let mut logs = Vec::new();
         // Every script sees the objects as the step began; what scripts set during it goes to the
         // poses, which later scripts of the step read, and reaches the scene once per object.
         let world = self.world_view(scene);
@@ -717,147 +749,43 @@ impl ScriptHost {
             input_maps: &self.input_maps,
             state: &self.state,
         };
-        for &place in &groups.own {
-            let entry = &mut self.instances[place];
-            let Calls::Own { update: Some(update), .. } = &entry.calls else { continue };
-            let update = handle_copy(update);
-            let mut store = entry.store();
-            {
-                let state = store.data_mut();
-                (state.transform, state.position) = self.poses.get(&world, entry.view_index);
-                state.transform_changed = false;
-                shared.prepare_shared(state);
+        let run = Run { shares: &shared, world: &world, layout: &layout, instances: &self.instances, dt, timing: self.timing };
+        let mut done = Done {
+            poses: &mut self.poses,
+            requests: &mut self.requests,
+            messages: &mut self.messages,
+            property_writes: &mut self.property_writes,
+            timings: &mut self.timings,
+            state: &self.state,
+            input_maps: &self.input_maps,
+            faults: Vec::new(),
+            logs: Vec::new(),
+            stopped: Vec::new(),
+        };
+        let parallel = self.parallel;
+        // Modules of their own first, then modules that run many objects, each in load order.
+        run_plan(&run, &mut done, &groups.own_plan, groups.own.len(), parallel, &|run, i, poses, local, defer, out| {
+            run.own(groups.own[i], poses, local, defer, out);
+        });
+        run_plan(&run, &mut done, &groups.batch_plan, groups.batches.len(), parallel, &|run, i, poses, local, defer, out| {
+            run.batch(&groups.batches[i], poses, local, defer, out);
+        });
+        let Done { faults, logs, stopped, .. } = done;
+        if parallel {
+            // Calls in stages kept the view, so as not to all change its count at once; the host
+            // changes it in place next, which needs it back.
+            for &place in &groups.own {
+                release_view(self.instances[place].store().data_mut());
             }
-            let started = self.timing.then(bayleaf_core::time::Instant::now);
-            let result = call(&mut store, &entry.module_name, FUEL_PER_CALL, |store| update.call(store, dt));
-            if let Some(started) = started {
-                add_timing(&mut self.timings, &entry.script_name, started.elapsed());
-            }
-            drain_logs(&mut store, &entry.script_name, &mut logs);
-            let state = store.data_mut();
-            match result {
-                Ok(()) => {
-                    if std::mem::take(&mut state.transform_changed) {
-                        self.poses.put(entry.view_index, state.transform, state.position);
-                    }
-                    after_shared_posed(state, &layout, &mut self.poses, &mut self.requests, &mut self.messages, &mut self.property_writes);
-                    release_view(state);
-                }
-                Err(error) => {
-                    state.writes.clear();
-                    release_view(state);
-                    drop(store);
-                    entry.stopped = true;
-                    self.version += 1;
-                    faults.push(ScriptFault { object: entry.object, script: entry.script_name.clone(), error });
-                }
+            for batch in &groups.batches {
+                release_view(batch.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).data_mut());
             }
         }
-        for batch in &groups.batches {
-            let mut store = batch.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            // The frame, in one pass: each running object's transform, handle and flags.
-            {
-                let state = store.data_mut();
-                shared.prepare_shared(state);
-                let slots = state.parked.len();
-                state.step.begin(slots);
-                state.slot_handles.clear();
-                state.slot_handles.resize(slots, 0);
-                for (slot, view) in batch.slots.iter().zip(&batch.views) {
-                    let (transform, position) = self.poses.get(&world, *view as usize);
-                    let handle = *view + 1;
-                    state.step.set_entry(*slot as usize, &transform, &position, FRAME_RUNNING | handle << FRAME_HANDLE_SHIFT);
-                    if let Some(kept) = state.slot_handles.get_mut(*slot as usize) {
-                        *kept = handle as i32;
-                    }
-                }
-                state.flag_changed_properties();
-                // Host functions called before any select are about the object selected last.
-                state.touch();
-            }
-            let Some(first) = batch.places.first().map(|p| &self.instances[*p]) else { continue };
-            let (module_name, script_name) = (first.module_name.clone(), first.script_name.clone());
-            let started = self.timing.then(bayleaf_core::time::Instant::now);
-            let fuel = FUEL_PER_CALL.saturating_mul(batch.places.len() as u64);
-            let mut result = call(&mut store, &module_name, fuel, |store| batch.update_all.call(store, dt));
-            // The frame the module gave back, read where it is in the module's memory.
-            let memory = first.module.get_export(&mut *store, "memory").and_then(rt::Extern::into_memory);
-            let returned = store.data_mut().step.returned_at.take().zip(memory);
-            if result.is_ok()
-                && let Some(((at, count), memory)) = returned
-                && !frame_finite(memory.data(&*store).get(at..at + count * FRAME_ENTRY).unwrap_or_default())
-            {
-                result = Err(ScriptError::Trapped { module: module_name.clone(), message: "frame_set: values must be finite numbers".to_owned() });
-            }
-            if let Some(started) = started {
-                add_timing(&mut self.timings, &script_name, started.elapsed());
-            }
-            // The object whose update failed, if one did: the one its frame marks as being updated,
-            // else the one selected when it stopped.
-            let failing = if result.is_err() { failing_object(&mut store, &first.module, &self.instances, &batch.places) } else { store.data().object };
-            let state = store.data_mut();
-            state.step.active = false;
-            // Only the objects the call selected can have logs, or a transform set through the host; in
-            // the order of their slots, which is the order they loaded in.
-            let mut touched = std::mem::take(&mut state.step.touched);
-            touched.sort_unstable();
-            for &slot in &touched {
-                let Some(entry) = batch.place_of.get(slot).and_then(|p| self.instances.get(*p as usize)) else { continue };
-                let Some(view) = state.slot_view(slot) else { continue };
-                if std::mem::take(view.changed) && result.is_ok() {
-                    self.poses.put(entry.view_index, *view.transform, *view.position);
-                }
-                if !view.logs.is_empty() {
-                    logs.extend(view.logs.drain(..).map(|text| LogLine { object: entry.object, script: entry.script_name.clone(), text }));
-                }
-            }
-            state.step.touched = touched;
-            if result.is_ok() {
-                after_shared_posed(state, &layout, &mut self.poses, &mut self.requests, &mut self.messages, &mut self.property_writes);
-                // The frame the module gave back: each running object's changed transform.
-                let (bytes, count) = match &returned {
-                    Some(((at, count), memory)) => (memory.data(&*store).get(*at..*at + *count * FRAME_ENTRY).unwrap_or_default(), *count),
-                    None => (&[][..], 0),
-                };
-                let state = store.data();
-                for slot in 0..count {
-                    let Some((values, precise, flags)) = StepFrame::entry(bytes, slot) else { break };
-                    if flags & FRAME_CHANGED == 0 {
-                        continue;
-                    }
-                    let Some((_, before, given)) = StepFrame::entry(&state.step.entries, slot) else { continue };
-                    let Some(view) = ((given >> FRAME_HANDLE_SHIFT) as usize).checked_sub(1).filter(|_| given & FRAME_RUNNING != 0) else { continue };
-                    // The entry's precise position, when the module set it (it narrows to the single-
-                    // precision one); else the single-precision one, keeping the old where it agrees.
-                    let narrowed = precise.map(|p| p as f32);
-                    let position = if narrowed == [values[0], values[1], values[2]] && precise.iter().all(|p| p.is_finite()) {
-                        precise
-                    } else {
-                        merged_position(&values, before)
-                    };
-                    self.poses.put(view, values, position);
-                }
-            } else {
-                state.writes.clear();
-                for slot in &batch.slots {
-                    if let Some(view) = state.slot_view(*slot as usize) {
-                        *view.running = false;
-                    }
-                }
-            }
-            release_view(store.data_mut());
-            drop(store);
-            if let Err(error) = result {
-                // An error stops the module, and with it every object it runs: the error is the one
-                // object's whose update it was in.
-                for &place in &batch.places {
-                    self.instances[place].stopped = true;
-                }
-                self.version += 1;
-                let others = batch.places.len().saturating_sub(1);
-                let error = if others == 0 { error } else { with_others(error, others) };
-                faults.push(ScriptFault { object: failing, script: script_name, error });
-            }
+        for &place in &stopped {
+            self.instances[place].stopped = true;
+        }
+        if !stopped.is_empty() {
+            self.version += 1;
         }
         self.groups = groups;
         drop(world);
@@ -869,9 +797,19 @@ impl ScriptHost {
         self.apply_property_writes();
     }
 
+    /// Runs the step's updates in stages that may run on several threads (true), or in turn (false,
+    /// the default). A game gives the same results either way it is built: without a thread pool
+    /// (the `parallel` feature, never on WebAssembly) the stages run on this thread. The answer is
+    /// whether they run on several.
+    pub fn set_parallel(&mut self, on: bool) -> bool {
+        self.parallel = on;
+        on && PARALLEL_AVAILABLE
+    }
+
     /// Sorts the running instances for the step: those with a module of their own, and for each
     /// module that runs many objects, its objects with their slots and places in the view. Kept
-    /// until an instance comes, goes or stops, or the scene's structure changes.
+    /// until an instance comes, goes or stops, or the scene's structure changes. With them, how they
+    /// run on several threads.
     fn regroup(&mut self, layout: &crate::Layout) {
         let mut groups = Groups { made: Some((self.version, layout.structure)), ..Groups::default() };
         for (place, entry) in self.instances.iter_mut().enumerate().filter(|(_, i)| !i.stopped) {
@@ -913,6 +851,12 @@ impl ScriptHost {
                 }
             }
         }
+        let instances = &self.instances;
+        groups.own_plan = Plan::of(groups.own.iter().map(|&place| (instances[place].alone, vec![instances[place].object])));
+        groups.batch_plan = Plan::of(groups.batches.iter().map(|batch| {
+            let alone = batch.places.iter().any(|&p| instances[p].alone);
+            (alone, batch.places.iter().map(|&p| instances[p].object).collect())
+        }));
         self.groups = groups;
     }
 
@@ -1287,14 +1231,22 @@ impl Shares<'_> {
     /// What every object of a store shares in a call.
     fn prepare_shared(&self, state: &mut HostState) {
         state.time = self.time;
-        state.input = Arc::clone(self.input);
-        state.world = Arc::clone(self.world);
-        state.velocities = Arc::clone(self.velocities);
-        state.grounded = Arc::clone(self.grounded);
-        state.animation = Arc::clone(self.animation);
-        state.interface = Arc::clone(self.interface);
-        state.input_maps = Arc::clone(self.input_maps);
-        state.state = Arc::clone(self.state);
+        share(&mut state.input, self.input);
+        share(&mut state.world, self.world);
+        share(&mut state.velocities, self.velocities);
+        share(&mut state.grounded, self.grounded);
+        share(&mut state.animation, self.animation);
+        share(&mut state.interface, self.interface);
+        share(&mut state.input_maps, self.input_maps);
+        share(&mut state.state, self.state);
+    }
+}
+
+/// Points `slot` at `value`, changing the counts only when it points elsewhere: calls running at
+/// once on several threads would otherwise all change the same counts.
+fn share<T: ?Sized>(slot: &mut Arc<T>, value: &Arc<T>) {
+    if !Arc::ptr_eq(slot, value) {
+        *slot = Arc::clone(value);
     }
 }
 
@@ -1434,6 +1386,9 @@ struct Groups {
     /// The places of the instances with a module of their own and an update.
     own: Vec<usize>,
     batches: Vec<Batch>,
+    /// How `own` and `batches` run on several threads.
+    own_plan: Plan,
+    batch_plan: Plan,
     /// The host's version and the scene's structure they were made for.
     made: Option<(u64, u64)>,
 }
@@ -1489,25 +1444,6 @@ static NO_VIEW: std::sync::LazyLock<Arc<WorldView>> = std::sync::LazyLock::new(A
 
 fn release_view(state: &mut HostState) {
     state.world = Arc::clone(&NO_VIEW);
-}
-
-/// As [`after_shared`], for a step: other objects' transforms go to the poses.
-fn after_shared_posed(
-    state: &mut HostState,
-    layout: &crate::Layout,
-    poses: &mut Poses,
-    requests: &mut Vec<Request>,
-    messages: &mut Vec<Message>,
-    properties: &mut Vec<PropertyWrite>,
-) {
-    for (object, values, position) in state.writes.drain(..) {
-        if let Some(index) = layout.index.get(&object) {
-            poses.put(*index, values, position);
-        }
-    }
-    requests.append(&mut state.requests);
-    messages.append(&mut state.outbox);
-    properties.append(&mut state.property_writes);
 }
 
 /// Applies what a call changed for the selected object: its own transform, other objects'
@@ -2244,7 +2180,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             "state_get",
             |mut caller: Caller<'_, HostState>, scope: i32, handle: i32, ptr: i32, len: i32, out: i32| -> Result<i32, Error> {
                 let name = read_text(&mut caller, ptr, len, 64).map_err(|m| fault(&mut caller, format!("state_get: {m}")))?;
-                let value = state_scope(&mut caller, "state_get", scope, handle)?.and_then(|scope| lock(&caller.data().state).get(scope, &name));
+                let value = state_scope(&mut caller, "state_get", scope, handle)?.and_then(|scope| caller.data().state_value(scope, &name));
                 write_guest(&mut caller, out, &value.unwrap_or(0.0).to_le_bytes(), "state_get")?;
                 Ok(i32::from(value.is_some()))
             },
@@ -2255,11 +2191,11 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             |mut caller: Caller<'_, HostState>, scope: i32, handle: i32, ptr: i32, len: i32, value: f64| -> Result<i32, Error> {
                 let name = read_text(&mut caller, ptr, len, 64).map_err(|m| fault(&mut caller, format!("state_set: {m}")))?;
                 let scope = state_scope(&mut caller, "state_set", scope, handle)?;
-                let stored = scope.is_some_and(|scope| lock(&caller.data().state).set(scope, &name, value));
+                let stored = scope.is_some_and(|scope| caller.data_mut().set_state_value(scope, &name, value));
                 Ok(i32::from(stored))
             },
         )?;
-        linker.func_wrap("bayleaf", "game_end", |caller: Caller<'_, HostState>, won: i32| -> i32 { i32::from(lock(&caller.data().state).end(won != 0)) })?;
+        linker.func_wrap("bayleaf", "game_end", |mut caller: Caller<'_, HostState>, won: i32| -> i32 { i32::from(caller.data_mut().end_game(won != 0)) })?;
         linker.func_wrap("bayleaf", "action", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<f32, Error> {
             // `map/action`: two names of up to 64 bytes and the slash.
             let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("action: {m}")))?;
@@ -2276,8 +2212,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                     None => return Err(fault(&mut caller, format!("input_map_set: there is no object with handle {handle}"))),
                 },
             };
-            let switched = actions::lock(&caller.data().input_maps).get_mut(object).is_some_and(|maps| maps.set_active(&name));
-            Ok(i32::from(switched))
+            Ok(i32::from(caller.data_mut().switch_input_map(object, &name)))
         })?;
         linker.func_wrap("bayleaf", "character_walk", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_walk", handle, [x, y, z], |by, object, velocity| Request::Walk { by, object, velocity })
@@ -3131,4 +3066,418 @@ fn link_maps(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
         },
     )?;
     Ok(())
+}
+
+mod step {
+    //! One step's updates, on one thread or on several.
+    //!
+    //! A step's units are the instances with a module of their own and the modules that run many
+    //! objects. Each unit's call gives back an [`Outcome`]: the transforms it set, what it asks of the
+    //! engine, its logs and how it went. The step applies outcomes in the order it lists its units, so
+    //! the result does not depend on which thread ran what.
+    //!
+    //! On one thread each outcome is applied as soon as its call returns, so a script reads what the
+    //! scripts before it set this step. On several, a [`Plan`] says what may run at once: a task is the
+    //! units of one object (so several scripts on one object still run in turn and read each other),
+    //! or modules that run many objects and share some, and runs on one thread. Tasks of one stage run
+    //! at once and see the poses as the stage began, apart from what their own task set; writes to what
+    //! every script shares (the game's state, Input Maps) wait for the stage's end. A module that runs
+    //! many objects is split by object across up to [`super::SHARDS`] instances when it loads, so one
+    //! script on many objects runs on several threads too. A script that asks to run alone (`"alone":
+    //! true` in its description) is never split, ends the stage before it and runs by itself, as on
+    //! one thread.
+
+    use super::{
+        Batch, Calls, FRAME_CHANGED, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_RUNNING, FUEL_PER_CALL, Instance, LogLine, Message, PropertyWrite, Request,
+        ScriptError, ScriptFault, Shares, StableId, StepFrame, add_timing, call, drain_logs, failing_object, frame_finite, handle_copy, merged_position,
+        release_view, rt,
+    };
+
+    /// A transform a script set: its object's place in the view, the single-precision transform and
+    /// the position in double precision.
+    pub(super) type Put = (usize, [f32; 9], [f64; 3]);
+
+    /// What a task's units set so far, by place in the view, for the units after them.
+    pub(super) type Local = bayleaf_core::hash::IdMap<usize, ([f32; 9], [f64; 3])>;
+
+    /// Whether this build can run a step's updates on several threads.
+    pub(super) const PARALLEL_AVAILABLE: bool = cfg!(all(feature = "parallel", not(target_arch = "wasm32")));
+
+    /// What one unit's call gave back, to apply to the step in its order.
+    #[derive(Default)]
+    pub(super) struct Outcome {
+        /// Transforms set, in the order set.
+        poses: Vec<Put>,
+        requests: Vec<Request>,
+        messages: Vec<Message>,
+        property_writes: Vec<PropertyWrite>,
+        deferred: Vec<crate::Deferred>,
+        logs: Vec<LogLine>,
+        /// The script's name and how long its call took, when the profiler records.
+        took: Option<(String, std::time::Duration)>,
+        /// The instances that stop (their places) and why.
+        failed: Option<(Vec<usize>, ScriptFault)>,
+    }
+
+    impl Outcome {
+        /// Takes what a call left in its store besides its own transform: other objects' transforms,
+        /// requests, messages, property writes and waiting shared writes.
+        fn take_shared(&mut self, state: &mut super::HostState, layout: &crate::Layout) {
+            for (object, values, position) in state.writes.drain(..) {
+                if let Some(index) = layout.index.get(&object) {
+                    self.poses.push((*index, values, position));
+                }
+            }
+            self.requests.append(&mut state.requests);
+            self.messages.append(&mut state.outbox);
+            self.property_writes.append(&mut state.property_writes);
+            self.deferred.append(&mut state.deferred);
+        }
+    }
+
+    /// What the units of a step read while they run.
+    pub(super) struct Run<'a> {
+        pub shares: &'a Shares<'a>,
+        pub world: &'a crate::WorldView,
+        pub layout: &'a crate::Layout,
+        pub instances: &'a [Instance],
+        pub dt: f32,
+        pub timing: bool,
+    }
+
+    /// The transform of the object at `index` for a call: as its task set it, else as the step (or on
+    /// several threads, the stage) has it.
+    fn pose_at(poses: &super::Poses, world: &crate::WorldView, local: &Local, index: usize) -> ([f32; 9], [f64; 3]) {
+        local.get(&index).copied().unwrap_or_else(|| poses.get(world, index))
+    }
+
+    impl Run<'_> {
+        /// Runs `bayleaf_update(dt)` of the instance at `place` (a module of its own).
+        pub fn own(&self, place: usize, poses: &super::Poses, local: &Local, defer: bool, out: &mut Outcome) {
+            let entry = &self.instances[place];
+            let Calls::Own { update: Some(update), .. } = &entry.calls else { return };
+            let update = handle_copy(update);
+            let mut store = entry.store();
+            {
+                let state = store.data_mut();
+                (state.transform, state.position) = pose_at(poses, self.world, local, entry.view_index);
+                state.transform_changed = false;
+                self.shares.prepare_shared(state);
+                state.defer = defer;
+            }
+            let started = self.timing.then(bayleaf_core::time::Instant::now);
+            let dt = self.dt;
+            let result = call(&mut store, &entry.module_name, FUEL_PER_CALL, |store| update.call(store, dt));
+            if let Some(started) = started {
+                out.took = Some((entry.script_name.clone(), started.elapsed()));
+            }
+            drain_logs(&mut store, &entry.script_name, &mut out.logs);
+            let state = store.data_mut();
+            state.defer = false;
+            match result {
+                Ok(()) => {
+                    if std::mem::take(&mut state.transform_changed) {
+                        out.poses.push((entry.view_index, state.transform, state.position));
+                    }
+                    out.take_shared(state, self.layout);
+                    if !defer {
+                        release_view(state);
+                    }
+                }
+                Err(error) => {
+                    state.writes.clear();
+                    // What it set of the game's state before it stopped stays set, as on one thread.
+                    out.deferred.append(&mut state.deferred);
+                    if !defer {
+                        release_view(state);
+                    }
+                    out.failed = Some((vec![place], ScriptFault { object: entry.object, script: entry.script_name.clone(), error }));
+                }
+            }
+        }
+
+        /// Runs `bayleaf_update_all(dt)` of a module that runs many objects.
+        pub fn batch(&self, batch: &Batch, poses: &super::Poses, local: &Local, defer: bool, out: &mut Outcome) {
+            let mut store = batch.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The frame, in one pass: each running object's transform, handle and flags.
+            {
+                let state = store.data_mut();
+                self.shares.prepare_shared(state);
+                state.defer = defer;
+                let slots = state.parked.len();
+                state.step.begin(slots);
+                state.slot_handles.clear();
+                state.slot_handles.resize(slots, 0);
+                for (slot, view) in batch.slots.iter().zip(&batch.views) {
+                    let (transform, position) = pose_at(poses, self.world, local, *view as usize);
+                    let handle = *view + 1;
+                    state.step.set_entry(*slot as usize, &transform, &position, FRAME_RUNNING | handle << FRAME_HANDLE_SHIFT);
+                    if let Some(kept) = state.slot_handles.get_mut(*slot as usize) {
+                        *kept = handle as i32;
+                    }
+                }
+                state.flag_changed_properties();
+                // Host functions called before any select are about the object selected last.
+                state.touch();
+            }
+            let Some(first) = batch.places.first().map(|p| &self.instances[*p]) else {
+                store.data_mut().defer = false;
+                return;
+            };
+            let (module_name, script_name) = (first.module_name.clone(), first.script_name.clone());
+            let started = self.timing.then(bayleaf_core::time::Instant::now);
+            let fuel = FUEL_PER_CALL.saturating_mul(batch.places.len() as u64);
+            let dt = self.dt;
+            let mut result = call(&mut store, &module_name, fuel, |store| batch.update_all.call(store, dt));
+            // The frame the module gave back, read where it is in the module's memory.
+            let memory = first.module.get_export(&mut *store, "memory").and_then(rt::Extern::into_memory);
+            let returned = store.data_mut().step.returned_at.take().zip(memory);
+            if result.is_ok()
+                && let Some(((at, count), memory)) = returned
+                && !frame_finite(memory.data(&*store).get(at..at + count * FRAME_ENTRY).unwrap_or_default())
+            {
+                result = Err(ScriptError::Trapped { module: module_name.clone(), message: "frame_set: values must be finite numbers".to_owned() });
+            }
+            if let Some(started) = started {
+                out.took = Some((script_name.clone(), started.elapsed()));
+            }
+            // The object whose update failed, if one did: the one its frame marks as being updated,
+            // else the one selected when it stopped.
+            let failing: StableId =
+                if result.is_err() { failing_object(&mut store, &first.module, self.instances, &batch.places) } else { store.data().object };
+            let state = store.data_mut();
+            state.step.active = false;
+            state.defer = false;
+            // Only the objects the call selected can have logs, or a transform set through the host; in
+            // the order of their slots, which is the order they loaded in.
+            let mut touched = std::mem::take(&mut state.step.touched);
+            touched.sort_unstable();
+            for &slot in &touched {
+                let Some(entry) = batch.place_of.get(slot).and_then(|p| self.instances.get(*p as usize)) else { continue };
+                let Some(view) = state.slot_view(slot) else { continue };
+                if std::mem::take(view.changed) && result.is_ok() {
+                    out.poses.push((entry.view_index, *view.transform, *view.position));
+                }
+                if !view.logs.is_empty() {
+                    out.logs.extend(view.logs.drain(..).map(|text| LogLine { object: entry.object, script: entry.script_name.clone(), text }));
+                }
+            }
+            state.step.touched = touched;
+            if result.is_ok() {
+                out.take_shared(state, self.layout);
+                // The frame the module gave back: each running object's changed transform.
+                let (bytes, count) = match &returned {
+                    Some(((at, count), memory)) => (memory.data(&*store).get(*at..*at + *count * FRAME_ENTRY).unwrap_or_default(), *count),
+                    None => (&[][..], 0),
+                };
+                let state = store.data();
+                for slot in 0..count {
+                    let Some((values, precise, flags)) = StepFrame::entry(bytes, slot) else { break };
+                    if flags & FRAME_CHANGED == 0 {
+                        continue;
+                    }
+                    let Some((_, before, given)) = StepFrame::entry(&state.step.entries, slot) else { continue };
+                    let Some(view) = ((given >> FRAME_HANDLE_SHIFT) as usize).checked_sub(1).filter(|_| given & FRAME_RUNNING != 0) else { continue };
+                    // The entry's precise position, when the module set it (it narrows to the single-
+                    // precision one); else the single-precision one, keeping the old where it agrees.
+                    let narrowed = precise.map(|p| p as f32);
+                    let position = if narrowed == [values[0], values[1], values[2]] && precise.iter().all(|p| p.is_finite()) {
+                        precise
+                    } else {
+                        merged_position(&values, before)
+                    };
+                    out.poses.push((view, values, position));
+                }
+            } else {
+                state.writes.clear();
+                out.deferred.append(&mut state.deferred);
+                for slot in &batch.slots {
+                    if let Some(view) = state.slot_view(*slot as usize) {
+                        *view.running = false;
+                    }
+                }
+            }
+            if !defer {
+                release_view(store.data_mut());
+            }
+            drop(store);
+            if let Err(error) = result {
+                // An error stops the module, and with it every object it runs: the error is the one
+                // object's whose update it was in.
+                let others = batch.places.len().saturating_sub(1);
+                let error = if others == 0 { error } else { super::with_others(error, others) };
+                out.failed = Some((batch.places.clone(), ScriptFault { object: failing, script: script_name, error }));
+            }
+        }
+    }
+
+    /// Where outcomes go: the step's poses and what it gathers for after the scripts ran.
+    pub(super) struct Done<'a> {
+        pub poses: &'a mut super::Poses,
+        pub requests: &'a mut Vec<Request>,
+        pub messages: &'a mut Vec<Message>,
+        pub property_writes: &'a mut Vec<PropertyWrite>,
+        pub timings: &'a mut Vec<(String, std::time::Duration)>,
+        pub state: &'a crate::SharedState,
+        pub input_maps: &'a crate::actions::SharedInput,
+        pub faults: Vec<ScriptFault>,
+        pub logs: Vec<LogLine>,
+        /// Places of the instances that stopped.
+        pub stopped: Vec<usize>,
+    }
+
+    impl Done<'_> {
+        fn apply(&mut self, out: &mut Outcome) {
+            for (index, values, position) in out.poses.drain(..) {
+                self.poses.put(index, values, position);
+            }
+            self.requests.append(&mut out.requests);
+            self.messages.append(&mut out.messages);
+            self.property_writes.append(&mut out.property_writes);
+            if !out.deferred.is_empty() {
+                crate::apply_deferred(std::mem::take(&mut out.deferred), self.state, self.input_maps);
+            }
+            self.logs.append(&mut out.logs);
+            if let Some((name, took)) = out.took.take() {
+                add_timing(self.timings, &name, took);
+            }
+            if let Some((places, fault)) = out.failed.take() {
+                self.stopped.extend(places);
+                self.faults.push(fault);
+            }
+        }
+    }
+
+    /// How a list of units runs on several threads, in stages.
+    #[derive(Default)]
+    pub(super) struct Plan {
+        stages: Vec<Stage>,
+    }
+
+    enum Stage {
+        /// Tasks that run at once, each a list of units (by their index in the step's list) that run in
+        /// turn on one thread.
+        Together(Vec<Vec<u32>>),
+        /// A unit that runs by itself, after everything before it.
+        Alone(u32),
+    }
+
+    impl Plan {
+        /// The plan for units given in order, each with whether it runs alone and the objects it runs:
+        /// units that share an object go in one task.
+        pub fn of(units: impl Iterator<Item = (bool, Vec<StableId>)>) -> Self {
+            let mut stages = Vec::new();
+            // The stage being made: its tasks, and which task each object's units are in.
+            let mut tasks: Vec<Vec<u32>> = Vec::new();
+            let mut task_of: std::collections::HashMap<StableId, usize> = std::collections::HashMap::new();
+            for (index, (alone, objects)) in units.enumerate() {
+                let index = index as u32;
+                if alone {
+                    if !tasks.is_empty() {
+                        stages.push(Stage::Together(std::mem::take(&mut tasks)));
+                    }
+                    task_of.clear();
+                    stages.push(Stage::Alone(index));
+                    continue;
+                }
+                // Every task holding one of its objects becomes one, with this unit.
+                let mut joined: Vec<usize> = objects.iter().filter_map(|o| task_of.get(o).copied()).collect();
+                joined.sort_unstable();
+                joined.dedup();
+                let task = match joined.split_first() {
+                    None => {
+                        tasks.push(Vec::new());
+                        tasks.len() - 1
+                    }
+                    Some((&first, rest)) => {
+                        for &other in rest {
+                            let moved = std::mem::take(&mut tasks[other]);
+                            tasks[first].extend(moved);
+                        }
+                        if !rest.is_empty() {
+                            tasks[first].sort_unstable();
+                            for at in task_of.values_mut() {
+                                if rest.contains(at) {
+                                    *at = first;
+                                }
+                            }
+                        }
+                        first
+                    }
+                };
+                tasks[task].push(index);
+                for object in objects {
+                    task_of.insert(object, task);
+                }
+            }
+            if !tasks.is_empty() {
+                stages.push(Stage::Together(tasks));
+            }
+            // Tasks merged into others are left empty.
+            for stage in &mut stages {
+                if let Stage::Together(tasks) = stage {
+                    tasks.retain(|t| !t.is_empty());
+                }
+            }
+            Self { stages }
+        }
+    }
+
+    /// One unit's call: the runner, the unit's index, the poses, its task's own puts, whether shared
+    /// writes wait, and where its outcome goes.
+    pub(super) type Unit<'u> = dyn Fn(&Run<'_>, usize, &super::Poses, &Local, bool, &mut Outcome) + Sync + 'u;
+
+    /// Runs `count` units: in turn on this thread, each applied as it returns; or by `plan` on several.
+    pub(super) fn run_plan(run: &Run<'_>, done: &mut Done<'_>, plan: &Plan, count: usize, parallel: bool, unit: &Unit<'_>) {
+        let mut out = Outcome::default();
+        let none = Local::default();
+        if !parallel {
+            for index in 0..count {
+                unit(run, index, done.poses, &none, false, &mut out);
+                done.apply(&mut out);
+            }
+            return;
+        }
+        for stage in &plan.stages {
+            match stage {
+                Stage::Alone(index) => {
+                    unit(run, *index as usize, done.poses, &none, false, &mut out);
+                    done.apply(&mut out);
+                }
+                Stage::Together(tasks) => {
+                    let poses: &super::Poses = done.poses;
+                    let mut outcomes = together(tasks, |task| {
+                        let mut local = Local::default();
+                        let mut outs = Vec::with_capacity(task.len());
+                        for &index in task {
+                            let mut out = Outcome::default();
+                            unit(run, index as usize, poses, &local, true, &mut out);
+                            if task.len() > 1 {
+                                local.extend(out.poses.iter().map(|(index, values, position)| (*index, (*values, *position))));
+                            }
+                            outs.push((index, out));
+                        }
+                        outs
+                    });
+                    outcomes.sort_unstable_by_key(|(index, _)| *index);
+                    for (_, mut out) in outcomes {
+                        done.apply(&mut out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs `f` on every task, on the thread pool when this build has one, and gives back every
+    /// outcome (in no fixed order).
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    fn together(tasks: &[Vec<u32>], f: impl Fn(&[u32]) -> Vec<(u32, Outcome)> + Send + Sync) -> Vec<(u32, Outcome)> {
+        use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
+        tasks.par_iter().flat_map_iter(|task| f(task)).collect()
+    }
+
+    #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+    fn together(tasks: &[Vec<u32>], f: impl Fn(&[u32]) -> Vec<(u32, Outcome)> + Send + Sync) -> Vec<(u32, Outcome)> {
+        tasks.iter().flat_map(|task| f(task)).collect()
+    }
 }
