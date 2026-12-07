@@ -126,7 +126,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 if scene.object_count() == 0 {
                     inspector::empty_state(ui, "Empty scene", "Use + to add an object.");
                 } else {
-                    tree(ui, scene, None, &mut state);
+                    tree(ui, scene, None, &mut state, None);
                 }
             });
             theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
@@ -441,10 +441,23 @@ fn is_prefab(scene: &Scene, id: StableId) -> bool {
     scene.get::<bayleaf_engine::scene::components::Prefab>(id).is_some()
 }
 
-fn tree(ui: &mut egui::Ui, scene: &Scene, parent: Option<StableId>, state: &mut RowState) {
+/// Where the lines to an object's children start: under its arrow (`x`), below its row (`top`).
+#[derive(Clone, Copy)]
+struct Guide {
+    x: f32,
+    top: f32,
+}
+
+/// The rows of `parent`'s children, and theirs while open. Inside an object (`guide`), lines join
+/// each child to it, where the personalization has them on.
+fn tree(ui: &mut egui::Ui, scene: &Scene, parent: Option<StableId>, state: &mut RowState, guide: Option<Guide>) {
+    // Each child's row, and where the line to it ends: before its arrow, or before its name.
+    let mut joins: Vec<(egui::Rect, f32)> = Vec::new();
     for &id in scene.children(parent) {
         let name = scene.name(id).unwrap_or("Object").to_owned();
-        if scene.children(Some(id)).is_empty() {
+        let first_row = state.rows.len();
+        let leaf = scene.children(Some(id)).is_empty();
+        if leaf {
             ui.horizontal(|ui| {
                 ui.add_space(ARROW_WIDTH);
                 draggable_row(ui, id, &name, is_prefab(scene, id), state);
@@ -455,7 +468,35 @@ fn tree(ui: &mut egui::Ui, scene: &Scene, parent: Option<StableId>, state: &mut 
             if new_child_of(scene, state, Some(id)) {
                 collapsing.set_open(true);
             }
-            collapsing.show_header(ui, |ui| draggable_row(ui, id, &name, is_prefab(scene, id), state)).body(|ui| tree(ui, scene, Some(id), state));
+            let icon = ui.spacing().icon_width;
+            let header = collapsing.show_header(ui, |ui| draggable_row(ui, id, &name, is_prefab(scene, id), state));
+            // The children's lines start under this row's arrow, which ends where the row begins.
+            let below = state.rows.get(first_row).map(|(_, row)| Guide { x: row.left() - icon / 2.0, top: row.bottom() });
+            header.body(|ui| tree(ui, scene, Some(id), state, below));
+        }
+        if let Some((_, row)) = state.rows.get(first_row) {
+            let end = if leaf { row.left() - 4.0 } else { row.left() - ARROW_WIDTH + 1.0 };
+            joins.push((*row, end));
+        }
+    }
+    if let Some(guide) = guide
+        && crate::personalization::current(ui.ctx()).tree_lines
+    {
+        paint_guides(ui, guide, &joins);
+    }
+}
+
+/// Lines from a parent's arrow down its children, with a short one across to each: the last child's
+/// turns the corner.
+fn paint_guides(ui: &egui::Ui, guide: Guide, joins: &[(egui::Rect, f32)]) {
+    let Some((last, _)) = joins.last() else { return };
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new(1.0, theme::tokens(ui).guide);
+    let x = painter.round_to_pixel_center(guide.x);
+    painter.vline(x, guide.top..=painter.round_to_pixel_center(last.center().y), stroke);
+    for (row, end) in joins {
+        if *end > x {
+            painter.hline(x..=*end, painter.round_to_pixel_center(row.center().y), stroke);
         }
     }
 }

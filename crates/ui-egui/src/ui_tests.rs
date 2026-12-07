@@ -4039,3 +4039,52 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
     assert_eq!(physics_labels(&harness), before, "Add Component no longer offers the module's components");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn personalization_turns_the_hierarchys_lines_to_nested_objects_and_its_striped_rows_off() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let holder = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Holder" }), None).unwrap()["id"].clone();
+    for name in ["Inner A", "Inner B"] {
+        harness.state_mut().dispatch("scene.object.create", &json!({ "name": name, "parent": holder }), None);
+    }
+    harness.run_steps(3);
+    let inner = harness.get_by_label("Inner A").rect();
+    let last = harness.get_by_label("Inner B").rect();
+    // Left of the last child's name, where the line from its parent turns to it (an unstriped row);
+    // and the far end of the second object row, which is striped.
+    let lane = egui::Rect::from_x_y_ranges(last.left() - 28.0..=last.left() - 1.0, last.y_range());
+    let row_end = egui::Rect::from_x_y_ranges(inner.right() - 12.0..=inner.right() - 2.0, inner.y_range().shrink(2.0));
+    let shade = |picture: &Picture| {
+        let (x, y) = (row_end.center().x as u32, row_end.center().y as u32);
+        let at = ((y * picture.width + x) * 4) as usize;
+        picture.rgba[at..at + 3].to_vec()
+    };
+    let before = picture(&mut harness);
+    keep_for_review(&before, "personalization-on");
+
+    harness.state_mut().personalization_open = true;
+    harness.run_steps(2);
+    harness.get_by_label("Lines to nested objects").click();
+    harness.get_by_label("Striped rows").click();
+    harness.run_steps(2);
+    let chosen = harness.state().personalization;
+    assert!(!chosen.tree_lines && !chosen.stripes, "both switches turned off");
+    // Closed, so the window covers nothing.
+    harness.state_mut().personalization_open = false;
+    harness.run_steps(3);
+    let after = picture(&mut harness);
+    keep_for_review(&after, "personalization-off");
+    // The line is one pixel wide: every pixel of the lane is compared.
+    let changed = (lane.top() as u32..lane.bottom() as u32)
+        .flat_map(|y| (lane.left() as u32..lane.right() as u32).map(move |x| ((y * before.width + x) * 4) as usize))
+        .filter(|&at| before.rgba[at..at + 3] != after.rgba[at..at + 3])
+        .count();
+    assert!(changed >= 10, "the line to the nested object goes ({changed} pixels changed)");
+    assert_ne!(shade(&before), shade(&after), "the striped row loses its shade");
+
+    // Kept with the editor's settings, it comes back.
+    let text = harness.state().personalization_text();
+    let mut editor = Editor::default();
+    editor.restore_personalization(&text);
+    assert_eq!(editor.personalization, harness.state().personalization);
+}

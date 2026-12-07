@@ -29,6 +29,7 @@ mod inspector;
 mod interface_view;
 mod markdown_view;
 mod new_project_window;
+pub mod personalization;
 mod profiler_view;
 mod project;
 mod project_settings;
@@ -159,6 +160,10 @@ pub struct Editor {
     native_build: Option<export_window::Building>,
     /// The interface language setting (Window > Language).
     language: String,
+    /// How the editor looks to the person using it (Window > Personalization).
+    pub(crate) personalization: personalization::Personalization,
+    /// The Personalization window is open.
+    pub(crate) personalization_open: bool,
     /// The language the fonts were last installed for.
     fonts_language: &'static str,
     /// Closing was confirmed; the next close request is let through.
@@ -225,6 +230,8 @@ impl Default for Editor {
             gpu_samples: None,
             native_build: None,
             language: "en".to_owned(),
+            personalization: personalization::Personalization::default(),
+            personalization_open: false,
             fonts_language: "en",
             close_confirmed: false,
             builds: Vec::new(),
@@ -249,6 +256,7 @@ impl Editor {
             theme::install(ui.ctx());
             self.theme_installed = true;
         }
+        personalization::apply(ui.ctx(), self.personalization);
         if self.gpu_samples.is_none()
             && let Some(gpu) = gpu
         {
@@ -334,6 +342,7 @@ impl Editor {
         export_window::poll_build(self, ui.ctx());
         export_window::show(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
+        personalization::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -629,6 +638,18 @@ impl Editor {
         i18n::set_language(setting);
     }
 
+    /// How the editor looks to the person using it, as kept with the editor's settings.
+    pub fn personalization_text(&self) -> String {
+        self.personalization.to_text()
+    }
+
+    /// The personalization kept with the editor's settings; text that does not read keeps the defaults.
+    pub fn restore_personalization(&mut self, text: &str) {
+        if let Some(personalization) = personalization::Personalization::from_text(text) {
+            self.personalization = personalization;
+        }
+    }
+
     fn window_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(tl("Window"), |ui| {
             for panel in Panel::ALL {
@@ -647,6 +668,10 @@ impl Editor {
                 }
             }
             ui.separator();
+            if ui.button(tl("Personalization…")).on_hover_text(tl("How the editor looks to you, such as lines and striped rows in lists")).clicked() {
+                self.personalization_open = true;
+                ui.close();
+            }
             ui.menu_button(tl("Language"), |ui| {
                 let automatic = crate::i18n::tf("Automatic ({language})", &[("language", crate::i18n::system_language_name())]);
                 if ui.radio(self.language == crate::i18n::AUTOMATIC, automatic).clicked() {

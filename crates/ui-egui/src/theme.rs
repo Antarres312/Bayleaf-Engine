@@ -21,6 +21,9 @@ pub(crate) struct Tokens {
     pub stripe: Color32,
     /// Hairlines between areas; decorative only.
     pub divider: Color32,
+    /// Lines that show how a list nests, such as the Hierarchy's from an object to its children:
+    /// stronger than a divider, yet below text.
+    pub guide: Color32,
     /// Recessed fill of text and number fields.
     pub field: Color32,
     pub field_hover: Color32,
@@ -67,6 +70,7 @@ pub(crate) const DARK: Tokens = Tokens {
     surface_active: Color32::from_rgb(0x35, 0x3B, 0x48),
     stripe: Color32::from_rgb(0x21, 0x25, 0x2D),
     divider: Color32::from_rgb(0x2C, 0x31, 0x3B),
+    guide: Color32::from_rgb(0x4A, 0x51, 0x5E),
     field: Color32::from_rgb(0x14, 0x17, 0x1C),
     field_hover: Color32::from_rgb(0x1C, 0x20, 0x27),
     control: Color32::from_rgb(0x2F, 0x35, 0x41),
@@ -105,6 +109,7 @@ pub(crate) const LIGHT: Tokens = Tokens {
     surface_active: Color32::from_rgb(0xE1, 0xE5, 0xEB),
     stripe: Color32::from_rgb(0xEC, 0xEE, 0xF2),
     divider: Color32::from_rgb(0xD9, 0xDD, 0xE3),
+    guide: Color32::from_rgb(0xBC, 0xC2, 0xCC),
     field: Color32::from_rgb(0xED, 0xEF, 0xF3),
     field_hover: Color32::from_rgb(0xE4, 0xE8, 0xEE),
     control: Color32::from_rgb(0xE3, 0xE7, 0xED),
@@ -196,8 +201,12 @@ pub(crate) fn tag(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) 
         .response
 }
 
-/// Paints zebra stripes behind `rows` into a shape slot reserved before the rows were drawn.
+/// Paints zebra stripes behind `rows` into a shape slot reserved before the rows were drawn, unless
+/// the personalization has them off.
 pub(crate) fn stripes(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rows: impl Iterator<Item = egui::Rect>, x: egui::Rangef) {
+    if !crate::personalization::current(ui.ctx()).stripes {
+        return;
+    }
     let t = tokens(ui);
     let shapes: Vec<egui::Shape> = rows
         .enumerate()
