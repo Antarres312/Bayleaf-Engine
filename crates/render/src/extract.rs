@@ -214,6 +214,17 @@ pub struct DrawItem {
     /// A model with a skeleton: where its vertices go now (the renderer moves them there on the
     /// GPU). `None` draws such a model at rest.
     pub skin: Option<Arc<Skin>>,
+    /// A sprite: drawn by the 2D path, in this order; `None` for 3D shapes.
+    pub sprite: Option<SpriteOrder>,
+}
+
+/// Where a sprite draws among the others (see the Sprite component).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpriteOrder {
+    pub layer: i32,
+    pub order: i32,
+    /// Over the 3D scene instead of in it.
+    pub overlay: bool,
 }
 
 /// Where a skinned model's vertices go: the matrix each of its bindings moves them by (see
@@ -593,6 +604,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 additive: false,
                 uv_rect: WHOLE_IMAGE,
                 skin,
+                sprite: None,
             };
             // A model's own materials tint the mesh colour and set metallic and roughness, unless a
             // material graph is chosen; a model with several draws one item per part.
@@ -633,6 +645,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 additive: false,
                 uv_rect: WHOLE_IMAGE,
                 skin: None,
+                sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
             });
         }
         let direction = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Y);
@@ -742,6 +755,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         additive: false,
         uv_rect: WHOLE_IMAGE,
         skin: None,
+        sprite: None,
     };
     Frame {
         camera: CameraView::look_at(Vec3::new(0.0, 0.3, 1.9), Vec3::ZERO, 36.0, aspect),

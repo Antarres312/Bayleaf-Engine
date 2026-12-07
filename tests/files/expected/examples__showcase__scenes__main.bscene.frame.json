@@ -105,6 +105,7 @@
       "roughness": 0.8999999761581421,
       "shape": "plane",
       "skin": null,
+      "sprite": null,
       "textures": [
         [
           1024,
@@ -182,6 +183,7 @@
           -0.699999988079071
         ]
       },
+      "sprite": null,
       "textures": [
         null,
         null,
@@ -258,6 +260,7 @@
           -0.699999988079071
         ]
       },
+      "sprite": null,
       "textures": [
         null,
         null,
@@ -319,6 +322,7 @@
       "roughness": 0.5,
       "shape": "cube",
       "skin": null,
+      "sprite": null,
       "textures": [
         [
           128,
@@ -383,6 +387,7 @@
       "roughness": 0.5,
       "shape": "cube",
       "skin": null,
+      "sprite": null,
       "textures": [
         [
           128,
@@ -447,6 +452,7 @@
       "roughness": 0.5,
       "shape": "cube",
       "skin": null,
+      "sprite": null,
       "textures": [
         [
           128,
@@ -498,6 +504,7 @@
       "roughness": 0.4000000059604645,
       "shape": "sphere",
       "skin": null,
+      "sprite": null,
       "textures": [],
       "transparent": false,
       "unlit": false,

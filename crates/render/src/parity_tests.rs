@@ -124,6 +124,7 @@ fn frame_summary(path: &Path) -> String {
                 "textures": i.textures.iter().map(|t| t.as_ref().map(|image| [image.width, image.height])).collect::<Vec<_>>(),
                 "additive": i.additive,
                 "uvRect": i.uv_rect,
+                "sprite": i.sprite.map(|s| json!({"layer": s.layer, "order": s.order, "overlay": s.overlay})),
                 "skin": i.skin.as_ref().map(|s| json!({"matrices": s.matrices.len(), "min": s.min.to_array(), "max": s.max.to_array()})),
             })
         })

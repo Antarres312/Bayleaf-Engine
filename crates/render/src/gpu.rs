@@ -15,7 +15,7 @@ use crate::mesh::{self, Vertex};
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The scene's own colour, before post-processing makes the displayed picture: high range, linear.
 pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Samples per pixel of a target made with [`RenderTarget::new`]; 1 draws without multisampling.
 pub const DEFAULT_SAMPLES: u32 = 4;
 /// The selection mask: one channel, set where a selected shape is.
@@ -76,7 +76,7 @@ const FACE_STRIDE: u64 = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct InstanceRaw {
+pub(crate) struct InstanceRaw {
     model: [[f32; 4]; 4],
     normal: [[f32; 4]; 3],
     color: [f32; 4],
@@ -273,6 +273,8 @@ pub struct Renderer {
     checks: Vec<(u64, ShaderCheck)>,
     grid: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
+    /// The 2D path's pipelines.
+    sprites: crate::sprites::SpritePipelines,
     meshes: Vec<(Shape, GpuMesh)>,
     instances: wgpu::Buffer,
     instance_capacity: usize,
@@ -463,6 +465,7 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/sky.wgsl")).into()),
         });
         let sky = sky_pipeline(device, &layout, &sky_shader, samples);
+        let sprites = crate::sprites::SpritePipelines::new(device, &layout, samples);
         let (mask_pipeline, outline_pipeline, outline_layout) = outline_pipelines(device, &globals_layout);
         let post = crate::post::Post::new(device, &globals_layout, with_common(include_str!("shaders/post.wgsl")), samples);
         let additive = HashMap::from([(0, additive_mesh_pipeline(device, &layout, &mesh_shader, samples))]);
@@ -499,6 +502,7 @@ impl Renderer {
             checks: Vec::new(),
             grid,
             sky,
+            sprites,
             meshes,
             instances,
             instance_capacity,
@@ -826,13 +830,16 @@ impl Renderer {
         self.settle_checks();
         self.upload_assets(device, queue, frame);
 
-        // Opaque items grouped by material, mesh and images, then transparent items back to front.
-        let mut opaque: Vec<&DrawItem> = frame.items.iter().filter(|i| !i.is_transparent()).collect();
+        // Opaque items grouped by material, mesh and images; then sprites in their draw order (the 2D
+        // path); then transparent items back to front.
+        let shapes = || frame.items.iter().filter(|i| i.sprite.is_none());
+        let mut opaque: Vec<&DrawItem> = shapes().filter(|i| !i.is_transparent()).collect();
         opaque.sort_by_key(|i| (material_key(i), mesh_key(i), i.part, texture_key(i)));
-        let mut transparent: Vec<&DrawItem> = frame.items.iter().filter(|i| i.is_transparent()).collect();
         let eye = frame.camera.position;
+        let sprites = crate::sprites::sorted(frame.items.iter(), eye);
+        let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent()).collect();
         transparent.sort_by(|a, b| distance(b.model, eye).total_cmp(&distance(a.model, eye)));
-        let ordered: Vec<&DrawItem> = opaque.iter().chain(transparent.iter()).copied().collect();
+        let ordered: Vec<&DrawItem> = opaque.iter().chain(sprites.iter()).chain(transparent.iter()).copied().collect();
         let skins = self.write_joints(device, queue, &ordered);
         let raw: Vec<InstanceRaw> = ordered
             .iter()
@@ -967,6 +974,11 @@ impl Renderer {
                 pass.draw(0..6, 0..1);
             }
 
+            // Sprites in the world, before the transparent shapes, so fire and glass in front of a
+            // sprite show over it.
+            let overlays = sprites.iter().take_while(|i| !i.sprite.is_some_and(|s| s.overlay)).count();
+            self.draw_sprites(&mut pass, &sprites[..overlays], opaque.len(), &mut drawn);
+
             for (offset, item) in transparent.iter().enumerate() {
                 let pipeline = if item.additive {
                     self.additive.get(&material_key(item)).or_else(|| self.additive.get(&0))
@@ -974,7 +986,7 @@ impl Renderer {
                     self.pipeline(material_key(item), true)
                 };
                 if let (Some(pipeline), Some(mesh), Some(group)) = (pipeline, self.gpu_mesh(item), self.texture_groups.get(&texture_key(item))) {
-                    let index = (opaque.len() + offset) as u32;
+                    let index = (opaque.len() + sprites.len() + offset) as u32;
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(2, group, &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -984,6 +996,8 @@ impl Renderer {
                     drawn.1 += u64::from(indices(item, mesh).len() as u32 / 3);
                 }
             }
+            // Overlay sprites last, over the whole 3D scene.
+            self.draw_sprites(&mut pass, &sprites[overlays..], opaque.len() + overlays, &mut drawn);
         }
         let selected: Vec<(u32, &DrawItem)> = ordered
             .iter()
@@ -1004,6 +1018,29 @@ impl Renderer {
         queue.submit([encoder.finish()]);
         if let Some(timer) = self.timer.as_mut().and_then(Option::as_mut) {
             timer.after_submit();
+        }
+    }
+
+    /// Draws `sprites`, whose instances start at `first`; runs of the same image and pipeline are
+    /// one instanced call.
+    fn draw_sprites(&self, pass: &mut wgpu::RenderPass<'_>, sprites: &[&DrawItem], first: usize, drawn: &mut (u32, u64)) {
+        let Some(quad) = sprites.first().and_then(|s| self.gpu_mesh(s)) else { return };
+        pass.set_vertex_buffer(0, quad.vertices.slice(..));
+        pass.set_index_buffer(quad.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut start = 0usize;
+        while start < sprites.len() {
+            let head = sprites[start];
+            let key = (texture_key(head), head.sprite.unwrap_or_default().overlay);
+            let run = sprites[start..].iter().take_while(|i| (texture_key(i), i.sprite.unwrap_or_default().overlay) == key).count();
+            if let Some(group) = self.texture_groups.get(&key.0) {
+                pass.set_pipeline(self.sprites.of(head.sprite.unwrap_or_default()));
+                pass.set_bind_group(2, group, &[]);
+                let at = (first + start) as u32;
+                pass.draw_indexed(indices(head, quad), 0, at..at + run as u32);
+                drawn.0 += 1;
+                drawn.1 += u64::from(indices(head, quad).len() as u32 / 3) * run as u64;
+            }
+            start += run;
         }
     }
 
@@ -1411,9 +1448,9 @@ fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+pub(crate) const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x2, 13 => Uint16x4, 14 => Float32x4];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
+pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
     6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
     9 => Float32x4, 10 => Float32x4, 12 => Float32x4, 15 => Float32x4,
@@ -1580,7 +1617,7 @@ const CUSTOM_LIGHTING: bool = false;
 const OUTLINE: vec4<f32> = vec4<f32>(0.0);";
 
 /// `shader` with the shared per-frame values in front.
-fn with_common(shader: &str) -> String {
+pub(crate) fn with_common(shader: &str) -> String {
     format!(
         "{}
 {shader}",

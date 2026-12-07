@@ -427,11 +427,23 @@ pub struct Sprite {
     /// A PNG image, relative to the project folder (or the scene's folder outside a project).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// Sprites draw layer by layer, lowest first, whatever their distance from the camera.
+    #[serde(default)]
+    pub layer: i32,
+    /// Within a layer, lowest first; sprites with the same order draw farthest first.
+    #[serde(default)]
+    pub order: i32,
+    /// Drawn over the 3D scene instead of in it: no 3D object hides it.
+    #[serde(default)]
+    pub overlay: bool,
 }
+
+/// Most a sprite's layer and order go from 0, either way.
+pub const MAX_SPRITE_ORDER: i32 = 32_767;
 
 impl Default for Sprite {
     fn default() -> Self {
-        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new() }
+        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new(), layer: 0, order: 0, overlay: false }
     }
 }
 
@@ -444,6 +456,9 @@ impl SceneComponent for Sprite {
     fn validate(&self) -> Result<(), String> {
         unit_range("color", &self.color)?;
         file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
+        if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
+            return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
+        }
         if self.size.iter().all(|s| s.is_finite() && *s > 0.0) { Ok(()) } else { Err("size must be greater than 0".to_owned()) }
     }
 }

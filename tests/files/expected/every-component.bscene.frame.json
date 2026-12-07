@@ -105,6 +105,7 @@
       "roughness": 0.5,
       "shape": "sphere",
       "skin": null,
+      "sprite": null,
       "textures": [],
       "transparent": false,
       "unlit": false,
@@ -149,6 +150,11 @@
       "roughness": 1.0,
       "shape": "quad",
       "skin": null,
+      "sprite": {
+        "layer": 2,
+        "order": -1,
+        "overlay": true
+      },
       "textures": [
         null
       ],

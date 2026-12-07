@@ -44,7 +44,7 @@
         "pointLight": {"color": [1, 0.95, 0.85], "intensity": 8, "range": 8, "shadows": true},
         "spotLight": {"color": [1, 1, 1], "intensity": 12, "range": 12, "angle": 45, "softness": 0.3},
         "environment": {"skyColor": [0.18, 0.36, 0.72], "horizonColor": [0.62, 0.72, 0.82], "groundColor": [0.22, 0.2, 0.18], "ambient": 1, "showSky": false},
-        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png"}
+        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true}
       }
     },
     {

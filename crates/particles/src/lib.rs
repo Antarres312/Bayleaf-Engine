@@ -430,6 +430,7 @@ impl Particles {
                     additive: e.blend == "additive",
                     uv_rect,
                     skin: None,
+                    sprite: None,
                 });
             }
         }

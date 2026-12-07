@@ -1017,6 +1017,8 @@ fn an_additive_item_adds_its_light_and_an_alpha_one_covers() {
         item.model = bayleaf_core::math::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5) - frame.camera.origin.as_vec3());
         item.color = Vec4::new(0.0, 0.0, 1.0, 1.0);
         item.additive = additive;
+        // A 3D shape, as particles are; sprites draw by the 2D path, which adds nothing.
+        item.sprite = None;
         frame.items.push(item);
         gpu.render(&frame, 32, 32).unwrap().pixel(16, 16).unwrap()
     };
@@ -1255,4 +1257,40 @@ fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     scene.remove_component(sword, "followJoint").unwrap();
     assert!(sword_at(&scene, 0.9).0.x.abs() < 1e-3);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sprites_draw_by_layer_and_order_and_an_overlay_shows_over_3d_shapes() {
+    let Some(gpu) = gpu() else { return };
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let centre = |scene: &Scene| gpu.render(&extract(scene, camera, OPTIONS), 32, 32).unwrap().pixel(16, 16).unwrap();
+    let sprite = |scene: &mut Scene, color: [f32; 3], z: f32, extra: serde_json::Value| {
+        let mut value = json!({"color": [color[0], color[1], color[2], 1.0], "size": [2.0, 2.0]});
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        object(scene, "sprite", value, [0.0, 0.0, z], [0.0; 3])
+    };
+
+    // Without a layer the nearer sprite covers; a higher layer covers whatever its distance, and so
+    // does a higher order within one layer.
+    let mut scene = Scene::new();
+    sprite(&mut scene, [1.0, 0.0, 0.0], 0.5, json!({}));
+    sprite(&mut scene, [0.0, 0.0, 1.0], -0.5, json!({}));
+    assert!(centre(&scene)[0] > 200, "the nearer sprite covers");
+    let mut scene = Scene::new();
+    sprite(&mut scene, [1.0, 0.0, 0.0], 0.5, json!({}));
+    sprite(&mut scene, [0.0, 0.0, 1.0], -0.5, json!({"layer": 1}));
+    assert!(centre(&scene)[2] > 200, "the higher layer covers, though farther");
+    let mut scene = Scene::new();
+    sprite(&mut scene, [1.0, 0.0, 0.0], 0.5, json!({"order": -1}));
+    sprite(&mut scene, [0.0, 0.0, 1.0], -0.5, json!({}));
+    assert!(centre(&scene)[2] > 200, "the higher order covers, though farther");
+
+    // A cube in front hides a sprite in the world, not an overlay.
+    for (overlay, shows) in [(false, false), (true, true)] {
+        let mut scene = Scene::new();
+        mesh(&mut scene, "cube", [0.0, 0.0, 0.5]);
+        sprite(&mut scene, [0.0, 1.0, 0.0], -1.0, json!({"overlay": overlay}));
+        let pixel = centre(&scene);
+        assert_eq!(pixel[1] > 200 && pixel[0] < 60, shows, "overlay {overlay}: {pixel:?}");
+    }
 }

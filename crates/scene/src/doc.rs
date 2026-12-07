@@ -22,9 +22,9 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// `faceCamera`); version 22 particles from a mesh's surface and size and colour curves (`sizeKeys`,
 /// `colorKeys`); version 23 the Model Animation component (`modelAnimation`); version 24 list and map script properties
 /// (`{"list": [...]}`, `{"map": {...}}`); version 25 the Keyframe Animation component (`keyframeAnimation`); version 26
-/// skeletal animation (`modelAnimation.states`, `rootMotion`, `rootJoint` and `events`, and `followJoint`). Older files still
-/// load.
-pub const VERSION: u32 = 26;
+/// skeletal animation (`modelAnimation.states`, `rootMotion`, `rootJoint` and `events`, and `followJoint`); version 27 a
+/// sprite's draw order (`sprite.layer`, `order`, `overlay`). Older files still load.
+pub const VERSION: u32 = 27;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

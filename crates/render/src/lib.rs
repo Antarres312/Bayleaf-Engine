@@ -1,5 +1,5 @@
-//! L3: wgpu renderer for scenes: lit meshes, unlit sprites, the editor ground grid, picking and
-//! headless images.
+//! L3: wgpu renderer for scenes: lit meshes, sprites (the 2D path, [`sprites`]), the editor ground
+//! grid, picking and headless images.
 //!
 //! [`extract`] turns a scene into a GPU-independent [`Frame`]; [`Renderer`] draws a frame into a
 //! [`RenderTarget`]. The editor shows the target's texture; [`HeadlessGpu`] reads it back as pixels.
@@ -11,6 +11,7 @@ mod gpu;
 mod headless;
 pub mod material;
 mod post;
+mod sprites;
 mod timing;
 pub use post::PostSettings;
 mod mesh;
@@ -18,8 +19,8 @@ mod mesh;
 pub use bayleaf_assets as assets;
 pub use extract::{
     AssetSource, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, LightItem, LightKind, MAX_LIGHTS, NoAssets, Ray,
-    ShadowSettings, Skin, Sky, WHOLE_IMAGE, bounds, camera_object, extract, extract_with, followed_worlds, game_camera, joint_matrix, material_preview,
-    nearest_hit, object_bounds, object_camera, pick, post_settings, scene_camera, skeleton_lines, skin_for,
+    ShadowSettings, Skin, Sky, SpriteOrder, WHOLE_IMAGE, bounds, camera_object, extract, extract_with, followed_worlds, game_camera, joint_matrix,
+    material_preview, nearest_hit, object_bounds, object_camera, pick, post_settings, scene_camera, skeleton_lines, skin_for,
 };
 pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer};
 pub use headless::{HeadlessGpu, Image};

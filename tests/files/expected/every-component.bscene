@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 26,
+  "version": 27,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -162,6 +162,9 @@
             0.5
           ],
           "image": "ui/marker.png",
+          "layer": 2,
+          "order": -1,
+          "overlay": true,
           "size": [
             2.0,
             1.0

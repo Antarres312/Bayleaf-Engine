@@ -2,6 +2,7 @@
 
 Status: rules decided 2026-12-07 (see Decisions at the end). Step 1 of the order of work is built:
 the manifest (`crates/engine/src/modules.rs`), the project's list and Project Settings > Modules.
+Step 2 is under way: sprites have their own drawing path (2a below).
 
 A project chooses which modules it uses. A module is a part of the engine that a game may not need:
 2D drawing, 3D drawing, physics, splines, world streaming, sound, gameplay roles. The core is
@@ -103,8 +104,17 @@ in the world too.
 1. The manifest, the project's module list and Project Settings > Modules, with today's features
    (`physics`, `gameplay`, `audio`, `streaming`) as the first modules; scenes that use a module
    that is off keep their data and say so.
-2. Split drawing into the base, `render3d` and `render2d`, with the 2D camera and sprites
-   (Sprite exists today on the 3D path).
+2. Split drawing into the base, `render3d` and `render2d`, with the 2D camera and sprites, in parts:
+   - 2a (built). Sprites draw by their own path (`crates/render/src/sprites.rs`, `sprite.wgsl`):
+     after the opaque 3D shapes and before the transparent ones, by layer, order in the layer, then
+     distance; an overlay sprite draws over the whole 3D scene. The Sprite component has `layer`,
+     `order` and `overlay` (scene format 27).
+   - 2b. The 2D camera: an orthographic camera in pixels per unit with pixel snapping; the Scene
+     view's 2D mode (a flat view of the XY plane and 2D handles).
+   - 2c. The split, as moves that keep behaviour: the renderer's base (device, targets, frame,
+     images, post-processing, headless pictures) stays in `bayleaf-render`; the 3D path (meshes,
+     lit materials, shadows, sky, skins) moves to `bayleaf-render3d` and the 2D path to
+     `bayleaf-render2d`, each a module of the manifest and a cargo feature.
 3. `physics2d`, `tilemap`, `animation2d`.
 4. Players built per set, then per project at export.
 5. `splines`.

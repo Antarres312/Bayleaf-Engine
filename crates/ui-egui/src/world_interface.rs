@@ -315,6 +315,7 @@ impl WorldInterfaces {
                 additive: false,
                 uv_rect: bayleaf_render::WHOLE_IMAGE,
                 skin: None,
+                sprite: None,
             });
         }
         blocked
