@@ -19,6 +19,7 @@ pub mod import;
 pub mod input_cmds;
 pub mod interface;
 mod lighting_cmds;
+pub mod modules;
 pub mod native_export;
 pub mod pack;
 mod play;
@@ -168,6 +169,8 @@ pub struct Session {
     next_graph_id: u64,
     /// The project folder the open scene belongs to, if any.
     project_dir: Option<PathBuf>,
+    /// The modules that project uses, as its file lists them; `None` for every module.
+    modules: Option<Vec<String>>,
     /// Sounds are heard in play mode (the editor and the player); otherwise they play silently.
     sound: bool,
     /// Scripts built into the game (native mode), by the module path they stand for; play mode runs
@@ -337,6 +340,7 @@ impl Session {
 
     fn set_scene_path(&mut self, path: Option<PathBuf>) {
         self.project_dir = path.as_deref().and_then(project_cmds::project_dir_of);
+        self.modules = modules::listed_in(self.project_dir.as_deref());
         self.scene_path = path;
     }
     pub fn scene(&self) -> &Scene {
@@ -604,6 +608,7 @@ impl CommandRegistry {
         commands.extend(timeline_cmds::commands());
         commands.extend(timeline_play::commands());
         commands.extend(animation::commands());
+        commands.extend(modules::commands());
         Self { commands }
     }
 
@@ -615,7 +620,7 @@ impl CommandRegistry {
         self.commands
             .iter()
             .map(|c| {
-                let state = (c.enabled)(session);
+                let state = modules::command_allowed(session, c.id).and_then(|()| (c.enabled)(session));
                 CommandInfo {
                     id: c.id,
                     label: c.label,
@@ -646,7 +651,7 @@ impl CommandRegistry {
         let spec = self.get(id).ok_or_else(|| CommandError::Unknown(id.to_owned()))?;
         // The timeline's pose is only shown: it goes before anything else sees or saves the scene.
         timeline_cmds::before_command(session, id);
-        (spec.enabled)(session).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;
+        modules::command_allowed(session, id).and_then(|()| (spec.enabled)(session)).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;
         let before = match spec.mutates {
             Mutates::No => return (spec.run)(session, params),
             Mutates::Scene => Snapshot::scene(&session.scene),

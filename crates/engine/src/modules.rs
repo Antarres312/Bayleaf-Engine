@@ -1,0 +1,310 @@
+//! Modules (`docs/modules.md`): parts of the engine a project turns on or off. Each module's
+//! manifest says what it adds; when a project turns a module off, its components leave Add
+//! Component, its visual script nodes leave the node menu, its commands refuse, and play mode leaves
+//! it out. Data that uses it stays as written and is reported, so turning the module back on brings
+//! it back as it was.
+//!
+//! The project file lists the modules it uses (`modules`); a project file without the list (written
+//! before modules existed) and a scene outside any project use every module.
+
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::confine::Access;
+use crate::project_cmds::{self, PROJECT_VERSION, ProjectFile};
+use crate::{CommandError, CommandSpec, Mutates, Prompt, Session};
+
+/// What a module is and what it adds.
+#[derive(Clone, Copy, Debug)]
+pub struct Module {
+    /// Its id in project files and commands.
+    pub id: &'static str,
+    /// Its name in the editor (a translation key).
+    pub name: &'static str,
+    /// One line on what it adds (a translation key).
+    pub description: &'static str,
+    /// The modules it needs on.
+    pub needs: &'static [&'static str],
+    /// The components it adds, by their key in scene files.
+    pub components: &'static [&'static str],
+    /// The visual script node kinds it adds.
+    pub nodes: &'static [&'static str],
+    /// The commands it adds, by id.
+    pub commands: &'static [&'static str],
+    /// Whether this build of the engine has it; a project may turn on one the build lacks, for a
+    /// build that has it.
+    pub built: bool,
+}
+
+/// Every module the engine knows.
+pub const MODULES: &[Module] = &[
+    Module {
+        id: "physics",
+        name: "Physics",
+        description: "Rigid bodies, colliders, characters and joints that move and collide in play mode",
+        needs: &[],
+        components: &["rigidBody", "collider", "characterBody", "joint"],
+        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
+        commands: &["physics.raycast"],
+        built: cfg!(feature = "physics"),
+    },
+    Module {
+        id: "audio",
+        name: "Sound",
+        description: "Audio Sources, and sounds that scripts play in play mode",
+        needs: &[],
+        components: &["audioSource"],
+        nodes: &["playSound", "stopSound", "playSoundAt"],
+        commands: &["audio.playing", "audio.play", "audio.stop"],
+        built: cfg!(feature = "audio"),
+    },
+    Module {
+        id: "gameplay",
+        name: "Gameplay",
+        description: "Player Control, Game Rules and Player Start",
+        needs: &[],
+        components: &["playerControl", "gameRules", "playerStart"],
+        nodes: &[],
+        commands: &[],
+        built: cfg!(feature = "gameplay"),
+    },
+    Module {
+        id: "streaming",
+        name: "World Streaming",
+        description: "Streamed Areas: parts of a large world that load and unload as the camera moves",
+        needs: &[],
+        components: &["streamedArea"],
+        nodes: &[],
+        commands: &["stream.areas", "stream.wait", "stream.split"],
+        built: cfg!(feature = "streaming"),
+    },
+];
+
+/// The module with `id`.
+pub fn module(id: &str) -> Option<&'static Module> {
+    MODULES.iter().find(|m| m.id == id)
+}
+
+/// The module that adds the component `name` (its key in scene files).
+pub fn of_component(name: &str) -> Option<&'static Module> {
+    MODULES.iter().find(|m| m.components.contains(&name))
+}
+
+/// The module that adds the visual script node kind `kind`.
+pub fn of_node(kind: &str) -> Option<&'static Module> {
+    MODULES.iter().find(|m| m.nodes.contains(&kind))
+}
+
+/// The module that adds the command `id`.
+pub fn of_command(id: &str) -> Option<&'static Module> {
+    MODULES.iter().find(|m| m.commands.contains(&id))
+}
+
+/// Whether the open project uses the module `id`.
+pub fn is_on(session: &Session, id: &str) -> bool {
+    session.modules.as_ref().is_none_or(|on| on.iter().any(|m| m == id))
+}
+
+/// The module that adds `name` when the open project has it turned off.
+pub fn component_off(session: &Session, name: &str) -> Option<&'static Module> {
+    of_component(name).filter(|m| !is_on(session, m.id))
+}
+
+/// The module that adds the node kind `kind` when the open project has it turned off.
+pub fn node_off(session: &Session, kind: &str) -> Option<&'static Module> {
+    of_node(kind).filter(|m| !is_on(session, m.id))
+}
+
+/// Why something `what` names cannot be used: its module is off.
+pub fn off_message(what: &str, module: &Module) -> String {
+    format!("{what} needs the {} module, which this project has turned off; turn it on in Project Settings > Modules", module.name)
+}
+
+/// Refuses a command whose module the project has turned off.
+pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), String> {
+    match of_command(id).filter(|m| !is_on(session, m.id)) {
+        Some(module) => Err(off_message("This command", module)),
+        None => Ok(()),
+    }
+}
+
+/// The modules the project in `dir` lists; `None` for every module (no project, an unreadable
+/// file, or a file without the list).
+pub(crate) fn listed_in(dir: Option<&std::path::Path>) -> Option<Vec<String>> {
+    ProjectFile::read(&project_cmds::project_file_in(dir?)?).ok()?.modules
+}
+
+/// Checks a list of modules for a project: each known, none twice, and each one's needs on.
+pub(crate) fn check_list(on: &[String]) -> Result<(), String> {
+    check(MODULES, on)
+}
+
+/// Checks a list of modules to turn on, among `known`: each known, none twice, and each one's needs on.
+fn check(known: &[Module], on: &[String]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for id in on {
+        let Some(module) = known.iter().find(|m| m.id == id) else {
+            let ids: Vec<&str> = known.iter().map(|m| m.id).collect();
+            return Err(format!("there is no module {id:?}; the modules are {}", ids.join(", ")));
+        };
+        if !seen.insert(id.as_str()) {
+            return Err(format!("{id} is listed twice"));
+        }
+        if let Some(missing) = module.needs.iter().find(|need| !on.iter().any(|m| m == *need)) {
+            return Err(format!("{} needs {missing}: turn both on, or turn {} off too", module.id, module.id));
+        }
+    }
+    Ok(())
+}
+
+/// How many objects of the open scene use each module's components, by module id.
+fn objects_using(session: &Session) -> Vec<(&'static str, usize, Vec<&'static str>)> {
+    let scene = session.scene();
+    let objects: Vec<_> = scene.world_matrices().into_iter().map(|(id, _)| id).collect();
+    MODULES
+        .iter()
+        .map(|module| {
+            let mut count = 0;
+            let mut labels: Vec<&'static str> = Vec::new();
+            for &id in &objects {
+                let mut uses = false;
+                for (name, label) in scene.component_kinds(id) {
+                    if module.components.contains(&name) {
+                        uses = true;
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                }
+                count += usize::from(uses);
+            }
+            (module.id, count, labels)
+        })
+        .collect()
+}
+
+/// How many objects of the open scene use the components of the module `id`.
+pub fn objects_using_module(session: &Session, id: &str) -> usize {
+    let Some(module) = module(id) else { return 0 };
+    let scene = session.scene();
+    scene.world_matrices().into_iter().filter(|(object, _)| scene.component_kinds(*object).iter().any(|(name, _)| module.components.contains(name))).count()
+}
+
+/// What the open scene keeps of modules the project has turned off, one line each; empty when nothing.
+pub fn problems(session: &Session) -> Vec<String> {
+    objects_using(session)
+        .into_iter()
+        .filter(|(id, count, _)| *count > 0 && !is_on(session, id))
+        .filter_map(|(id, count, labels)| {
+            let module = module(id)?;
+            let objects = if count == 1 { "1 object uses".to_owned() } else { format!("{count} objects use") };
+            Some(format!(
+                "{objects} {} of the {} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
+                labels.join(", "),
+                module.name
+            ))
+        })
+        .collect()
+}
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec {
+            id: "project.modules",
+            label: "Project Modules",
+            menu: "",
+            shortcut: "",
+            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::always,
+            run: list,
+        },
+        CommandSpec {
+            id: "project.modules.set",
+            label: "Change Project Modules",
+            menu: "",
+            shortcut: "",
+            params: "{modules: [id]}: the modules the project uses, written to the project file. Refuses unknown ids and a module whose needs are off. Data that uses a module turned off is kept as written and reported by project.modules",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: |s| {
+                if s.is_playing() {
+                    Err("stop play mode first".to_owned())
+                } else if s.project_dir().is_none() {
+                    Err("open a project first; scenes outside a project use every module".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            run: set,
+        },
+    ]
+}
+
+fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let _: serde_json::Map<String, Value> = crate::parse(params)?;
+    let using = objects_using(session);
+    let modules: Vec<Value> = MODULES
+        .iter()
+        .map(|m| {
+            let needed_by: Vec<&str> = MODULES.iter().filter(|other| other.needs.contains(&m.id)).map(|other| other.id).collect();
+            let objects = using.iter().find(|(id, ..)| *id == m.id).map_or(0, |(_, count, _)| *count);
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "description": m.description,
+                "needs": m.needs,
+                "neededBy": needed_by,
+                "on": is_on(session, m.id),
+                "built": m.built,
+                "components": m.components,
+                "nodes": m.nodes,
+                "commands": m.commands,
+                "objects": objects,
+            })
+        })
+        .collect();
+    Ok(json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session) }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetParams {
+    modules: Vec<String>,
+}
+
+fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: SetParams = crate::parse(params)?;
+    check_list(&p.modules).map_err(CommandError::BadParams)?;
+    let dir = session.project_dir().ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
+    let file = project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    let path = session.allowed(&file, Access::Write)?;
+    let mut project = ProjectFile::read(&path)?;
+    // In the manifest's order, so the file does not change with the order they were given in.
+    let on: Vec<String> = MODULES.iter().filter(|m| p.modules.iter().any(|id| id == m.id)).map(|m| m.id.to_owned()).collect();
+    project.modules = Some(on.clone());
+    project.version = PROJECT_VERSION;
+    project.write(&path)?;
+    session.modules = Some(on.clone());
+    Ok(json!({ "modules": on, "problems": problems(session) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Module, check};
+
+    #[test]
+    fn a_module_is_refused_without_the_modules_it_needs() {
+        let base = Module { id: "base", name: "", description: "", needs: &[], components: &[], nodes: &[], commands: &[], built: true };
+        let known = [base, Module { id: "top", needs: &["base"], ..base }];
+        let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(check(&known, &ids(&["top", "base"])).is_ok());
+        assert!(check(&known, &ids(&["base"])).is_ok(), "a module others need may be on alone");
+        assert!(check(&known, &ids(&["top"])).is_err_and(|e| e.contains("base")), "the refusal names what is missing");
+        assert!(check(&known, &ids(&["base", "base"])).is_err());
+        assert!(check(&known, &ids(&["other"])).is_err());
+    }
+}

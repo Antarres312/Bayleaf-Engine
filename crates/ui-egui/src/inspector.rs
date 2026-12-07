@@ -183,7 +183,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
+            let off = bayleaf_engine::modules::component_off(&editor.session, kind.name);
             let chosen = card(ui, t, ("component card", *name), kind.label, None, menu, |ui| {
+                if let Some(module) = off {
+                    let text = crate::i18n::tf(
+                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Project Settings > Modules).",
+                        &[("module", crate::i18n::tl(module.name))],
+                    );
+                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                }
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
@@ -252,7 +260,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
 
-        let missing: Vec<_> = kinds.iter().filter(|k| k.listed && !components.iter().any(|(n, _)| n == &k.name)).collect();
+        // Components of modules the project turned off are not offered.
+        let missing: Vec<_> = kinds
+            .iter()
+            .filter(|k| k.listed && !components.iter().any(|(n, _)| n == &k.name))
+            .filter(|k| bayleaf_engine::modules::component_off(&editor.session, k.name).is_none())
+            .collect();
         ui.add_space(4.0);
         let width = ui.available_width();
         // Built-in components and scripts, in folders by their menu paths (`Light/Point Light`).

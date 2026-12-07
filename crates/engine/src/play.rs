@@ -375,6 +375,9 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         session.log(Level::Error, problem);
     }
     session.log(Level::Info, format!("Play mode started: {running} of {scripts} scripts running."));
+    for problem in crate::modules::problems(session) {
+        session.log(Level::Info, problem);
+    }
     crate::stream::update(session);
     for problem in input_problems {
         session.log(Level::Error, problem);
@@ -435,7 +438,8 @@ fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
         crate::project_cmds::PhysicsPrecision::Single => bayleaf_physics::Precision::Single,
         crate::project_cmds::PhysicsPrecision::Double => bayleaf_physics::Precision::Double,
     };
-    settings.enabled.then(|| bayleaf_physics::Physics::build(&session.scene, settings.gravity.map(f64::from), precision))
+    (settings.enabled && crate::modules::is_on(session, "physics"))
+        .then(|| bayleaf_physics::Physics::build(&session.scene, settings.gravity.map(f64::from), precision))
 }
 
 /// Reads a scene file of the project for play: a `.bscene`, relative to the project folder.
@@ -738,6 +742,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         for problem in problems {
             session.log(Level::Error, problem);
         }
+        #[cfg(all(feature = "physics", feature = "gameplay"))]
+        let gameplay = crate::modules::is_on(session, "gameplay");
         let Some(play) = session.play.as_mut() else { return };
         play.time += f64::from(dt);
         play.host.with_input(|set| set.step(&input));
@@ -747,7 +753,9 @@ fn step_parts(session: &mut Session, dt: f32) {
             play.host.set_grounded(physics.grounded());
         }
         #[cfg(all(feature = "physics", feature = "gameplay"))]
-        drive_players(play, &mut session.scene, &input);
+        if gameplay {
+            drive_players(play, &mut session.scene, &input);
+        }
         // Scripts read the interfaces as they show at the step's start.
         crate::interface::refresh_values(session);
         let Some(play) = session.play.as_mut() else { return };
@@ -784,7 +792,9 @@ fn step_parts(session: &mut Session, dt: f32) {
         session.profiler.add(Part::Physics, physics.elapsed());
         // The camera follows after physics moved the player.
         #[cfg(feature = "gameplay")]
-        if let Some((camera, placed)) = bayleaf_gameplay::controller::follow_camera(&session.scene) {
+        if crate::modules::is_on(session, "gameplay")
+            && let Some((camera, placed)) = bayleaf_gameplay::controller::follow_camera(&session.scene)
+        {
             let _ = session.scene.set(camera, placed);
         }
         timed(session, Part::Sound, |session| crate::sound::update(session, f64::from(dt)));
@@ -1127,6 +1137,9 @@ fn drive_players(play: &mut Play, scene: &mut Scene, input: &bayleaf_script::Inp
 /// Game Rules: places the player prefab at the Player Start when the scene has no player yet.
 #[cfg(feature = "gameplay")]
 fn spawn_player(session: &mut Session) {
+    if !crate::modules::is_on(session, "gameplay") {
+        return;
+    }
     let Some(rules) = bayleaf_gameplay::rules::rules(&session.scene) else { return };
     if rules.player_prefab.is_empty() || !bayleaf_gameplay::rules::players(&session.scene).is_empty() {
         return;
@@ -1145,6 +1158,9 @@ fn spawn_player(session: &mut Session) {
 /// Game Rules each step: fallen players start over at the Player Start; the time limit ends the game.
 #[cfg(feature = "gameplay")]
 fn apply_rules(session: &mut Session) {
+    if !crate::modules::is_on(session, "gameplay") {
+        return;
+    }
     let Some(rules) = bayleaf_gameplay::rules::rules(&session.scene) else { return };
     let mut restarted = Vec::new();
     for id in bayleaf_gameplay::rules::fallen(&session.scene, &rules) {

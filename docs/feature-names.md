@@ -123,6 +123,7 @@ Finding nothing does not mean a name is free.
 | Gameplay, Rendering, Interface, Data (groups of the Project panel's Create menu) | 2026-12-07 | Pass: ordinary words for kinds of files | Project panel Create menu |
 | Create menu, Description (a data shape's menu path and line under its entry) | 2026-12-07 | Pass: says where the entry shows, no product name | Data shape Inspector row and `menu` in `.bshape` |
 | Enum, Names, Add Name, Choices from | 2026-12-07 | Pass: "enum" is the ordinary programming word for a named list of choices, used by most languages; the rest are plain words | Project panel kind and Create > Data entry, enum Inspector, data field and script property row |
+| Modules, Physics, Sound, Gameplay, World Streaming (Project Settings > Modules and the modules' names) | 2026-12-07 | Pass: "module" is the ordinary word for a part of a program that can be left out, used across software; the module names are the plain names of what each adds | Project Settings page, module names in `project.modules` |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

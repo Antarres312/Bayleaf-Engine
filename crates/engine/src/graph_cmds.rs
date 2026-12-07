@@ -715,6 +715,11 @@ struct AddParams {
 
 fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: AddParams = parse(params)?;
+    if let Some(module) = crate::modules::node_off(session, &p.kind)
+        && session.graph.as_ref().is_some_and(|g| g.graph.domain == bayleaf_script::visual::CATALOG.domain)
+    {
+        return Err(CommandError::Failed(crate::modules::off_message(&format!("The node {}", p.kind), module)));
+    }
     let (graph, catalog) = open(session)?;
     let mut trial = graph.clone();
     let id = trial.add_node(catalog, &p.kind, p.position).map_err(failed)?;

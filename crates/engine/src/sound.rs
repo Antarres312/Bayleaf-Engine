@@ -85,9 +85,10 @@ mod imp {
 
     use crate::Session;
 
-    /// Sound for a new play session: heard when the session turns sound on and there is a device.
+    /// Sound for a new play session: heard when the session turns sound on, the project uses the
+    /// Sound module and there is a device.
     pub(crate) fn open(session: &Session) -> (Audio, Option<String>) {
-        if !session.sound {
+        if !session.sound || !crate::modules::is_on(session, "audio") {
             return (Audio::silent(bayleaf_audio::SILENT_RATE), None);
         }
         let audio = Audio::open();
@@ -137,6 +138,9 @@ mod imp {
     /// Starts the Audio Sources that play on start: the whole scene's (`roots` `None`), or those of
     /// objects under `roots`. Returns what could not play.
     pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<String> {
+        if !crate::modules::is_on(session, "audio") {
+            return Vec::new();
+        }
         let starting: Vec<StableId> = session
             .scene
             .world_matrices()

@@ -3955,3 +3955,36 @@ fn a_vector_inputs_fields_take_a_row_of_their_own_inside_the_node() {
         }
     }
 }
+
+#[test]
+fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_say_so() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-modules-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    create_named(&mut harness, "Crate");
+    let crate_id = harness.state().selected.unwrap();
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": crate_id.to_hex(), "component": "rigidBody" }), None).unwrap();
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Modules").click();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Physics").click();
+    harness.run_steps(2);
+    let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
+    let physics = listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == "physics").unwrap().clone();
+    assert_eq!(physics["on"], false, "the switch turns the module off in the project");
+    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the page says what the scene keeps of it");
+
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Needs the Physics module").is_some(), "the kept Rigid Body says why it does nothing");
+    // Other panels may show the word too; the open menu adds no Physics folder of its own.
+    let physics_labels = |harness: &Harness<'static, Editor>| harness.query_all_by_label("Physics").count();
+    let before = physics_labels(&harness);
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.query_by_label("Rendering").is_some(), "the menu is open");
+    assert_eq!(physics_labels(&harness), before, "Add Component no longer offers the module's components");
+    std::fs::remove_dir_all(&dir).ok();
+}

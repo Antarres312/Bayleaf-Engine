@@ -233,8 +233,12 @@ mod imp {
         play.streamer.clear();
     }
 
-    /// Adds the areas that arrived, then brings and takes areas as the cameras moved.
+    /// Adds the areas that arrived, then brings and takes areas as the cameras moved; nothing when
+    /// the project turns the module off.
     pub(crate) fn update(session: &mut Session) {
+        if !crate::modules::is_on(session, "streaming") {
+            return;
+        }
         let Some(play) = session.play.as_mut() else { return };
         let mut streamer = std::mem::take(&mut play.streamer);
         let arrived = streamer.arrived();
@@ -343,6 +347,9 @@ mod imp {
 
     /// Says once that Streamed Areas do nothing in this build.
     pub(crate) fn update(session: &mut Session) {
+        if !crate::modules::is_on(session, "streaming") {
+            return;
+        }
         let any = session.scene.world_matrices().into_iter().any(|(id, _)| session.scene.get::<StreamedArea>(id).is_some());
         if any
             && let Some(play) = session.play.as_mut()

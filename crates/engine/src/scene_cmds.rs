@@ -744,6 +744,9 @@ fn component_set(session: &mut Session, params: &Value) -> Result<Value, Command
 
 fn component_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ComponentParams = parse(params)?;
+    if let Some(module) = crate::modules::component_off(session, &p.component) {
+        return Err(CommandError::Failed(crate::modules::off_message(&format!("The component {}", p.component), module)));
+    }
     session.scene.add_component(p.id, &p.component)?;
     crate::prefab_cmds::note_override(&mut session.scene, p.id, &p.component);
     Ok(json!({}))

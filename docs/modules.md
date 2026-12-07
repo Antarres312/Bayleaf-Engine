@@ -1,15 +1,21 @@
 # Modules
 
-Status: rules decided 2026-12-07 (see Decisions at the end); nothing here is built yet.
+Status: rules decided 2026-12-07 (see Decisions at the end). Step 1 of the order of work is built:
+the manifest (`crates/engine/src/modules.rs`), the project's list and Project Settings > Modules.
 
 A project chooses which modules it uses. A module is a part of the engine that a game may not need:
 2D drawing, 3D drawing, physics, splines, world streaming, sound, gameplay roles. The core is
 always there. A game exported from a project carries only the modules that project turned on, so a
 2D game pays nothing for 3D.
 
-Today modules exist only at build time: `bayleaf-engine` has the cargo features `physics`,
-`gameplay`, `audio` and `streaming`. The editor and the player are built with all of them, and a
-project cannot turn one off.
+Today's modules are `physics`, `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
+also a cargo feature of `bayleaf-engine`. The editor and the player are built with all of them; a
+project turns them on and off in Project Settings > Modules or with `project.modules.set`.
+
+Until each module is split into its own crates (rule 1), its manifest names what it adds (component
+keys, visual script node kinds, command ids) and the core lists that hold them consult it: Add
+Component, the node menu, the command registry and play mode. The components themselves are still
+registered in `ComponentRegistry::builtin`. A test checks that every name in a manifest exists.
 
 ## The core (always on)
 

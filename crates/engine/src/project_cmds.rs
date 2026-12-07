@@ -19,9 +19,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// (`settings.game.icon`); version 6 the script mode per platform (`settings.game.scriptModes`); version 7 the
 /// shadow quality (`settings.graphics`); version 8 the post-processing effects games may use
 /// (`settings.graphics.effects`); version 9 multisampling on or off (`settings.graphics.multisampling`);
-/// version 10 scripts on several threads (`settings.game.scriptThreads`). Older files still open;
-/// opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 10;
+/// version 10 scripts on several threads (`settings.game.scriptThreads`); version 11 the modules the
+/// project uses (`modules`, see `crate::modules`). Older files still open; opening one moves its
+/// actions.
+pub(crate) const PROJECT_VERSION: u32 = 11;
 
 /// A project file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +35,10 @@ pub struct ProjectFile {
     pub main_scene: String,
     #[serde(default)]
     pub settings: ProjectSettings,
+    /// The modules the project uses, by id (`crate::modules`); `None` (files before version 11) for
+    /// every module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modules: Option<Vec<String>>,
 }
 
 /// Settings for the whole project. Play mode reads them when it starts.
@@ -311,13 +316,18 @@ pub fn settings_of(session: &Session) -> ProjectSettings {
 }
 
 impl ProjectFile {
-    fn read(path: &Path) -> Result<Self, CommandError> {
+    pub(crate) fn read(path: &Path) -> Result<Self, CommandError> {
         let text = bayleaf_core::files::read_to_string(path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
         let file: ProjectFile = serde_json::from_str(&text).map_err(|e| CommandError::Failed(format!("{} is not a project file: {e}", path.display())))?;
         if file.format != PROJECT_FORMAT || !(1..=PROJECT_VERSION).contains(&file.version) {
             return Err(CommandError::Failed(format!("{} is not a version {PROJECT_VERSION} Bayleaf project", path.display())));
         }
         Ok(file)
+    }
+
+    pub(crate) fn write(&self, path: &Path) -> Result<(), CommandError> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| CommandError::Failed(e.to_string()))?;
+        std::fs::write(path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
     }
 }
 
@@ -343,7 +353,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "New Project…",
             menu: "File/New Project…",
             shortcut: "",
-            params: "{path, name?}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene",
+            params: "{path, name?, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. modules are the modules the project uses (see project.modules); every module when not given",
             prompt: Prompt::NewProject,
             mutates: Mutates::No,
             enabled: crate::not_playing,
@@ -418,8 +428,7 @@ fn project_settings_set(session: &mut Session, params: &Value) -> Result<Value, 
     let mut project = ProjectFile::read(&path)?;
     project.settings = p.settings;
     project.version = PROJECT_VERSION;
-    let text = serde_json::to_string_pretty(&project).map_err(|e| CommandError::Failed(e.to_string()))?;
-    std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    project.write(&path)?;
     Ok(json!({ "settings": project.settings }))
 }
 
@@ -429,6 +438,9 @@ struct NewParams {
     path: PathBuf,
     #[serde(default)]
     name: Option<String>,
+    /// The modules the project starts with; every module when not given.
+    #[serde(default)]
+    modules: Option<Vec<String>>,
 }
 
 fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -443,6 +455,8 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     if name.is_empty() || name.chars().count() > 100 {
         return Err(CommandError::BadParams("the project name must have 1 to 100 characters".to_owned()));
     }
+    let modules = p.modules.unwrap_or_else(|| crate::modules::MODULES.iter().map(|m| m.id.to_owned()).collect());
+    crate::modules::check_list(&modules).map_err(CommandError::BadParams)?;
     let file_stem: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let write = |relative: &str, text: &str| -> Result<(), CommandError> {
         let path = dir.join(relative);
@@ -457,6 +471,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         name: name.to_owned(),
         main_scene: "scenes/main.bscene".to_owned(),
         settings: ProjectSettings { input: InputSettings { map: STARTER_INPUT_MAP.to_owned(), actions: None }, ..ProjectSettings::default() },
+        modules: Some(modules),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     write("scenes/main.bscene", MAIN_SCENE)?;

@@ -3202,3 +3202,70 @@ fn data_files_change_through_commands_and_play_reads_them_as_saved_never_writing
     assert_eq!(std::fs::read_to_string(dir.join("Goblin.bdata")).unwrap(), before, "a refused write changes nothing");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-modules-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(registry.execute(&mut session, "project.modules.set", &json!({"modules": []})).is_err(), "outside a project there is no list to change");
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "modules": ["audio"]})).unwrap();
+    let on = |session: &mut Session, id: &str| {
+        let listed = registry.execute(session, "project.modules", &Value::Null).unwrap();
+        listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"].as_bool().unwrap()
+    };
+    assert!(!on(&mut session, "physics") && on(&mut session, "audio"), "a new project starts with the modules it was given");
+
+    // Its commands refuse, naming the module, and show as unavailable.
+    let refused = registry.execute(&mut session, "physics.raycast", &json!({"from": [0, 0, 0], "direction": [0, -1, 0]}));
+    assert!(matches!(&refused, Err(CommandError::Disabled { reason, .. }) if reason.contains("Physics")), "{refused:?}");
+    assert!(registry.list(&session).iter().any(|c| c.id == "physics.raycast" && !c.enabled));
+    let object = create(&registry, &mut session, json!({"name": "Crate"}));
+    let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": object, "component": component}));
+    assert!(add(&mut session, "rigidBody").is_err_and(|e| e.to_string().contains("Physics")), "its components are not added");
+    add(&mut session, "audioSource").unwrap();
+
+    // Data added while it was on stays when it goes off, and is reported.
+    registry.execute(&mut session, "project.modules.set", &json!({"modules": ["physics", "audio"]})).unwrap();
+    add(&mut session, "rigidBody").unwrap();
+    let off = registry.execute(&mut session, "project.modules.set", &json!({"modules": ["audio"]})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(&object).unwrap();
+    assert!(session.scene().component(id, "rigidBody").is_ok(), "turning a module off keeps its data");
+    assert!(off["problems"][0].as_str().is_some_and(|p| p.contains("Rigid Body") && p.contains("Physics")), "{off}");
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert!(session.console().iter().any(|line| line.text.contains("Rigid Body")), "play mode says what it leaves out");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // The list is the project's: it is in the file, and a project file without one uses every module.
+    let mut reopened = Session::default();
+    registry.execute(&mut reopened, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!on(&mut reopened, "physics"));
+    assert!(registry.execute(&mut reopened, "project.modules.set", &json!({"modules": ["teleport"]})).is_err());
+    let file = crate::project_cmds::project_file_in(&dir).unwrap();
+    let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    written.as_object_mut().unwrap().remove("modules");
+    written["version"] = json!(10);
+    std::fs::write(&file, written.to_string()).unwrap();
+    let mut old = Session::default();
+    registry.execute(&mut old, "project.open", &json!({"path": dir})).unwrap();
+    assert!(crate::modules::MODULES.iter().all(|m| on(&mut old, m.id)), "a project from before modules uses them all");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn every_module_names_components_nodes_and_commands_that_exist() {
+    let registry = CommandRegistry::with_builtins();
+    let components = bayleaf_scene::registry::ComponentRegistry::builtin();
+    for module in crate::modules::MODULES {
+        for name in module.components {
+            assert!(components.find(name).is_some(), "{} names the component {name}, which there is not", module.id);
+        }
+        for kind in module.nodes {
+            assert!(bayleaf_script::visual::CATALOG.nodes.iter().any(|n| n.kind == *kind), "{} names the node {kind}, which there is not", module.id);
+        }
+        for id in module.commands {
+            assert!(registry.get(id).is_some(), "{} names the command {id}, which there is not", module.id);
+        }
+    }
+}

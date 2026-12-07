@@ -192,6 +192,20 @@ the project (`choicesFrom`); the Inspector then offers its names. A text keeps t
 whole number its place (0 first). A name renamed or removed leaves the values that held it as they
 were: the Inspector shows such a value as not a choice. `choicesFrom` and `choices` do not mix.
 
+A project chooses the modules it uses (`docs/modules.md`): today `physics`, `audio` (Sound),
+`gameplay` (Player Control, Game Rules, Player Start) and `streaming` (World Streaming).
+`project.modules` lists every module with whether the project uses it (`on`), whether this build
+has it (`built`), what it adds (component keys, visual script node kinds, command ids), how many
+objects of the open scene use its components, and `problems`: what the scene keeps of modules that
+are off. `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format
+version 11); it refuses unknown ids and a module whose needs are off. `project.new` takes the
+starting list as `modules` (every module when not given), and a project file without a list uses
+every module. While a module is off its commands refuse (disabled, naming the module),
+`scene.component.add` refuses its components and `graph.node.add` its nodes, and play mode leaves
+it out: no physics world, sounds silent, Player Control and Game Rules idle, Streamed Areas empty.
+Data that uses it is kept as written and comes back when the module is on again; play mode says
+what it left out in the console.
+
 `settings.graphics` in `project.settings.set` sets how every scene's shadows are drawn, in the
 editor's views, `scene.render` and the exported game: `shadowResolution` (texels per side of each
 shadow map: 512, 1024, 2048 or 4096), `shadowCascades` (how many maps a sun's shadow is split

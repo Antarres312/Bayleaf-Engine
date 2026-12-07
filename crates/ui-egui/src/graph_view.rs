@@ -2235,6 +2235,10 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
     let Some(mut menu) = view.add_menu.take() else { return };
     let mut close = false;
     let mut chosen: Option<&'static NodeDef> = None;
+    // Nodes of modules the project turned off are not offered.
+    let script = catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
+    let session = &editor.session;
+    let module_off = |def: &NodeDef| script && bayleaf_engine::modules::node_off(session, def.kind).is_some();
     let area = egui::Area::new(egui::Id::unique("graph add node")).order(egui::Order::Foreground).fixed_pos(menu.screen).show(ctx, |ui| {
         let t = theme::tokens(ui);
         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -2255,7 +2259,7 @@ fn add_menu(editor: &mut Editor, ctx: &egui::Context, graph: &Graph, catalog: &C
             let matches: Vec<&'static NodeDef> = catalog
                 .nodes
                 .iter()
-                .filter(|d| fits(d) && !unique_taken(d))
+                .filter(|d| fits(d) && !unique_taken(d) && !module_off(d))
                 .filter(|d| {
                     needle.is_empty()
                         || tl(d.label).to_lowercase().contains(&needle)

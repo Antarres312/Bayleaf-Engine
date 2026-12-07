@@ -1,5 +1,7 @@
-//! Project Settings: what applies to the whole project, such as physics, the project's Input
-//! Map, how shadows are drawn and the editor's preferences for it. Reads the settings once per project and changes them only through `project.settings.set`.
+//! Project Settings: what applies to the whole project, such as the modules it uses, physics, the
+//! project's Input Map, how shadows are drawn and the editor's preferences for it. Reads the settings
+//! once per project and changes them only through `project.settings.set` (the modules through
+//! `project.modules.set`).
 
 use crate::i18n::tl;
 use bayleaf_engine::project_cmds::{MAX_SHADOW_DISTANCE, PhysicsPrecision, PhysicsSettings, ProjectSettings, SHADOW_RESOLUTIONS, settings_of};
@@ -21,6 +23,7 @@ pub(crate) struct Shown {
 /// The kinds of settings, listed on the left of the panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Category {
+    Modules,
     #[default]
     Physics,
     Input,
@@ -30,10 +33,11 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Category; 5] = [Category::Physics, Category::Input, Category::Graphics, Category::Game, Category::Preferences];
+    const ALL: [Category; 6] = [Category::Modules, Category::Physics, Category::Input, Category::Graphics, Category::Game, Category::Preferences];
 
     fn label(self) -> &'static str {
         match self {
+            Category::Modules => "Modules",
             Category::Physics => "Physics",
             Category::Input => "Input",
             Category::Graphics => "Graphics",
@@ -44,6 +48,7 @@ impl Category {
 
     fn hint(self) -> &'static str {
         match self {
+            Category::Modules => "Parts of the engine this project uses, such as physics and sound",
             Category::Physics => "Physics in play mode, gravity and precision",
             Category::Input => "The project's Input Map",
             Category::Graphics => "How sharp shadows are, how far they reach and how many lights cast them",
@@ -71,13 +76,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let input_files = editor.project.input_map_files();
     let images = editor.project.image_files();
     let mut edit = None;
+    let mut modules = None;
     let mut category = editor.project_settings.category;
     // The categories on the left; the chosen one's settings on the right.
     egui::Panel::left("project settings categories").resizable(true).default_size(150.0).min_size(100.0).frame(egui::Frame::new()).show(ui, |ui| {
         ui.add_space(4.0);
         for choice in Category::ALL {
-            let button = egui::Button::selectable(category == choice, choice.label()).min_size(egui::vec2(ui.available_width(), ROW_HEIGHT));
-            if ui.add(button).on_hover_text(choice.hint()).clicked() {
+            let button = egui::Button::selectable(category == choice, tl(choice.label())).min_size(egui::vec2(ui.available_width(), ROW_HEIGHT));
+            if ui.add(button).on_hover_text(tl(choice.hint())).clicked() {
                 category = choice;
             }
         }
@@ -96,13 +102,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
             ui.add_enabled_ui(project.is_some(), |ui| {
                 match category {
+                    Category::Modules => modules = modules_section(ui, t, &editor.session),
                     Category::Physics => physics_section(ui, t, &mut settings),
                     Category::Input => edit = input_section(ui, t, &input_files, &mut settings),
                     Category::Graphics => graphics_section(ui, t, &mut settings),
                     Category::Game => game_section(ui, t, &images, &mut settings),
                     Category::Preferences => preferences_section(ui, t, &mut settings),
                 }
-                if !matches!(category, Category::Preferences | Category::Game | Category::Graphics) {
+                if !matches!(category, Category::Preferences | Category::Game | Category::Graphics | Category::Modules) {
                     ui.add_space(theme::GAP);
                     ui.label(egui::RichText::new(tl("Play mode uses these settings from its next start.")).small().color(t.text_muted));
                 }
@@ -116,10 +123,70 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             editor.project_settings.settings = Some(settings);
         }
     }
+    if let Some(on) = modules {
+        editor.dispatch("project.modules.set", &json!({ "modules": on }), None);
+    }
     if let Some(relative) = edit {
         let path = editor.session.script_dir().join(relative);
         editor.inspect_file(path);
     }
+}
+
+/// The modules the project uses, each with what it adds; returns the new list when one is turned on
+/// or off. A module others need stays on while they are.
+fn modules_section(ui: &mut egui::Ui, t: &theme::Tokens, session: &bayleaf_engine::Session) -> Option<Vec<&'static str>> {
+    use bayleaf_engine::modules::{MODULES, is_on, objects_using_module};
+    let on: Vec<&'static str> = MODULES.iter().filter(|m| is_on(session, m.id)).map(|m| m.id).collect();
+    let mut changed = None;
+    theme::headed(t, "Modules").show(ui, |ui| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl(
+                    "A module that is off leaves Add Component, the node menu and play mode. What scenes keep of it stays as written and comes back when it is on again.",
+                ))
+                .small()
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
+        ui.add_space(theme::GAP);
+        for module in MODULES {
+            let mut checked = on.contains(&module.id);
+            let needed_by: Vec<&str> = MODULES.iter().filter(|m| on.contains(&m.id) && m.needs.contains(&module.id)).map(|m| tl(m.name)).collect();
+            let missing: Vec<&str> = module.needs.iter().filter(|n| !on.contains(n)).filter_map(|n| bayleaf_engine::modules::module(n)).map(|m| tl(m.name)).collect();
+            let locked = checked && !needed_by.is_empty() || !checked && !missing.is_empty();
+            let response = ui.add_enabled(!locked, egui::Checkbox::new(&mut checked, tl(module.name)));
+            let response = if !needed_by.is_empty() {
+                response.on_disabled_hover_text(crate::i18n::tf("Needed by {modules}", &[("modules", &needed_by.join(", "))]))
+            } else if !missing.is_empty() {
+                response.on_disabled_hover_text(crate::i18n::tf("Needs {modules}: turn it on first", &[("modules", &missing.join(", "))]))
+            } else {
+                response
+            };
+            if response.changed() {
+                let list: Vec<&'static str> = MODULES.iter().filter(|m| if m.id == module.id { checked } else { on.contains(&m.id) }).map(|m| m.id).collect();
+                changed = Some(list);
+            }
+            let note = |ui: &mut egui::Ui, text: &str, color: egui::Color32| {
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(color)).wrap());
+                });
+            };
+            note(ui, tl(module.description), t.text_muted);
+            if !module.built {
+                note(ui, tl("This build of the editor does not have it, so it does nothing here."), t.warning);
+            }
+            if !checked {
+                let objects = objects_using_module(session, module.id);
+                if objects > 0 {
+                    note(ui, &crate::i18n::tn(objects as u64, "1 object in this scene uses it; kept as written.", "{n} objects in this scene use it; kept as written."), t.warning);
+                }
+            }
+            ui.add_space(4.0);
+        }
+    });
+    changed
 }
 
 /// Physics in play mode: on or off, gravity, and how precisely positions count.

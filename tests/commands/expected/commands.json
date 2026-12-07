@@ -996,7 +996,7 @@
     "label": "New Project…",
     "menu": "File/New Project…",
     "shortcut": "",
-    "params": "{path, name?}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene",
+    "params": "{path, name?, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. modules are the modules the project uses (see project.modules); every module when not given",
     "prompt": "newProject",
     "enabled": true
   },
@@ -1643,5 +1643,24 @@
     "params": "{id, state, fade?: seconds}: an object running animation states goes to that state now, fading over `fade` (default 0.25)",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "project.modules",
+    "label": "Project Modules",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "project.modules.set",
+    "label": "Change Project Modules",
+    "menu": "",
+    "shortcut": "",
+    "params": "{modules: [id]}: the modules the project uses, written to the project file. Refuses unknown ids and a module whose needs are off. Data that uses a module turned off is kept as written and reported by project.modules",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; scenes outside a project use every module"
   }
 ]
