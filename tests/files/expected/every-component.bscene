@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 31,
+  "version": 32,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -142,6 +142,19 @@
             0.36000001430511475,
             0.7200000286102295
           ]
+        },
+        "light2d": {
+          "angle": 50.0,
+          "color": [
+            1.0,
+            0.800000011920929,
+            0.5
+          ],
+          "falloff": 0.75,
+          "intensity": 1.5,
+          "kind": "spot",
+          "radius": 6.0,
+          "softness": 0.20000000298023224
         },
         "name": "Lights",
         "pointLight": {

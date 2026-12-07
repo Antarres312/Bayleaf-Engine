@@ -427,8 +427,9 @@ fn light_amounts(intensity: f32, range: f32) -> Result<(), String> {
     if range.is_finite() && range > 0.0 && range <= 100_000.0 { Ok(()) } else { Err("range must be more than 0 and at most 100000".to_owned()) }
 }
 
-/// An unlit flat rectangle in the object's XY plane, for 2D games and markers.
-/// Images on sprites come with the asset pipeline.
+/// A flat rectangle in the object's XY plane, for 2D games and markers. It shows its own colour
+/// unless the scene has a Light 2D: then sprites in the world (not overlays) take the light of the
+/// scene's 2D lights. Images on sprites come with the asset pipeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sprite {
@@ -472,6 +473,64 @@ impl SceneComponent for Sprite {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
         if self.size.iter().all(|s| s.is_finite() && *s > 0.0) { Ok(()) } else { Err("size must be greater than 0".to_owned()) }
+    }
+}
+
+/// How a Light 2D shines on the XY plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightKind2d {
+    /// From the object's place in every direction, fading out by Radius, like a lamp.
+    #[default]
+    Point,
+    /// From the object's place in a cone along its own X, fading out by Radius, like a torch.
+    Spot,
+    /// Everywhere at once, the same everywhere: the light sprites get outside the others.
+    Global,
+}
+
+/// Light for sprites. Once a scene has one, sprites in the world take only the light 2D lights
+/// give (at any depth, by their place on the XY plane); without one they show their own colours.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Light2d {
+    pub kind: LightKind2d,
+    /// Linear RGB, each 0 to 1.
+    pub color: [f32; 3],
+    /// 1 shows a sprite's own colour where the light is full.
+    pub intensity: f32,
+    /// How far a point or spot light reaches, in world units.
+    pub radius: f32,
+    /// How much of the radius the light fades over, toward its edge: 0 for a hard edge, 1 for a
+    /// fade from the centre.
+    pub falloff: f32,
+    /// A spot's full width in degrees.
+    pub angle: f32,
+    /// How much of a spot's edge fades: 0 for a hard edge, 1 for a fade from its middle.
+    pub softness: f32,
+}
+
+impl Default for Light2d {
+    fn default() -> Self {
+        Self { kind: LightKind2d::Point, color: [1.0, 1.0, 1.0], intensity: 1.0, radius: 5.0, falloff: 1.0, angle: 60.0, softness: 0.3 }
+    }
+}
+
+impl SceneComponent for Light2d {
+    const NAME: &'static str = "light2d";
+    const LABEL: &'static str = "Light 2D";
+    const MENU: &'static str = "Light/Light 2D";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        unit_range("color", &self.color)?;
+        light_amounts(self.intensity, self.radius).map_err(|e| e.replace("range", "radius"))?;
+        unit_range("falloff and softness", &[self.falloff, self.softness])?;
+        if self.angle.is_finite() && self.angle > 0.0 && self.angle <= 360.0 { Ok(()) } else { Err("angle must be more than 0 and at most 360".to_owned()) }
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "kind" { &["point", "spot", "global"] } else { &[] }
     }
 }
 

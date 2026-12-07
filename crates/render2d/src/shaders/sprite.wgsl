@@ -1,4 +1,6 @@
-// 2D drawing: sprites, without light: their colour times their image, fogged like the scene.
+// 2D drawing: sprites, their colour times their image, fogged like the scene. Once the scene has a
+// Light 2D, sprites in the world (fs_lit) take the light 2D lights give them; overlays (fs_main)
+// never do.
 
 @group(2) @binding(0) var image: texture_2d<f32>;
 @group(2) @binding(4) var image_sampler: sampler;
@@ -37,13 +39,53 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+// The light 2D lights give a sprite at `p` (measured from the frame's origin), by its place on the
+// XY plane: the global light, and each point or spot light it is within.
+fn light_2d(p: vec3<f32>) -> vec3<f32> {
+    var total = globals.ambient2d.rgb;
+    let count = min(u32(globals.lights2d_count.x), MAX_LIGHTS_2D);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let light = globals.lights2d[i];
+        let offset = p.xy - light.place.xy;
+        let distance = length(offset);
+        let radius = light.place.z;
+        if (distance >= radius) {
+            continue;
+        }
+        // Full inside the part that does not fade, then down to nothing at the edge.
+        let fade = max(light.place.w, 1e-4);
+        var amount = 1.0 - smoothstep(1.0 - fade, 1.0, distance / radius);
+        // A spot: full inside its cone's middle, fading to nothing at its edge.
+        if (light.aim.z > -1.0) {
+            let along = select(1.0, dot(offset / max(distance, 1e-6), light.aim.xy), distance > 1e-5);
+            amount = amount * smoothstep(light.aim.z, max(light.aim.w, light.aim.z + 1e-4), along);
+        }
+        total = total + light.radiance.rgb * amount;
+    }
+    return total;
+}
+
+fn shade(in: VertexOut, lit: bool) -> vec4<f32> {
     let texel = textureSample(image, image_sampler, in.uv);
     var color = in.color.rgb * texel.rgb;
+    if (lit && globals.ambient2d.w > 0.5) {
+        color = color * light_2d(in.world_pos);
+    }
     if (globals.fog.w > 0.0) {
         let hidden = 1.0 - exp(-globals.fog.w * distance(globals.camera_pos.xyz, in.world_pos));
         color = mix(color, globals.fog.rgb, hidden);
     }
     return vec4<f32>(color, in.color.a * texel.a);
+}
+
+// Overlays: their own colours.
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in, false);
+}
+
+// Sprites in the world: lit by 2D lights where the scene has them.
+@fragment
+fn fs_lit(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in, true);
 }

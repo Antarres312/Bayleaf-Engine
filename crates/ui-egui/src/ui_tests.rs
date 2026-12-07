@@ -2348,7 +2348,7 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
     assert_eq!(
         file["modules"],
-        json!(["render2d", "physics2d", "audio", "gameplay", "streaming"]),
+        json!(["render2d", "lights2d", "physics2d", "audio", "gameplay", "streaming"]),
         "with the starting point's modules and the one ticked by hand"
     );
     let scene = harness.state().session.scene();

@@ -81,7 +81,7 @@ skeletons):
 | `tilemap` Tile Maps | Tile sets from images, painting tiles in the Scene view, tile collision shapes for `physics2d` |
 | `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one |
 | `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts |
-| `lights2d` 2D Lights (later) | Point and area lights and shadows for sprites |
+| `lights2d` 2D Lights | Point, spot and global lights for sprites in the world; 2D shadows later |
 
 The 3D set splits the same way: `render3d` (meshes, lit materials, shadows, sky, lighting assets),
 `physics` (3D), `animation` (skeletons), `particles`, `streaming`.
@@ -149,6 +149,13 @@ in the world too.
      body's own locks. Shape casts: `physics.castShape` moves a ball, a box or a capsule through
      the worlds (2D colliders meet it turned only about Z, at any depth), and scripts' rays take a
      radius (Cast Ray's Radius, `sweep`): a ball that 2D colliders meet as a circle.
+   - 3b (built). `lights2d` 2D Lights: the Light 2D (scene format 32) lights sprites in the world
+     by their place on the XY plane: a point light over a circle of its radius, a spot over a cone
+     along its object's X, of its angle and softness, a global light everywhere. Falloff sets how
+     much of the radius fades. Once a scene has a Light 2D, sprites in the world show only the light
+     they get (dark where none reaches); a scene without one draws sprites as before, and overlay
+     sprites are never lit. A frame takes the 32 lights nearest the camera. The Scene view shows a
+     selected light's circle or cone. Shadows cast by 2D shapes come later.
 4. Players built per set, then per project at export.
 5. `splines`.
 

@@ -7,7 +7,7 @@ use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::extract::{DrawItem, Frame, MAX_LIGHTS, normal_matrix};
+use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D, normal_matrix};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
@@ -52,6 +52,19 @@ pub struct LightRaw {
     pub extra: [f32; 4],
 }
 
+/// A point or spot Light 2D as sprites read it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Light2dRaw {
+    /// x, y: where it is; z: its radius; w: the share of the radius it fades over.
+    pub place: [f32; 4],
+    /// x, y: a spot's direction; z, w: cosines of its outer edge and of where its fade starts (-1
+    /// for a point light).
+    pub aim: [f32; 4],
+    /// rgb: colour times intensity.
+    pub radiance: [f32; 4],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Globals {
@@ -85,6 +98,12 @@ pub struct Globals {
     // The world point the frame's coordinates start from, for materials that read world positions.
     pub origin: [f32; 4],
     pub lights: [LightRaw; MAX_LIGHTS],
+    // rgb: the light Global 2D lights give sprites; w: 1 when the scene has 2D lights (sprites are
+    // lit), else 0 (they show their own colours).
+    pub ambient2d: [f32; 4],
+    // x: point and spot 2D lights in `lights2d`.
+    pub lights2d_count: [f32; 4],
+    pub lights2d: [Light2dRaw; MAX_LIGHTS_2D],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

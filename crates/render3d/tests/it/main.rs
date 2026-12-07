@@ -223,6 +223,43 @@ fn point_and_spot_lights_fade_with_distance_and_outside_the_cone() {
 }
 
 #[test]
+fn lights_2d_light_sprites_in_the_world_by_their_place_and_leave_overlays_alone() {
+    let Some(gpu) = gpu() else { return };
+    // The 2D view of a white sprite 10 units wide, and a white overlay sprite in its top right.
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64, y: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [10, 10]}), [0.0; 3], [0.0; 3]);
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [2, 2], "overlay": true}), [4.0, 4.0, 0.0], [0.0; 3]);
+    let shade = |scene: &Scene, x: f64, y: f64| {
+        let image = gpu.render(&extract(scene, camera, OPTIONS), 64, 64).unwrap();
+        let (px, py) = at(x, y);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    let unlit = shade(&scene, -3.0, -3.0);
+    assert!(unlit > 600, "without a Light 2D a sprite shows its own colour: {unlit}");
+
+    // A point light at the left, at another depth, and a spot at the right pointing up (its X
+    // turned 90° about Z).
+    let point = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 3, "falloff": 1, "angle": 60, "softness": 0.3});
+    object(&mut scene, "light2d", point, [-3.0, 0.0, 5.0], [0.0; 3]);
+    let spot = json!({"kind": "spot", "color": [1, 1, 1], "intensity": 1, "radius": 4, "falloff": 0.5, "angle": 40, "softness": 0.2});
+    object(&mut scene, "light2d", spot, [3.0, -3.0, 0.0], [0.0, 0.0, 90.0]);
+    let (near, edge, dark) = (shade(&scene, -3.0, 0.0), shade(&scene, -3.0, 2.0), shade(&scene, 0.0, -3.0));
+    assert!(near > edge + 60 && edge > dark, "the point light fades toward its radius: {near} {edge} {dark}");
+    assert!(dark < 30, "outside every light, no global light leaves it dark: {dark}");
+    let (ahead, beside) = (shade(&scene, 3.0, -1.0), shade(&scene, 1.0, -3.0));
+    assert!(ahead > beside + 60, "the spot lights along its turned X, not beside: {ahead} {beside}");
+    assert!(shade(&scene, 4.5, 4.5) > 600, "an overlay keeps its own colour");
+
+    // A global light gives every sprite in the world some light.
+    let global = json!({"kind": "global", "color": [1, 1, 1], "intensity": 0.4, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3});
+    object(&mut scene, "light2d", global, [0.0; 3], [0.0; 3]);
+    let lifted = shade(&scene, 0.0, -3.0);
+    assert!(lifted > dark + 60 && lifted < unlit, "the global light lifts the dark part, short of full: {lifted}");
+}
+
+#[test]
 fn a_shape_casts_a_shadow_from_the_sun_unless_shadows_are_off() {
     let Some(gpu) = gpu() else { return };
     let sun = |shadows: bool| ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": shadows}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);

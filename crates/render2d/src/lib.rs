@@ -1,7 +1,8 @@
 //! The 2D drawing path: sprites, drawn by their own pipelines after the 3D scene's opaque shapes.
 //! A sprite in the world is hidden by 3D shapes in front of it; an overlay sprite draws over the
 //! whole 3D scene. Either way sprites draw by layer, then by order in the layer, then farthest first,
-//! so a 2D game sets what covers what instead of leaving it to distances.
+//! so a 2D game sets what covers what instead of leaving it to distances. Once the scene has a
+//! Light 2D, sprites in the world take the light of its 2D lights; overlays keep their own colours.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -9,10 +10,10 @@ use std::cmp::Ordering;
 
 use bayleaf_core::math::Vec3;
 use bayleaf_render::path::{
-    DEPTH_FORMAT, DrawPath, Drawn, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, texture_key,
-    with_common,
+    DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, Light2dRaw, Shared, Stage, VERTEX_ATTRIBUTES, Vertex,
+    indices, texture_key, with_common,
 };
-use bayleaf_render::{DrawItem, Frame, SpriteOrder};
+use bayleaf_render::{DrawItem, Frame, MAX_LIGHTS_2D, SpriteOrder};
 
 /// Makes the 2D path for a renderer: a [`bayleaf_render::path::PathMaker`].
 pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
@@ -43,6 +44,19 @@ impl Path2d {
 }
 
 impl DrawPath for Path2d {
+    /// The scene's 2D lights, for sprites in the world.
+    fn globals(&self, frame: &Frame, globals: &mut Globals) {
+        globals.ambient2d = frame.ambient2d.map_or([0.0; 4], |light| light.extend(1.0).to_array());
+        for (slot, light) in globals.lights2d.iter_mut().zip(&frame.lights2d) {
+            *slot = Light2dRaw {
+                place: [light.position.x, light.position.y, light.radius, light.falloff],
+                aim: [light.direction.x, light.direction.y, light.cos_outer, light.cos_inner],
+                radiance: light.radiance.extend(0.0).to_array(),
+            };
+        }
+        globals.lights2d_count = [frame.lights2d.len().min(MAX_LIGHTS_2D) as f32, 0.0, 0.0, 0.0];
+    }
+
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
         let overlay = match stage {
             Stage::World => false,
@@ -125,7 +139,7 @@ fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu:
         multisample: wgpu::MultisampleState { count: samples, ..wgpu::MultisampleState::default() },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(if overlay { "fs_main" } else { "fs_lit" }),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
         }),

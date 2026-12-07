@@ -118,6 +118,18 @@ pub const COMPONENTS: &[ComponentNodes] = &[
         ]
     ),
     component!(
+        "light2d",
+        "Light 2D",
+        [
+            ("color", "Color", Color),
+            ("intensity", "Intensity", Float),
+            ("radius", "Radius", Float),
+            ("falloff", "Falloff", Float),
+            ("angle", "Angle", Float),
+            ("softness", "Softness", Float),
+        ]
+    ),
+    component!(
         "environment",
         "Environment",
         [

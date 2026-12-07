@@ -2,6 +2,7 @@
 // shader, so the layout is written once.
 
 const MAX_LIGHTS: u32 = 8u;
+const MAX_LIGHTS_2D: u32 = 32u;
 
 struct Light {
     // xyz: direction the light travels (directional and spot lights); w: 0 directional, 1 point, 2 spot
@@ -12,6 +13,16 @@ struct Light {
     radiance: vec4<f32>,
     // x: cosine where the spot cone's fade starts
     extra: vec4<f32>,
+};
+
+// A point or spot Light 2D.
+struct Light2d {
+    // xy: where it is; z: radius; w: the share of the radius it fades over
+    place: vec4<f32>,
+    // xy: a spot's direction; z, w: cosines of its outer edge and of where its fade starts (-1: point)
+    aim: vec4<f32>,
+    // rgb: colour times intensity
+    radiance: vec4<f32>,
 };
 
 struct Globals {
@@ -53,6 +64,11 @@ struct Globals {
     // position plus it is where it is in the world.
     origin: vec4<f32>,
     lights: array<Light, MAX_LIGHTS>,
+    // rgb: the light Global 2D lights give sprites; w: 1 when sprites are lit by 2D lights.
+    ambient2d: vec4<f32>,
+    // x: point and spot 2D lights in `lights2d`.
+    lights2d_count: vec4<f32>,
+    lights2d: array<Light2d, MAX_LIGHTS_2D>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

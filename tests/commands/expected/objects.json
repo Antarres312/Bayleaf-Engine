@@ -168,7 +168,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 31
+      "version": 32
     },
     {
       "ids": [
@@ -265,6 +265,11 @@
       {
         "label": "Spot Light",
         "name": "spotLight",
+        "removable": true
+      },
+      {
+        "label": "Light 2D",
+        "name": "light2d",
         "removable": true
       },
       {
@@ -474,7 +479,7 @@
             "parent": null
           }
         ],
-        "version": 31
+        "version": 32
       }
     }
   ]

@@ -5,7 +5,9 @@ use bayleaf_core::math::{DMat4, DVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use bayleaf_scene::Scene;
 use std::sync::Arc;
 
-use bayleaf_scene::components::{Camera, DirectionalLight, Environment, FollowJoint, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, Transform};
+use bayleaf_scene::components::{
+    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, Transform,
+};
 
 use bayleaf_assets::{Image, MeshData};
 use bayleaf_scene::lighting::Lighting;
@@ -97,6 +99,8 @@ impl AssetSource for NoAssets {
 
 /// Lights beyond this count are ignored.
 pub const MAX_LIGHTS: usize = 8;
+/// Most point and spot 2D lights a frame lights sprites with: those nearest the camera.
+pub const MAX_LIGHTS_2D: usize = 32;
 
 /// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
 /// (then a camera with pixels per unit shows its `size` as if it had none).
@@ -375,6 +379,26 @@ impl LightItem {
     }
 }
 
+/// A point or spot Light 2D in a frame. It lights sprites by their place on the XY plane, at any
+/// depth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light2dItem {
+    /// Point or spot.
+    pub kind: LightKind2d,
+    /// Where it is, measured from the frame's origin.
+    pub position: Vec3,
+    /// A spot's direction on the plane, unit length.
+    pub direction: Vec2,
+    /// Linear RGB times intensity.
+    pub radiance: Vec3,
+    pub radius: f32,
+    /// Share of the radius it fades over, toward its edge.
+    pub falloff: f32,
+    /// Cosines of a spot's outer edge and of where its fade starts; -1 for a point light.
+    pub cos_outer: f32,
+    pub cos_inner: f32,
+}
+
 /// A sky: colours straight up, at the horizon and below it, in linear RGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
@@ -395,6 +419,11 @@ pub struct Frame {
     pub camera: CameraView,
     pub items: Vec<DrawItem>,
     pub lights: Vec<LightItem>,
+    /// The light sprites in the world get from Global 2D lights (linear RGB); `None` when the scene
+    /// has no Light 2D, and sprites show their own colours.
+    pub ambient2d: Option<Vec3>,
+    /// Point and spot 2D lights, nearest the camera first, at most [`MAX_LIGHTS_2D`].
+    pub lights2d: Vec<Light2dItem>,
     /// Light from above (the sky) that every shape gets.
     pub ambient: Vec3,
     /// Light from below (the ground).
@@ -692,6 +721,7 @@ pub fn extract(scene: &Scene, camera: CameraView, options: FrameOptions) -> Fram
 pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, assets: &mut dyn AssetSource) -> Frame {
     let mut items = Vec::new();
     let mut lights = Vec::new();
+    let (mut ambient2d, mut lights2d): (Option<Vec3>, Vec<Light2dItem>) = (None, Vec::new());
     // The scene's lighting asset, else (in scenes not yet moved to one) its first Environment.
     let lighting = Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path));
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
@@ -783,6 +813,32 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 shadows: light.shadows,
             });
         }
+        if let Some(light) = scene.get::<Light2d>(id) {
+            let radiance = Vec3::from(light.color) * light.intensity;
+            let global = ambient2d.get_or_insert(Vec3::ZERO);
+            if light.kind == LightKind2d::Global {
+                *global += radiance;
+            } else {
+                // A spot points along the object's own X, as it turns on the plane.
+                let along = world.transform_vector3(Vec3::X).truncate().normalize_or(Vec2::X);
+                let (cos_outer, cos_inner) = if light.kind == LightKind2d::Spot {
+                    let half = (light.angle * 0.5).to_radians();
+                    (half.cos(), (half * (1.0 - light.softness)).cos())
+                } else {
+                    (-1.0, -1.0)
+                };
+                lights2d.push(Light2dItem {
+                    kind: light.kind,
+                    position,
+                    direction: along,
+                    radiance,
+                    radius: light.radius,
+                    falloff: light.falloff,
+                    cos_outer,
+                    cos_inner,
+                });
+            }
+        }
         if let Some(light) = scene.get::<SpotLight>(id) {
             let radiance = Vec3::from(light.color) * light.intensity;
             let half = (light.angle * 0.5).to_radians();
@@ -802,6 +858,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         rank(a).total_cmp(&rank(b))
     });
     lights.truncate(MAX_LIGHTS);
+    // The 2D lights nearest the camera on the plane.
+    let on_plane = |l: &Light2dItem| (l.position.truncate() - camera.position.truncate()).length_squared();
+    lights2d.sort_by(|a, b| on_plane(a).total_cmp(&on_plane(b)));
+    lights2d.truncate(MAX_LIGHTS_2D);
     // A scene without lights gets a soft default light, so a new scene is not black.
     if lights.is_empty() {
         lights.push(FALLBACK_LIGHT);
@@ -821,6 +881,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         camera,
         items,
         lights,
+        ambient2d,
+        lights2d,
         ambient,
         ambient_ground,
         clear_color,
@@ -878,6 +940,8 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         camera: CameraView::look_at(Vec3::new(0.0, 0.3, 1.9), Vec3::ZERO, 36.0, aspect),
         items: vec![sphere],
         lights: vec![sun],
+        ambient2d: None,
+        lights2d: Vec::new(),
         ambient,
         ambient_ground,
         clear_color,

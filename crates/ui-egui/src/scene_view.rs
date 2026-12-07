@@ -575,6 +575,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     paint_colliders(ui, editor, &projector, view.show_colliders, response.rect);
     paint_effects_areas(ui, editor, &projector, response.rect);
+    paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
     let icons = scene_icons(editor, &projector);
     paint_icons(ui, &icons, editor.selected, response.rect);
@@ -700,7 +701,7 @@ struct Icon {
 }
 
 fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
-    use bayleaf_engine::scene::components::{Camera, DirectionalLight, PointLight, SpotLight};
+    use bayleaf_engine::scene::components::{Camera, DirectionalLight, Light2d, LightKind2d, PointLight, SpotLight};
     let scene = editor.session.scene();
     scene
         .world_matrices()
@@ -710,7 +711,7 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
                 IconKind::Camera
             } else if scene.get::<DirectionalLight>(id).is_some() {
                 IconKind::Light
-            } else if scene.get::<PointLight>(id).is_some() || scene.get::<SpotLight>(id).is_some() {
+            } else if scene.get::<PointLight>(id).is_some() || scene.get::<SpotLight>(id).is_some() || scene.get::<Light2d>(id).is_some() {
                 IconKind::Bulb
             } else {
                 return None;
@@ -718,8 +719,13 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
             let world = projector.relative(world);
             let origin = world.w_axis.truncate();
             let center = projector.project(origin)?;
-            let forward = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
-            let facing = projector.project(origin + forward * gizmo::handle_length(projector, origin) * 1.2);
+            // A 2D spot shines along its own X; other 2D lights along no way in particular.
+            let forward = match scene.get::<Light2d>(id).map(|l| l.kind) {
+                Some(LightKind2d::Spot) => Some(world.transform_vector3(Vec3::X).normalize_or(Vec3::X)),
+                Some(_) => None,
+                None => Some(world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z)),
+            };
+            let facing = forward.and_then(|f| projector.project(origin + f * gizmo::handle_length(projector, origin) * 1.2));
             Some(Icon { id, kind, center, facing })
         })
         .collect()
@@ -761,6 +767,42 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
                 }
             }
         }
+    }
+}
+
+/// The selected objects' 2D lights as how far they reach on their XY plane, in the accent colour: a
+/// point light's circle, a spot's cone. A global light reaches everywhere and draws nothing.
+fn paint_lights_2d(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
+    use bayleaf_engine::scene::components::{Light2d, LightKind2d};
+    let t = crate::theme::tokens(ui);
+    let scene = editor.session.scene();
+    let painter = ui.painter().with_clip_rect(clip);
+    for (id, world) in scene.world_matrices() {
+        if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
+            continue;
+        }
+        let Some(light) = scene.get::<Light2d>(id).filter(|l| l.kind != LightKind2d::Global) else { continue };
+        let world = projector.relative(world);
+        let origin = world.w_axis.truncate();
+        let along = world.transform_vector3(Vec3::X).truncate();
+        let aim = if along.length_squared() > 1e-12 { along.y.atan2(along.x) } else { 0.0 };
+        let (from, to) = if light.kind == LightKind2d::Spot {
+            (aim - light.angle.to_radians() * 0.5, aim + light.angle.to_radians() * 0.5)
+        } else {
+            (0.0, std::f32::consts::TAU)
+        };
+        let edge: Vec<egui::Pos2> = (0..=64)
+            .filter_map(|i| {
+                let a = from + (to - from) * i as f32 / 64.0;
+                projector.project(origin + Vec3::new(a.cos(), a.sin(), 0.0) * light.radius)
+            })
+            .collect();
+        let stroke = egui::Stroke::new(1.5, t.accent);
+        let outline = match (light.kind, projector.project(origin)) {
+            (LightKind2d::Spot, Some(center)) => std::iter::once(center).chain(edge).chain(std::iter::once(center)).collect(),
+            _ => edge,
+        };
+        painter.add(egui::Shape::line(outline, stroke));
     }
 }
 
