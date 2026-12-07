@@ -3313,6 +3313,83 @@ fn a_starting_point_gives_a_new_project_its_modules_and_first_scene() {
 }
 
 #[test]
+fn a_starting_point_without_a_sample_refuses_one_and_writes_nothing() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-no-sample-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    let refused = registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "empty", "sample": true}));
+    assert!(refused.is_err_and(|e| e.to_string().contains("no sample")), "the Empty starting point has no sample");
+    assert!(!dir.exists(), "and nothing is written");
+}
+
+/// Makes a project from a starting point with its sample, then plays it holding `keys` for a second
+/// and a half: the Player goes right, the first of the objects named `pickup` it reaches goes, and
+/// the camera follows. Returns the session, still playing, and the Player.
+#[cfg(feature = "physics")]
+fn play_sample(start: &str, pickup: &str, keys: &[&str]) -> (CommandRegistry, Session, bayleaf_core::StableId, std::path::PathBuf) {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-sample-{start}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    let made = registry.execute(&mut session, "project.new", &json!({"path": dir, "start": start, "sample": true})).unwrap();
+    assert!(made["scene"].as_str().is_some_and(|s| s.ends_with("sample.bscene")), "the sample's scene opens: {made}");
+    let find =
+        |session: &Session, name: &str| session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name));
+    let count = |session: &Session| session.scene().world_matrices().into_iter().filter(|(id, _)| session.scene().name(*id) == Some(pickup)).count();
+    let x = |session: &Session, id| session.scene().component(id, "transform").unwrap()["position"][0].as_f64().unwrap();
+    let player = find(&session, "Player").expect("the sample has a Player");
+    let camera = find(&session, "Camera").expect("and a camera");
+    let pickups = count(&session);
+    let (player_x, camera_x) = (x(&session, player), x(&session, camera));
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.5})).unwrap();
+    registry.execute(&mut session, "play.input", &json!({ "keys": keys })).unwrap();
+    for _ in 0..3 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.5})).unwrap();
+    }
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    assert!(session.console().iter().all(|l| l.level != crate::Level::Error), "{:?}", session.console());
+    assert!(x(&session, player) > player_x + 1.0, "{start}: the Move actions take the Player right");
+    assert!(count(&session) < pickups, "{start}: the {pickup} in its way is collected");
+    assert!(x(&session, camera) > camera_x + 0.5, "{start}: the camera follows");
+    (registry, session, player, dir)
+}
+
+#[cfg(feature = "physics")]
+#[test]
+fn the_3d_sample_rolls_its_ball_to_a_gem() {
+    let (registry, mut session, _, dir) = play_sample("3d", "Gem", &["D"]);
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "physics2d")]
+#[test]
+fn the_2d_sample_walks_to_a_coin_and_jumps_only_from_the_ground() {
+    let (registry, mut session, player, dir) = play_sample("2d", "Coin", &["D"]);
+    let y = |session: &Session| session.scene().component(player, "transform").unwrap()["position"][1].as_f64().unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 1.0})).unwrap();
+    let standing = y(&session);
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.2})).unwrap();
+    let rising = y(&session);
+    assert!(rising > standing + 0.5, "Jump lifts the Player off the ground: {standing} to {rising}");
+    // In the air, Jump does nothing more.
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 1.0})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.5})).unwrap();
+    assert!((y(&session) - standing).abs() < 0.1, "and it lands where it stood");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

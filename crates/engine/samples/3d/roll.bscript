@@ -1,0 +1,386 @@
+{
+  "format": "bayleaf.graph",
+  "version": 12,
+  "domain": "script",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "update",
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "action",
+      "position": [
+        0.0,
+        160.0
+      ],
+      "values": {
+        "action": "MoveRight"
+      }
+    },
+    {
+      "id": 3,
+      "kind": "action",
+      "position": [
+        0.0,
+        280.0
+      ],
+      "values": {
+        "action": "MoveLeft"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "action",
+      "position": [
+        0.0,
+        400.0
+      ],
+      "values": {
+        "action": "MoveBack"
+      }
+    },
+    {
+      "id": 5,
+      "kind": "action",
+      "position": [
+        0.0,
+        520.0
+      ],
+      "values": {
+        "action": "MoveForward"
+      }
+    },
+    {
+      "id": 6,
+      "kind": "subtract",
+      "position": [
+        240.0,
+        200.0
+      ]
+    },
+    {
+      "id": 7,
+      "kind": "subtract",
+      "position": [
+        240.0,
+        440.0
+      ]
+    },
+    {
+      "id": 8,
+      "kind": "vector",
+      "position": [
+        480.0,
+        300.0
+      ]
+    },
+    {
+      "id": 9,
+      "kind": "property",
+      "position": [
+        480.0,
+        460.0
+      ],
+      "values": {
+        "name": "force"
+      }
+    },
+    {
+      "id": 10,
+      "kind": "multiply",
+      "position": [
+        720.0,
+        460.0
+      ]
+    },
+    {
+      "id": 11,
+      "kind": "multiply",
+      "position": [
+        960.0,
+        300.0
+      ]
+    },
+    {
+      "id": 12,
+      "kind": "addImpulse",
+      "position": [
+        1200.0,
+        0.0
+      ]
+    },
+    {
+      "id": 13,
+      "kind": "actionPressed",
+      "position": [
+        0.0,
+        700.0
+      ],
+      "values": {
+        "action": "Jump"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "position",
+      "position": [
+        0.0,
+        840.0
+      ]
+    },
+    {
+      "id": 15,
+      "kind": "raycast",
+      "position": [
+        240.0,
+        840.0
+      ],
+      "values": {
+        "distance": 0.35,
+        "radius": 0.3
+      }
+    },
+    {
+      "id": 16,
+      "kind": "branch",
+      "position": [
+        480.0,
+        700.0
+      ]
+    },
+    {
+      "id": 17,
+      "kind": "property",
+      "position": [
+        480.0,
+        860.0
+      ],
+      "values": {
+        "name": "jump"
+      }
+    },
+    {
+      "id": 18,
+      "kind": "vector",
+      "position": [
+        720.0,
+        860.0
+      ]
+    },
+    {
+      "id": 19,
+      "kind": "addImpulse",
+      "position": [
+        960.0,
+        700.0
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 2,
+        "pin": "value"
+      },
+      "to": {
+        "node": 6,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 3,
+        "pin": "value"
+      },
+      "to": {
+        "node": 6,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "pin": "value"
+      },
+      "to": {
+        "node": 7,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "pin": "value"
+      },
+      "to": {
+        "node": 7,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 6,
+        "pin": "result"
+      },
+      "to": {
+        "node": 8,
+        "pin": "x"
+      }
+    },
+    {
+      "from": {
+        "node": 7,
+        "pin": "result"
+      },
+      "to": {
+        "node": 8,
+        "pin": "z"
+      }
+    },
+    {
+      "from": {
+        "node": 9,
+        "pin": "value"
+      },
+      "to": {
+        "node": 10,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 1,
+        "pin": "dt"
+      },
+      "to": {
+        "node": 10,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 8,
+        "pin": "vector"
+      },
+      "to": {
+        "node": 11,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 10,
+        "pin": "result"
+      },
+      "to": {
+        "node": 11,
+        "pin": "b"
+      }
+    },
+    {
+      "from": {
+        "node": 1,
+        "pin": "then"
+      },
+      "to": {
+        "node": 12,
+        "pin": "run"
+      }
+    },
+    {
+      "from": {
+        "node": 11,
+        "pin": "result"
+      },
+      "to": {
+        "node": 12,
+        "pin": "impulse"
+      }
+    },
+    {
+      "from": {
+        "node": 14,
+        "pin": "position"
+      },
+      "to": {
+        "node": 15,
+        "pin": "origin"
+      }
+    },
+    {
+      "from": {
+        "node": 13,
+        "pin": "then"
+      },
+      "to": {
+        "node": 16,
+        "pin": "run"
+      }
+    },
+    {
+      "from": {
+        "node": 15,
+        "pin": "hit"
+      },
+      "to": {
+        "node": 16,
+        "pin": "condition"
+      }
+    },
+    {
+      "from": {
+        "node": 17,
+        "pin": "value"
+      },
+      "to": {
+        "node": 18,
+        "pin": "y"
+      }
+    },
+    {
+      "from": {
+        "node": 16,
+        "pin": "true"
+      },
+      "to": {
+        "node": 19,
+        "pin": "run"
+      }
+    },
+    {
+      "from": {
+        "node": 18,
+        "pin": "vector"
+      },
+      "to": {
+        "node": 19,
+        "pin": "impulse"
+      }
+    }
+  ],
+  "properties": [
+    {
+      "name": "force",
+      "type": "number",
+      "default": 14,
+      "inspector": {
+        "label": "Force",
+        "hint": "How hard the Move actions push, each second"
+      }
+    },
+    {
+      "name": "jump",
+      "type": "number",
+      "default": 5,
+      "inspector": {
+        "label": "Jump",
+        "hint": "How hard Jump pushes up"
+      }
+    }
+  ]
+}

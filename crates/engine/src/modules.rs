@@ -168,6 +168,17 @@ pub struct Start {
     /// The modules it turns on; the project can change them later in Project Settings > Modules.
     pub modules: &'static [&'static str],
     pub scene: StartScene,
+    /// The small game `project.new` can add beside the first scene, if it offers one.
+    pub sample: Option<Sample>,
+}
+
+/// A small game to try and take apart, in a new project's `sample/` folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sample {
+    /// A ball rolled by the Move actions, collecting gems in a walled yard.
+    Lit,
+    /// A sprite that walks and jumps over platforms at night, collecting coins by lamp light.
+    Flat,
 }
 
 /// The starting points `project.new` and the New Project window offer, the usual one first.
@@ -178,6 +189,7 @@ pub const STARTS: &[Start] = &[
         description: "A lit 3D scene, with 3D Drawing, 3D Physics, Sound and Gameplay",
         modules: &["render3d", "physics", "audio", "gameplay"],
         scene: StartScene::Lit,
+        sample: Some(Sample::Lit),
     },
     Start {
         id: "2d",
@@ -185,6 +197,7 @@ pub const STARTS: &[Start] = &[
         description: "A flat scene of sprites seen by a 2D camera in whole pixels, with 2D Drawing, 2D Physics, Sound and Gameplay",
         modules: &["render2d", "lights2d", "physics2d", "audio", "gameplay"],
         scene: StartScene::Flat,
+        sample: Some(Sample::Flat),
     },
     Start {
         id: "largeWorld",
@@ -192,8 +205,9 @@ pub const STARTS: &[Start] = &[
         description: "A lit 3D scene with 3D Drawing, 3D Physics, Sound, Gameplay and World Streaming, for worlds too large to load at once",
         modules: &["render3d", "physics", "audio", "gameplay", "streaming"],
         scene: StartScene::Lit,
+        sample: Some(Sample::Lit),
     },
-    Start { id: "empty", name: "Empty", description: "A scene with only a camera, and no modules", modules: &[], scene: StartScene::Empty },
+    Start { id: "empty", name: "Empty", description: "A scene with only a camera, and no modules", modules: &[], scene: StartScene::Empty, sample: None },
 ];
 
 /// The starting point with `id`.
@@ -343,7 +357,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Modules",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules})",
+            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -394,7 +408,10 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
             })
         })
         .collect();
-    let starts: Vec<Value> = STARTS.iter().map(|s| json!({ "id": s.id, "name": s.name, "description": s.description, "modules": s.modules })).collect();
+    let starts: Vec<Value> = STARTS
+        .iter()
+        .map(|s| json!({ "id": s.id, "name": s.name, "description": s.description, "modules": s.modules, "sample": s.sample.is_some() }))
+        .collect();
     Ok(json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session), "starts": starts }))
 }
 

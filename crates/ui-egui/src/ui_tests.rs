@@ -2324,8 +2324,15 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Location").type_text(&dir.display().to_string());
     harness.run_steps(2);
 
-    // A starting point ticks its modules; one more is ticked by hand.
+    // The Empty starting point has no sample game to add.
+    harness.get_by_label("Empty").click();
+    harness.run();
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Add a sample game")).is_disabled(), "Empty offers no sample");
+
+    // A starting point ticks its modules; one more is ticked by hand, and its sample is added.
     harness.get_by_label("2D Game").click();
+    harness.run();
+    harness.get_by_label("Add a sample game").click();
     harness.run();
     harness.get_by_label("World Streaming").scroll_to_me();
     harness.run();
@@ -2354,6 +2361,8 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     let scene = harness.state().session.scene();
     let flat = scene.world_matrices().into_iter().filter_map(|(id, _)| scene.component(id, "camera").ok()).any(|c| c["projection"] == "orthographic");
     assert!(flat, "the 2D starting point opens its flat scene");
+    let opened = harness.state().session.scene_path().map(|p| p.to_path_buf()).unwrap_or_default();
+    assert!(opened.ends_with(std::path::Path::new("sample").join("sample.bscene")), "the sample game's scene opens first: {}", opened.display());
     std::fs::remove_dir_all(&dir).ok();
 }
 

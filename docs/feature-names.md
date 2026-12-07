@@ -139,6 +139,7 @@ Finding nothing does not mean a name is free.
 | Layer, Order, Overlay (a sprite's draw order) | 2026-12-07 | Pass: ordinary words for what they set, no product name; "sorting layer" was not used, as another engine names its own feature so | Sprite rows in the Inspector, `sprite.layer`, `order`, `overlay` |
 | Neighbor Blend, Edge Following (a post-processing asset's Antialiasing; were Fast and Fine), Antialiasing (Project Settings > Graphics section), 2 / 4 / 8 Samples a Pixel | 2026-12-07 | Pass: plain descriptions of what each does; the usual acronyms for these methods were not used, as some are tied to the companies that published them | Post-processing asset Inspector (`antialiasing` stays `off`, `fast`, `fine`), Project Settings > Graphics (`graphics.multisampling`) |
 | 2D Lights (module), Light 2D, Point, Spot, Global, Radius, Falloff, Softness | 2026-12-07 | Pass: the plain "2D" mark on the words the 3D lights already use; other engines' names for their shape-drawn or image-drawn light kinds were not used | Project Settings > Modules, Add Component > Light, Inspector rows, `light2d` |
+| Add a sample game, Sample (a new project's `sample/` folder) | 2026-12-07 | Pass: plain words for what it adds, no product name | New Project window, `project.new` `sample` |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

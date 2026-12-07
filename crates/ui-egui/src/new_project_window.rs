@@ -1,5 +1,6 @@
 //! The New Project window: the project's name and the folder it goes in, a starting point (which
-//! scene it starts with and which modules it turns on) and the modules themselves, before
+//! scene it starts with, which modules it turns on and whether its sample game comes too) and the
+//! modules themselves, before
 //! `project.new` makes it. It opens as a window of its own, or inside the editor where a second
 //! window cannot open.
 
@@ -18,6 +19,8 @@ pub(crate) struct NewProjectWindow {
     start: &'static Start,
     /// The modules to turn on, by id, in the manifest's order.
     modules: Vec<&'static str>,
+    /// Adds the starting point's sample game, where it has one.
+    sample: bool,
     problem: Option<String>,
     /// Puts the keyboard in the name field when the window opens.
     focus_name: bool,
@@ -28,7 +31,7 @@ impl NewProjectWindow {
     pub(crate) fn new(editor: &Editor) -> Self {
         let location = editor.session.project_dir().and_then(|dir| dir.parent().map(|p| p.display().to_string())).unwrap_or_default();
         let start = &STARTS[0];
-        Self { name: tl("My Game").to_owned(), location, start, modules: start.modules.to_vec(), problem: None, focus_name: true }
+        Self { name: tl("My Game").to_owned(), location, start, modules: start.modules.to_vec(), sample: false, problem: None, focus_name: true }
     }
 
     /// Where the project would go: its own folder, named after it, in the chosen folder.
@@ -111,6 +114,16 @@ fn body(ui: &mut egui::Ui, window: &mut NewProjectWindow) {
             }
             ui.indent(("start summary", start.id), |ui| muted(ui, tl(start.description)));
         }
+        ui.add_space(theme::GAP);
+        let offered = window.start.sample.is_some();
+        let mut sample = window.sample && offered;
+        ui.add_enabled(offered, egui::Checkbox::new(&mut sample, tl("Add a sample game"))).on_disabled_hover_text(tl("This starting point has no sample game"));
+        if offered {
+            window.sample = sample;
+        }
+        ui.indent("sample summary", |ui| {
+            muted(ui, tl("A small game to play and take apart, in the sample folder; its scene opens first. Delete the folder when you no longer need it."))
+        });
     });
     ui.add_space(theme::SECTION_GAP);
 
@@ -158,7 +171,8 @@ fn buttons(editor: &mut Editor, ui: &mut egui::Ui, window: &mut NewProjectWindow
         if create.clicked()
             && let Some(folder) = folder
         {
-            let params = json!({ "path": folder, "name": window.name.trim(), "start": window.start.id, "modules": window.modules });
+            let params = json!({ "path": folder, "name": window.name.trim(), "start": window.start.id, "modules": window.modules,
+                "sample": window.sample && window.start.sample.is_some() });
             if editor.dispatch("project.new", &params, None).is_some() {
                 *keep = false;
             } else {

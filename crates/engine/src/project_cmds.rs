@@ -397,7 +397,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "New Project…",
             menu: "File/New Project…",
             shortcut: "",
-            params: "{path, name?, start?: id, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. start is a starting point (project.modules lists them: 3d, 2d, largeWorld, empty), which gives the first scene and the modules; modules are the modules the project uses (see project.modules), the starting point's or every module when not given",
+            params: "{path, name?, start?: id, modules?: [id], sample?: bool}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. start is a starting point (project.modules lists them: 3d, 2d, largeWorld, empty), which gives the first scene and the modules; modules are the modules the project uses (see project.modules), the starting point's or every module when not given; sample adds the starting point's small game in sample/ and opens its scene instead (3d, 2d and largeWorld have one)",
             prompt: Prompt::NewProject,
             mutates: Mutates::No,
             enabled: crate::not_playing,
@@ -488,6 +488,9 @@ struct NewParams {
     /// The starting point (`modules::STARTS`): its modules and its first scene.
     #[serde(default)]
     start: Option<String>,
+    /// Adds the starting point's sample game and opens its scene.
+    #[serde(default)]
+    sample: bool,
 }
 
 fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -514,6 +517,13 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         None => crate::modules::MODULES.iter().map(|m| m.id.to_owned()).collect(),
     });
     crate::modules::check_list(&modules).map_err(CommandError::BadParams)?;
+    let sample = match (p.sample, start) {
+        (false, _) => None,
+        (true, None) => Some(crate::modules::Sample::Lit),
+        (true, Some(start)) => {
+            Some(start.sample.ok_or_else(|| CommandError::BadParams(format!("the starting point {:?} has no sample; leave sample out", start.id)))?)
+        }
+    };
     let file_stem: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let write = |relative: &str, text: &str| -> Result<(), CommandError> {
         let path = dir.join(relative);
@@ -551,7 +561,13 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
             "# {name}\n\nA Bayleaf Engine project. Open `{file_stem}.{PROJECT_EXTENSION}` in the editor.\n\n- `scenes/`: scenes; `main.bscene` opens first\n- `materials/`: material graphs\n- `scripts/`: visual scripts and WebAssembly scripts\n- `assets/`: images, sounds and other files\n- `saves/`: values the game keeps between plays, such as a best score (safe to delete)\n"
         ),
     )?;
-    let scene = inside(&dir, &project.main_scene);
+    if let Some(sample) = sample {
+        for (relative, text) in sample_files(sample) {
+            write(relative, text)?;
+        }
+        write("sample/README.md", SAMPLE_README)?;
+    }
+    let scene = inside(&dir, if sample.is_some() { SAMPLE_SCENE } else { &project.main_scene });
     open_scene_at(session, &scene)?;
     Ok(json!({ "path": dir, "name": name, "scene": scene }))
 }
@@ -578,6 +594,38 @@ fn project_open(session: &mut Session, params: &Value) -> Result<Value, CommandE
     open_scene_at(session, &scene)?;
     Ok(json!({ "path": dir, "name": project.name, "scene": scene }))
 }
+
+/// The sample's scene, relative to the project folder.
+const SAMPLE_SCENE: &str = "sample/sample.bscene";
+
+/// What a new project's sample folder holds, as written there (`crates/engine/samples`).
+fn sample_files(sample: crate::modules::Sample) -> [(&'static str, &'static str); 4] {
+    let shared = [
+        ("sample/scripts/follow.bscript", include_str!("../samples/shared/follow.bscript")),
+        ("sample/scripts/collect.bscript", include_str!("../samples/shared/collect.bscript")),
+    ];
+    match sample {
+        crate::modules::Sample::Lit => [
+            (SAMPLE_SCENE, include_str!("../samples/3d/sample.bscene")),
+            ("sample/scripts/roll.bscript", include_str!("../samples/3d/roll.bscript")),
+            shared[0],
+            shared[1],
+        ],
+        crate::modules::Sample::Flat => [
+            (SAMPLE_SCENE, include_str!("../samples/2d/sample.bscene")),
+            ("sample/scripts/player.bscript", include_str!("../samples/2d/player.bscript")),
+            shared[0],
+            shared[1],
+        ],
+    }
+}
+
+const SAMPLE_README: &str = "# Sample
+
+A small game to try and take apart: open `sample.bscene` and press Play. Move with the arrow keys or W, A, S and D, jump with Space, and collect what shines. Its scripts are in `scripts/`; the Player object's script reads the Move and Jump actions of `input/game.binput`.
+
+The rest of the project does not use this folder: delete it when you no longer need it.
+";
 
 /// Where a new project keeps its Input Map, relative to the project folder.
 const STARTER_INPUT_MAP: &str = "input/game.binput";

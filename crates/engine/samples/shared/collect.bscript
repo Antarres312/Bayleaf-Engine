@@ -1,0 +1,102 @@
+{
+  "format": "bayleaf.graph",
+  "version": 12,
+  "domain": "script",
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "triggerEntered",
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "nameOf",
+      "position": [
+        240.0,
+        120.0
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "sameText",
+      "position": [
+        480.0,
+        120.0
+      ],
+      "values": {
+        "b": "Player"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "branch",
+      "position": [
+        720.0,
+        0.0
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "destroySelf",
+      "position": [
+        960.0,
+        0.0
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 1,
+        "pin": "other"
+      },
+      "to": {
+        "node": 2,
+        "pin": "target"
+      }
+    },
+    {
+      "from": {
+        "node": 2,
+        "pin": "result"
+      },
+      "to": {
+        "node": 3,
+        "pin": "a"
+      }
+    },
+    {
+      "from": {
+        "node": 1,
+        "pin": "then"
+      },
+      "to": {
+        "node": 4,
+        "pin": "run"
+      }
+    },
+    {
+      "from": {
+        "node": 3,
+        "pin": "result"
+      },
+      "to": {
+        "node": 4,
+        "pin": "condition"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "pin": "true"
+      },
+      "to": {
+        "node": 5,
+        "pin": "run"
+      }
+    }
+  ]
+}

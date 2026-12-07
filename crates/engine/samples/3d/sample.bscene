@@ -1,0 +1,927 @@
+{
+  "format": "bayleaf.scene",
+  "version": 32,
+  "settings": {
+    "lighting": "scenes/daylight.blight"
+  },
+  "objects": [
+    {
+      "id": "aabcdb9b4d45b1ea5023a4087baea665",
+      "parent": null,
+      "components": {
+        "name": "Camera",
+        "camera": {
+          "projection": "perspective",
+          "fov": 60.0,
+          "size": 5.0,
+          "near": 0.1,
+          "far": 500.0
+        },
+        "scripts": [
+          {
+            "module": "sample/scripts/follow.bscript",
+            "properties": {
+              "offset": [
+                0.0,
+                6.0,
+                9.0
+              ]
+            }
+          }
+        ],
+        "transform": {
+          "position": [
+            0.0,
+            6.5,
+            9.0
+          ],
+          "rotation": [
+            -30.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "cc9f0177c1414d37bee36cb5e352dd73",
+      "parent": null,
+      "components": {
+        "name": "Sun",
+        "directionalLight": {
+          "color": [
+            1.0,
+            0.96,
+            0.9
+          ],
+          "intensity": 3.0
+        },
+        "transform": {
+          "position": [
+            0.0,
+            5.0,
+            0.0
+          ],
+          "rotation": [
+            -50.0,
+            30.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "694442f493ac0652bf38cf6e57b18884",
+      "parent": null,
+      "components": {
+        "name": "Ground",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.36,
+            0.32,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.9,
+          "material": "materials/ground.bmaterial"
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            0.0,
+            -0.5,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            24.0,
+            1.0,
+            24.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "13678c85fd3ea4856f7cf3fb6301ea0d",
+      "parent": null,
+      "components": {
+        "name": "Wall",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.62,
+            0.6,
+            0.56,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.6
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            0.0,
+            0.5,
+            -12.5
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            26.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "798a383bfc4a4ad9c8da5de72db1588c",
+      "parent": null,
+      "components": {
+        "name": "Wall",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.62,
+            0.6,
+            0.56,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.6
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            0.0,
+            0.5,
+            12.5
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            26.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "22cc197d33a4836ace6699c9b3568a97",
+      "parent": null,
+      "components": {
+        "name": "Wall",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.62,
+            0.6,
+            0.56,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.6
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            -12.5,
+            0.5,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            24.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "37cf00601ef7e58f3a4e1f9f6190ff03",
+      "parent": null,
+      "components": {
+        "name": "Wall",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.62,
+            0.6,
+            0.56,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.6
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            12.5,
+            0.5,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            24.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "f5429c5573b6e1d84f7ca30fa9e3a5a8",
+      "parent": null,
+      "components": {
+        "name": "Block",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.4,
+            0.5,
+            0.7,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.5
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            -4.0,
+            0.75,
+            -3.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            2.0,
+            1.5,
+            2.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "05e309d3cf1fa5e5c660a74ee8e2cb82",
+      "parent": null,
+      "components": {
+        "name": "Block",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.4,
+            0.5,
+            0.7,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.5
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            5.0,
+            0.5,
+            3.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            3.0,
+            1.0,
+            1.5
+          ]
+        }
+      }
+    },
+    {
+      "id": "b4e751f6412189155a088a464e4b81a5",
+      "parent": null,
+      "components": {
+        "name": "Block",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.4,
+            0.5,
+            0.7,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.5
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "transform": {
+          "position": [
+            -6.0,
+            0.5,
+            6.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.5,
+            1.0,
+            3.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "9dbfd94b9995fd07b1ca90507a608cda",
+      "parent": null,
+      "components": {
+        "name": "Player",
+        "mesh": {
+          "shape": "sphere",
+          "color": [
+            0.95,
+            0.55,
+            0.3,
+            1.0
+          ],
+          "metallic": 0.0,
+          "roughness": 0.4
+        },
+        "rigidBody": {
+          "kind": "dynamic",
+          "mass": 1.0,
+          "gravityScale": 1.0,
+          "lockRotation": false
+        },
+        "collider": {
+          "shape": "sphere",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.9,
+          "restitution": 0.0,
+          "trigger": false
+        },
+        "scripts": [
+          {
+            "module": "sample/scripts/roll.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            0.0,
+            0.5,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "b5846628b33266a84ebecd04e380091a",
+      "parent": null,
+      "components": {
+        "name": "Gem",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.85,
+            0.8,
+            1.0
+          ],
+          "metallic": 0.6,
+          "roughness": 0.25
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": true
+        },
+        "scripts": [
+          {
+            "module": "scripts/spin.bscript",
+            "properties": {
+              "speed": 90.0
+            }
+          },
+          {
+            "module": "sample/scripts/collect.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            2.5,
+            0.7,
+            0.0
+          ],
+          "rotation": [
+            45.0,
+            0.0,
+            45.0
+          ],
+          "scale": [
+            0.45,
+            0.45,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "3dba40a03c0eccb56be19df8808c5c82",
+      "parent": null,
+      "components": {
+        "name": "Gem",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.85,
+            0.8,
+            1.0
+          ],
+          "metallic": 0.6,
+          "roughness": 0.25
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": true
+        },
+        "scripts": [
+          {
+            "module": "scripts/spin.bscript",
+            "properties": {
+              "speed": 90.0
+            }
+          },
+          {
+            "module": "sample/scripts/collect.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            -8.0,
+            0.7,
+            -8.0
+          ],
+          "rotation": [
+            45.0,
+            0.0,
+            45.0
+          ],
+          "scale": [
+            0.45,
+            0.45,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "c90e7de5da9a7e10847303e4158ed0d9",
+      "parent": null,
+      "components": {
+        "name": "Gem",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.85,
+            0.8,
+            1.0
+          ],
+          "metallic": 0.6,
+          "roughness": 0.25
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": true
+        },
+        "scripts": [
+          {
+            "module": "scripts/spin.bscript",
+            "properties": {
+              "speed": 90.0
+            }
+          },
+          {
+            "module": "sample/scripts/collect.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            8.0,
+            0.7,
+            -7.0
+          ],
+          "rotation": [
+            45.0,
+            0.0,
+            45.0
+          ],
+          "scale": [
+            0.45,
+            0.45,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "0971f347ef918425f1e870a9a186a90c",
+      "parent": null,
+      "components": {
+        "name": "Gem",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.85,
+            0.8,
+            1.0
+          ],
+          "metallic": 0.6,
+          "roughness": 0.25
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": true
+        },
+        "scripts": [
+          {
+            "module": "scripts/spin.bscript",
+            "properties": {
+              "speed": 90.0
+            }
+          },
+          {
+            "module": "sample/scripts/collect.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            -9.0,
+            0.7,
+            2.0
+          ],
+          "rotation": [
+            45.0,
+            0.0,
+            45.0
+          ],
+          "scale": [
+            0.45,
+            0.45,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "6c7f3235f7adb02df35680442377a6a7",
+      "parent": null,
+      "components": {
+        "name": "Gem",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.85,
+            0.8,
+            1.0
+          ],
+          "metallic": 0.6,
+          "roughness": 0.25
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": true
+        },
+        "scripts": [
+          {
+            "module": "scripts/spin.bscript",
+            "properties": {
+              "speed": 90.0
+            }
+          },
+          {
+            "module": "sample/scripts/collect.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            0.0,
+            0.7,
+            -9.5
+          ],
+          "rotation": [
+            45.0,
+            0.0,
+            45.0
+          ],
+          "scale": [
+            0.45,
+            0.45,
+            0.45
+          ]
+        }
+      }
+    },
+    {
+      "id": "320f21dd2be793eddd0d2ae4f510b4ec",
+      "parent": null,
+      "components": {
+        "name": "Gem",
+        "mesh": {
+          "shape": "cube",
+          "color": [
+            0.3,
+            0.85,
+            0.8,
+            1.0
+          ],
+          "metallic": 0.6,
+          "roughness": 0.25
+        },
+        "collider": {
+          "shape": "box",
+          "size": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.7,
+          "restitution": 0.0,
+          "trigger": true
+        },
+        "scripts": [
+          {
+            "module": "scripts/spin.bscript",
+            "properties": {
+              "speed": 90.0
+            }
+          },
+          {
+            "module": "sample/scripts/collect.bscript"
+          }
+        ],
+        "transform": {
+          "position": [
+            9.0,
+            0.7,
+            8.0
+          ],
+          "rotation": [
+            45.0,
+            0.0,
+            45.0
+          ],
+          "scale": [
+            0.45,
+            0.45,
+            0.45
+          ]
+        }
+      }
+    }
+  ]
+}
