@@ -566,8 +566,12 @@ fn a_new_project_has_a_working_starting_scene_and_paths_start_at_its_folder() {
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
 
     assert!(registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap_err().to_string().contains("not empty"));
+    // A new scene stays in the project: its paths still start at the project folder.
     registry.execute(&mut session, "scene.new", &Value::Null).unwrap();
-    assert!(session.project_dir().is_none());
+    assert_eq!(session.project_dir(), Some(dir.as_path()));
+    let rock = registry.execute(&mut session, "scene.object.create", &json!({"name": "Rock"})).unwrap()["id"].as_str().unwrap().to_owned();
+    registry.execute(&mut session, "scene.prefab.create", &json!({"id": rock, "path": "prefabs/rock.bprefab"})).unwrap();
+    assert!(dir.join("prefabs/rock.bprefab").is_file(), "the prefab goes into the project");
     registry.execute(&mut session, "project.open", &json!({"path": dir})).unwrap();
     assert_eq!(registry.execute(&mut session, "project.info", &Value::Null).unwrap()["mainScene"], "scenes/main.bscene");
     std::fs::remove_dir_all(&base).ok();

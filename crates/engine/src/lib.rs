@@ -377,14 +377,19 @@ impl Session {
         self.scene_path.as_deref().and_then(Path::parent).map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     }
 
-    /// The project folder the open scene belongs to: the nearest folder above it with a `.bproject` file.
+    /// The project folder the open scene belongs to: the nearest folder above it with a `.bproject`
+    /// file; for a new scene not saved yet, the project that was open.
     pub fn project_dir(&self) -> Option<&Path> {
         self.project_dir.as_deref()
     }
 
+    /// The scene's file. A file gives the project (and its modules); a new scene without one stays
+    /// in the project that was open, so its paths still start at the project folder.
     fn set_scene_path(&mut self, path: Option<PathBuf>) {
-        self.project_dir = path.as_deref().and_then(project_cmds::project_dir_of);
-        self.modules = modules::listed_in(self.project_dir.as_deref());
+        if path.is_some() {
+            self.project_dir = path.as_deref().and_then(project_cmds::project_dir_of);
+            self.modules = modules::listed_in(self.project_dir.as_deref());
+        }
         self.scene_path = path;
     }
     pub fn scene(&self) -> &Scene {
