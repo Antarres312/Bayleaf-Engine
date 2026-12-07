@@ -144,6 +144,7 @@ Finding nothing does not mean a name is free.
 | Theme, Auto, Light, Dark (the editor's colours) | 2026-12-07 | Pass: the ordinary words for choosing light or dark colours or following the system's setting, used by most programs and owned by none | Project Settings > Preferences > Theme |
 | Sprite Animation (module and component), Sheet, Clip, Frames, Rate, Plays, Edit Clip, Add Clip, Remove Clip, Add Frame, Remove Frame, Events, Add Event, Sheet tiles | 2026-12-07 | Pass: the ordinary words for frames of a picture played one after another, long used by animators and games and owned by none; other engines' names for their sprite animation assets and editors were not used | Project Settings > Modules, Add Component > Rendering, Inspector card, `spriteAnimation`, `animation.*` commands on sprites |
 | Longest call (a script's limit, in million instructions) | 2026-12-07 | Pass: plain words for how long one call may run; the usual technical word for the metering ("fuel") stays out of the editor | Project Settings > Scripts, `settings.game.scriptFuel` |
+| Presets (the New Project window's tab of starting points; was Start From), Modules (its tab of modules) | 2026-12-07 | Pass: the ordinary word for a ready set of choices to start from, used by many programs and owned by none | File > New Project |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

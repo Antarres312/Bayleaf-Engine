@@ -47,8 +47,9 @@ The core builds, runs and passes its tests with no module on (Principle 2 in `do
    turning the module off takes all of it away.
 3. **The project file lists the modules it uses** (`modules: ["render2d", "physics2d"]`, a project
    format change). A new project picks a starting point (built: 3D Game, 2D Game, Large World, Empty), which
-   chooses its first scene and ticks its modules in the New Project window, where the name, the
-   folder and each module can be changed. "Add a sample game" also writes the starting point's small
+   chooses its first scene and ticks its modules. The New Project window shows the starting points as
+   tiles on its Presets tab and every module on its Modules tab, with the chosen one's details on
+   the right, above the project's name, folder and Create. "Add a sample game" also writes the starting point's small
 game into `sample/` and opens it (3D and Large World: a ball rolling to gems; 2D: a sprite
 walking and jumping to coins by lamp light); Empty has none. Project Settings >
    Modules turns them on and off, saying what each one adds and what needs it; the command

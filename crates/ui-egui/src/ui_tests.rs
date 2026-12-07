@@ -2324,20 +2324,24 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Location").type_text(&dir.display().to_string());
     harness.run_steps(2);
 
-    // The Empty starting point has no sample game to add.
-    harness.get_by_label("Empty").click();
+    // Presets are tiles; the details beside them say what the chosen one is. Empty has no sample game.
+    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Empty").click();
     harness.run();
+    assert!(harness.query_by_label_contains("A scene with only a camera").is_some(), "the details describe the chosen preset");
     assert!(egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Add a sample game")).is_disabled(), "Empty offers no sample");
 
-    // A starting point ticks its modules; one more is ticked by hand, and its sample is added.
-    harness.get_by_label("2D Game").click();
+    // A preset ticks its modules; its sample is added, and one more module is ticked by hand on the Modules tab.
+    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "2D Game").click();
     harness.run();
     harness.get_by_label("Add a sample game").click();
     harness.run();
-    harness.get_by_label("World Streaming").scroll_to_me();
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Modules").click();
     harness.run();
-    harness.get_by_label("World Streaming").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "World Streaming").scroll_to_me();
     harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "World Streaming").click();
+    harness.run();
+    assert!(harness.query_by_label("On for this project").is_some(), "the details show the module just ticked, and that it is on");
 
     keep_for_review(&picture(&mut harness), "new-project");
 
@@ -2350,7 +2354,7 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     std::fs::remove_dir_all(dir.join("My Game")).unwrap();
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Create").click();
     harness.run_steps(2);
-    assert!(harness.state().new_project_window.is_none(), "making the project closes the window");
+    assert!(harness.state().new_project_window.is_none(), "making the project closes the window: {}", harness.state().status);
     let project = bayleaf_engine::project_cmds::project_file_in(&dir.join("My Game")).expect("the project is made in its own folder");
     let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
     assert_eq!(
