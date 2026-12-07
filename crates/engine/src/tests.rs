@@ -3326,7 +3326,7 @@ fn a_starting_point_without_a_sample_refuses_one_and_writes_nothing() {
 /// Makes a project from a starting point with its sample, then plays it holding `keys` for a second
 /// and a half: the Player goes right, the first of the objects named `pickup` it reaches goes, and
 /// the camera follows. Returns the session, still playing, and the Player.
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn play_sample(start: &str, pickup: &str, keys: &[&str]) -> (CommandRegistry, Session, bayleaf_core::StableId, std::path::PathBuf) {
     let registry = CommandRegistry::with_builtins();
     let dir = std::env::temp_dir().join(format!("bayleaf-sample-{start}-{}", std::process::id()));

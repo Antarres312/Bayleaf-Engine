@@ -17,11 +17,10 @@ render3d = ["dep:bayleaf-render3d"]
 render2d = ["dep:bayleaf-render2d"]
 # Optional world streaming. Small or specialised projects leave it off.
 streaming = ["dep:bayleaf-streaming"]
-# Rigid-body physics in play mode (Rapier). Projects without physics leave it off.
-physics = ["dep:bayleaf-physics"]
-# 2D physics in play mode. It steps on the same Rapier build as 3D physics (with bodies kept on the
-# XY plane), so it brings that in too.
-physics2d = ["physics"]
+# Rigid-body physics in play mode (Rapier 3D). Projects without physics leave it off.
+physics = ["dep:bayleaf-physics", "bayleaf-physics/three"]
+# 2D physics in play mode, on its own Rapier 2D build: a 2D game needs no 3D physics.
+physics2d = ["dep:bayleaf-physics", "bayleaf-physics/two"]
 # Gameplay roles (Player Control). Projects without them leave it off.
 gameplay = ["dep:bayleaf-gameplay", "bayleaf-gameplay/controller", "bayleaf-gameplay/rules"]
 # Sound in play mode (cpal output, craft-audio decoding). Projects without sound leave it off.

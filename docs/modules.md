@@ -143,9 +143,9 @@ in the world too.
      offset). 2D bodies are a world of their own: they move along X and Y, turn about Z and meet
      whatever their Z, and do not meet 3D bodies. Contacts, pushes, velocities and rays work as in
      3D; `physics.raycast` and scripts' rays meet 2D colliders by the ray's path across X and Y.
-     The 2D world steps on the Rapier build 3D physics uses, with bodies kept on the plane, so the
-     `physics2d` feature brings in `physics`; a 2D-only Rapier build waits until a player is built
-     per set (step 4). The Joint 2D (fixed, hinge about the plane's Z, or slider along an angle in
+     The 2D world steps on a Rapier 2D build of its own (`bayleaf-physics`'s `two` feature; the
+     3D world is its `three`), so the `physics2d` feature needs no 3D physics and a 2D game carries
+     none. The Joint 2D (fixed, hinge about the plane's Z, or slider along an angle in
      the plane, with limits and a motor; scene format 31) holds a 2D body to another or to the
      world; on the plane a joint holds only what a 2D body can move, so it never fights the
      body's own locks. Shape casts: `physics.castShape` moves a ball, a box or a capsule through

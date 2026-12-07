@@ -324,6 +324,14 @@ fn tumbling_pile() -> bayleaf_scene::doc::SceneDoc {
         let hinge = joint("hinge", &connected, [-0.6, 0.0, 0.0], [0.0, 0.0, 1.0]);
         jointed(&mut scene, &format!("Link {link}"), hinge, [-3.0 + link as f32 * 1.2, 11.0, 0.0]);
     }
+    // And in the 2D world, its own Rapier build: leaning columns of boxes and circles that topple.
+    floor_2d(&mut scene, 0.0);
+    for k in 0..120_usize {
+        let shape = if k % 3 == 0 { json!({"shape": "circle"}) } else { json!({}) };
+        let id = body_2d(&mut scene, &format!("Flat {k}"), shape, 0.6 + (k % 10) as f32 * 1.05, 0.0);
+        let x = (k / 10) as f64 * 1.1 - 6.0 + (k % 10) as f64 * 0.12;
+        scene.set(id, Transform { position: [x, 0.6 + (k % 10) as f64 * 1.05, 0.0], rotation: [0.0, 0.0, ((k * 23) % 40) as f32], scale: [1.0; 3] }).unwrap();
+    }
     scene.to_doc()
 }
 

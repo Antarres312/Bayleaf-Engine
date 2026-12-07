@@ -7,17 +7,29 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+# Each world is its own Rapier build: `three` for Rigid Bodies, Colliders, Characters and Joints,
+# `two` for their 2D kinds. A 2D game builds only `two`.
+[features]
+default = ["three", "two"]
+three = ["dep:rapier3d", "dep:rapier3d-f64"]
+two = ["dep:rapier2d", "dep:rapier2d-f64"]
+
 [dependencies]
 bayleaf-core = { workspace = true }
 bayleaf-scene = { workspace = true }
-rapier3d = { workspace = true }
-rapier3d-f64 = { workspace = true }
-
+rapier3d = { workspace = true, optional = true }
+rapier3d-f64 = { workspace = true, optional = true }
+rapier2d = { workspace = true, optional = true }
+rapier2d-f64 = { workspace = true, optional = true }
 # On desktops each step spreads over a pool of worker threads (Rapier's `parallel`, through rayon).
 # The web player has one thread and keeps the single-threaded step. Both give the same results.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rapier3d = { workspace = true, features = ["parallel"] }
-rapier3d-f64 = { workspace = true, features = ["parallel"] }
+rapier3d = { workspace = true, optional = true, features = ["parallel"] }
+rapier3d-f64 = { workspace = true, optional = true, features = ["parallel"] }
+rapier2d = { workspace = true, optional = true, features = ["parallel"] }
+rapier2d-f64 = { workspace = true, optional = true, features = ["parallel"] }
+# The shared pool of worker threads, the one Rapier's `parallel` steps on.
+rayon = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

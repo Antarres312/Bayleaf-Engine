@@ -8,8 +8,11 @@
 //! or disappear during play are picked up on the next step.
 //!
 //! The 2D world lays every 2D body on one plane, whatever its object's Z (which only orders the
-//! drawing): bodies move along X and Y and turn about Z, and their shapes are slabs as deep as
-//! [`FLAT_DEPTH`]. 2D and 3D bodies do not meet.
+//! drawing): bodies move along X and Y and turn about Z. 2D and 3D bodies do not meet.
+//!
+//! Each world is its own Rapier build, a cargo feature of this crate: `three` (rapier3d) and `two`
+//! (rapier2d), both by default. A 2D game builds only `two`; a world whose feature is off is never
+//! made.
 //!
 //! On desktops a step runs on a pool of worker threads that every world shares ([`threads`]:
 //! the processor's threads up to [`MAX_THREADS`], or [`THREADS_VARIABLE`]); the web player steps
@@ -18,15 +21,16 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(any(feature = "three", feature = "two")))]
+compile_error!("bayleaf-physics needs a world: turn on its `three` feature, its `two` feature or both");
+
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
 
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DQuat, DVec3};
 use bayleaf_scene::Scene;
-use bayleaf_scene::components::{
-    BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Joint, Joint2d, JointKind, RigidBody, RigidBody2d, Transform, convex_outline,
-};
+use bayleaf_scene::components::{BodyKind, Transform};
 
 /// Length of one physics step, in seconds.
 pub const STEP: f32 = 1.0 / 60.0;
@@ -34,9 +38,6 @@ pub const STEP: f32 = 1.0 / 60.0;
 pub const MAX_STEPS_PER_FRAME: u32 = 5;
 /// Earth's gravity, in metres per second squared, pointing down.
 pub const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
-/// How deep, along Z, the 2D world's shapes are. Every 2D body lies on the same plane, so any depth
-/// works; it only has to be more than none.
-pub const FLAT_DEPTH: f64 = 1.0;
 
 /// Most worker threads physics takes by default, however many the processor has.
 pub const MAX_THREADS: usize = 8;
@@ -64,7 +65,7 @@ pub fn threads() -> usize {
 mod pool {
     use std::sync::{Arc, OnceLock};
 
-    pub(crate) use rapier3d::rayon::ThreadPool;
+    pub(crate) use rayon::ThreadPool;
 
     static SHARED: OnceLock<Option<Arc<ThreadPool>>> = OnceLock::new();
 
@@ -76,7 +77,7 @@ mod pool {
 
     /// A pool of `threads` workers.
     pub(crate) fn make(threads: usize) -> Option<Arc<ThreadPool>> {
-        rapier3d::rayon::ThreadPoolBuilder::new()
+        rayon::ThreadPoolBuilder::new()
             .num_threads(threads.clamp(1, super::THREADS_LIMIT))
             .thread_name(|i| format!("bayleaf-physics-{i}"))
             .build()
@@ -136,11 +137,13 @@ pub enum Precision {
 /// Distance from the world's centre beyond which single-precision physics loses accuracy.
 pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 
+/// The 3D world in single precision.
+#[cfg(feature = "three")]
 mod single {
     use super::{
-        BodyKind, CastShape, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH,
-        HashMap, Joint, Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
     };
+    use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
     use rapier3d::control as ctl;
     use rapier3d::parry::query::ShapeCastOptions;
     use rapier3d::prelude as rp;
@@ -158,11 +161,13 @@ mod single {
     include!("backend.rs");
 }
 
+/// The 3D world in double precision.
+#[cfg(feature = "three")]
 mod double {
     use super::{
-        BodyKind, CastShape, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH,
-        HashMap, Joint, Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
     };
+    use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
     use rapier3d_f64::control as ctl;
     use rapier3d_f64::parry::query::ShapeCastOptions;
     use rapier3d_f64::prelude as rp;
@@ -180,27 +185,106 @@ mod double {
     include!("backend.rs");
 }
 
-enum Backend {
-    // Boxed: each world is several kilobytes.
-    Single(Box<single::World>),
-    Double(Box<double::World>),
+/// The 2D world in single precision.
+#[cfg(feature = "two")]
+mod single2 {
+    use super::{
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
+    };
+    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, convex_outline};
+    use rapier2d::parry::query::ShapeCastOptions;
+    use rapier2d::prelude as rp;
+
+    type Real = f32;
+
+    fn real(v: f64) -> Real {
+        v as f32
+    }
+
+    fn wide(v: Real) -> f64 {
+        f64::from(v)
+    }
+
+    include!("backend2d.rs");
 }
 
-/// Runs `$body` with `$world` bound to the backend's world, whichever precision it has.
+/// The 2D world in double precision.
+#[cfg(feature = "two")]
+mod double2 {
+    use super::{
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
+    };
+    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, convex_outline};
+    use rapier2d_f64::parry::query::ShapeCastOptions;
+    use rapier2d_f64::prelude as rp;
+
+    type Real = f64;
+
+    fn real(v: f64) -> Real {
+        v
+    }
+
+    fn wide(v: Real) -> f64 {
+        v
+    }
+
+    include!("backend2d.rs");
+}
+
+enum Backend {
+    // Boxed: each world is several kilobytes.
+    #[cfg(feature = "three")]
+    Single(Box<single::World>),
+    #[cfg(feature = "three")]
+    Double(Box<double::World>),
+    #[cfg(feature = "two")]
+    Single2(Box<single2::World>),
+    #[cfg(feature = "two")]
+    Double2(Box<double2::World>),
+}
+
+/// Runs `$body` with `$world` bound to the backend's world, whichever kind and precision it has.
 macro_rules! on {
     ($backend:expr, $world:ident => $body:expr) => {
         match $backend {
+            #[cfg(feature = "three")]
             Backend::Single($world) => $body,
+            #[cfg(feature = "three")]
             Backend::Double($world) => $body,
+            #[cfg(feature = "two")]
+            Backend::Single2($world) => $body,
+            #[cfg(feature = "two")]
+            Backend::Double2($world) => $body,
         }
     };
 }
 
 impl Backend {
-    fn build(scene: &Scene, gravity: [f64; 3], precision: Precision, flat: bool) -> Self {
-        match precision {
-            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, flat))),
-            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, flat))),
+    /// The 3D world, if this build has it.
+    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision) -> Option<Self> {
+        #[cfg(feature = "three")]
+        return Some(match precision {
+            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity))),
+            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity))),
+        });
+        #[cfg(not(feature = "three"))]
+        {
+            let _ = (scene, gravity, precision);
+            None
+        }
+    }
+
+    /// The 2D world, if this build has it.
+    fn two(scene: &Scene, gravity: [f64; 3], precision: Precision) -> Option<Self> {
+        #[cfg(feature = "two")]
+        return Some(match precision {
+            Precision::Single => Backend::Single2(Box::new(single2::World::build(scene, gravity))),
+            Precision::Double => Backend::Double2(Box::new(double2::World::build(scene, gravity))),
+        });
+        #[cfg(not(feature = "two"))]
+        {
+            let _ = (scene, gravity, precision);
+            None
         }
     }
 }
@@ -232,16 +316,19 @@ impl Physics {
         Self::build_worlds(scene, gravity, precision, Worlds::BOTH)
     }
 
-    /// The worlds `worlds` asks for, with `gravity` (the 2D world leaves out its Z).
+    /// The worlds `worlds` asks for that this build has, with `gravity` (the 2D world leaves out its Z).
     pub fn build_worlds(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds) -> Self {
         Self {
-            three: worlds.three.then(|| Backend::build(scene, gravity, precision, false)),
-            two: worlds.two.then(|| Backend::build(scene, gravity, precision, true)),
+            three: if worlds.three { Backend::three(scene, gravity, precision) } else { None },
+            two: if worlds.two { Backend::two(scene, gravity, precision) } else { None },
             precision,
         }
     }
 
-    /// Which worlds it has.
+    /// The worlds this build can make: `three` and `two` as its features are on.
+    pub const BUILT: Worlds = Worlds { three: cfg!(feature = "three"), two: cfg!(feature = "two") };
+
+    /// Which worlds it has (those asked for that this build has).
     pub fn worlds(&self) -> Worlds {
         Worlds { three: self.three.is_some(), two: self.two.is_some() }
     }

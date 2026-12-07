@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 bayleaf-core = { workspace = true }
 bayleaf-scene = { workspace = true }
-bayleaf-physics = { workspace = true }
+bayleaf-physics = { workspace = true, features = ["three"] }
 anyhow = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }

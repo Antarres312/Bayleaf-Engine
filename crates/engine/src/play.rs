@@ -25,7 +25,7 @@ pub(crate) struct Play {
     pub(crate) particles: bayleaf_particles::Particles,
     since_reload_check: f32,
     /// Bodies of the objects with a Rigid Body or a Collider; `None` when the project turns physics off.
-    #[cfg(feature = "physics")]
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
     physics: Option<bayleaf_physics::Physics>,
     /// Whether play mode already said physics is not there.
     told_no_physics: bool,
@@ -37,7 +37,7 @@ pub(crate) struct Play {
     /// is not written over.
     saved_on_disk: Option<std::collections::BTreeMap<String, f64>>,
     /// Whether play mode already said single-precision physics is too far from the centre.
-    #[cfg(feature = "physics")]
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
     told_far: bool,
     /// Sound for this play session (heard or silent).
     #[cfg(feature = "audio")]
@@ -345,19 +345,19 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let (scripts, running) = (host.len(), host.running());
     #[cfg(feature = "audio")]
     let sound_open = crate::sound::open(session);
-    #[cfg(feature = "physics")]
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
     let physics = build_physics(session);
     // Particles starting on a model's surface read it from the project.
     let mut particles = bayleaf_particles::Particles::new();
     particles.set_base(session.script_dir());
     session.play = Some(Play {
-        #[cfg(feature = "physics")]
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         physics,
         told_no_physics: false,
         input_assets,
         told_outcome: false,
         saved_on_disk,
-        #[cfg(feature = "physics")]
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         told_far: false,
         snapshot,
         host,
@@ -444,7 +444,7 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
 /// The physics worlds for the playing scene, as Project Settings and the project's modules say:
 /// 3D with the 3D Physics module, 2D with the 2D Physics module; `None` when the settings turn
 /// physics off or neither module is on.
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
     let settings = crate::project_cmds::settings_of(session).physics;
     let precision = match settings.precision {
@@ -452,7 +452,7 @@ fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
         crate::project_cmds::PhysicsPrecision::Double => bayleaf_physics::Precision::Double,
     };
     let worlds = bayleaf_physics::Worlds {
-        three: crate::modules::is_on(session, "physics"),
+        three: cfg!(feature = "physics") && crate::modules::is_on(session, "physics"),
         two: cfg!(feature = "physics2d") && crate::modules::is_on(session, "physics2d"),
     };
     (settings.enabled && (worlds.three || worlds.two))
@@ -518,7 +518,7 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     let time = session.play.as_ref().map_or(0.0, |p| p.time);
     let dir = session.script_dir();
     host.load_scene(&mut session.scene, &dir, time, &input);
-    #[cfg(feature = "physics")]
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
     let physics = build_physics(session);
     if let Some(play) = session.play.as_mut() {
         play.host = host;
@@ -527,7 +527,7 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         crate::stream::clear(play);
         #[cfg(feature = "audio")]
         play.audio.as_ref().inspect(|audio| audio.with(bayleaf_audio::Mixer::stop_all));
-        #[cfg(feature = "physics")]
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         {
             play.physics = physics;
         }
@@ -764,7 +764,7 @@ fn step_parts(session: &mut Session, dt: f32) {
         let Some(play) = session.play.as_mut() else { return };
         play.time += f64::from(dt);
         play.host.with_input(|set| set.step(&input));
-        #[cfg(feature = "physics")]
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         if let Some(physics) = &play.physics {
             play.host.set_velocities(physics.velocities());
             play.host.set_grounded(physics.grounded());
@@ -789,7 +789,7 @@ fn step_parts(session: &mut Session, dt: f32) {
             }
         });
         let physics = bayleaf_core::time::Instant::now();
-        #[cfg(feature = "physics")]
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         if let Some(play) = session.play.as_mut()
             && let Some(physics) = play.physics.as_mut()
         {
@@ -868,27 +868,27 @@ fn apply_requests(session: &mut Session) {
                 }
             }
             Request::Push { by, object, impulse } => physics_request(session, by, object, "has no dynamic Rigid Body to push", |_p| {
-                #[cfg(feature = "physics")]
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
                 return _p.physics.as_mut().map(|p| p.apply_impulse(object, impulse));
-                #[cfg(not(feature = "physics"))]
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
                 return {
                     let _ = impulse;
                     None
                 };
             }),
             Request::SetVelocity { by, object, velocity } => physics_request(session, by, object, "has no dynamic Rigid Body to push", |_p| {
-                #[cfg(feature = "physics")]
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
                 return _p.physics.as_mut().map(|p| p.set_velocity(object, velocity));
-                #[cfg(not(feature = "physics"))]
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
                 return {
                     let _ = velocity;
                     None
                 };
             }),
             Request::Walk { by, object, velocity } => physics_request(session, by, object, "has no Character to walk", |_p| {
-                #[cfg(feature = "physics")]
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
                 return _p.physics.as_mut().map(|p| p.walk(object, velocity));
-                #[cfg(not(feature = "physics"))]
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
                 return {
                     let _ = velocity;
                     None
@@ -896,12 +896,12 @@ fn apply_requests(session: &mut Session) {
             }),
             Request::Jump { by, object, speed } => physics_request(session, by, object, "has no Character to jump", |_p| {
                 // A character in the air does not jump; that is not a mistake.
-                #[cfg(feature = "physics")]
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
                 return _p.physics.as_mut().map(|p| {
                     p.jump(object, speed);
                     p.is_character(object)
                 });
-                #[cfg(not(feature = "physics"))]
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
                 return {
                     let _ = speed;
                     None
@@ -1008,7 +1008,8 @@ fn physics_request(
             if std::mem::replace(&mut play.told_no_physics, true) {
                 return;
             }
-            let why = if cfg!(feature = "physics") { "physics is off in the project settings" } else { "this build has no physics" };
+            let why =
+                if cfg!(any(feature = "physics", feature = "physics2d")) { "physics is off in the project settings" } else { "this build has no physics" };
             session.log(Level::Error, format!("[{who}] {why}; impulses and velocities do nothing"));
         }
     }
@@ -1035,7 +1036,7 @@ fn physics_raycast(session: &mut Session, params: &Value) -> Result<Value, Comma
     cast(session, p)
 }
 
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
     use bayleaf_core::math::DVec3;
     let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
@@ -1044,7 +1045,7 @@ fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> 
 }
 
 /// Asks the playing physics, or outside play the scene as it is, and gives back the answer.
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physics) -> Option<T>) -> Result<Option<T>, CommandError> {
     Ok(match session.play.as_ref().and_then(|play| play.physics.as_ref()) {
         Some(physics) => ask(physics),
@@ -1058,7 +1059,7 @@ fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physic
 }
 
 /// What a ray or a cast shape hit, as a command gives it back.
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn hit_value(session: &Session, hit: Option<bayleaf_physics::RayHit>) -> Value {
     match hit {
         Some(hit) => json!({
@@ -1073,7 +1074,7 @@ fn hit_value(session: &Session, hit: Option<bayleaf_physics::RayHit>) -> Value {
     }
 }
 
-#[cfg(not(feature = "physics"))]
+#[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn cast(_: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
     let _ = p.distance;
     Err(CommandError::Failed("this build has no physics".to_owned()))
@@ -1138,7 +1139,7 @@ fn physics_cast_shape(session: &mut Session, params: &Value) -> Result<Value, Co
     cast_shape(session, shape, &p)
 }
 
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn cast_shape(session: &mut Session, (kind, size): (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
     use bayleaf_core::math::DVec3;
     use bayleaf_physics::CastShape;
@@ -1156,7 +1157,7 @@ fn cast_shape(session: &mut Session, (kind, size): (CastShapeKind, [f64; 3]), p:
     Ok(hit_value(session, hit))
 }
 
-#[cfg(not(feature = "physics"))]
+#[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
     let _ = (shape, p.distance);
     Err(CommandError::Failed("this build has no physics".to_owned()))
@@ -1273,7 +1274,7 @@ fn apply_rules(session: &mut Session) {
     for id in bayleaf_gameplay::rules::fallen(&session.scene, &rules) {
         let Some(placed) = bayleaf_gameplay::rules::placed_at_start(&session.scene, id) else { continue };
         let _ = session.scene.set(id, placed);
-        #[cfg(feature = "physics")]
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         if let (Some(play), Some(world)) = (session.play.as_mut(), session.scene.world_matrix(id))
             && let Some(physics) = play.physics.as_mut()
         {
@@ -1418,7 +1419,7 @@ fn game_saved_clear(session: &mut Session, params: &Value) -> Result<Value, Comm
 }
 
 /// The message name scripts get for a physics contact.
-#[cfg(feature = "physics")]
+#[cfg(any(feature = "physics", feature = "physics2d"))]
 fn contact_name(kind: bayleaf_physics::ContactKind) -> &'static str {
     match kind {
         bayleaf_physics::ContactKind::CollisionStart => "collision",
