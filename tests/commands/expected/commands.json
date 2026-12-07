@@ -368,6 +368,15 @@
     "enabled": true
   },
   {
+    "id": "physics.castShape",
+    "label": "Cast Physics Shape",
+    "menu": "",
+    "shortcut": "",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "play.scene.load",
     "label": "Load Scene in Play",
     "menu": "",

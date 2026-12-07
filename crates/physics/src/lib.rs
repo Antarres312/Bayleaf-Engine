@@ -102,13 +102,25 @@ pub struct Contact {
     pub kind: ContactKind,
 }
 
-/// What a ray hit.
+/// What a ray or a cast shape hit. For a shape, the distance is how far its centre went, the point
+/// where it touched the collider, and the normal the collider's surface there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayHit {
     pub object: StableId,
     pub distance: f64,
     pub point: DVec3,
     pub normal: DVec3,
+}
+
+/// A shape to cast through the worlds, centred on its own origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CastShape {
+    /// A ball of this radius; it meets 2D colliders as a circle.
+    Ball(f64),
+    /// A box of these half sizes.
+    Box(DVec3),
+    /// An upright capsule: half its straight part's height, and its radius.
+    Capsule(f64, f64),
 }
 
 /// How precisely physics counts positions.
@@ -126,10 +138,11 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 
 mod single {
     use super::{
-        BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH, HashMap, Joint,
-        Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
+        BodyKind, CastShape, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH,
+        HashMap, Joint, Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
     };
     use rapier3d::control as ctl;
+    use rapier3d::parry::query::ShapeCastOptions;
     use rapier3d::prelude as rp;
 
     type Real = f32;
@@ -147,10 +160,11 @@ mod single {
 
 mod double {
     use super::{
-        BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH, HashMap, Joint,
-        Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
+        BodyKind, CastShape, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH,
+        HashMap, Joint, Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
     };
     use rapier3d_f64::control as ctl;
+    use rapier3d_f64::parry::query::ShapeCastOptions;
     use rapier3d_f64::prelude as rp;
 
     type Real = f64;
@@ -323,6 +337,28 @@ impl Physics {
         let (object, distance, normal) =
             self.backends().filter_map(|b| on!(b, w => w.raycast(origin, direction, max, skip))).min_by(|a, b| a.1.total_cmp(&b.1))?;
         Some(RayHit { object, distance, point: origin + direction * distance, normal })
+    }
+
+    /// The first collider a shape hits when it moves from `origin`, turned by `rotation`, along
+    /// `direction` (need not be unit length) up to `max`, leaving out `skip`'s body and triggers.
+    /// A shape that starts touching a collider hits it at distance 0. In the 2D world the shape
+    /// moves along its X and Y at every Z, turned only about Z, as 2D bodies meet; the point is
+    /// then at the depth the shape's centre has when it touches. `None` for a shape that is not
+    /// finite or not larger than nothing.
+    pub fn shape_cast(&self, shape: CastShape, origin: DVec3, rotation: DQuat, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<RayHit> {
+        let direction = direction.try_normalize()?;
+        let sized = match shape {
+            CastShape::Ball(r) => r.is_finite() && r > 0.0,
+            CastShape::Box(half) => half.is_finite() && half.min_element() > 0.0,
+            CastShape::Capsule(half, r) => half.is_finite() && half >= 0.0 && r.is_finite() && r > 0.0,
+        };
+        if !sized || !rotation.is_finite() {
+            return None;
+        }
+        let rotation = rotation.normalize();
+        let (object, distance, point, normal) =
+            self.backends().filter_map(|b| on!(b, w => w.shape_cast(shape, origin, rotation, direction, max, skip))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(RayHit { object, distance, point, normal })
     }
 
     /// Every body's velocity, for scripts to read during a step.

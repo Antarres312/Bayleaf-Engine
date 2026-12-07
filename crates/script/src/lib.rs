@@ -667,6 +667,42 @@ impl WorldView {
         }
         best
     }
+
+    /// The nearest shape a ball of `radius` hits when it moves from `origin` along `direction`
+    /// (unit length) up to `max`, other than `skip`: its index, the distance the ball's centre went
+    /// and where it touched. A ball that starts touching a shape hits it at 0. 2D shapes, endless
+    /// along Z, meet it as a circle. A ball of radius 0 is a ray.
+    fn sweep(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId) -> Option<(usize, f64, DVec3)> {
+        if radius <= 0.0 {
+            return self.raycast(origin, direction, max, skip).map(|(index, t)| (index, t, origin + direction * t));
+        }
+        let layout = self.layout()?;
+        let worlds = self.worlds();
+        let placed = |index: usize| {
+            let (spec, world) = (layout.shapes.get(index)?.as_ref()?, worlds.get(index)?);
+            let (pose, shape) = spec.rigid(*world);
+            // A rigid pose keeps lengths, so the ball stays round and the distance stays the world's.
+            (pose.determinant().abs() >= 1e-12).then(|| (pose.inverse(), pose, shape))
+        };
+        let mut best: Option<(usize, f64)> = None;
+        for (index, id) in layout.ids.iter().enumerate() {
+            if *id == skip {
+                continue;
+            }
+            let Some((inverse, _, shape)) = placed(index) else { continue };
+            let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
+            if let Some(t) = shape.swept_hit(o, d, radius).filter(|t| *t <= max)
+                && best.is_none_or(|(_, b)| t < b)
+            {
+                best = Some((index, t));
+            }
+        }
+        let (index, t) = best?;
+        let (inverse, pose, shape) = placed(index)?;
+        let centre = inverse.transform_point3(origin + direction * t);
+        Some((index, t, pose.transform_point3(shape.closest(centre))))
+    }
+
     /// The handles of the objects that are `kind` (a component or a script, see `kind_key`), in
     /// hierarchy order.
     fn with_kind(&self, kind: &str) -> impl Iterator<Item = i32> + '_ {
@@ -1393,6 +1429,125 @@ impl RayShape {
     }
 }
 
+impl RayShape {
+    /// The smallest `t >= 0` where a ball of radius `r` at `o + t d` touches the shape: where the
+    /// ray meets the shape grown by `r` all round.
+    fn swept_hit(&self, o: DVec3, d: DVec3, r: f64) -> Option<f64> {
+        match *self {
+            RayShape::Box(lo, hi) => rounded_box_hit(o, d, lo, hi, r),
+            RayShape::Sphere(s) => sphere_hit(o, d, DVec3::ZERO, s + r),
+            RayShape::Capsule(half, s) => RayShape::Capsule(half, s + r).hit(o, d),
+            RayShape::Disc(center, s) => disc_hit(o, d, center, s + r),
+            RayShape::Stadium(center, half, s) => RayShape::Stadium(center, half, s + r).hit(o, d),
+            RayShape::Polygon(ref corners) => {
+                // The outline grown by r: itself, a band r wide on each side of each edge, and a
+                // circle at each corner.
+                let mut best = polygon_hit(o, d, corners);
+                for (i, a) in corners.iter().enumerate() {
+                    let b = corners[(i + 1) % corners.len()];
+                    best = nearer(best, disc_hit(o, d, DVec3::new(a[0], a[1], 0.0), r));
+                    let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                    if length < 1e-12 {
+                        continue;
+                    }
+                    // Outward, for a counter-clockwise outline, r long.
+                    let n = [(b[1] - a[1]) / length * r, (a[0] - b[0]) / length * r];
+                    let band = [[a[0] + n[0], a[1] + n[1]], [b[0] + n[0], b[1] + n[1]], [b[0] - n[0], b[1] - n[1]], [a[0] - n[0], a[1] - n[1]]];
+                    best = nearer(best, polygon_hit(o, d, &band));
+                }
+                best
+            }
+        }
+    }
+
+    /// The point of the shape nearest to `p`: `p` itself when it is inside. 2D shapes give it at
+    /// `p`'s Z.
+    fn closest(&self, p: DVec3) -> DVec3 {
+        /// The point within `r` of `q` nearest to `p`.
+        fn toward(q: DVec3, p: DVec3, r: f64) -> DVec3 {
+            let off = p - q;
+            if off.length() <= r { p } else { q + off.normalize() * r }
+        }
+        match *self {
+            RayShape::Box(lo, hi) => p.clamp(lo, hi),
+            RayShape::Sphere(r) => toward(DVec3::ZERO, p, r),
+            RayShape::Capsule(half, r) => toward(DVec3::new(0.0, p.y.clamp(-half, half), 0.0), p, r),
+            RayShape::Disc(center, r) => toward(DVec3::new(center.x, center.y, p.z), p, r),
+            RayShape::Stadium(center, half, r) => toward(DVec3::new(center.x, p.y.clamp(center.y - half, center.y + half), p.z), p, r),
+            RayShape::Polygon(ref corners) => {
+                if polygon_hit(p, DVec3::ZERO, corners).is_some() {
+                    return p;
+                }
+                let mut best = (f64::INFINITY, p);
+                for (i, a) in corners.iter().enumerate() {
+                    let b = corners[(i + 1) % corners.len()];
+                    let (a, b) = (DVec3::new(a[0], a[1], p.z), DVec3::new(b[0], b[1], p.z));
+                    let edge = b - a;
+                    let along = if edge.length_squared() < 1e-24 { 0.0 } else { ((p - a).dot(edge) / edge.length_squared()).clamp(0.0, 1.0) };
+                    let q = a + edge * along;
+                    if q.distance_squared(p) < best.0 {
+                        best = (q.distance_squared(p), q);
+                    }
+                }
+                best.1
+            }
+        }
+    }
+}
+
+/// The nearer of two hits.
+fn nearer(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        _ => a.or(b),
+    }
+}
+
+/// The smallest `t >= 0` where the ray is within `r` of the box from `lo` to `hi` (whose Z may be
+/// endless): inside the box grown along one axis, or within `r` of one of its edges.
+fn rounded_box_hit(o: DVec3, d: DVec3, lo: DVec3, hi: DVec3, r: f64) -> Option<f64> {
+    let mut best = None;
+    for axis in 0..3 {
+        let mut grow = DVec3::ZERO;
+        grow[axis] = r;
+        best = nearer(best, box_hit(o, d, lo - grow, hi + grow));
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for cu in [lo[u], hi[u]] {
+            for cv in [lo[v], hi[v]] {
+                if cu.is_finite() && cv.is_finite() {
+                    best = nearer(best, edge_hit(o, d, axis, [(u, cu), (v, cv)], [lo[axis], hi[axis]], r));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The smallest `t >= 0` where the ray is within `r` of the segment along `axis` that runs where
+/// the other two axes are at `at`, between `ends` along it (either end may be endless).
+fn edge_hit(o: DVec3, d: DVec3, axis: usize, at: [(usize, f64); 2], ends: [f64; 2], r: f64) -> Option<f64> {
+    let [(u, cu), (v, cv)] = at;
+    let (ou, ov) = (o[u] - cu, o[v] - cv);
+    let within = |t: f64| (ends[0]..=ends[1]).contains(&(o[axis] + t * d[axis]));
+    let (a, b, c) = (d[u] * d[u] + d[v] * d[v], ou * d[u] + ov * d[v], ou * ou + ov * ov - r * r);
+    if c <= 0.0 && within(0.0) {
+        return Some(0.0);
+    }
+    let mut best = None;
+    if a > 1e-12 && b * b - a * c >= 0.0 {
+        let t = (-b - (b * b - a * c).sqrt()) / a;
+        if t >= 0.0 && within(t) {
+            best = Some(t);
+        }
+    }
+    for end in ends.into_iter().filter(|e| e.is_finite()) {
+        let mut center = DVec3::ZERO;
+        (center[axis], center[u], center[v]) = (end, cu, cv);
+        best = nearer(best, sphere_hit(o, d, center, r));
+    }
+    best
+}
+
 fn sphere_hit(o: DVec3, d: DVec3, center: DVec3, r: f64) -> Option<f64> {
     let oc = o - center;
     let (a, b, c) = (d.length_squared(), oc.dot(d), oc.length_squared() - r * r);
@@ -1493,6 +1648,19 @@ impl ShapeSpec {
                 (pose, shape)
             }
             ShapeSpec::Half(half) => (world, RayShape::Box(-half, half)),
+        }
+    }
+
+    /// As [`placed`](Self::placed), in a pose that only moves and turns: a mesh's or sprite's box
+    /// takes the object's world scale into its size, so a ball keeps its shape against it.
+    fn rigid(&self, world: DMat4) -> (DMat4, RayShape) {
+        match *self {
+            ShapeSpec::Half(half) => {
+                let (scale, rotation, translation) = world.to_scale_rotation_translation();
+                let half = half * scale.abs();
+                (DMat4::from_rotation_translation(rotation, translation), RayShape::Box(-half, half))
+            }
+            _ => self.placed(world),
         }
     }
 }

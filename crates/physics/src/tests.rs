@@ -452,6 +452,42 @@ fn rays_in_2d_hit_shapes_at_any_depth_but_not_along_z() {
     assert!(physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, None).is_none(), "a ray along Z has no length on the plane");
 }
 
+#[test]
+fn cast_shapes_stop_where_they_first_touch_in_3d_and_on_the_plane() {
+    use super::CastShape;
+    use bayleaf_core::math::{DQuat, DVec3};
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        floor(&mut scene);
+        let flat = floor_2d(&mut scene, -2.0);
+        let three = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: true, two: false });
+        let down = DVec3::NEG_Y;
+        let cast = |physics: &Physics, shape, origin: [f64; 3], turn| physics.shape_cast(shape, origin.into(), turn, down, 100.0, None);
+        let ball = cast(&three, CastShape::Ball(0.5), [0.0, 10.0, 0.0], DQuat::IDENTITY).expect("the floor is under the ball");
+        assert!((ball.distance - 9.5).abs() < 1e-3, "the ball stops with its side on the floor: {ball:?}");
+        assert!(ball.point.y.abs() < 1e-3 && ball.normal.y > 0.99, "it touches the top: {ball:?}");
+        let flat_box = cast(&three, CastShape::Box(DVec3::new(1.0, 0.25, 1.0)), [0.0, 10.0, 0.0], DQuat::IDENTITY).unwrap();
+        let tipped = cast(&three, CastShape::Box(DVec3::new(1.0, 0.25, 1.0)), [0.0, 10.0, 0.0], DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4)).unwrap();
+        assert!(tipped.distance < flat_box.distance - 0.5, "a box on its corner reaches lower: {tipped:?} {flat_box:?}");
+        let inside = cast(&three, CastShape::Ball(0.5), [0.0, -0.2, 0.0], DQuat::IDENTITY).expect("it starts in the floor");
+        assert!(inside.distance.abs() < 1e-6, "a shape that starts touching hits at once: {inside:?}");
+
+        let two = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: false, two: true });
+        let circle = cast(&two, CastShape::Ball(0.5), [0.0, 10.0, 7.0], DQuat::IDENTITY).expect("the 2D floor is met at any depth");
+        assert_eq!(circle.object, flat);
+        assert!((circle.distance - ball.distance).abs() < 1e-3 && (circle.point.z - 7.0).abs() < 1e-6, "as in 3D, at the ball's depth: {circle:?}");
+        let capsule = cast(&two, CastShape::Capsule(0.5, 0.25), [0.0, 10.0, 0.0], DQuat::IDENTITY).unwrap();
+        assert!(capsule.distance < circle.distance, "the taller capsule touches sooner: {capsule:?}");
+        let tipped_2d = cast(&two, CastShape::Box(DVec3::new(1.0, 0.25, 1.0)), [0.0, 10.0, 0.0], DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4)).unwrap();
+        assert!((tipped_2d.distance - tipped.distance).abs() < 1e-2, "a box turned on the plane meets it by its outline: {tipped_2d:?}");
+        assert!(
+            two.shape_cast(CastShape::Ball(0.5), DVec3::new(0.0, 10.0, 7.0), DQuat::IDENTITY, DVec3::NEG_Z, 100.0, None).is_none(),
+            "no length on the plane"
+        );
+        assert!(three.shape_cast(CastShape::Ball(-1.0), DVec3::Y, DQuat::IDENTITY, down, 100.0, None).is_none(), "a shape of no size casts nothing");
+    }
+}
+
 fn joint_2d(kind: &str, anchor: [f32; 2], angle: f32) -> serde_json::Value {
     json!({"kind": kind, "connected": "", "anchor": anchor, "angle": angle, "limited": false, "lower": -45, "upper": 45, "motorSpeed": 0, "motorForce": 0})
 }

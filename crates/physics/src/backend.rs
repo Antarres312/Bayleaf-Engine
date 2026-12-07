@@ -410,6 +410,61 @@ impl World {
         Some((*self.owners.get(&collider)?, wide(hit.time_of_impact) / along, from_vector(hit.normal)))
     }
 
+    /// The first collider a shape turned by `rotation` hits when it moves from `origin` along
+    /// `direction` (unit length) up to `max`, leaving out `skip`'s own body and triggers: the
+    /// object, the distance its centre went, where it touched and the collider's normal there. In
+    /// the 2D world the shape moves along its X and Y on the plane, turned only about Z, and the
+    /// distance is still measured along `direction`.
+    pub(crate) fn shape_cast(
+        &self,
+        shape: CastShape,
+        origin: DVec3,
+        rotation: DQuat,
+        direction: DVec3,
+        max: f64,
+        skip: Option<StableId>,
+    ) -> Option<(StableId, f64, DVec3, DVec3)> {
+        let mut filter = rp::QueryFilter::default().exclude_sensors();
+        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
+            filter = filter.exclude_rigid_body(body.handle);
+        }
+        let (start, rotation, moving, along) = if self.flat {
+            let planar = DVec3::new(direction.x, direction.y, 0.0);
+            let along = planar.length();
+            if along < 1e-9 {
+                return None;
+            }
+            // Only the turn about Z: where the shape's X axis points on the plane.
+            let x = rotation * DVec3::X;
+            let turn = if x.x.abs() + x.y.abs() < 1e-9 { DQuat::IDENTITY } else { DQuat::from_rotation_z(x.y.atan2(x.x)) };
+            (DVec3::new(origin.x, origin.y, 0.0), turn, planar / along, along)
+        } else {
+            (origin, rotation, direction, 1.0)
+        };
+        let cast = match shape {
+            CastShape::Ball(r) => rp::SharedShape::ball(real(r)),
+            // On the plane a box is a slab as thin as the 2D world's own, so it meets them by its outline.
+            CastShape::Box(half) => rp::SharedShape::cuboid(real(half.x), real(half.y), real(if self.flat { FLAT_DEPTH * 0.25 } else { half.z })),
+            CastShape::Capsule(half, r) => rp::SharedShape::capsule_y(real(half), real(r)),
+        };
+        let turn = rp::Rotation::from_xyzw(real(rotation.x), real(rotation.y), real(rotation.z), real(rotation.w));
+        let pose = rp::Pose::from_parts(vector(start), turn);
+        let options = ShapeCastOptions {
+            max_time_of_impact: real(max * along),
+            target_distance: real(0.0),
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let (collider, hit) = self.world.cast_shape(&pose, vector(moving), &*cast, options, filter)?;
+        let distance = wide(hit.time_of_impact) / along;
+        let (mut point, mut normal) = (from_vector(hit.witness1), from_vector(hit.normal1));
+        if self.flat {
+            point.z = origin.z + direction.z * distance;
+            normal = normal.with_z(0.0).normalize_or_zero();
+        }
+        Some((*self.owners.get(&collider)?, distance, point, normal))
+    }
+
     fn dynamic_body(&mut self, id: StableId) -> Option<&mut rp::RigidBody> {
         let body = self.bodies.get(&id).filter(|b| b.kind == BodyKind::Dynamic)?;
         self.world.bodies.get_mut(body.handle)

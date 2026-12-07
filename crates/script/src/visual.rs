@@ -1051,8 +1051,13 @@ pub const CATALOG: Catalog = Catalog {
             kind: "raycast",
             label: "Cast Ray",
             category: "Object",
-            description: "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where.",
-            inputs: &[vector("origin", "Origin", [0.0; 3]), vector("direction", "Direction", [0.0, -1.0, 0.0]), number("distance", "Distance", Float, 100.0)],
+            description: "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle): Hit Distance is how far its centre went, and Hit Point where it touched.",
+            inputs: &[
+                vector("origin", "Origin", [0.0; 3]),
+                vector("direction", "Direction", [0.0, -1.0, 0.0]),
+                number("distance", "Distance", Float, 100.0),
+                number("radius", "Radius", Float, 0.0),
+            ],
             outputs: &[pin("hit", "Hit", Bool), pin("distance", "Hit Distance", Float), pin("point", "Hit Point", Vec3)],
             settings: &[],
             unique: false,
@@ -3133,10 +3138,11 @@ impl Compiler<'_> {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
                 let [dx, dy, dz] = self.input(node, "direction").and_then(|v| as_vec(node, v))?;
                 let max = self.input(node, "distance").and_then(|v| as_float(node, v))?;
-                let args = format!("{ox} {oy} {oz} {dx} {dy} {dz} {max}");
+                let radius = self.input(node, "radius").and_then(|v| as_float(node, v))?;
+                let args = format!("{ox} {oy} {oz} {dx} {dy} {dz} {radius} {max}");
                 let at = |offset: u32| format!("(call $ray_value {args} (i32.const {offset}))");
                 match pin {
-                    "hit" => Val::B(format!("(i32.ne (call $raycast {args} (i32.const 48)) (i32.const 0))")),
+                    "hit" => Val::B(format!("(i32.ne (call $ray {args}) (i32.const 0))")),
                     "distance" => Val::F(at(0)),
                     _ => Val::V([at(4), at(8), at(12)]),
                 }
@@ -3689,7 +3695,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "apply_impulse" (func $apply_impulse (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
-  (import "bayleaf" "raycast" (func $raycast (param f32 f32 f32 f32 f32 f32 f32 i32) (result i32)))
+  (import "bayleaf" "sweep" (func $sweep (param i32 i32) (result i32)))
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))
@@ -3720,9 +3726,21 @@ const PRELUDE: &str = r#"(module
   (func $state_f64 (param $scope i32) (param $handle i32) (param $at i32) (param $len i32) (result f64)
     (drop (call $state_get (local.get $scope) (local.get $handle) (local.get $at) (local.get $len) (i32.const 128)))
     (f64.load (i32.const 128)))
-  ;; Casts a ray and returns the result value at $offset (0 distance, 4/8/12 hit point x/y/z; bytes 48..64).
-  (func $ray_value (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $max f32) (param $offset i32) (result f32)
-    (drop (call $raycast (local.get $ox) (local.get $oy) (local.get $oz) (local.get $dx) (local.get $dy) (local.get $dz) (local.get $max) (i32.const 48)))
+  ;; Casts a ray, or a ball of radius $r along it, through bytes 256..288; returns the handle hit
+  ;; and leaves the distance and the hit point x/y/z at bytes 48..64.
+  (func $ray (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (result i32)
+    (f32.store (i32.const 256) (local.get $ox))
+    (f32.store (i32.const 260) (local.get $oy))
+    (f32.store (i32.const 264) (local.get $oz))
+    (f32.store (i32.const 268) (local.get $dx))
+    (f32.store (i32.const 272) (local.get $dy))
+    (f32.store (i32.const 276) (local.get $dz))
+    (f32.store (i32.const 280) (local.get $r))
+    (f32.store (i32.const 284) (local.get $max))
+    (call $sweep (i32.const 256) (i32.const 48)))
+  ;; Casts a ray (or a ball) and returns the result value at $offset (0 distance, 4/8/12 hit point x/y/z).
+  (func $ray_value (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (param $offset i32) (result f32)
+    (drop (call $ray (local.get $ox) (local.get $oy) (local.get $oz) (local.get $dx) (local.get $dy) (local.get $dz) (local.get $r) (local.get $max)))
     (f32.load (i32.add (i32.const 48) (local.get $offset))))
   ;; Part $offset (0, 4 or 8) of a component field of the object with handle h, read through bytes 160..172.
   (func $field_value (param $h i32) (param $c i32) (param $cl i32) (param $f i32) (param $fl i32) (param $offset i32) (result f32)

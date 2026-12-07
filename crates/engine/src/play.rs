@@ -186,6 +186,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             run: physics_raycast,
         },
         CommandSpec {
+            id: "physics.castShape",
+            label: "Cast Physics Shape",
+            menu: "",
+            shortcut: "",
+            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: physics_cast_shape,
+        },
+        CommandSpec {
             id: "play.scene.load",
             label: "Load Scene in Play",
             menu: "",
@@ -1028,16 +1039,28 @@ fn physics_raycast(session: &mut Session, params: &Value) -> Result<Value, Comma
 fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
     use bayleaf_core::math::DVec3;
     let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
-    let hit = match session.play.as_ref().and_then(|play| play.physics.as_ref()) {
-        Some(physics) => physics.raycast(origin, direction, p.distance, None),
+    let hit = query_physics(session, |physics| physics.raycast(origin, direction, p.distance, None))?;
+    Ok(hit_value(session, hit))
+}
+
+/// Asks the playing physics, or outside play the scene as it is, and gives back the answer.
+#[cfg(feature = "physics")]
+fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physics) -> Option<T>) -> Result<Option<T>, CommandError> {
+    Ok(match session.play.as_ref().and_then(|play| play.physics.as_ref()) {
+        Some(physics) => ask(physics),
         None => {
             if !crate::project_cmds::settings_of(session).physics.enabled {
                 return Err(CommandError::Failed("physics is off in the project settings".to_owned()));
             }
-            build_physics(session).and_then(|physics| physics.raycast(origin, direction, p.distance, None))
+            build_physics(session).and_then(|physics| ask(&physics))
         }
-    };
-    Ok(match hit {
+    })
+}
+
+/// What a ray or a cast shape hit, as a command gives it back.
+#[cfg(feature = "physics")]
+fn hit_value(session: &Session, hit: Option<bayleaf_physics::RayHit>) -> Value {
+    match hit {
         Some(hit) => json!({
             "hit": true,
             "object": hit.object,
@@ -1047,12 +1070,95 @@ fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> 
             "normal": hit.normal.to_array(),
         }),
         None => json!({ "hit": false }),
-    })
+    }
 }
 
 #[cfg(not(feature = "physics"))]
 fn cast(_: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
     let _ = p.distance;
+    Err(CommandError::Failed("this build has no physics".to_owned()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CastShapeParams {
+    shape: String,
+    radius: Option<f64>,
+    size: Option<[f64; 3]>,
+    height: Option<f64>,
+    #[serde(default)]
+    rotation: [f64; 3],
+    origin: [f64; 3],
+    direction: [f64; 3],
+    #[serde(default = "default_ray_distance")]
+    distance: f64,
+}
+
+/// The kind of shape a `physics.castShape` asks for. Its sizes go with it, as halves: a ball's
+/// radius, a box's half size, or a capsule's half straight height and radius.
+#[derive(Clone, Copy, Debug)]
+enum CastShapeKind {
+    Ball,
+    Box,
+    Capsule,
+}
+
+fn physics_cast_shape(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: CastShapeParams = parse(params)?;
+    let finite = p.origin.iter().chain(&p.direction).chain(&p.rotation).all(|v| v.is_finite()) && p.distance.is_finite() && p.distance >= 0.0;
+    if !finite || p.direction.iter().all(|v| *v == 0.0) {
+        return Err(CommandError::BadParams("give a finite origin and rotation, a direction that is not zero, and a distance of 0 or more".to_owned()));
+    }
+    let positive = |v: Option<f64>, what: &str| match v {
+        Some(v) if v.is_finite() && v > 0.0 => Ok(v),
+        _ => Err(CommandError::BadParams(format!("a {} needs a {what} above 0", p.shape))),
+    };
+    let unused = |given: bool, what: &str| if given { Err(CommandError::BadParams(format!("a {} has no {what}", p.shape))) } else { Ok(()) };
+    let shape = match p.shape.as_str() {
+        "ball" => {
+            unused(p.size.is_some(), "size")?;
+            unused(p.height.is_some(), "height")?;
+            (CastShapeKind::Ball, [positive(p.radius, "radius")?, 0.0, 0.0])
+        }
+        "box" => {
+            unused(p.radius.is_some(), "radius")?;
+            unused(p.height.is_some(), "height")?;
+            let size = p.size.filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0));
+            let size = size.ok_or_else(|| CommandError::BadParams("a box needs a size of three numbers above 0".to_owned()))?;
+            (CastShapeKind::Box, size.map(|v| v * 0.5))
+        }
+        "capsule" => {
+            unused(p.size.is_some(), "size")?;
+            let radius = positive(p.radius, "radius")?;
+            let height = positive(p.height, "height")?;
+            (CastShapeKind::Capsule, [(height * 0.5 - radius).max(0.0), radius, 0.0])
+        }
+        other => return Err(CommandError::BadParams(format!("there is no shape {other:?}; the shapes are ball, box and capsule"))),
+    };
+    cast_shape(session, shape, &p)
+}
+
+#[cfg(feature = "physics")]
+fn cast_shape(session: &mut Session, (kind, size): (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
+    use bayleaf_core::math::DVec3;
+    use bayleaf_physics::CastShape;
+    let shape = match kind {
+        CastShapeKind::Ball => CastShape::Ball(size[0]),
+        CastShapeKind::Box => CastShape::Box(DVec3::from(size)),
+        CastShapeKind::Capsule => CastShape::Capsule(size[0], size[1]),
+    };
+    let rotation = bayleaf_scene::components::Transform { position: [0.0; 3], rotation: p.rotation.map(|v| v as f32), scale: [1.0; 3] }
+        .matrix()
+        .to_scale_rotation_translation()
+        .1;
+    let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
+    let hit = query_physics(session, |physics| physics.shape_cast(shape, origin, rotation, direction, p.distance, None))?;
+    Ok(hit_value(session, hit))
+}
+
+#[cfg(not(feature = "physics"))]
+fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
+    let _ = (shape, p.distance);
     Err(CommandError::Failed("this build has no physics".to_owned()))
 }
 

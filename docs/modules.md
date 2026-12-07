@@ -80,7 +80,7 @@ skeletons):
 | `render2d` 2D Drawing | Sprites and sprite sheets, layers and order in a layer, a 2D camera (orthographic, pixel snapping), 2D materials. The Scene view's 2D mode: a flat view of the XY plane, 2D move, rotate and scale handles. |
 | `tilemap` Tile Maps | Tile sets from images, painting tiles in the Scene view, tile collision shapes for `physics2d` |
 | `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one |
-| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts (shape casts later) |
+| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts |
 | `lights2d` 2D Lights (later) | Point and area lights and shadows for sprites |
 
 The 3D set splits the same way: `render3d` (meshes, lit materials, shadows, sky, lighting assets),
@@ -146,7 +146,9 @@ in the world too.
      per set (step 4). The Joint 2D (fixed, hinge about the plane's Z, or slider along an angle in
      the plane, with limits and a motor; scene format 31) holds a 2D body to another or to the
      world; on the plane a joint holds only what a 2D body can move, so it never fights the
-     body's own locks. 2D shape casts come later.
+     body's own locks. Shape casts: `physics.castShape` moves a ball, a box or a capsule through
+     the worlds (2D colliders meet it turned only about Z, at any depth), and scripts' rays take a
+     radius (Cast Ray's Radius, `sweep`): a ball that 2D colliders meet as a circle.
 4. Players built per set, then per project at export.
 5. `splines`.
 

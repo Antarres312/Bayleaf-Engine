@@ -73,6 +73,7 @@ mod raw {
         pub fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn velocity_of(handle: i32, out: *mut f32) -> i32;
         pub fn raycast(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max: f32, out: *mut f32) -> i32;
+        pub fn sweep(args: *const f32, out: *mut f32) -> i32;
         pub fn pad_axis(index: i32) -> f32;
         pub fn pad_button(index: i32) -> i32;
         pub fn state_get(scope: i32, handle: i32, name_ptr: *const u8, name_len: usize, out: *mut f64) -> i32;
@@ -668,6 +669,19 @@ mod raw {
     pub unsafe fn raycast(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max: f32, out: *mut f32) -> i32 {
         let (handle, data) = run(|x| {
             let (handle, data) = with_out::<f32>("raycast", &[F32(ox), F32(oy), F32(oz), F32(dx), F32(dy), F32(dz), F32(max)], 4, x)?;
+            Some((handle.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 4 f32.
+        unsafe { numbers_out(out, &data) }
+        handle
+    }
+    pub unsafe fn sweep(args: *const f32, out: *mut f32) -> i32 {
+        // SAFETY: callers pass 8 readable f32.
+        let given = unsafe { numbers(args, 8) };
+        let (handle, data) = run(|x| {
+            let at = x.put(&given)?;
+            let (handle, data) = with_out::<f32>("sweep", &[at], 4, x)?;
             Some((handle.i32()?, data))
         })
         .unwrap_or((0, Vec::new()));
@@ -1360,6 +1374,19 @@ pub(crate) fn raycast(origin: [f32; 3], direction: [f32; 3], max: f32) -> (i32, 
     let [dx, dy, dz] = direction;
     // SAFETY: `out` is 4 writable f32, exactly what the host writes.
     let handle = unsafe { raw::raycast(ox, oy, oz, dx, dy, dz, max, out.as_mut_ptr()) };
+    (handle, out)
+}
+
+/// The handle of the first object a ball moving along a ray touches (0 for none), how far its
+/// centre went and where it touched.
+pub(crate) fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> (i32, [f32; 4]) {
+    crate::batch::sync();
+    let [ox, oy, oz] = origin;
+    let [dx, dy, dz] = direction;
+    let given = [ox, oy, oz, dx, dy, dz, radius, max];
+    let mut out = [0.0f32; 4];
+    // SAFETY: `given` is 8 readable f32 and `out` 4 writable ones, exactly what the host reads and writes.
+    let handle = unsafe { raw::sweep(given.as_ptr(), out.as_mut_ptr()) };
     (handle, out)
 }
 

@@ -204,6 +204,8 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   only the first ending counts, and every script then gets the message `gameWon` or `gameLost`.
 - **Play Particles**, **Stop Particles** and **Burst Particles** (Count) drive a Particle Emitter.
 - **Cast Ray** sends a ray and gives whether it hit another object's shape or sprite, how far, and where.
+  With a Radius above 0 it moves a ball along the ray instead (2D colliders meet it as a circle):
+  Hit Distance is how far the ball's centre went, Hit Point where it touched.
 - **Interface** nodes work on an object's Interface (`docs/interface.md`): **On Interface Pressed**
   and **On Interface Changed** run when the player presses a button (or any element with On Click)
   or changes a toggle, slider or text field named in Element; **On Message** hears an element's own

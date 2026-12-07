@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bayleaf_core::StableId;
-use bayleaf_core::math::Vec3;
+use bayleaf_core::math::{DVec3, Vec3};
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{DeclaredProperty, PropertyShape, PropertyType, PropertyValue, ScriptRef, Scripts};
 
@@ -2258,6 +2258,33 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(handle)
             },
         )?;
+        linker.func_wrap("bayleaf", "sweep", |mut caller: Caller<'_, HostState>, at: i32, out: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 32, 32).map_err(|m| fault(&mut caller, format!("sweep: {m}")))?;
+            let mut values = [0.0f32; 8];
+            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            let [ox, oy, oz, dx, dy, dz, radius, max] = values.map(f64::from);
+            let (origin, direction) = (DVec3::new(ox, oy, oz), DVec3::new(dx, dy, dz));
+            if !values.iter().all(|v| v.is_finite()) || direction.length_squared() < 1e-12 || radius < 0.0 || max < 0.0 {
+                return Err(fault(
+                    &mut caller,
+                    "sweep: give a finite origin, a direction that is not zero, and a radius and a distance of 0 or more".to_owned(),
+                ));
+            }
+            let direction = direction.normalize();
+            let state = caller.data();
+            let (handle, values) = match state.world.sweep(origin, direction, radius, max, state.object) {
+                Some((index, distance, point)) => {
+                    let point = point.as_vec3();
+                    (index as i32 + 1, [distance as f32, point.x, point.y, point.z])
+                }
+                None => (0, [0.0; 4]),
+            };
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "sweep")?;
+            Ok(handle)
+        })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {
             let pad = caller.data().input.pad.unwrap_or_default();

@@ -1054,6 +1054,17 @@ fn a_2d_project_plays_2d_physics_without_the_3d_module() {
     let ray = registry.execute(&mut session, "physics.raycast", &json!({"origin": [-3, 0, 9], "direction": [0, -1, 0]})).unwrap();
     assert_eq!(ray["name"], "Ground", "{ray}");
     assert!((ray["distance"].as_f64().unwrap() - 2.5).abs() < 1e-3, "{ray}");
+    let cast = |session: &mut Session, params: Value| registry.execute(session, "physics.castShape", &params);
+    let boxed = cast(&mut session, json!({"shape": "box", "size": [1, 1, 1], "origin": [-3, 0, 9], "direction": [0, -1, 0]})).unwrap();
+    assert_eq!(boxed["name"], "Ground", "{boxed}");
+    let short = ray["distance"].as_f64().unwrap() - boxed["distance"].as_f64().unwrap();
+    assert!((short - 0.5).abs() < 1e-3, "a box stops when its bottom, half its height below the ray, touches: {boxed}");
+    for bad in [json!({"shape": "cone", "radius": 1}), json!({"shape": "ball"}), json!({"shape": "ball", "radius": 1, "size": [1, 1, 1]})] {
+        let mut params = bad.clone();
+        params["origin"] = json!([0, 0, 0]);
+        params["direction"] = json!([0, -1, 0]);
+        assert!(matches!(cast(&mut session, params), Err(CommandError::BadParams(_))), "{bad} is refused");
+    }
 
     registry.execute(&mut session, "play.start", &Value::Null).unwrap();
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();

@@ -767,7 +767,7 @@ pub fn spawn(prefab: &str, position: [f32; 3]) -> bool {
     abi::spawn(prefab, position)
 }
 
-/// What a ray hit.
+/// What a ray or a moving ball hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub object: Object,
@@ -781,6 +781,15 @@ pub struct Hit {
 /// (this script's own object is left out), as the objects were when the step began.
 pub fn raycast(origin: [f32; 3], direction: [f32; 3], max: f32) -> Option<Hit> {
     let (handle, v) = abi::raycast(origin, direction, max);
+    (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
+}
+
+/// The first object's shape or sprite a ball of `radius` touches when it moves from `origin` along
+/// `direction` up to `max` (this script's own object is left out), as the objects were when the
+/// step began: `distance` is how far the ball's centre went and `point` where it touched. 2D
+/// colliders meet it as a circle; a radius of 0 is a ray.
+pub fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Option<Hit> {
+    let (handle, v) = abi::sweep(origin, direction, radius, max);
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
 }
 

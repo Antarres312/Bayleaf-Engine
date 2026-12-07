@@ -991,6 +991,56 @@ fn a_raycast_meets_2d_colliders_at_any_depth_by_their_outline() {
 }
 
 #[test]
+fn a_ball_along_a_ray_stops_where_it_first_touches_a_box_edge_a_circle_or_a_corner() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "direction": [1.0, 0.0, 0.0], "distance": 50.0, "radius": 0.5 }));
+    let split = b.node("split", json!({}));
+    b.link(ray, "point", split, "vector");
+    let logs = [b.node("log", json!({ "message": "" })), b.node("log", json!({ "message": "" })), b.node("log", json!({ "message": "" }))];
+    b.link(update, "then", logs[0], "run");
+    b.link(logs[0], "then", logs[1], "run");
+    b.link(logs[1], "then", logs[2], "run");
+    b.link(ray, "distance", logs[0], "value");
+    b.link(split, "x", logs[1], "value");
+    b.link(split, "y", logs[2], "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    let input = Arc::new(Input::default());
+    let mut cast = |scene: &mut Scene| -> [f32; 3] {
+        host.update(scene, 0.1, 0.0, &input);
+        let logs = host.take_logs();
+        [0, 1, 2].map(|i| logs[i].text.parse().unwrap())
+    };
+    let near = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3);
+    let out_of_the_way = |scene: &mut Scene, id| scene.set(id, Transform { position: [0.0, 100.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+
+    // A cube whose bottom is 0.3 above the ray: a thin ray passes under it, the ball catches its edge.
+    let cube = scene.create_object(None, "Cube").unwrap();
+    scene.add_component(cube, "mesh").unwrap();
+    scene.set_component(cube, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.set(cube, Transform { position: [5.0, 0.8, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let edge = cast(&mut scene);
+    assert!(near(edge, [4.1, 4.5, 0.3]), "the ball stops 0.5 from the cube's near bottom edge, and touches it there: {edge:?}");
+    out_of_the_way(&mut scene, cube);
+
+    // 2D colliders at other depths: a circle, then a square turned to point a corner at the ball.
+    let collider = json!({"shape": "circle", "size": [1, 1], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    let flat = scene.create_object(None, "Flat").unwrap();
+    scene.add_component(flat, "collider2d").unwrap();
+    scene.set_component(flat, "collider2d", collider.clone()).unwrap();
+    scene.set(flat, Transform { position: [5.0, 0.0, -3.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let circle = cast(&mut scene);
+    assert!(near(circle, [4.0, 4.5, 0.0]), "a circle meets the ball as one circle meets another: {circle:?}");
+    let mut square = collider;
+    square["shape"] = json!("box");
+    scene.set_component(flat, "collider2d", square).unwrap();
+    scene.set(flat, Transform { position: [5.0, 0.0, 2.0], rotation: [0.0, 0.0, 45.0], scale: [1.0; 3] }).unwrap();
+    let corner = cast(&mut scene);
+    let tip = 5.0 - std::f32::consts::FRAC_1_SQRT_2;
+    assert!(near(corner, [tip - 0.5, tip, 0.0]), "the ball touches the square's corner: {corner:?}");
+}
+
+#[test]
 fn move_by_keeps_small_steps_far_from_the_centre() {
     // Single precision rounds to 1/16 of a unit at 1000 km; double precision keeps every millimetre.
     let mut b = Builder::new();

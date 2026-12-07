@@ -4458,7 +4458,7 @@
         },
         {
           "category": "Object",
-          "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where.",
+          "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle): Hit Distance is how far its centre went, and Hit Point where it touched.",
           "inputs": [
             {
               "label": "Origin",
@@ -4473,6 +4473,11 @@
             {
               "label": "Distance",
               "name": "distance",
+              "type": "float"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
               "type": "float"
             }
           ],
