@@ -241,6 +241,8 @@ fn bytes_key(bytes: &[u8]) -> u64 {
 pub struct ScriptHost {
     /// What scripts see of the scene that changes only with its structure, kept from the last step.
     layout: Option<Arc<crate::Layout>>,
+    /// The tile sets of the scene's Tile Maps, by the path they give, so rays meet solid tiles.
+    tile_sets: Arc<crate::TileSets>,
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -302,6 +304,7 @@ impl ScriptHost {
             engine,
             linker,
             layout: None,
+            tile_sets: Arc::default(),
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -896,7 +899,7 @@ impl ScriptHost {
                     }
                 }
             }
-            (values, _) => self.view = Arc::new(WorldView::of(scene, values, &mut self.layout)),
+            (values, _) => self.view = Arc::new(WorldView::of(scene, values, &mut self.layout, &self.tile_sets)),
         }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
@@ -1152,6 +1155,14 @@ impl ScriptHost {
     /// folder. Scripts loaded after this see them; play sets them once, before any script loads.
     pub fn set_data(&mut self, data: HashMap<String, crate::DataValues>) {
         self.data = Arc::new(data);
+    }
+
+    /// The tile sets of the scene's Tile Maps, by the path each map gives: their solid tiles are
+    /// what rays and swept balls meet of a Tile Map, as 2D physics meets them.
+    pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
+        self.tile_sets = Arc::new(tile_sets);
+        self.layout = None;
+        self.view = Arc::default();
     }
 
     /// The interface elements as they show, as scripts read them in the next calls.

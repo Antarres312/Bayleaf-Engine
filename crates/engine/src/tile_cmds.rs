@@ -243,9 +243,8 @@ fn tilemap_cells(session: &mut Session, params: &Value) -> Result<Value, Command
     Ok(json!({ "cells": cells, "tileSet": map.tile_set, "cellSize": map.cell_size }))
 }
 
-/// The tile sets the scene's Tile Maps name that load, for 2D physics; those that do not are left
-/// out, and their maps do not collide.
-#[cfg(any(feature = "physics", feature = "physics2d"))]
+/// The tile sets the scene's Tile Maps name that load, for 2D physics and scripts' rays; those that
+/// do not are left out, and their maps do not collide.
 pub(crate) fn tile_sets(session: &Session) -> std::collections::HashMap<String, std::sync::Arc<TileSet>> {
     let scene = session.scene();
     let mut sets = std::collections::HashMap::new();

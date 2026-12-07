@@ -199,6 +199,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_data(data))
     }
 
+    /// The tile sets of the scene's Tile Maps, by the path each map gives, so rays meet their solid tiles.
+    pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
+        each!(&mut self.0, host => host.set_tile_sets(tile_sets))
+    }
+
     pub fn set_interface_values(&mut self, values: crate::InterfaceValues) {
         each!(&mut self.0, host => host.set_interface_values(values))
     }

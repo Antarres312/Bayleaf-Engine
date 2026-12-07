@@ -519,19 +519,19 @@ struct Layout {
 
 impl Layout {
     /// The layout `kept` holds while the scene's structure is the same, else a new one (kept too).
-    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>) -> Arc<Layout> {
+    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, tile_sets: &TileSets) -> Arc<Layout> {
         match kept {
             Some(layout) if layout.structure == scene.structure() && layout.ids.len() == scene.object_count() => Arc::clone(layout),
             _ => {
                 let ids: Vec<StableId> = scene.world_matrices().into_iter().map(|(id, _)| id).collect();
-                let layout = Arc::new(Layout::of(scene, ids));
+                let layout = Arc::new(Layout::of(scene, ids, tile_sets));
                 *kept = Some(Arc::clone(&layout));
                 layout
             }
         }
     }
 
-    fn of(scene: &Scene, ids: Vec<StableId>) -> Self {
+    fn of(scene: &Scene, ids: Vec<StableId>, tile_sets: &TileSets) -> Self {
         let names: Vec<Arc<str>> = ids.iter().map(|id| Arc::from(scene.name(*id).unwrap_or_default())).collect();
         let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(names.len(), Default::default());
         for (i, name) in names.iter().enumerate() {
@@ -556,7 +556,7 @@ impl Layout {
                         .unwrap_or_default()
                 })
                 .collect(),
-            shapes: ids.iter().map(|id| shape_spec(scene, *id)).collect(),
+            shapes: ids.iter().map(|id| shape_spec(scene, *id, tile_sets)).collect(),
             ids,
         }
     }
@@ -587,8 +587,8 @@ impl WorldView {
     /// `scripts` is `Some` when scripts read or set component fields: then their values come along.
     /// `kept` is the layout of an earlier step, used again while the scene's structure is the same,
     /// and replaced when it is not.
-    fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>) -> Self {
-        let layout = Layout::current(scene, kept);
+    fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>, tile_sets: &TileSets) -> Self {
+        let layout = Layout::current(scene, kept, tile_sets);
         let mut view = Self {
             transforms: vec![[0.0; 9]; layout.ids.len()],
             positions: vec![[0.0; 3]; layout.ids.len()],
@@ -1352,6 +1352,8 @@ enum RayShape {
     Stadium(DVec3, f64, f64),
     /// A 2D polygon's outline.
     Polygon(Outline),
+    /// Several boxes: a Tile Map's solid tiles.
+    Boxes(Arc<[(DVec3, DVec3)]>),
 }
 
 /// The smallest `t >= 0` where the ray `o + t d` is inside the box from `lo` to `hi`.
@@ -1404,6 +1406,7 @@ impl RayShape {
     fn hit(&self, o: DVec3, d: DVec3) -> Option<f64> {
         match *self {
             RayShape::Box(lo, hi) => box_hit(o, d, lo, hi),
+            RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| box_hit(o, d, *lo, *hi)).reduce(f64::min),
             RayShape::Disc(center, r) => disc_hit(o, d, center, r),
             RayShape::Stadium(center, half, r) => {
                 let ends = [disc_hit(o, d, center + DVec3::Y * half, r), disc_hit(o, d, center - DVec3::Y * half, r)];
@@ -1442,6 +1445,7 @@ impl RayShape {
     fn swept_hit(&self, o: DVec3, d: DVec3, r: f64) -> Option<f64> {
         match *self {
             RayShape::Box(lo, hi) => rounded_box_hit(o, d, lo, hi, r),
+            RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| rounded_box_hit(o, d, *lo, *hi, r)).reduce(f64::min),
             RayShape::Sphere(s) => sphere_hit(o, d, DVec3::ZERO, s + r),
             RayShape::Capsule(half, s) => RayShape::Capsule(half, s + r).hit(o, d),
             RayShape::Disc(center, s) => disc_hit(o, d, center, s + r),
@@ -1477,6 +1481,9 @@ impl RayShape {
         }
         match *self {
             RayShape::Box(lo, hi) => p.clamp(lo, hi),
+            RayShape::Boxes(ref boxes) => {
+                boxes.iter().map(|(lo, hi)| p.clamp(*lo, *hi)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
+            }
             RayShape::Sphere(r) => toward(DVec3::ZERO, p, r),
             RayShape::Capsule(half, r) => toward(DVec3::new(0.0, p.y.clamp(-half, half), 0.0), p, r),
             RayShape::Disc(center, r) => toward(DVec3::new(center.x, center.y, p.z), p, r),
@@ -1583,9 +1590,41 @@ enum ShapeSpec {
     Collider2d(bayleaf_scene::components::ColliderShape2d, DVec3, DVec3, Outline),
     /// A mesh's or sprite's box: its half size, in the object's own (scaled) space.
     Half(DVec3),
+    /// A Tile Map's solid tiles, as boxes (each a row's run of them) in the object's own (scaled)
+    /// space, endless along Z as 2D bodies are.
+    Tiles(Arc<[(DVec3, DVec3)]>),
 }
 
-fn shape_spec(scene: &Scene, id: StableId) -> Option<ShapeSpec> {
+/// Tile sets by the path Tile Maps give them ([`ScriptHost::set_tile_sets`]).
+pub type TileSets = HashMap<String, Arc<bayleaf_scene::tiles::TileSet>>;
+
+/// A Tile Map's solid tiles as boxes, a row's run of neighbours in one, in the map's own space;
+/// `None` when it has none (or its tile set is not known).
+fn solid_tiles(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
+    let map = scene.get::<bayleaf_scene::components::TileMap>(id)?;
+    let tiles = tile_sets.get(&map.tile_set)?;
+    let (w, h) = (f64::from(map.cell_size[0]), f64::from(map.cell_size[1]));
+    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+    for &[x, y, tile] in &map.cells {
+        if u32::try_from(tile).is_ok_and(|t| tiles.is_solid(t)) {
+            match runs.last_mut() {
+                Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
+                _ => runs.push((y, x, x)),
+            }
+        }
+    }
+    let boxes: Vec<(DVec3, DVec3)> = runs
+        .into_iter()
+        .map(|(y, from, to)| {
+            let lo = DVec3::new(f64::from(from) * w, f64::from(y) * h, 0.0);
+            let hi = DVec3::new(f64::from(to + 1) * w, f64::from(y + 1) * h, 0.0);
+            (lo.min(hi).with_z(f64::NEG_INFINITY), lo.max(hi).with_z(f64::INFINITY))
+        })
+        .collect();
+    (!boxes.is_empty()).then(|| ShapeSpec::Tiles(boxes.into()))
+}
+
+fn shape_spec(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
     use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, Mesh, Shape, Sprite, convex_outline};
     if let Some(c) = scene.get::<CharacterBody>(id) {
         return Some(ShapeSpec::Character(f64::from(c.height), f64::from(c.radius)));
@@ -1597,6 +1636,9 @@ fn shape_spec(scene: &Scene, id: StableId) -> Option<ShapeSpec> {
         let outline: Outline = convex_outline(&c.points).unwrap_or_default().into();
         let flat = |v: [f32; 2]| DVec3::new(f64::from(v[0]), f64::from(v[1]), 0.0);
         return (!c.trigger).then(|| ShapeSpec::Collider2d(c.shape, flat(c.size), flat(c.offset), outline));
+    }
+    if scene.get::<bayleaf_scene::components::TileMap>(id).is_some() {
+        return solid_tiles(scene, id, tile_sets);
     }
     let half = if let Some(mesh) = scene.get::<Mesh>(id) {
         // A mesh with a model counts as its shape's unit box; models do not keep their exact size here.
@@ -1655,6 +1697,7 @@ impl ShapeSpec {
                 (pose, shape)
             }
             ShapeSpec::Half(half) => (world, RayShape::Box(-half, half)),
+            ShapeSpec::Tiles(ref boxes) => (world, RayShape::Boxes(Arc::clone(boxes))),
         }
     }
 
@@ -1666,6 +1709,12 @@ impl ShapeSpec {
                 let (scale, rotation, translation) = world.to_scale_rotation_translation();
                 let half = half * scale.abs();
                 (DMat4::from_rotation_translation(rotation, translation), RayShape::Box(-half, half))
+            }
+            ShapeSpec::Tiles(ref boxes) => {
+                let (scale, rotation, translation) = world.to_scale_rotation_translation();
+                let scale = scale.with_z(1.0);
+                let scaled: Arc<[(DVec3, DVec3)]> = boxes.iter().map(|(lo, hi)| ((*lo * scale).min(*hi * scale), (*lo * scale).max(*hi * scale))).collect();
+                (DMat4::from_rotation_translation(rotation, translation), RayShape::Boxes(scaled))
             }
             _ => self.placed(world),
         }

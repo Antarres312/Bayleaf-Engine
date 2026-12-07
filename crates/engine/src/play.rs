@@ -440,6 +440,10 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
     let (data, data_problems) = crate::data_cmds::load_all(session);
     host.set_data(data);
     problems.extend(data_problems);
+    // Rays from scripts meet Tile Maps' solid tiles, as 2D physics does.
+    if crate::modules::is_on(session, "tilemap") {
+        host.set_tile_sets(crate::tile_cmds::tile_sets(session));
+    }
     (host, assets, problems)
 }
 

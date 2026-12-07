@@ -991,6 +991,35 @@ fn a_raycast_meets_2d_colliders_at_any_depth_by_their_outline() {
 }
 
 #[test]
+fn a_raycast_meets_a_tile_maps_solid_tiles_and_passes_the_others() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [0.5, 6.0, 0.0], "distance": 50.0 }));
+    let ball = b.node("raycast", json!({ "origin": [0.5, 6.0, 0.0], "distance": 50.0, "radius": 0.25 }));
+    let log_ray = b.node("log", json!({ "message": "" }));
+    let log_ball = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log_ray, "run");
+    b.link(log_ray, "then", log_ball, "run");
+    b.link(ray, "distance", log_ray, "value");
+    b.link(ball, "distance", log_ball, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    // Grass (tile 0) on top that a walker passes, a solid ground tile (1) under it, drawn at another depth.
+    let map = scene.create_object(None, "Level").unwrap();
+    scene.add_component(map, "tileMap").unwrap();
+    let cells = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": [[0, 1, 1], [0, 3, 0]]});
+    scene.set_component(map, "tileMap", cells).unwrap();
+    scene.set(map, Transform { position: [0.0, 0.0, -2.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let tiles = bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![1] };
+    host.set_tile_sets([("tiles.btileset".to_owned(), Arc::new(tiles))].into());
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let logs = host.take_logs();
+    let (ray, ball): (f32, f32) = (logs[0].text.parse().unwrap(), logs[1].text.parse().unwrap());
+    assert!((ray - 4.0).abs() < 1e-3, "the ray passes the grass and meets the solid tile's top: {ray}");
+    assert!((ball - 3.75).abs() < 1e-3, "a ball stops its radius above it: {ball}");
+}
+
+#[test]
 fn a_ball_along_a_ray_stops_where_it_first_touches_a_box_edge_a_circle_or_a_corner() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));
