@@ -996,7 +996,7 @@
     "label": "New Project…",
     "menu": "File/New Project…",
     "shortcut": "",
-    "params": "{path, name?, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. modules are the modules the project uses (see project.modules); every module when not given",
+    "params": "{path, name?, start?: id, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. start is a starting point (project.modules lists them: 3d, 2d, largeWorld, empty), which gives the first scene and the modules; modules are the modules the project uses (see project.modules), the starting point's or every module when not given",
     "prompt": "newProject",
     "enabled": true
   },
@@ -1649,7 +1649,7 @@
     "label": "Project Modules",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off",
+    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules})",
     "prompt": "none",
     "enabled": true
   },

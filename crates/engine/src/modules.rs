@@ -82,6 +82,62 @@ pub const MODULES: &[Module] = &[
     },
 ];
 
+/// The scene a new project starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartScene {
+    /// A camera only.
+    Empty,
+    /// A camera, a sun, a ground and a turning cube, under a daylight sky.
+    Lit,
+    /// A 2D camera in whole pixels over a ground and a player, as sprites.
+    Flat,
+}
+
+/// A starting point for a new project: the modules it turns on and the scene it starts with.
+#[derive(Clone, Copy, Debug)]
+pub struct Start {
+    /// Its id in `project.new`.
+    pub id: &'static str,
+    /// Its name in the editor (a translation key).
+    pub name: &'static str,
+    /// One line on what the project starts with (a translation key).
+    pub description: &'static str,
+    /// The modules it turns on; the project can change them later in Project Settings > Modules.
+    pub modules: &'static [&'static str],
+    pub scene: StartScene,
+}
+
+/// The starting points `project.new` and the New Project window offer, the usual one first.
+pub const STARTS: &[Start] = &[
+    Start {
+        id: "3d",
+        name: "3D Game",
+        description: "A lit 3D scene, with Physics, Sound and Gameplay",
+        modules: &["physics", "audio", "gameplay"],
+        scene: StartScene::Lit,
+    },
+    Start {
+        id: "2d",
+        name: "2D Game",
+        description: "A flat scene of sprites seen by a 2D camera in whole pixels, with Sound and Gameplay",
+        modules: &["audio", "gameplay"],
+        scene: StartScene::Flat,
+    },
+    Start {
+        id: "largeWorld",
+        name: "Large World",
+        description: "A lit 3D scene with Physics, Sound, Gameplay and World Streaming, for worlds too large to load at once",
+        modules: &["physics", "audio", "gameplay", "streaming"],
+        scene: StartScene::Lit,
+    },
+    Start { id: "empty", name: "Empty", description: "A scene with only a camera, and no modules", modules: &[], scene: StartScene::Empty },
+];
+
+/// The starting point with `id`.
+pub fn start(id: &str) -> Option<&'static Start> {
+    STARTS.iter().find(|s| s.id == id)
+}
+
 /// The module with `id`.
 pub fn module(id: &str) -> Option<&'static Module> {
     MODULES.iter().find(|m| m.id == id)
@@ -216,7 +272,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Modules",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off",
+            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules})",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -267,7 +323,8 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
             })
         })
         .collect();
-    Ok(json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session) }))
+    let starts: Vec<Value> = STARTS.iter().map(|s| json!({ "id": s.id, "name": s.name, "description": s.description, "modules": s.modules })).collect();
+    Ok(json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session), "starts": starts }))
 }
 
 #[derive(Deserialize)]

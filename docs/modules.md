@@ -45,7 +45,9 @@ The core builds, runs and passes its tests with no module on (Principle 2 in `do
    Everything a module adds is registered through the manifest, never by editing core lists, so
    turning the module off takes all of it away.
 3. **The project file lists the modules it uses** (`modules: ["render2d", "physics2d"]`, a project
-   format change). A new project picks a starting set (2D game, 3D game, empty). Project Settings >
+   format change). A new project picks a starting point (built: 3D Game, 2D Game, Large World, Empty), which
+   chooses its first scene and ticks its modules in the New Project window, where the name, the
+   folder and each module can be changed; starting points will also bring samples. Project Settings >
    Modules turns them on and off, saying what each one adds and what needs it; the command
    `project.modules.set` does the same for agents and the CLI.
 4. **A module that is off is gone from the editor, not from the files.**

@@ -353,7 +353,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "New Project…",
             menu: "File/New Project…",
             shortcut: "",
-            params: "{path, name?, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. modules are the modules the project uses (see project.modules); every module when not given",
+            params: "{path, name?, start?: id, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. start is a starting point (project.modules lists them: 3d, 2d, largeWorld, empty), which gives the first scene and the modules; modules are the modules the project uses (see project.modules), the starting point's or every module when not given",
             prompt: Prompt::NewProject,
             mutates: Mutates::No,
             enabled: crate::not_playing,
@@ -438,9 +438,12 @@ struct NewParams {
     path: PathBuf,
     #[serde(default)]
     name: Option<String>,
-    /// The modules the project starts with; every module when not given.
+    /// The modules the project starts with; the starting point's, or every module when neither is given.
     #[serde(default)]
     modules: Option<Vec<String>>,
+    /// The starting point (`modules::STARTS`): its modules and its first scene.
+    #[serde(default)]
+    start: Option<String>,
 }
 
 fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -455,7 +458,17 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     if name.is_empty() || name.chars().count() > 100 {
         return Err(CommandError::BadParams("the project name must have 1 to 100 characters".to_owned()));
     }
-    let modules = p.modules.unwrap_or_else(|| crate::modules::MODULES.iter().map(|m| m.id.to_owned()).collect());
+    let start = match p.start.as_deref() {
+        Some(id) => Some(crate::modules::start(id).ok_or_else(|| {
+            let ids: Vec<&str> = crate::modules::STARTS.iter().map(|s| s.id).collect();
+            CommandError::BadParams(format!("there is no starting point {id:?}; they are {}", ids.join(", ")))
+        })?),
+        None => None,
+    };
+    let modules = p.modules.unwrap_or_else(|| match start {
+        Some(start) => start.modules.iter().map(|m| (*m).to_owned()).collect(),
+        None => crate::modules::MODULES.iter().map(|m| m.id.to_owned()).collect(),
+    });
     crate::modules::check_list(&modules).map_err(CommandError::BadParams)?;
     let file_stem: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let write = |relative: &str, text: &str| -> Result<(), CommandError> {
@@ -474,7 +487,12 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         modules: Some(modules),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
-    write("scenes/main.bscene", MAIN_SCENE)?;
+    let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {
+        crate::modules::StartScene::Lit => MAIN_SCENE.to_owned(),
+        crate::modules::StartScene::Flat => FLAT_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
+        crate::modules::StartScene::Empty => EMPTY_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
+    };
+    write("scenes/main.bscene", &scene_text)?;
     // The sky and light around everything; the Sun object is the scene's own sun.
     let daylight = bayleaf_scene::lighting::Lighting { sun: bayleaf_scene::lighting::Sun { enabled: false, ..Default::default() }, ..Default::default() };
     write("scenes/daylight.blight", &daylight.to_text())?;
@@ -604,6 +622,61 @@ const MAIN_SCENE: &str = r#"{
         "mesh": { "shape": "cube", "color": [0.85, 0.45, 0.25, 1.0], "metallic": 0.0, "roughness": 0.45 },
         "scripts": [ { "module": "scripts/spin.bscript" } ],
         "transform": { "position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
+      }
+    }
+  ]
+}
+"#;
+
+/// The 2D starting point's scene: a camera in whole pixels (16 image pixels a unit) looking along
+/// -Z at a ground and a player, as sprites.
+const FLAT_SCENE: &str = r#"{
+  "format": "bayleaf.scene",
+  "version": {version},
+  "objects": [
+    {
+      "id": "0b1f6e3a8c2d4e5f9a7b6c5d4e3f2a20",
+      "parent": null,
+      "components": {
+        "name": "Camera",
+        "camera": { "projection": "orthographic", "fov": 60.0, "size": 5.0, "near": 0.1, "far": 100.0, "pixelsPerUnit": 16.0 },
+        "transform": { "position": [0.0, 0.0, 10.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
+      }
+    },
+    {
+      "id": "0b1f6e3a8c2d4e5f9a7b6c5d4e3f2a21",
+      "parent": null,
+      "components": {
+        "name": "Ground",
+        "sprite": { "color": [0.3, 0.55, 0.32, 1.0], "size": [14.0, 1.0], "layer": 0, "order": 0, "overlay": false },
+        "transform": { "position": [0.0, -3.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
+      }
+    },
+    {
+      "id": "0b1f6e3a8c2d4e5f9a7b6c5d4e3f2a22",
+      "parent": null,
+      "components": {
+        "name": "Player",
+        "sprite": { "color": [0.85, 0.45, 0.25, 1.0], "size": [1.0, 1.0], "layer": 1, "order": 0, "overlay": false },
+        "transform": { "position": [0.0, -2.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
+      }
+    }
+  ]
+}
+"#;
+
+/// The empty starting point's scene: a camera only.
+const EMPTY_SCENE: &str = r#"{
+  "format": "bayleaf.scene",
+  "version": {version},
+  "objects": [
+    {
+      "id": "0b1f6e3a8c2d4e5f9a7b6c5d4e3f2a30",
+      "parent": null,
+      "components": {
+        "name": "Camera",
+        "camera": { "projection": "perspective", "fov": 60.0, "size": 5.0, "near": 0.1, "far": 500.0 },
+        "transform": { "position": [0.0, 3.0, 8.0], "rotation": [-18.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
       }
     }
   ]

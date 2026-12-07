@@ -2201,6 +2201,53 @@ fn functions_are_added_given_inputs_and_called_from_the_script_panel() {
 }
 
 #[test]
+fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-new-project-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(dir.join("My Game")).unwrap();
+    std::fs::write(dir.join("My Game").join("taken.txt"), "here first").unwrap();
+    let mut harness = harness();
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.query_all_by_label_contains("New Project…").next().expect("File > New Project").click();
+    harness.run_steps(3);
+    let name = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name");
+    assert!(name.is_focused(), "the name field takes the keyboard");
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Location").focus();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Location").type_text(&dir.display().to_string());
+    harness.run_steps(2);
+
+    // A starting point ticks its modules; one more is ticked by hand.
+    harness.get_by_label("2D Game").click();
+    harness.run();
+    harness.get_by_label("World Streaming").scroll_to_me();
+    harness.run();
+    harness.get_by_label("World Streaming").click();
+    harness.run();
+
+    keep_for_review(&picture(&mut harness), "new-project");
+
+    // A folder that is taken is refused, and the window stays to say why.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Create").click();
+    harness.run_steps(2);
+    assert!(harness.state().new_project_window.is_some(), "the window stays");
+    assert!(harness.query_all_by_label_contains("not empty").next().is_some(), "and says why");
+
+    std::fs::remove_dir_all(dir.join("My Game")).unwrap();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Create").click();
+    harness.run_steps(2);
+    assert!(harness.state().new_project_window.is_none(), "making the project closes the window");
+    let project = bayleaf_engine::project_cmds::project_file_in(&dir.join("My Game")).expect("the project is made in its own folder");
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
+    assert_eq!(file["modules"], json!(["audio", "gameplay", "streaming"]), "with the starting point's modules and the one ticked by hand");
+    let scene = harness.state().session.scene();
+    let flat = scene.world_matrices().into_iter().filter_map(|(id, _)| scene.component(id, "camera").ok()).any(|c| c["projection"] == "orthographic");
+    assert!(flat, "the 2D starting point opens its flat scene");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn export_game_opens_its_own_window_that_checks_the_project_for_the_chosen_mode() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();

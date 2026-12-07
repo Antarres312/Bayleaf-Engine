@@ -28,6 +28,7 @@ mod input_editor;
 mod inspector;
 mod interface_view;
 mod markdown_view;
+mod new_project_window;
 mod profiler_view;
 mod project;
 mod project_settings;
@@ -147,6 +148,8 @@ pub struct Editor {
     pub(crate) scene_selected: bool,
     /// The Export Game window, while it is open.
     export_window: Option<export_window::ExportWindow>,
+    /// The New Project window, while it is open.
+    pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
     /// A native player building in the background, from Export Game.
     native_build: Option<export_window::Building>,
     /// The interface language setting (Window > Language).
@@ -213,6 +216,7 @@ impl Default for Editor {
             form: None,
             scene_selected: false,
             export_window: None,
+            new_project_window: None,
             native_build: None,
             language: "en".to_owned(),
             fonts_language: "en",
@@ -312,6 +316,7 @@ impl Editor {
         self.show_form(ui.ctx());
         export_window::poll_build(self, ui.ctx());
         export_window::show(self, ui.ctx());
+        new_project_window::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -1127,11 +1132,10 @@ impl Editor {
                     None => return,
                 }
             }
+            // New Project has a window of its own: name, place, starting point and modules.
             Prompt::NewProject => {
-                match crate::dialog::FileDialog::new().set_title("Name and place the new project folder").set_file_name("My Game").save_file() {
-                    Some(path) => json!({ "path": path }),
-                    None => return,
-                }
+                self.new_project_window = Some(new_project_window::NewProjectWindow::new(self));
+                return;
             }
             // Export Game has a window of its own for its choices.
             Prompt::Dialog => {

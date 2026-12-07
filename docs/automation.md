@@ -198,9 +198,12 @@ A project chooses the modules it uses (`docs/modules.md`): today `physics`, `aud
 `project.modules` lists every module with whether the project uses it (`on`), whether this build
 has it (`built`), what it adds (component keys, visual script node kinds, command ids), how many
 objects of the open scene use its components, and `problems`: what the scene keeps of modules that
-are off. `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format
-version 11); it refuses unknown ids and a module whose needs are off. `project.new` takes the
-starting list as `modules` (every module when not given), and a project file without a list uses
+are off, and `starts`: the starting points a new project can take (`{id, name, description,
+modules}`). `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format
+version 11); it refuses unknown ids and a module whose needs are off. `project.new` takes a
+starting point as `start` (`3d`, `2d`, `largeWorld` or `empty`: its first scene and its modules) and
+the starting list as `modules` (the starting point's, or every module when neither is given); a 2D
+start opens a scene of sprites under a camera in whole pixels. A project file without a list uses
 every module. While a module is off its commands refuse (disabled, naming the module),
 `scene.component.add` refuses its components and `graph.node.add` its nodes, and play mode leaves
 it out: no physics world, sounds silent, Player Control and Game Rules idle, Streamed Areas empty.

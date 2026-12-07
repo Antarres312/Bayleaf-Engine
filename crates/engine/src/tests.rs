@@ -3204,6 +3204,35 @@ fn data_files_change_through_commands_and_play_reads_them_as_saved_never_writing
 }
 
 #[test]
+fn a_starting_point_gives_a_new_project_its_modules_and_first_scene() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-starts-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    let refused = registry.execute(&mut session, "project.new", &json!({"path": dir.join("A"), "start": "nope"}));
+    assert!(refused.is_err_and(|e| e.to_string().contains("2d")), "an unknown starting point is refused, naming the ones there are");
+    assert!(!dir.join("A").exists(), "and nothing is written");
+
+    registry.execute(&mut session, "project.new", &json!({"path": dir.join("Flat"), "start": "2d"})).unwrap();
+    let listed = registry.execute(&mut session, "project.modules", &Value::Null).unwrap();
+    let on: Vec<&str> = listed["modules"].as_array().unwrap().iter().filter(|m| m["on"] == true).filter_map(|m| m["id"].as_str()).collect();
+    let start = listed["starts"].as_array().unwrap().iter().find(|s| s["id"] == "2d").expect("project.modules lists the starting points");
+    assert_eq!(json!(on), start["modules"], "the project starts with the starting point's modules");
+    let scene = session.scene();
+    let camera = scene.world_matrices().into_iter().find_map(|(id, _)| scene.component(id, "camera").ok()).expect("the 2D scene has a camera");
+    assert!(camera["projection"] == "orthographic" && camera["pixelsPerUnit"].as_f64().is_some_and(|p| p > 0.0), "seen in whole pixels: {camera}");
+    let sprites = scene.world_matrices().into_iter().filter(|(id, _)| scene.component(*id, "sprite").is_ok()).count();
+    assert!(sprites > 0, "drawn as sprites");
+
+    // Modules given with a starting point win over its own.
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir.join("Own"), "start": "largeWorld", "modules": []})).unwrap();
+    let listed = registry.execute(&mut session, "project.modules", &Value::Null).unwrap();
+    assert!(listed["modules"].as_array().unwrap().iter().all(|m| m["on"] == false));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
