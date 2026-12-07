@@ -1680,6 +1680,63 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
             painter.circle(center, s * 0.36, t.surface_active, stroke(t.pin_color));
             painter.circle_filled(center + egui::vec2(-s * 0.1, -s * 0.1), s * 0.14, t.pin_color);
         }
+        Kind::DataShape => {
+            // A blank form: an outlined table with a filled heading and empty cells.
+            let color = t.pin_motion;
+            let frame = egui::Rect::from_min_max(at(0.1, 0.16), at(0.9, 0.84));
+            painter.rect_filled(frame, s * 0.06, t.surface_active);
+            let heading = egui::Rect::from_min_max(frame.min, egui::pos2(frame.right(), frame.top() + frame.height() * 0.28));
+            painter.rect_filled(heading, egui::CornerRadius { nw: (s * 0.06) as u8, ne: (s * 0.06) as u8, sw: 0, se: 0 }, color);
+            painter.rect_stroke(frame, s * 0.06, stroke(color), egui::StrokeKind::Inside);
+            let split = frame.left() + frame.width() * 0.4;
+            painter.vline(split, heading.bottom()..=frame.bottom(), stroke(color));
+            if s >= 24.0 {
+                let row = heading.bottom() + (frame.bottom() - heading.bottom()) * 0.5;
+                painter.hline(frame.left()..=frame.right(), row, stroke(color));
+            }
+        }
+        Kind::DataFile => {
+            // A store of values: a drum, filled, with bands.
+            let color = t.pin_number;
+            let (left, right, top, bottom) = (at(0.16, 0.0).x, at(0.84, 0.0).x, at(0.0, 0.24).y, at(0.0, 0.78).y);
+            let radius = egui::vec2((right - left) * 0.5, s * 0.1);
+            let x = (left + right) * 0.5;
+            let body = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+            painter.add(egui::Shape::ellipse_filled(egui::pos2(x, bottom), radius, color.gamma_multiply(0.7)));
+            painter.rect_filled(body, 0.0, color.gamma_multiply(0.7));
+            let bands = if s >= 24.0 { vec![0.36, 0.68] } else { vec![0.5] };
+            for band in bands {
+                let y = top + (bottom - top) * band;
+                let arc: Vec<egui::Pos2> = (0..=12)
+                    .map(|i| {
+                        let angle = std::f32::consts::PI * i as f32 / 12.0;
+                        egui::pos2(x - radius.x * angle.cos(), y + radius.y * angle.sin())
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(arc, stroke(t.surface_active)));
+            }
+            painter.add(egui::Shape::ellipse_filled(egui::pos2(x, top), radius, color));
+        }
+        Kind::Enum => {
+            // A list to choose from: a closed box with an arrow, and the choices under it.
+            let color = t.pin_component;
+            let field = egui::Rect::from_min_max(at(0.1, 0.12), at(0.9, 0.42));
+            painter.rect_filled(field, s * 0.06, t.surface_active);
+            painter.rect_stroke(field, s * 0.06, stroke(color), egui::StrokeKind::Inside);
+            let arrow = egui::pos2(field.right() - field.height() * 0.5, field.center().y);
+            let r = field.height() * 0.2;
+            painter.add(egui::Shape::convex_polygon(
+                vec![arrow + egui::vec2(-r, -r * 0.5), arrow + egui::vec2(r, -r * 0.5), arrow + egui::vec2(0.0, r * 0.7)],
+                color,
+                egui::Stroke::NONE,
+            ));
+            let rows = if s >= 24.0 { vec![0.58, 0.74, 0.9] } else { vec![0.62, 0.86] };
+            for y in rows {
+                let y = at(0.0, y).y;
+                painter.circle_filled(egui::pos2(at(0.2, 0.0).x, y), (s * 0.05).max(1.0), color);
+                painter.hline(at(0.34, 0.0).x..=at(0.86, 0.0).x, y, stroke(color));
+            }
+        }
         Kind::Script
         | Kind::ScriptSource
         | Kind::VisualScript
@@ -1689,9 +1746,6 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::PostProcessing
         | Kind::Interface
         | Kind::InterfaceStyle
-        | Kind::DataShape
-        | Kind::DataFile
-        | Kind::Enum
         | Kind::Image
         | Kind::Sound
         | Kind::Other => {
@@ -1707,7 +1761,6 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Lighting => t.warning,
                 Kind::PostProcessing => t.pin_vector,
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
-                Kind::DataShape | Kind::DataFile | Kind::Enum => t.pin_number,
                 Kind::Image => t.axis_y,
                 Kind::Sound => t.pin_text,
                 _ => t.text_muted,
@@ -1738,35 +1791,6 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                     painter.rect_filled(bar, 1.0, accent);
                     let button = egui::Rect::from_center_size(inner.center() + egui::vec2(0.0, inner.height() * 0.2), inner.size() * egui::vec2(0.55, 0.24));
                     painter.rect_stroke(button, 2.0, stroke(accent), egui::StrokeKind::Inside);
-                }
-                Kind::DataShape | Kind::DataFile if s >= 24.0 => {
-                    // Rows of a table: a name and a value each; a shape's values are hollow.
-                    for i in 0..3 {
-                        let y = inner.top() + inner.height() * (0.12 + 0.32 * i as f32);
-                        let name = egui::Rect::from_min_size(egui::pos2(inner.left(), y), egui::vec2(inner.width() * 0.38, inner.height() * 0.2));
-                        let value =
-                            egui::Rect::from_min_size(egui::pos2(inner.left() + inner.width() * 0.5, y), egui::vec2(inner.width() * 0.5, inner.height() * 0.2));
-                        painter.rect_filled(name, 1.0, accent);
-                        if kind == Kind::DataFile {
-                            painter.rect_filled(value, 1.0, accent.gamma_multiply(0.6));
-                        } else {
-                            painter.rect_stroke(value, 1.0, stroke(accent), egui::StrokeKind::Inside);
-                        }
-                    }
-                }
-                Kind::Enum if s >= 24.0 => {
-                    // A list of choices: a dot and a name each, the first chosen.
-                    for i in 0..3 {
-                        let y = inner.top() + inner.height() * (0.18 + 0.32 * i as f32);
-                        let dot = egui::pos2(inner.left() + inner.width() * 0.12, y);
-                        let radius = inner.height() * 0.1;
-                        if i == 0 {
-                            painter.circle_filled(dot, radius, accent);
-                        } else {
-                            painter.circle_stroke(dot, radius, stroke(accent));
-                        }
-                        painter.line_segment([egui::pos2(inner.left() + inner.width() * 0.32, y), egui::pos2(inner.right(), y)], stroke(accent));
-                    }
                 }
                 Kind::InterfaceStyle if s >= 24.0 => {
                     // Lines of rules, indented.
