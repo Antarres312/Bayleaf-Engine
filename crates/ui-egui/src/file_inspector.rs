@@ -357,7 +357,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     // An edited enum is written; its time on disk is taken, so the edits stay as typed.
     if let Some(list) = changed_enum
-        && editor.dispatch("enum.set", &serde_json::json!({ "path": file.path, "values": list.values }), None).is_some()
+        && editor.dispatch("enum.set", &serde_json::json!({ "path": file.path, "values": list.values, "flags": list.flags }), None).is_some()
     {
         file.modified = std::fs::metadata(&file.path).and_then(|m| m.modified()).ok();
     }

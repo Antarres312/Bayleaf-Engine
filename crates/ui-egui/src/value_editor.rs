@@ -612,6 +612,70 @@ fn choice_field(ui: &mut egui::Ui, value: &mut PropertyValue, choices: &[String]
     Outcome { changed: true, ended: true }
 }
 
+/// Choices that are flags, any of them at once: a whole number holding the sum of their bits, or a
+/// text holding their names joined by commas. A checkbox each, in a list that stays open while they
+/// are ticked.
+fn flags_field(ui: &mut egui::Ui, value: &mut PropertyValue, choices: &[String], label: egui::Id, width: f32) -> Outcome {
+    use bayleaf_engine::scene::enums::{flag_bit, flags_in_text, flags_text, unknown_flags};
+    let bits = |n: f64| -> Vec<usize> { (0..choices.len()).filter(|&i| flag_bit(i).is_some_and(|bit| (n as i64) & bit != 0)).collect() };
+    let (held, unknown) = match &*value {
+        PropertyValue::Number(n) => {
+            // Bits no name of the enum has (one it no longer has, say).
+            let known: i64 = (0..choices.len()).filter_map(flag_bit).sum();
+            let rest = (*n as i64) & !known;
+            (bits(*n), if rest == 0 { String::new() } else { rest.to_string() })
+        }
+        PropertyValue::Text(text) => (flags_in_text(choices, text), unknown_flags(choices, text).join(", ")),
+        _ => return Outcome::default(),
+    };
+    let mut shown = if held.is_empty() { tl("None").to_owned() } else { flags_text(choices, &held) };
+    if !unknown.is_empty() {
+        shown = crate::i18n::tf("{flags}; {value} (not a choice)", &[("flags", &shown), ("value", &unknown)]);
+    }
+    let mut toggled = None;
+    let combo = craft_ui::ComboBox::from_id_salt("flags")
+        .selected_text(shown)
+        .width(width)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            for (i, choice) in choices.iter().enumerate() {
+                let mut on = held.contains(&i);
+                if ui.checkbox(&mut on, choice).changed() {
+                    toggled = Some((i, on));
+                }
+            }
+        });
+    combo.response.labelled_by(label);
+    let Some((i, on)) = toggled else { return Outcome::default() };
+    match value {
+        PropertyValue::Number(n) => {
+            let Some(bit) = flag_bit(i) else { return Outcome::default() };
+            let whole = *n as i64;
+            *n = (if on { whole | bit } else { whole & !bit }) as f64;
+        }
+        PropertyValue::Text(text) => {
+            let mut places = flags_in_text(choices, text);
+            places.retain(|&p| p != i);
+            if on {
+                places.push(i);
+            }
+            // Names the enum lacks stay, after the ones it has.
+            let kept = unknown_flags(choices, text);
+            let mut written = flags_text(choices, &places);
+            for name in kept {
+                if !written.is_empty() {
+                    written.push_str(bayleaf_engine::scene::enums::FLAG_SEPARATOR);
+                }
+                written.push_str(name);
+            }
+            *text = written;
+        }
+        _ => return Outcome::default(),
+    }
+    Outcome { changed: true, ended: true }
+}
+
 /// The field for one script property value of type `ty`.
 fn property_field(
     ui: &mut egui::Ui,
@@ -625,6 +689,9 @@ fn property_field(
     let range = layout.and_then(|l| l.range);
     let choices = layout.map_or(&[][..], |l| l.choices.as_slice());
     if !choices.is_empty() && matches!((ty, &*value), (PropertyType::WholeNumber, PropertyValue::Number(_)) | (PropertyType::Text, PropertyValue::Text(_))) {
+        if layout.is_some_and(|l| l.flags) {
+            return flags_field(ui, value, choices, label, width);
+        }
         return choice_field(ui, value, choices, label, width);
     }
     match (ty, &mut *value) {

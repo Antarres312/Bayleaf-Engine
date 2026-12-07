@@ -5178,6 +5178,108 @@
         "unique": false
       },
       {
+        "category": "Math",
+        "description": "Whether Value holds every flag Flags holds, as whole numbers whose bits are flags (an enum of flags' names: 1, 2, 4 and on); true when Flags holds none.",
+        "inputs": [
+          {
+            "default": {
+              "int": 0
+            },
+            "label": "Value",
+            "name": "value",
+            "type": "int"
+          },
+          {
+            "default": {
+              "int": 1
+            },
+            "label": "Flags",
+            "name": "flags",
+            "type": "int"
+          }
+        ],
+        "kind": "hasFlags",
+        "label": "Has Flags",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Result",
+            "name": "result",
+            "type": "bool"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Math",
+        "description": "Value with the flags Flags holds added, as whole numbers whose bits are flags; flags it held already stay once.",
+        "inputs": [
+          {
+            "default": {
+              "int": 0
+            },
+            "label": "Value",
+            "name": "value",
+            "type": "int"
+          },
+          {
+            "default": {
+              "int": 1
+            },
+            "label": "Flags",
+            "name": "flags",
+            "type": "int"
+          }
+        ],
+        "kind": "addFlags",
+        "label": "Add Flags",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Result",
+            "name": "result",
+            "type": "int"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Math",
+        "description": "Value without the flags Flags holds, as whole numbers whose bits are flags; its other flags stay.",
+        "inputs": [
+          {
+            "default": {
+              "int": 0
+            },
+            "label": "Value",
+            "name": "value",
+            "type": "int"
+          },
+          {
+            "default": {
+              "int": 1
+            },
+            "label": "Flags",
+            "name": "flags",
+            "type": "int"
+          }
+        ],
+        "kind": "removeFlags",
+        "label": "Remove Flags",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Result",
+            "name": "result",
+            "type": "int"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
         "category": "Text",
         "description": "Text typed here.",
         "inputs": [

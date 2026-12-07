@@ -26,7 +26,7 @@ object with exactly one of these keys:
 
 | Item | Options |
 |---|---|
-| `{"property": "speed"}` | `label`, `hint` (said on hover and to screen readers), `range: [low, high]` (numbers), `slider: true` (needs a range), `readOnly: true`, `choices: ["Walk", "Run"]` (a whole number by place, 0 first, or a text), or `choicesFrom: "data/difficulty.benum"` (an enum of the project, whose names are the choices; not with `choices`) |
+| `{"property": "speed"}` | `label`, `hint` (said on hover and to screen readers), `range: [low, high]` (numbers), `slider: true` (needs a range), `readOnly: true`, `choices: ["Walk", "Run"]` (a whole number by place, 0 first, or a text), or `choicesFrom: "data/difficulty.benum"` (an enum of the project, whose names are the choices; not with `choices`; of an enum of flags, a whole number holds the sum of the names' bits, 1 for the first, 2, 4 and on, and a text their names joined by `, `) |
 | `{"group": "Movement", "items": [...]}` | `closed: true` starts it folded; groups nest 4 deep |
 | `{"button": "Jump now", "message": "jump"}` | `hint`; while the game plays it sends the object's scripts the message (value 0), as `play.message` does |
 | `{"note": "Keep it low"}` | `warning: true` marks it as a warning |

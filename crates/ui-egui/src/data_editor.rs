@@ -125,14 +125,21 @@ pub(crate) fn shape_editor(ui: &mut egui::Ui, shape: &mut DataShape, files: &[St
     }
 }
 
-/// Edits an enum's names in place. Returns the list when an edit has finished and it reads, to be
-/// written; while it does not (two names alike, say) it says why and nothing is written.
+/// Edits an enum's names, and whether they are flags, in place. Returns the list when an edit has
+/// finished and it reads, to be written; while it does not (two names alike, say) it says why and
+/// nothing is written.
 pub(crate) fn enum_editor(ui: &mut egui::Ui, list: &mut EnumList) -> Option<EnumList> {
     let t = theme::tokens(ui);
     let mut ended = false;
     let mut moved: Option<(usize, Move)> = None;
+    ended |= ui
+        .checkbox(&mut list.flags, tl("Flags"))
+        .on_hover_text(tl(
+            "A value holds any of the names at once: a whole number adds up their numbers (1, 2, 4 and on), a text keeps their names with commas between",
+        ))
+        .changed();
     ui.label(egui::RichText::new(tl("Names")).small().color(t.text_muted));
-    let count = list.values.len();
+    let (count, flags) = (list.values.len(), list.flags);
     for (i, name) in list.values.iter_mut().enumerate() {
         ui.push_id(("enum name", i), |ui| {
             ui.horizontal(|ui| {
@@ -140,9 +147,12 @@ pub(crate) fn enum_editor(ui: &mut egui::Ui, list: &mut EnumList) -> Option<Enum
                 let label = crate::i18n::tf("Name {place}", &[("place", &place)]);
                 let buttons = 3.0 * (ROW_HEIGHT * 2.2 + ui.spacing().item_spacing.x);
                 let width = (ui.available_width() - buttons).max(ROW_HEIGHT * 3.0);
-                let response = ui
-                    .add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(name).char_limit(enums::MAX_NAME))
-                    .on_hover_text(crate::i18n::tf("Name {place}: a whole number choosing it keeps {index}", &[("place", &place), ("index", &i.to_string())]));
+                let kept = match (flags, enums::flag_bit(i)) {
+                    (true, Some(bit)) => crate::i18n::tf("Name {place}: a whole number holding it adds {bit}", &[("place", &place), ("bit", &bit.to_string())]),
+                    (true, None) => crate::i18n::tf("Name {place}: past the flags a whole number has room for", &[("place", &place)]),
+                    (false, _) => crate::i18n::tf("Name {place}: a whole number choosing it keeps {index}", &[("place", &place), ("index", &i.to_string())]),
+                };
+                let response = ui.add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(name).char_limit(enums::MAX_NAME)).on_hover_text(kept);
                 ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
                 ended |= response.lost_focus();
                 let shown = name.clone();
@@ -162,9 +172,11 @@ pub(crate) fn enum_editor(ui: &mut egui::Ui, list: &mut EnumList) -> Option<Enum
             });
         });
     }
+    let most = if flags { enums::MAX_FLAGS } else { enums::MAX_VALUES };
     if ui
-        .add_enabled(count < enums::MAX_VALUES, egui::Button::new(tl("Add Name")))
+        .add_enabled(count < most, egui::Button::new(tl("Add Name")))
         .on_hover_text(tl("Adds a name at the end. Values keep a name, or for a whole number its place, so add new names at the end"))
+        .on_disabled_hover_text(tl("The enum has as many names as it can hold"))
         .clicked()
     {
         let name = (count + 1..).map(|n| format!("Choice {n}")).find(|n| !list.values.contains(n)).unwrap_or_default();
@@ -238,19 +250,25 @@ fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[Str
         return true;
     }
     if takes_choices(ty, shape) && choices_from_row(ui, t, &mut field.choices_from, enums.files, "field choices from") {
-        // A text default that is none of the new enum's names becomes its first.
+        // A text default that is none of the new enum's names becomes its first; of flags, it keeps
+        // the names the enum has.
         if let (Some(path), PropertyValue::Text(text)) = (&field.choices_from, &mut field.default)
-            && let Ok(names) = enums.names.names(enums.base, path)
-            && !names.contains(text)
-            && let Some(first) = names.first()
+            && let Ok(list) = enums.names.list(enums.base, path)
         {
-            *text = first.clone();
+            if list.flags {
+                *text = enums::flags_text(&list.values, &enums::flags_in_text(&list.values, text));
+            } else if !list.values.contains(text)
+                && let Some(first) = list.values.first()
+            {
+                *text = first.clone();
+            }
         }
         return true;
     }
-    // The default is one of the enum's names, when the field takes its choices from one.
-    let choices = field.choices_from.as_deref().map(|path| enums.names.names(enums.base, path).unwrap_or_default()).unwrap_or_default();
-    let layout = PropertyLayout { name: "default".to_owned(), choices, ..PropertyLayout::default() };
+    // The default is one of the enum's names (or some of them, for flags), when the field takes its
+    // choices from one.
+    let list = field.choices_from.as_deref().map(|path| enums.names.list(enums.base, path).unwrap_or_default()).unwrap_or_default();
+    let layout = PropertyLayout { name: "default".to_owned(), choices: list.values, flags: list.flags, ..PropertyLayout::default() };
     let row = PropertyRow { name: "default", ty, shape, changed: field.default != ty.zero_of(shape), objects: &[], files, layout: Some(&layout) };
     let (outcome, reset) = if shape == PropertyShape::Single {
         value_editor::named_property(ui, &row, &mut field.default, "field default")
@@ -299,7 +317,7 @@ pub(crate) fn choices_from_row(ui: &mut egui::Ui, t: &Tokens, choices_from: &mut
             }
         });
         let response = combo.response.labelled_by(label).on_hover_text(tl(
-            "An enum whose names are the choices: a text keeps the name chosen, a whole number its place (0 first). Make one with Create > Data > Enum.",
+            "An enum whose names are the choices: a text keeps the name chosen, a whole number its place (0 first); of flags, a text keeps the names chosen and a whole number adds up their numbers. Make one with Create > Data > Enum.",
         ));
         let is_enum = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::enums::EXTENSION));
         if let Some(dropped) = value_editor::file_drop(ui, &response, is_enum) {

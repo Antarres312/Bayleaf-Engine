@@ -291,13 +291,16 @@ fn data_shape(path: &Path) -> Info {
     info
 }
 
-/// An enum: how many names it has, and the names.
+/// An enum: how many names it has, the names, and whether they are flags.
 fn enum_list(path: &Path) -> Info {
     let mut info = Info { kind: "Enum", ..Info::default() };
     match bayleaf_scene::enums::EnumList::load(path) {
         Ok(list) => {
             info.row("Names", list.values.len());
             info.row("Choices", list.values.join(", "));
+            if list.flags {
+                info.row("Flags", "a value holds any of the names at once");
+            }
         }
         Err(problem) => info.problems.push(problem.to_string()),
     }

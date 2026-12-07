@@ -3972,6 +3972,43 @@ fn an_enum_made_from_the_create_menu_gives_a_data_field_its_names_as_choices() {
 }
 
 #[test]
+fn an_enum_of_flags_lets_a_whole_number_field_hold_several_of_its_names() {
+    let (mut harness, dir) = project_harness("flags");
+    let enum_get = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("enum.get", &json!({ "path": "Elements.benum" }), None).unwrap();
+    harness.state_mut().dispatch("enum.set", &json!({ "path": "Elements.benum", "values": ["Fire", "Ice", "Poison"] }), None).unwrap();
+
+    // Flags are turned on in the enum's Inspector.
+    harness.state_mut().inspect_file(dir.join("Elements.benum"));
+    harness.run_steps(2);
+    harness.get_by_label("Flags").click();
+    harness.run_steps(2);
+    assert_eq!(enum_get(&mut harness)["flags"], json!(true));
+
+    // A data file's whole number field ticks any of its names; the list stays open between ticks.
+    let shape = json!({ "fields": [{ "name": "element", "type": "whole", "default": 0, "choicesFrom": "Elements.benum" }] });
+    assert!(harness.state_mut().dispatch("data.shape.set", &json!({ "path": "Weapon.bshape", "shape": shape }), None).is_some());
+    let data = json!({ "shape": "Weapon.bshape", "values": {} });
+    assert!(harness.state_mut().dispatch("data.set", &json!({ "path": "Sword.bdata", "data": data }), None).is_some());
+    harness.state_mut().inspect_file(dir.join("Sword.bdata"));
+    harness.run_steps(2);
+    harness.get_by_label("Element").click();
+    harness.run();
+    harness.get_by_label("Fire").click();
+    harness.run_steps(2);
+    harness.get_by_label("Poison").click();
+    harness.run_steps(2);
+    let value = |harness: &mut Harness<'static, Editor>| {
+        harness.state_mut().dispatch("data.get", &json!({ "path": "Sword.bdata" }), None).unwrap()["fields"][0]["value"].clone()
+    };
+    let (fire, poison) = (bayleaf_engine::scene::enums::flag_bit(0).unwrap(), bayleaf_engine::scene::enums::flag_bit(2).unwrap());
+    assert_eq!(value(&mut harness).as_f64(), Some((fire | poison) as f64), "both flags held");
+    harness.get_by_label("Fire").click();
+    harness.run_steps(2);
+    assert_eq!(value(&mut harness).as_f64(), Some(poison as f64), "unticking one leaves the other");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_text_item_in_a_list_property_keeps_the_script_panel_its_width() {
     let mut harness = graph_harness("script");
     harness.state_mut().dispatch("graph.property.add", &json!({ "name": "names", "type": "text", "shape": "list" }), None);

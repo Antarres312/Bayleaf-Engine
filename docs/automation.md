@@ -185,8 +185,13 @@ and none records an undo step. Play reads every data file when it starts and nev
 
 Enums (`.benum`) are named lists of choices a whole project shares, such as a difficulty's Easy,
 Normal and Hard. `asset.create` with kind `enum` makes one with two names to rename;
-`enum.get` (`{path}`) reads its names (`{values}`) and `enum.set` (`{path, values}`) writes them all,
-in order: at most 256, each 1 to 64 characters on one line with no spaces around it, no two alike.
+`enum.get` (`{path}`) reads its names (`{values, flags}`) and `enum.set` (`{path, values, flags?}`)
+writes them all, in order: at most 256, each 1 to 64 characters on one line with no spaces around it,
+no two alike. An enum of flags (`flags: true`) lets a value hold any of its names at once: a whole
+number holds the sum of their bits (the first name 1, then 2, 4 and on), a text their names in the
+enum's order joined by `, `; it has at most 31 names, none with a comma. `enum.set` without `flags`
+keeps what the file had. Visual scripts work on such whole numbers with Has Flags, Add Flags and
+Remove Flags.
 Both stay inside the read and write roots and record no undo step. A data field, a visual script
 property or a Rust script's layout item of one text or whole number names an enum by its path in
 the project (`choicesFrom`); the Inspector then offers its names. A text keeps the name chosen, a

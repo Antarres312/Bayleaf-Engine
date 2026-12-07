@@ -1217,6 +1217,30 @@ pub const CATALOG: Catalog = Catalog {
             &[PinDef::with("a", "A", PinType::Int, PinDefault::Int(0)), PinDef::with("b", "B", PinType::Int, PinDefault::Int(1))],
             &[pin("result", "Result", PinType::Int)],
         ),
+        node(
+            "hasFlags",
+            "Has Flags",
+            "Math",
+            "Whether Value holds every flag Flags holds, as whole numbers whose bits are flags (an enum of flags' names: 1, 2, 4 and on); true when Flags holds none.",
+            &[PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0)), PinDef::with("flags", "Flags", PinType::Int, PinDefault::Int(1))],
+            &[pin("result", "Result", Bool)],
+        ),
+        node(
+            "addFlags",
+            "Add Flags",
+            "Math",
+            "Value with the flags Flags holds added, as whole numbers whose bits are flags; flags it held already stay once.",
+            &[PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0)), PinDef::with("flags", "Flags", PinType::Int, PinDefault::Int(1))],
+            &[pin("result", "Result", PinType::Int)],
+        ),
+        node(
+            "removeFlags",
+            "Remove Flags",
+            "Math",
+            "Value without the flags Flags holds, as whole numbers whose bits are flags; its other flags stay.",
+            &[PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0)), PinDef::with("flags", "Flags", PinType::Int, PinDefault::Int(1))],
+            &[pin("result", "Result", PinType::Int)],
+        ),
         node("text", "Text", "Text", "Text typed here.", &[text("value", "Value", "")], TEXT_OUT),
         node("joinText", "Join Text", "Text", "A followed by B.", &[text("a", "A", ""), text("b", "B", "")], TEXT_OUT),
         node("textLength", "Text Length", "Text", "How many characters the text has.", &[text("text", "Text", "")], &[pin("result", "Length", PinType::Int)]),
@@ -2754,6 +2778,18 @@ impl Compiler<'_> {
         })
     }
 
+    /// Has Flags, Add Flags or Remove Flags (`kind`): Value checked against, or with or without,
+    /// the bits of Flags.
+    fn flags(&mut self, node: u32, kind: &str) -> Result<Val, Problem> {
+        let v = self.input(node, "value").and_then(|v| as_int(node, v))?;
+        let f = self.input(node, "flags").and_then(|v| as_int(node, v))?;
+        Ok(match kind {
+            "hasFlags" => Val::B(format!("(call $has_flags {v} {f})")),
+            "addFlags" => Val::I(format!("(i32.or {v} {f})")),
+            _ => Val::I(format!("(i32.and {v} (i32.xor {f} (i32.const -1)))")),
+        })
+    }
+
     /// The value of one output of a data node.
     fn output(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let graph = self.graph;
@@ -2913,6 +2949,7 @@ impl Compiler<'_> {
                 let b = self.input(node, "b").and_then(|v| as_int(node, v))?;
                 Val::I(format!("(call $irem {a} {b})"))
             }
+            "hasFlags" | "addFlags" | "removeFlags" => self.flags(node, &n.kind)?,
             "joinText" | "sameText" | "textContains" | "startsWith" | "endsWith" | "findText" => {
                 let (first, second) = if matches!(n.kind.as_str(), "joinText" | "sameText") { ("a", "b") } else { ("text", "part") };
                 let a = self.input(node, first).and_then(|v| as_text(node, v))?;
@@ -3810,6 +3847,9 @@ const PRELUDE: &str = r#"(module
           (else (i32.div_s (local.get $a) (local.get $b)))))))
   (func $irem (param $a i32) (param $b i32) (result i32)
     (if (result i32) (i32.eqz (local.get $b)) (then (i32.const 0)) (else (i32.rem_s (local.get $a) (local.get $b)))))
+  ;; Whether every bit of $flags is set in $v.
+  (func $has_flags (param $v i32) (param $flags i32) (result i32)
+    (i32.eq (i32.and (local.get $v) (local.get $flags)) (local.get $flags)))
   ;; Rounds to the nearest whole number, halves away from zero.
   (func $round (param $v f32) (result f32)
     (f32.trunc (f32.add (local.get $v) (f32.copysign (f32.const 0.5) (local.get $v)))))

@@ -364,16 +364,49 @@ fn data_files_read_their_values_where_they_fit_and_the_shape_defaults_elsewhere(
 
 #[test]
 fn enums_read_back_as_written_and_refuse_names_that_cannot_be_chosen() {
-    use crate::enums::{EnumList, MAX_VALUES};
-    let list = EnumList { values: vec!["Easy".to_owned(), "Normal".to_owned(), "Hard".to_owned()] };
+    use crate::enums::{EnumList, MAX_FLAGS, MAX_VALUES};
+    let names = |values: &[&str]| EnumList { values: values.iter().map(|v| (*v).to_owned()).collect(), flags: false };
+    let list = names(&["Easy", "Normal", "Hard"]);
     assert_eq!(EnumList::from_text(&list.to_text()).unwrap(), list);
-    let names = |values: &[&str]| EnumList { values: values.iter().map(|v| (*v).to_owned()).collect() };
     assert!(names(&["Easy", "Easy"]).validate().is_err(), "two alike");
     assert!(names(&[" Easy"]).validate().is_err(), "spaces around");
     assert!(names(&[""]).validate().is_err(), "empty");
-    assert!(names(&["two\nlines"]).validate().is_err(), "two lines");
+    assert!(
+        names(&["two
+lines"])
+        .validate()
+        .is_err(),
+        "two lines"
+    );
     let many: Vec<String> = (0..=MAX_VALUES).map(|i| format!("v{i}")).collect();
-    assert!(EnumList { values: many }.validate().is_err(), "too many");
+    assert!(EnumList { values: many, flags: false }.validate().is_err(), "too many");
+
+    // Flags read back as flags, and a version 1 file (before flags) reads as one choice at a time.
+    let flags = EnumList { flags: true, ..names(&["Fire", "Ice"]) };
+    assert_eq!(EnumList::from_text(&flags.to_text()).unwrap(), flags);
+    let older = EnumList::from_text(r#"{"format": "bayleaf.enum", "version": 1, "values": ["A", "B"]}"#).unwrap();
+    assert!(!older.flags, "a version 1 enum is one choice at a time");
+    // Each flag is a bit of a whole number, so there are fewer of them; a comma would split a text.
+    let bits: Vec<String> = (0..=MAX_FLAGS).map(|i| format!("v{i}")).collect();
+    assert!(EnumList { values: bits.clone(), flags: false }.validate().is_ok(), "as many names as choices");
+    assert!(EnumList { values: bits, flags: true }.validate().is_err(), "more flags than a whole number has bits");
+    assert!(names(&["Hot, wet"]).validate().is_ok(), "a comma in a choice");
+    assert!(EnumList { flags: true, ..names(&["Hot, wet"]) }.validate().is_err(), "a comma in a flag");
+}
+
+#[test]
+fn a_text_holding_flags_keeps_the_names_in_the_enums_order_and_leaves_out_the_rest() {
+    use crate::enums::{flag_bit, flags_in_text, flags_text, unknown_flags};
+    let names: Vec<String> = ["Fire", "Ice", "Poison"].iter().map(|n| (*n).to_owned()).collect();
+    assert_eq!(flags_in_text(&names, "Poison,Fire , Gone"), vec![0, 2], "found in the enum's order, spaces ignored");
+    assert_eq!(flags_text(&names, &[2, 0]), "Fire, Poison", "written in the enum's order");
+    assert_eq!(flags_in_text(&names, &flags_text(&names, &[0, 2])), vec![0, 2], "reads back");
+    assert_eq!(unknown_flags(&names, "Fire, Gone, "), vec!["Gone"], "a name the enum lacks");
+    assert!(flags_in_text(&names, "").is_empty(), "no flags");
+    let (first, second) = (flag_bit(0).unwrap(), flag_bit(1).unwrap());
+    assert!(first & second == 0, "each flag has a bit of its own");
+    assert!(flag_bit(crate::enums::MAX_FLAGS - 1).is_some_and(|bit| bit <= i64::from(i32::MAX)), "the last fits a whole number");
+    assert!(flag_bit(crate::enums::MAX_FLAGS).is_none(), "none past the last");
 }
 
 #[test]

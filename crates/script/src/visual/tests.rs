@@ -485,9 +485,16 @@ fn every_node_kind_compiles_and_runs() {
     let rest = b.node("remainder", json!({}));
     b.link(seven, "result", rest, "a");
     b.link(made, "result", rest, "b");
+    // Flags: added, removed and checked.
+    let lit = b.node("addFlags", json!({ "flags": 4 }));
+    b.link(rest, "result", lit, "value");
+    let cooled = b.node("removeFlags", json!({ "flags": 1 }));
+    b.link(lit, "result", cooled, "value");
+    let burning = b.node("hasFlags", json!({ "flags": 4 }));
+    b.link(cooled, "result", burning, "value");
     let keep_whole = b.node("setWholeVariable", json!({}));
     b.link(keep_color, "then", keep_whole, "run");
-    b.link(rest, "result", keep_whole, "value");
+    b.link(cooled, "result", keep_whole, "value");
     let read_whole = b.node("wholeVariable", json!({}));
     let whole_log = b.node("log", json!({ "message": "whole" }));
     b.link(keep_whole, "then", whole_log, "run");
@@ -1525,6 +1532,53 @@ fn whole_numbers_add_divide_round_and_print_exactly() {
         lines,
         ["sum 9", "quotient 3", "by zero 0", "remainder -1", "big 123456789", "Nearest 3", "Nearest -3", "Down -2", "Up 2", "Toward Zero -1", "mixed 7.5",]
     );
+}
+
+/// Whole numbers whose bits are flags (an enum of flags' names): flags added stay once, flags
+/// removed leave the others, and a value has flags only when it holds every one of them.
+#[test]
+fn flags_are_added_removed_and_checked_bit_by_bit() {
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    // Each line runs after every flow out of the one before.
+    let mut previous = vec![(start, "then")];
+    let follow = |b: &mut Builder, previous: &mut Vec<(u32, &'static str)>, node: u32| {
+        for (from, pin) in std::mem::take(previous) {
+            b.link(from, pin, node, "run");
+        }
+    };
+    let with = |b: &mut Builder, kind: &str, value: u32, flags: i64| {
+        let node = b.node(kind, json!({ "flags": flags }));
+        b.link(value, "result", node, "value");
+        node
+    };
+    // Fire (1) and Poison (4), then Fire again and Ice (2): each flag once.
+    let fire_poison = b.node("wholeNumber", json!({ "value": 5 }));
+    let all = with(&mut b, "addFlags", fire_poison, 3);
+    let no_fire = with(&mut b, "removeFlags", all, 1);
+    let gone = with(&mut b, "removeFlags", no_fire, 1);
+    for (message, value) in [("added", all), ("removed", no_fire), ("removed again", gone)] {
+        let log = b.node("log", json!({ "message": message }));
+        follow(&mut b, &mut previous, log);
+        b.link(value, "result", log, "value");
+        previous.push((log, "then"));
+    }
+    for (message, flags) in [("has ice and poison", 6), ("has fire", 1), ("has fire and ice", 3), ("has none", 0)] {
+        let has = with(&mut b, "hasFlags", no_fire, flags);
+        let branch = b.node("branch", json!({}));
+        follow(&mut b, &mut previous, branch);
+        b.link(has, "result", branch, "condition");
+        for (pin, answer) in [("true", "yes"), ("false", "no")] {
+            let log = b.node("log", json!({ "message": format!("{message} {answer}") }));
+            b.link(branch, pin, log, "run");
+            previous.push((log, "then"));
+        }
+    }
+
+    let (_, _, mut host) = run(&b.bytes(), &[]);
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["added 7", "removed 6", "removed again 6", "has ice and poison yes", "has fire no", "has fire and ice no", "has none yes"]);
 }
 
 #[test]

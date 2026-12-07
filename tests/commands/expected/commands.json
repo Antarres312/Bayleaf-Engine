@@ -632,7 +632,7 @@
     "label": "Read Enum",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: an enum (.benum, relative to the project folder or absolute); returns {values: [name]}, its names in order",
+    "params": "{path}: an enum (.benum, relative to the project folder or absolute); returns {values: [name], flags}, its names in order and whether a value holds any of them at once (a whole number adding their bits 1, 2, 4..., a text their names joined by \", \") instead of one",
     "prompt": "none",
     "enabled": true
   },
@@ -641,7 +641,7 @@
     "label": "Change Enum",
     "menu": "",
     "shortcut": "",
-    "params": "{path, values: [name]}: writes an enum's names (all of them, in order): at most 256, each 1 to 64 characters on one line, no spaces around, no two alike. Values that named a name it no longer has stay as they are",
+    "params": "{path, values: [name], flags?}: writes an enum's names (all of them, in order): at most 256, each 1 to 64 characters on one line, no spaces around, no two alike. flags: true lets a value hold several names (then at most 31 names, none with a comma); left out, the file keeps what it had. Values that named a name it no longer has stay as they are",
     "prompt": "none",
     "enabled": true
   },

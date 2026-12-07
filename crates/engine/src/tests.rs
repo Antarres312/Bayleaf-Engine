@@ -3159,6 +3159,18 @@ fn enums_are_made_read_and_written_inside_the_roots_and_give_a_property_its_choi
     }
     assert!(run(&mut session, "enum.get", json!({"path": "Difficulty.bdata"})).is_err(), "not an enum file");
 
+    // An enum of flags stays one when its names change without saying, and holds fewer names.
+    run(&mut session, "asset.create", json!({"kind": "enum", "folder": ".", "name": "Elements"})).unwrap();
+    let flags = |session: &mut Session| run(session, "enum.get", json!({"path": "Elements.benum"})).unwrap()["flags"].clone();
+    assert_eq!(flags(&mut session), json!(false), "a new enum is one choice at a time");
+    run(&mut session, "enum.set", json!({"path": "Elements.benum", "values": ["Fire", "Ice"], "flags": true})).unwrap();
+    run(&mut session, "enum.set", json!({"path": "Elements.benum", "values": ["Fire", "Ice", "Poison"]})).unwrap();
+    assert_eq!(flags(&mut session), json!(true), "left out, flags stay as they were");
+    let many: Vec<String> = (0..=bayleaf_scene::enums::MAX_FLAGS).map(|i| format!("f{i}")).collect();
+    assert!(run(&mut session, "enum.set", json!({"path": "Elements.benum", "values": many.clone()})).is_err(), "more flags than bits");
+    run(&mut session, "enum.set", json!({"path": "Elements.benum", "values": many, "flags": false})).unwrap();
+    assert_eq!(flags(&mut session), json!(false), "turned off when asked");
+
     // A data field takes its choices from it.
     let shape = json!({"fields": [{"name": "level", "type": "text", "default": "Normal", "choicesFrom": "Difficulty.benum"}]});
     run(&mut session, "data.shape.set", json!({"path": "Settings.bshape", "shape": shape})).unwrap();

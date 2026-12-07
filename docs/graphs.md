@@ -254,7 +254,9 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   text, in variables.
 - **Whole Number** pins (rings with a dot) carry 32-bit whole numbers: **Whole Number** types one,
   **To Whole Number** makes a number whole (Nearest, with halves away from zero; Down; Up; Toward
-  Zero), and **Remainder** gives what is left after a whole division. Add, Subtract, Multiply and
+  Zero), and **Remainder** gives what is left after a whole division. A whole number also holds
+  flags, one bit each (an enum of flags' names, 1, 2, 4 and on): **Add Flags** and **Remove Flags**
+  turn some on or off, and **Has Flags** says whether every one of them is on. Add, Subtract, Multiply and
   Divide on two whole numbers stay whole (they wrap past the 32-bit range; Divide keeps the whole
   part and gives 0 for a divisor of 0); a whole number links anywhere a number does. Text Length,
   Find in Text, Count Objects With and For Each Object With's Index are whole numbers, and Log and

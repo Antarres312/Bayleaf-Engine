@@ -1,0 +1,6 @@
+{
+  "format": "bayleaf.enum",
+  "version": 2,
+  "values": ["Fire", "Ice", "Poison"],
+  "flags": true
+}

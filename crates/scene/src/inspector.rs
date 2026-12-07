@@ -53,6 +53,9 @@ pub struct PropertyLayout {
     /// An enum (`.benum`, see [`crate::enums`]) by its path in the project, whose names are the
     /// choices instead of `choices`.
     pub choices_from: Option<String>,
+    /// The choices are flags (from an enum of flags): a value holds any of them at once, a whole
+    /// number as the sum of their bits and a text as their names joined by commas.
+    pub flags: bool,
     pub show_if: Option<Condition>,
 }
 
@@ -262,6 +265,17 @@ impl Checker<'_> {
             }
             crate::enums::check_path(path).map_err(|e| format!("{name:?}: {e}"))?;
         }
-        Ok(PropertyLayout { name, label: raw.label, hint, range, slider, read_only: raw.read_only.unwrap_or(false), choices, choices_from, show_if })
+        Ok(PropertyLayout {
+            name,
+            label: raw.label,
+            hint,
+            range,
+            slider,
+            read_only: raw.read_only.unwrap_or(false),
+            choices,
+            choices_from,
+            flags: false,
+            show_if,
+        })
     }
 }
