@@ -88,7 +88,7 @@ Every feature below works both in the editor and through commands.
 
 | Feature | What it does |
 |---|---|
-| **Rendering**<br>wgpu | Lights, shadows, sky, models, and sprites with their own 2D lights. Positions are double precision, so large worlds don't jitter. |
+| **Rendering**<br>wgpu | Lights, shadows, sky, models, and sprites and tile maps with their own 2D lights. Positions are double precision, so large worlds don't jitter. |
 | **Post-processing**<br>`.bpost` | Tone mapping, bloom, colour adjustment with a lookup image, vignette, depth fog, ambient occlusion and antialiasing, per scene or per camera. |
 | **Model animation**<br>glTF nodes and skins | A model's animations play by name, looping or held at the end, at any speed. |
 | **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves. |

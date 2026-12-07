@@ -14,6 +14,7 @@ pub mod inspector;
 pub mod lighting;
 pub mod post;
 pub mod registry;
+pub mod tiles;
 pub mod timeline;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

@@ -26,8 +26,8 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// sprite's draw order (`sprite.layer`, `order`, `overlay`); version 28 a camera's pixels per unit
 /// (`camera.pixelsPerUnit`); version 29 2D physics (`rigidBody2d`, `collider2d`) and where a collider's centre is
 /// (`collider.offset`); version 30 the Effects Area (`effectsArea`); version 31 the Joint 2D
-/// (`joint2d`); version 32 the Light 2D (`light2d`). Older files still load.
-pub const VERSION: u32 = 32;
+/// (`joint2d`); version 32 the Light 2D (`light2d`); version 33 the Tile Map (`tileMap`). Older files still load.
+pub const VERSION: u32 = 33;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

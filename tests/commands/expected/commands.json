@@ -1005,7 +1005,7 @@
     "label": "New Project…",
     "menu": "File/New Project…",
     "shortcut": "",
-    "params": "{path, name?, start?: id, modules?: [id]}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. start is a starting point (project.modules lists them: 3d, 2d, largeWorld, empty), which gives the first scene and the modules; modules are the modules the project uses (see project.modules), the starting point's or every module when not given",
+    "params": "{path, name?, start?: id, modules?: [id], sample?: bool}: makes the folder `path` (it must not exist or be empty) with a starting scene, a material and a visual script, then opens the scene. start is a starting point (project.modules lists them: 3d, 2d, largeWorld, empty), which gives the first scene and the modules; modules are the modules the project uses (see project.modules), the starting point's or every module when not given; sample adds the starting point's small game in sample/ and opens its scene instead (3d, 2d and largeWorld have one)",
     "prompt": "newProject",
     "enabled": true
   },
@@ -1573,6 +1573,51 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "tileset.create",
+    "label": "Make Tile Set",
+    "menu": "",
+    "shortcut": "",
+    "params": "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. Returns {path, relative, columns, rows}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.get",
+    "label": "Read Tile Set",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a tile set (.btileset); returns {tileSet: {image, tileSize, columns, rows, solid}}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.solid.set",
+    "label": "Set Solid Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, tiles: [n], solid: bool}: makes the tiles solid (2D Physics gives a Tile Map's solid tiles colliders) or not, and writes the tile set; returns {solid}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.paint",
+    "label": "Paint Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tile: n | null, cells?: [[x, y]], from?: [x, y], to?: [x, y]}: paints tile n (null empties) into the object's Tile Map, at each of cells and in the rectangle from..to (corners included), at most 65536 cells a call; a tile past the tile set's last is refused. Returns {painted}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.cells",
+    "label": "Read Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, from?: [x, y], to?: [x, y]}: the object's painted cells as [x, y, tile], all of them or those in the rectangle from..to; returns {cells, tileSet, cellSize}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "animation.get",
     "label": "Read Animation",
     "menu": "",
@@ -1658,7 +1703,7 @@
     "label": "Project Modules",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules})",
+    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
     "prompt": "none",
     "enabled": true
   },

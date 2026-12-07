@@ -6,7 +6,7 @@
       "scene": "$out/p/scenes/main.bscene"
     },
     {
-      "bytes": 5954,
+      "bytes": 6130,
       "kind": "Scene",
       "path": "$root/tests/files/every-component.bscene",
       "problems": [],
@@ -95,7 +95,7 @@
       "text": null
     },
     {
-      "bytes": 929,
+      "bytes": 944,
       "kind": "Project",
       "path": "$out/p/p.bproject",
       "problems": [],

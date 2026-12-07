@@ -40,6 +40,7 @@ mod script_panel;
 mod style_editor;
 mod theme;
 mod thumbnails;
+mod tile_palette;
 mod timeline_view;
 mod value_editor;
 pub mod world_interface;
@@ -170,6 +171,8 @@ pub struct Editor {
     builds: Vec<(String, std::sync::mpsc::Receiver<Result<bayleaf_engine::code_scripts::Built, String>>)>,
     /// The file clicked in the Project panel, shown in the Inspector while no object is selected.
     inspected_file: Option<file_inspector::Inspected>,
+    /// Tile sets as shown, and the brush tile maps are painted with.
+    tiles: tile_palette::Tiles,
     /// Gamepads, read in play mode.
     gamepads: gamepad::Gamepads,
     /// The settings the Project Settings panel shows.
@@ -233,6 +236,7 @@ impl Default for Editor {
             close_confirmed: false,
             builds: Vec::new(),
             inspected_file: None,
+            tiles: tile_palette::Tiles::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
         }

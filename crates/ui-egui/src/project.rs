@@ -90,6 +90,8 @@ enum Kind {
     Sound,
     /// A keyframe animation (`.btimeline`) made for a prefab.
     KeyframeAnimation,
+    /// A tile set (`.btileset`): an image cut into tiles that tile maps paint with.
+    TileSet,
     Other,
 }
 
@@ -112,6 +114,7 @@ impl Kind {
             Some(bayleaf_engine::scene::data::DATA_EXTENSION) => Kind::DataFile,
             Some(bayleaf_engine::scene::enums::EXTENSION) => Kind::Enum,
             Some(bayleaf_engine::scene::timeline::EXTENSION) => Kind::KeyframeAnimation,
+            Some(bayleaf_engine::scene::tiles::EXTENSION) => Kind::TileSet,
             Some("png" | "jpg" | "jpeg" | "exr" | "webp" | "ktx2") => Kind::Image,
             Some(ext) if bayleaf_engine::render::assets::MODEL_EXTENSIONS.contains(&ext) => Kind::Model,
             Some(ext) if bayleaf_engine::scene::components::SOUND_EXTENSIONS.contains(&ext) => Kind::Sound,
@@ -142,6 +145,7 @@ impl Kind {
             Kind::Image => "Image",
             Kind::Sound => "Sound",
             Kind::KeyframeAnimation => "Keyframe Animation",
+            Kind::TileSet => "Tile Set",
             Kind::Other => "File",
         }
     }
@@ -304,6 +308,11 @@ impl ProjectView {
     /// Every keyframe animation (`.btimeline`) in the project.
     pub(crate) fn keyframe_files(&self) -> Vec<String> {
         self.files_of(&[Kind::KeyframeAnimation])
+    }
+
+    /// Every tile set (`.btileset`) in the project.
+    pub(crate) fn tileset_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::TileSet])
     }
 
     /// Every Input Map (`.binput`) in the project.
@@ -1566,7 +1575,15 @@ fn default_action(entry: &Entry) -> Option<Action> {
     let path = entry.path.clone();
     match entry.kind {
         // A click already shows an Input Map in the Inspector, where it is edited.
-        Kind::Folder | Kind::InputMap | Kind::Lighting | Kind::PostProcessing | Kind::InterfaceStyle | Kind::DataShape | Kind::DataFile | Kind::Enum => None,
+        Kind::Folder
+        | Kind::InputMap
+        | Kind::Lighting
+        | Kind::PostProcessing
+        | Kind::InterfaceStyle
+        | Kind::DataShape
+        | Kind::DataFile
+        | Kind::Enum
+        | Kind::TileSet => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
         Kind::Material | Kind::VisualScript | Kind::AnimationStates => Some(Action::OpenGraph(path)),
@@ -1768,6 +1785,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::InterfaceStyle
         | Kind::Image
         | Kind::Sound
+        | Kind::TileSet
         | Kind::Other => {
             // A page with a folded corner.
             let fold = s * 0.22;
@@ -1782,6 +1800,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::PostProcessing => t.pin_vector,
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
                 Kind::Image => t.axis_y,
+                Kind::TileSet => t.pin_int,
                 Kind::Sound => t.pin_text,
                 _ => t.text_muted,
             };

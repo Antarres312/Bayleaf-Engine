@@ -25,6 +25,10 @@ pub(crate) struct World {
     joints: HashMap<StableId, (rp::ImpulseJointHandle, Joint2d)>,
     /// A fixed body at the origin that joints to the world hold on to, once one does.
     ground: Option<rp::RigidBodyHandle>,
+    /// The tile sets Tile Maps name, by the path they name them with.
+    tile_sets: TileSets,
+    /// A fixed body for each Tile Map with solid tiles, and the map it was made from.
+    maps: HashMap<StableId, (rp::RigidBodyHandle, TileMap)>,
 }
 
 /// X and Y of a vector.
@@ -51,8 +55,8 @@ fn pose_of(world: DMat4) -> (rp::Pose, DVec3, f64) {
 }
 
 impl World {
-    /// A world with the X and Y of `gravity`.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3]) -> Self {
+    /// A world with the X and Y of `gravity`; Tile Maps' solid tiles come from `tile_sets`.
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], tile_sets: TileSets) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
@@ -68,6 +72,8 @@ impl World {
             pending: 0.0,
             joints: HashMap::new(),
             ground: None,
+            tile_sets,
+            maps: HashMap::new(),
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -118,7 +124,46 @@ impl World {
             self.owners.insert(collider_handle, id);
             self.bodies.insert(id, Body { handle, kind, scale, depth });
         }
+        self.sync_tile_maps(scene);
         self.sync_joints(scene);
+    }
+
+    /// A fixed body for each Tile Map with solid tiles, made again when its cells change; none for
+    /// maps that are gone or have no solid tile. Each row's run of solid cells side by side is one
+    /// rectangle.
+    fn sync_tile_maps(&mut self, scene: &Scene) {
+        let mut stale: Vec<StableId> = self.maps.iter().filter(|(id, (_, made))| scene.get::<TileMap>(**id) != Some(made)).map(|(id, _)| *id).collect();
+        stale.sort_unstable();
+        for id in stale {
+            if let Some((handle, _)) = self.maps.remove(&id) {
+                self.world.remove_body_with_colliders(handle, true);
+            }
+        }
+        self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
+        for (id, world) in scene.world_matrices() {
+            if self.maps.contains_key(&id) {
+                continue;
+            }
+            let Some(map) = scene.get::<TileMap>(id) else { continue };
+            let Some(tiles) = self.tile_sets.get(&map.tile_set).cloned() else { continue };
+            let runs = solid_runs(map, &tiles);
+            if runs.is_empty() {
+                continue;
+            }
+            let (pose, scale, _) = pose_of(world);
+            let handle = self.world.bodies.insert(rp::RigidBodyBuilder::fixed().pose(pose));
+            let (w, h) = (f64::from(map.cell_size[0]) * scale.x.abs(), f64::from(map.cell_size[1]) * scale.y.abs());
+            for (y, from, to) in runs {
+                let length = f64::from(to - from + 1);
+                let centre = DVec3::new((f64::from(from) + length * 0.5) * w, (f64::from(y) + 0.5) * h, 0.0);
+                let collider = rp::ColliderBuilder::cuboid(real(length * w * 0.5), real(h * 0.5))
+                    .translation(vector(centre))
+                    .active_events(rp::ActiveEvents::COLLISION_EVENTS);
+                let collider_handle = self.world.insert_collider(collider, Some(handle));
+                self.owners.insert(collider_handle, id);
+            }
+            self.maps.insert(id, (handle, map.clone()));
+        }
     }
 
     pub(crate) fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
@@ -308,6 +353,21 @@ impl World {
         let body = self.bodies.get(&id).filter(|b| b.kind == BodyKind::Dynamic)?;
         self.world.bodies.get_mut(body.handle)
     }
+}
+
+/// Each row's runs of solid cells side by side, as (row, first column, last column).
+fn solid_runs(map: &TileMap, tiles: &TileSet) -> Vec<(i32, i32, i32)> {
+    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+    for &[x, y, tile] in &map.cells {
+        if !tiles.is_solid(tile as u32) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
+            _ => runs.push((y, x, x)),
+        }
+    }
+    runs
 }
 
 /// A direction's way across the plane (unit length) and how far it goes on the plane for each

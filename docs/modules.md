@@ -158,6 +158,14 @@ in the world too.
      they get (dark where none reaches); a scene without one draws sprites as before, and overlay
      sprites are never lit. A frame takes the 32 lights nearest the camera. The Scene view shows a
      selected light's circle or cone. Shadows cast by 2D shapes come later.
+   - 3c (built). `tilemap` Tile Maps: a tile set (`.btileset`) cuts an image into tiles and marks
+     which are solid; the Tile Map component (scene format 33) paints them onto a grid of cells
+     that draws in the 2D path like sprites (layer and order) and whose solid tiles are fixed
+     2D Physics colliders, merged into one box per row run. Select an image in the Project panel
+     and choose Make Tile Set; the Tile Map card picks a tile from its palette (arrow keys move it,
+     right-click or Solid marks it), and with Paint in Scene View on, dragging in the 2D Scene view
+     paints, right-dragging erases and the middle button moves the view; a stroke is one undo step.
+     Fill Cells paints a rectangle without the mouse. The 2D starting point turns it on.
 4. Players built per set, then per project at export.
 5. `splines`.
 

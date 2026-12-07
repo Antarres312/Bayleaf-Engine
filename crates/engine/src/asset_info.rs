@@ -94,6 +94,7 @@ pub fn describe(session: &Session, path: &Path) -> Info {
         "bshape" => data_shape(path),
         "bdata" => data_file(session, path),
         "benum" => enum_list(path),
+        bayleaf_scene::tiles::EXTENSION => tile_set(session, path),
         e if TEXT_EXTENSIONS.contains(&e) || name.starts_with('.') => text(path, "Text"),
         _ => Info { kind: "File", ..Info::default() },
     };
@@ -285,6 +286,24 @@ fn data_shape(path: &Path) -> Info {
         Ok(shape) => {
             info.row("Fields", shape.fields.len());
             info.row("Names", shape.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        Err(problem) => info.problems.push(problem.to_string()),
+    }
+    info
+}
+
+/// A tile set: its image, its tiles' size, how many it has and how many are solid.
+fn tile_set(session: &Session, path: &Path) -> Info {
+    let mut info = Info { kind: "Tile Set", ..Info::default() };
+    match bayleaf_scene::tiles::TileSet::load(path) {
+        Ok(set) => {
+            info.row("Image", &set.image);
+            info.row("Tile size", format!("{} by {} pixels", set.tile_size[0], set.tile_size[1]));
+            info.row("Tiles", format!("{} ({} across, {} down)", set.count(), set.columns, set.rows));
+            info.row("Solid tiles", set.solid.len());
+            if !session.script_dir().join(&set.image).is_file() {
+                info.problems.push(format!("its image {} is not there", set.image));
+            }
         }
         Err(problem) => info.problems.push(problem.to_string()),
     }

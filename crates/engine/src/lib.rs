@@ -30,6 +30,7 @@ pub mod saved;
 mod scene_cmds;
 mod sound;
 mod stream;
+mod tile_cmds;
 pub mod timeline_cmds;
 mod timeline_play;
 pub mod web_export;
@@ -650,6 +651,7 @@ impl CommandRegistry {
         commands.extend(input_cmds::commands());
         commands.extend(timeline_cmds::commands());
         commands.extend(timeline_play::commands());
+        commands.extend(tile_cmds::commands());
         commands.extend(animation::commands());
         commands.extend(modules::commands());
         Self { commands }

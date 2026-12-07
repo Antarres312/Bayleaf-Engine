@@ -771,7 +771,12 @@ pub struct MaterialLibrary {
     lightings: HashMap<PathBuf, LightingEntry>,
     /// Post-processing files, read once and again when the file changes.
     posts: HashMap<PathBuf, PostEntry>,
+    /// Tile sets, read once and again when the file changes.
+    tile_sets: HashMap<PathBuf, TileSetEntry>,
 }
+
+/// A tile set file as last read: when it changed, and what it held or why it did not read.
+type TileSetEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::tiles::TileSet>, String>);
 
 /// A post-processing file as last read: when it changed, and what it held or why it did not read.
 type PostEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::post::PostProcessing>, String>);
@@ -816,6 +821,21 @@ impl MaterialLibrary {
         }
         let result = bayleaf_scene::post::PostProcessing::load(&key).map(Arc::new).map_err(|e| e.to_string());
         self.posts.insert(key, (modified, result.clone()));
+        result
+    }
+
+    /// A tile set (`.btileset`), read again when it changes on disk.
+    pub fn tile_set(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::tiles::TileSet>, String> {
+        let key = normalize(path);
+        let modified = bayleaf_core::files::modified(&key);
+        if let Some((seen, result)) = self.tile_sets.get(&key)
+            && *seen == modified
+            && modified.is_some()
+        {
+            return result.clone();
+        }
+        let result = bayleaf_scene::tiles::TileSet::load(&key).map(Arc::new).map_err(|e| e.to_string());
+        self.tile_sets.insert(key, (modified, result.clone()));
         result
     }
 

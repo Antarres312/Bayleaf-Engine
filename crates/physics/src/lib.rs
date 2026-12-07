@@ -189,9 +189,11 @@ mod double {
 #[cfg(feature = "two")]
 mod single2 {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, TileSets, Transform,
+        channel,
     };
-    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, convex_outline};
+    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
+    use bayleaf_scene::tiles::TileSet;
     use rapier2d::parry::query::ShapeCastOptions;
     use rapier2d::prelude as rp;
 
@@ -212,9 +214,11 @@ mod single2 {
 #[cfg(feature = "two")]
 mod double2 {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, TileSets, Transform,
+        channel,
     };
-    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, convex_outline};
+    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
+    use bayleaf_scene::tiles::TileSet;
     use rapier2d_f64::parry::query::ShapeCastOptions;
     use rapier2d_f64::prelude as rp;
 
@@ -275,19 +279,23 @@ impl Backend {
     }
 
     /// The 2D world, if this build has it.
-    fn two(scene: &Scene, gravity: [f64; 3], precision: Precision) -> Option<Self> {
+    fn two(scene: &Scene, gravity: [f64; 3], precision: Precision, tile_sets: TileSets) -> Option<Self> {
         #[cfg(feature = "two")]
         return Some(match precision {
-            Precision::Single => Backend::Single2(Box::new(single2::World::build(scene, gravity))),
-            Precision::Double => Backend::Double2(Box::new(double2::World::build(scene, gravity))),
+            Precision::Single => Backend::Single2(Box::new(single2::World::build(scene, gravity, tile_sets))),
+            Precision::Double => Backend::Double2(Box::new(double2::World::build(scene, gravity, tile_sets))),
         });
         #[cfg(not(feature = "two"))]
         {
-            let _ = (scene, gravity, precision);
+            let _ = (scene, gravity, precision, tile_sets);
             None
         }
     }
 }
+
+/// The tile sets Tile Maps name, by the path they name them with: where 2D physics finds which
+/// tiles are solid. Maps whose tile set is not here have no colliders.
+pub type TileSets = HashMap<String, std::sync::Arc<bayleaf_scene::tiles::TileSet>>;
 
 /// Which worlds [`Physics::build_worlds`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,9 +326,15 @@ impl Physics {
 
     /// The worlds `worlds` asks for that this build has, with `gravity` (the 2D world leaves out its Z).
     pub fn build_worlds(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds) -> Self {
+        Self::build_with_tiles(scene, gravity, precision, worlds, TileSets::new())
+    }
+
+    /// As [`Physics::build_worlds`], with the tile sets the scene's Tile Maps name, so their solid
+    /// tiles collide in the 2D world.
+    pub fn build_with_tiles(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, tile_sets: TileSets) -> Self {
         Self {
             three: if worlds.three { Backend::three(scene, gravity, precision) } else { None },
-            two: if worlds.two { Backend::two(scene, gravity, precision) } else { None },
+            two: if worlds.two { Backend::two(scene, gravity, precision, tile_sets) } else { None },
             precision,
         }
     }

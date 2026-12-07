@@ -48,6 +48,10 @@ pub(crate) struct Inspected {
     data_shape_modified: Option<SystemTime>,
     /// An enum as read (and being edited), or why it could not be.
     enum_list: Option<Result<bayleaf_engine::scene::enums::EnumList, String>>,
+    /// The tile chosen in a tile set's palette.
+    tile: u32,
+    /// The tile size Make Tile Set cuts an image into, in pixels.
+    tile_size: [u32; 2],
 }
 
 impl Inspected {
@@ -69,6 +73,8 @@ impl Inspected {
             data_shape: None,
             data_shape_modified: None,
             enum_list: None,
+            tile: 0,
+            tile_size: [16, 16],
         }
     }
 
@@ -135,6 +141,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut changed_shape = None;
     let mut data_edit = None;
     let mut changed_enum = None;
+    let mut make_tiles = None;
+    let mut solid_tile = None;
+    let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
     let files: Vec<String> =
         [editor.project.prefab_files(), editor.project.sound_files(), editor.project.material_files(), editor.project.data_files()].concat();
@@ -151,6 +160,42 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
 
         if file.info.kind == "Image" {
             image_preview(ui, &mut file, &name);
+            // Cut into tiles, for tile maps to paint with.
+            if let Ok(relative) = file.path.strip_prefix(&base) {
+                theme::section(t).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(tl("Tile size"));
+                        ui.add(egui::DragValue::new(&mut file.tile_size[0]).range(1..=4096).suffix(" px")).labelled_by(label.id);
+                        ui.add(egui::DragValue::new(&mut file.tile_size[1]).range(1..=4096).suffix(" px")).labelled_by(label.id);
+                        if ui.button(tl("Make Tile Set")).on_hover_text(tl("Cut the image into tiles of this size, in a .btileset file beside it")).clicked() {
+                            make_tiles = Some((relative.to_string_lossy().replace('\\', "/"), file.tile_size));
+                        }
+                    });
+                });
+                ui.add_space(theme::SECTION_GAP);
+            }
+        }
+        // A tile set's tiles; right-click or Solid makes a tile solid for 2D Physics.
+        match &tile_set {
+            Some(Ok(shown)) => {
+                let picked = crate::tile_palette::palette(ui, shown, &mut file.tile, tl("Tiles"));
+                let mut toggle = picked.toggle;
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::tf("Tile {tile}", &[("tile", &file.tile.to_string())]));
+                    let mut solid = shown.set.is_solid(file.tile);
+                    if ui.checkbox(&mut solid, tl("Solid")).on_hover_text(tl("2D Physics gives this tile a collider wherever it is painted")).changed() {
+                        toggle = Some(file.tile);
+                    }
+                });
+                solid_tile = toggle.map(|tile| (tile, !shown.set.is_solid(tile)));
+                ui.add_space(theme::SECTION_GAP);
+            }
+            Some(Err(problem)) => {
+                ui.add(egui::Label::new(crate::i18n::tf("This tile set does not read: {problem}", &[("problem", problem)])).wrap());
+                ui.add_space(theme::SECTION_GAP);
+            }
+            None => {}
         }
         if file.info.kind == "Material" {
             material_picture(ui, &mut editor.thumbnails, &file.path, &name);
@@ -394,10 +439,23 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             file.import = ImportSettings::defaults_for(&file.path).map(|defaults| ImportSettings::read_for(&file.path).map(|s| s.unwrap_or(defaults)));
         }
     }
+    if let Some((tile, solid)) = solid_tile {
+        editor.dispatch("tileset.solid.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "solid": solid }), None);
+    }
+    let mut made_tiles = None;
+    if let Some((image, tile_size)) = make_tiles
+        && let Some(made) = editor.dispatch("tileset.create", &serde_json::json!({ "image": image, "tileSize": tile_size }), None)
+    {
+        made_tiles = made["path"].as_str().map(PathBuf::from);
+    }
     let path = file.path.clone();
     // Something on the card (Edit on the scene's lighting) may have chosen another file to show.
     if editor.inspected_file.is_none() {
         editor.inspected_file = Some(file);
+    }
+    // A tile set just made is shown in place of its image.
+    if let Some(made) = made_tiles {
+        editor.inspect_file(made);
     }
     match action {
         Some(Action::OpenScene) => editor.open_scene(&path),

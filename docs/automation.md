@@ -200,7 +200,7 @@ were: the Inspector shows such a value as not a choice. `choicesFrom` and `choic
 
 A project chooses the modules it uses (`docs/modules.md`): today `render3d` (3D Drawing: meshes,
 lights, particles, model animations), `render2d` (2D Drawing: sprites), `physics` (3D Physics),
-`physics2d` (2D Physics), `audio` (Sound), `gameplay` (Player Control, Game Rules, Player Start)
+`physics2d` (2D Physics), `lights2d` (2D Lights), `tilemap` (Tile Maps), `audio` (Sound), `gameplay` (Player Control, Game Rules, Player Start)
 and `streaming` (World Streaming). A visual script node or a command two modules add (contacts,
 pushes, velocities, `physics.raycast`) stays while either is on.
 `project.modules` lists every module with whether the project uses it (`on`), whether this build
@@ -314,6 +314,24 @@ refuses streaming them), so long music neither waits to be decoded nor takes mem
 `scene.file.place` (`{path, parent?, index?, position?}`) puts a model or a sound in the scene as an
 object, and `scene.image.apply` (`{id, image}`) shows an image on a sprite, or on a mesh through a
 new material made beside the image. Dropping files on the editor runs the same commands.
+
+Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
+version 1: `{format, version, image, tileSize, columns, rows, solid}`) cuts its image, relative to
+the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
+out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
+unless given; the path is the image's with `.btileset` unless given) writes one and does not write
+over a file; it returns `{path, relative, columns, rows}`. `tileset.get` (`{path}`) reads one, and
+`tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid or not, refusing a tile past the last.
+A Tile Map component (`tileMap`, scene format 33: `{tileSet, cellSize, color, layer, order, cells}`)
+draws each painted cell as a quad of `cellSize` scene units in the 2D path, ordered like a sprite by
+`layer` and `order`; cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object, and
+`cells` lists `[x, y, tile]` sorted by y, then x. Without a tile set cells draw in the plain colour.
+`tilemap.paint` (`{id, tile, cells?, from?, to?}`; `tile` null empties) paints the cells listed and
+every cell of the rectangle between the corners `from` and `to`, at most 65,536 a call, refusing a
+tile past the tile set's last; it is one undo step and returns how many cells changed. `tilemap.cells`
+(`{id, from?, to?}`) lists the painted cells, inside the rectangle when given. With 2D Physics on,
+each map's solid tiles are fixed colliders in play, one box per run of solid cells in a row, so
+bodies stand on them and pass through the other tiles; a map changed during play is built again.
 
 Game interfaces (`docs/interface.md`) are layout files (`.bui`) and style files (`.bstyle`):
 `ui.layout.get` and `ui.layout.set` (`{path, layout}`), `ui.style.get` and `ui.style.set` (`{path,

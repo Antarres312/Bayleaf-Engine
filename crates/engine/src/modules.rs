@@ -93,6 +93,17 @@ pub const MODULES: &[Module] = &[
         built: cfg!(feature = "render2d"),
     },
     Module {
+        id: "tilemap",
+        name: "Tile Maps",
+        description: "Tile sets cut from images, painted onto grids in the Scene view; their solid tiles collide in 2D Physics",
+        needs: &["render2d"],
+        components: &["tileMap"],
+        nodes: &[],
+        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tilemap.paint", "tilemap.cells"],
+        // Tiles draw in the 2D drawing path.
+        built: cfg!(feature = "render2d"),
+    },
+    Module {
         id: "physics",
         name: "3D Physics",
         description: "Rigid bodies, colliders, characters and joints that move and collide in 3D in play mode",
@@ -195,7 +206,7 @@ pub const STARTS: &[Start] = &[
         id: "2d",
         name: "2D Game",
         description: "A flat scene of sprites seen by a 2D camera in whole pixels, with 2D Drawing, 2D Physics, Sound and Gameplay",
-        modules: &["render2d", "lights2d", "physics2d", "audio", "gameplay"],
+        modules: &["render2d", "lights2d", "tilemap", "physics2d", "audio", "gameplay"],
         scene: StartScene::Flat,
         sample: Some(Sample::Flat),
     },

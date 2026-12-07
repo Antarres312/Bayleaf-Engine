@@ -41,6 +41,8 @@ enum Pending {
     /// An animation preview command (`animation.preview` or `animation.preview.stop`) for this object,
     /// with its params but the id.
     Preview(&'static str, Value),
+    /// A command run as given.
+    Command(&'static str, Value),
 }
 
 /// One script card's data, gathered before drawing.
@@ -107,6 +109,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
     let preview = preview_of(editor, id, &script_dir);
+    // A tile map's palette and brush.
+    let mut tile_card = editor.session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).cloned().map(|map| {
+        let shown = (!map.tile_set.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &map.tile_set));
+        crate::tile_palette::MapCard {
+            id,
+            tile_set: map.tile_set,
+            shown,
+            cells: map.cells.len(),
+            brush: editor.tiles.brush.clone(),
+            said: editor.tiles.said.clone(),
+        }
+    });
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
@@ -199,10 +213,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     .iter()
                     .map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field)).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
                     .collect();
+                // A tile map's cells are painted, not typed: the card counts them instead.
+                let cells = if *name == "tileMap" { edited.as_object_mut().and_then(|o| o.remove("cells")) } else { None };
                 let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field));
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
+                        if let Some(cells) = &cells {
+                            object.insert("cells".to_owned(), cells.clone());
+                        }
                         for (field, path) in fields.iter().zip(&current).filter(|(_, p)| !p.is_empty()) {
                             object.insert(field.field.to_owned(), Value::String(path.clone()));
                         }
@@ -218,6 +237,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         }
                         pending = Some(Pending::Set { component: kind.name, value });
                     }
+                }
+                if *name == "tileMap"
+                    && let Some(card) = tile_card.as_mut()
+                    && let Some((command, params)) = crate::tile_palette::map_card(ui, card)
+                {
+                    pending = Some(Pending::Command(command, params));
                 }
                 if *name == "modelAnimation"
                     && let Some(preview) = &preview
@@ -321,6 +346,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         } else {
             editor.open_graph(&path);
         }
+    }
+    if let Some(card) = tile_card {
+        editor.tiles.brush = card.brush;
+        editor.tiles.said = card.said;
     }
     apply(editor, id, pending);
     if gesture_ended {
@@ -662,6 +691,9 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
             editor.dispatch("play.message", &json!({ "id": id, "name": name }), None);
         }
         Some(Pending::EditScript(path)) => edit_script(editor, &path),
+        Some(Pending::Command(command, params)) => {
+            editor.dispatch(command, &params, None);
+        }
         Some(Pending::Preview(command, mut params)) => {
             if let Some(object) = params.as_object_mut() {
                 object.insert("id".to_owned(), json!(id));
@@ -923,6 +955,20 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             no_files: "No .glb or .gltf files in the project folder",
             files: editor.project.model_files(),
             problem: model,
+            editable: false,
+        });
+    }
+    if let Some(map) = scene.get::<bayleaf_engine::scene::components::TileMap>(id).cloned() {
+        let problem =
+            (!map.tile_set.is_empty()).then(|| bayleaf_engine::scene::tiles::TileSet::load(&base.join(&map.tile_set)).err().map(|e| e.to_string())).flatten();
+        fields.push(FileField {
+            component: "tileMap",
+            field: "tileSet",
+            label: "Tile Set",
+            none: "None (plain colour)",
+            no_files: "No .btileset files in the project folder",
+            files: editor.project.tileset_files(),
+            problem,
             editable: false,
         });
     }

@@ -46,7 +46,8 @@
         "light2d": {"kind": "spot", "color": [1, 0.8, 0.5], "intensity": 1.5, "radius": 6, "falloff": 0.75, "angle": 50, "softness": 0.2},
         "environment": {"skyColor": [0.18, 0.36, 0.72], "horizonColor": [0.62, 0.72, 0.82], "groundColor": [0.22, 0.2, 0.18], "ambient": 1, "showSky": false},
         "effectsArea": {"postProcessing": "post/cave.bpost", "size": [4, 3, 8], "fadeDistance": 1.5, "strength": 0.75, "priority": -2},
-        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true}
+        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true},
+        "tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [0.5, 0.5], "color": [1, 1, 1, 1], "layer": -1, "order": 3, "cells": [[-2, -1, 4], [0, -1, 5], [1, 0, 0]]}
       }
     },
     {

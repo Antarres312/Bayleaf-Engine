@@ -2355,7 +2355,7 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
     assert_eq!(
         file["modules"],
-        json!(["render2d", "lights2d", "physics2d", "audio", "gameplay", "streaming"]),
+        json!(["render2d", "lights2d", "tilemap", "physics2d", "audio", "gameplay", "streaming"]),
         "with the starting point's modules and the one ticked by hand"
     );
     let scene = harness.state().session.scene();
@@ -4277,4 +4277,96 @@ fn personalization_turns_the_hierarchys_lines_to_nested_objects_and_its_striped_
     let mut editor = Editor::default();
     editor.restore_personalization(&text);
     assert_eq!(editor.personalization, harness.state().personalization);
+}
+
+#[test]
+fn an_image_is_cut_into_a_tile_set_whose_tiles_are_chosen_by_keyboard_and_marked_solid() {
+    let (mut harness, dir) = project_harness("tile-set");
+    bayleaf_render::Image { width: 32, height: 16, pixels: vec![180; 32 * 16 * 4] }.write_png(&dir.join("ground.png")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("ground, Image").click();
+    harness.run();
+    harness.get_by_label("Make Tile Set").click();
+    harness.run_steps(2);
+    let path = dir.join("ground.btileset");
+    let set = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert_eq!((set.columns, set.rows), (2, 1), "cut by the tile size asked for");
+    assert!(harness.state().inspected_file.as_ref().is_some_and(|f| f.path == path), "the new tile set takes the Inspector");
+
+    harness.get_by_label_contains("Tiles: tile 0 of 2").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    let palette = harness.get_by_label_contains("Tiles: tile 1 of 2");
+    assert!(palette.is_focused(), "the arrow keys move the chosen tile and keep focus in the palette");
+    harness.get_by_label("Solid").click();
+    harness.run_steps(2);
+    assert_eq!(bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap().solid, vec![1], "the chosen tile is solid");
+    assert!(harness.query_by_label_contains("Tiles: tile 1 of 2, solid").is_some(), "and the palette says so");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_map_card_counts_its_cells_and_fills_a_rectangle_without_a_mouse() {
+    let (mut harness, dir) = project_harness("tile-map");
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("tileset.create", &json!({ "image": "rock.png", "tileSize": [8, 8] }), None).unwrap();
+    let map = json!({ "tileSet": "rock.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 0, "cells": [] });
+    editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None);
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("0 cells painted").is_some(), "the card counts the cells instead of listing them");
+    assert!(harness.query_all_by_label("Tile Set").any(|n| n.value().as_deref() == Some("rock.btileset")), "the tile set is picked from the project");
+    let id = harness.state().selected.unwrap();
+    let editor = harness.state_mut();
+    editor.tiles.brush.tile = 3;
+    editor.tiles.brush.to = [2, 1];
+    harness.run();
+    harness.get_by_label("Fill Cells").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let cells = harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().cells.clone();
+    assert_eq!(cells.len(), 6, "every cell of the rectangle ({})", harness.state().status);
+    assert!(cells.iter().all(|c| c[2] == 3), "with the chosen tile");
+    assert!(harness.query_by_label("6 cells painted").is_some());
+    assert!(harness.query_by_label_contains("Filled from 0, 0 to 2, 1").is_some(), "what happened is read out");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_dragging_over_the_2d_scene_view_paints_the_selected_tile_map_in_one_step() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    let map = json!({ "tileSet": "", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 0, "cells": [] });
+    let id = editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None).unwrap()["id"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    editor.scene_view.orbit.flat = true;
+    editor.tiles.brush.painting = true;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let (from, to) = (view.center() - egui::vec2(120.0, 0.0), view.center() + egui::vec2(120.0, 0.0));
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=8 {
+        harness.hover_at(from + (to - from) * (step as f32 / 8.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let cells =
+        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().cells.clone();
+    let painted = cells(&harness);
+    assert!(painted.len() >= 2, "the drag painted a row of cells: {painted:?}");
+    assert!(painted.windows(2).all(|p| p[0][1] == p[1][1] && p[1][0] == p[0][0] + 1), "side by side, with no gaps: {painted:?}");
+    assert_eq!(harness.state().selected, Some(id), "painting does not change the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert!(cells(&harness).is_empty(), "the stroke is one undo step");
 }

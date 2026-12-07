@@ -6,7 +6,7 @@ use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, Transform,
+    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, TileMap, Transform,
 };
 
 use bayleaf_assets::{Image, MeshData};
@@ -26,6 +26,10 @@ pub trait AssetSource {
     }
     /// A post-processing asset (`.bpost`) the scene's settings or a camera name.
     fn post(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
+        None
+    }
+    /// A tile set (`.btileset`) a Tile Map names.
+    fn tile_set(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         None
     }
     /// Where the nodes of `object`'s model are now, each its matrix in the model (before the
@@ -79,6 +83,9 @@ impl AssetSource for FileAssets<'_> {
     }
     fn post(&mut self, path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         self.load(path, |s, full| s.materials.post(full))
+    }
+    fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
+        self.load(path, |s, full| s.materials.tile_set(full))
     }
 }
 
@@ -317,6 +324,49 @@ pub struct Skin {
     pub matrices: Vec<Mat4>,
     pub min: Vec3,
     pub max: Vec3,
+}
+
+/// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image.
+/// Without a tile set that loads, each cell shows the map's colour; a tile past the set's last
+/// shows nothing.
+fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
+    if map.cells.is_empty() {
+        return;
+    }
+    let tiles = if map.tile_set.is_empty() { None } else { assets.tile_set(&map.tile_set) };
+    let image = tiles.as_ref().and_then(|t| assets.image(&t.image));
+    // Half a pixel in from each edge, so a neighbouring tile never bleeds in.
+    let inset = image.as_ref().map_or([0.0; 2], |i| [0.5 / i.width.max(1) as f32, 0.5 / i.height.max(1) as f32]);
+    let [w, h] = map.cell_size;
+    let base = DrawItem {
+        object: id,
+        shape: Shape::Quad,
+        model: world,
+        color: Vec4::from(map.color),
+        metallic: 0.0,
+        roughness: 1.0,
+        unlit: true,
+        material: None,
+        mesh: None,
+        textures: image.map(|i| vec![Some(i)]).unwrap_or_default(),
+        part: None,
+        additive: false,
+        uv_rect: WHOLE_IMAGE,
+        skin: None,
+        sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
+    };
+    for &[x, y, tile] in &map.cells {
+        let uv_rect = match &tiles {
+            Some(tiles) => match tiles.uv_rect(tile as u32) {
+                Some([u, v, du, dv]) => [u + inset[0], v + inset[1], (du - 2.0 * inset[0]).max(0.0), (dv - 2.0 * inset[1]).max(0.0)],
+                None => continue,
+            },
+            None => WHOLE_IMAGE,
+        };
+        let centre = Vec3::new((x as f32 + 0.5) * w, (y as f32 + 0.5) * h, 0.0);
+        let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, h, 1.0));
+        items.push(DrawItem { model, uv_rect, ..base.clone() });
+    }
 }
 
 /// The whole image, as most items show it.
@@ -794,6 +844,9 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 skin: None,
                 sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
             });
+        }
+        if let Some(map) = scene.get::<TileMap>(id) {
+            tile_items(id, map, world, assets, &mut items);
         }
         let direction = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Y);
         let position = world.w_axis.truncate();

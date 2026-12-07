@@ -40,6 +40,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "index": -1}),
         json!({"id": real, "component": "transform", "script": 0}),
         json!({"unexpected": true}),
+        json!({"id": real, "from": [i32::MIN, i32::MIN], "to": [i32::MAX, i32::MAX], "tile": 0}),
+        json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -3483,4 +3485,87 @@ fn every_module_names_components_nodes_and_commands_that_exist() {
             assert!(registry.get(id).is_some(), "{} names the command {id}, which there is not", module.id);
         }
     }
+}
+
+#[cfg(feature = "physics2d")]
+#[test]
+fn a_tile_set_cut_from_an_image_paints_a_floor_that_holds_a_body_up() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-tiles-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // Four tiles of 8 by 8 pixels, two across and two down.
+    let image = bayleaf_render::Image { width: 16, height: 16, pixels: vec![200; 16 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("tiles.png")).unwrap();
+    let made = registry.execute(&mut session, "tileset.create", &json!({"image": "assets/tiles.png", "tileSize": [8, 8]})).unwrap();
+    assert_eq!((made["relative"].as_str(), made["columns"].as_u64(), made["rows"].as_u64()), (Some("assets/tiles.btileset"), Some(2), Some(2)));
+    assert!(
+        registry.execute(&mut session, "tileset.create", &json!({"image": "assets/tiles.png", "tileSize": [8, 8]})).is_err(),
+        "not over a tile set already there"
+    );
+    registry.execute(&mut session, "tileset.solid.set", &json!({"path": "assets/tiles.btileset", "tiles": [3, 0], "solid": true})).unwrap();
+    let solid = registry.execute(&mut session, "tileset.solid.set", &json!({"path": "assets/tiles.btileset", "tiles": [3], "solid": false})).unwrap();
+    assert_eq!(solid["solid"], json!([0]));
+    assert!(
+        registry.execute(&mut session, "tileset.solid.set", &json!({"path": "assets/tiles.btileset", "tiles": [4], "solid": true})).is_err(),
+        "no fifth tile"
+    );
+
+    let ground = create(&registry, &mut session, json!({"name": "Floor"}));
+    registry.execute(&mut session, "scene.component.add", &json!({"id": ground, "component": "tileMap"})).unwrap();
+    let map = json!({"tileSet": "assets/tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 0, "cells": []});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": ground, "component": "tileMap", "value": map})).unwrap();
+    registry
+        .execute(
+            &mut session,
+            "scene.component.set",
+            &json!({"id": ground, "component": "transform", "value": {"position": [0, -10, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}),
+        )
+        .unwrap();
+    let painted = registry.execute(&mut session, "tilemap.paint", &json!({"id": ground, "tile": 0, "from": [-6, -1], "to": [6, -1]})).unwrap();
+    assert_eq!(painted["painted"], 13);
+    assert!(registry.execute(&mut session, "tilemap.paint", &json!({"id": ground, "tile": 4, "cells": [[0, 0]]})).is_err(), "a tile past the set's last");
+    registry.execute(&mut session, "tilemap.paint", &json!({"id": ground, "tile": null, "cells": [[6, -1]]})).unwrap();
+    let row = registry.execute(&mut session, "tilemap.cells", &json!({"id": ground, "from": [5, -1], "to": [7, -1]})).unwrap();
+    assert_eq!(row["cells"], json!([[5, -1, 0]]), "the emptied cell is gone");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(
+        registry.execute(&mut session, "tilemap.cells", &json!({"id": ground, "from": [6, -1], "to": [6, -1]})).unwrap()["cells"],
+        json!([[6, -1, 0]]),
+        "painting undoes"
+    );
+
+    // A box over the floor falls onto it in play.
+    let crate_id = create(&registry, &mut session, json!({"name": "Box"}));
+    for (component, value) in [
+        ("rigidBody2d", json!({"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": true})),
+        ("collider2d", json!({"shape": "box", "size": [1, 1], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false})),
+    ] {
+        registry.execute(&mut session, "scene.component.add", &json!({"id": crate_id, "component": component})).unwrap();
+        registry.execute(&mut session, "scene.component.set", &json!({"id": crate_id, "component": component, "value": value})).unwrap();
+    }
+    registry
+        .execute(
+            &mut session,
+            "scene.component.set",
+            &json!({"id": crate_id, "component": "transform", "value": {"position": [0.5, -7, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}),
+        )
+        .unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    for _ in 0..4 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.5})).unwrap();
+    }
+    let id = bayleaf_core::StableId::parse_hex(&crate_id).unwrap();
+    let y = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position[1];
+    assert!((y + 9.5).abs() < 0.05, "the box rests on the painted floor (top at -10): {y}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // Agents read and write tile sets only inside their folders.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    let elsewhere = std::env::temp_dir().join("elsewhere.btileset");
+    assert!(registry.execute(&mut session, "tileset.get", &json!({"path": elsewhere})).is_err());
+    assert!(registry.execute(&mut session, "tileset.create", &json!({"image": "assets/tiles.png", "path": elsewhere})).is_err());
+    assert!(!elsewhere.exists());
+    std::fs::remove_dir_all(&dir).ok();
 }

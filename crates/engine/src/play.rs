@@ -455,8 +455,9 @@ fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
         three: cfg!(feature = "physics") && crate::modules::is_on(session, "physics"),
         two: cfg!(feature = "physics2d") && crate::modules::is_on(session, "physics2d"),
     };
+    let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     (settings.enabled && (worlds.three || worlds.two))
-        .then(|| bayleaf_physics::Physics::build_worlds(&session.scene, settings.gravity.map(f64::from), precision, worlds))
+        .then(|| bayleaf_physics::Physics::build_with_tiles(&session.scene, settings.gravity.map(f64::from), precision, worlds, tile_sets))
 }
 
 /// Reads a scene file of the project for play: a `.bscene`, relative to the project folder.

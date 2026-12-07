@@ -129,6 +129,8 @@ pub(crate) struct SceneView {
     gizmo_drag: Option<gizmo::Drag>,
     /// The object under a script dragged from the Project panel, outlined as where it would go.
     script_target: Option<bayleaf_core::StableId>,
+    /// The last cell a paint stroke on a tile map reached.
+    tile_stroke: Option<[i32; 2]>,
 }
 
 impl SceneView {
@@ -537,7 +539,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let local = scene.get::<bayleaf_engine::scene::components::Transform>(id)?.clone();
         Some((id, world, parent, local))
     });
-    let hovered = target.as_ref().and_then(|(_, world, _, _)| {
+    // Painting the selected tile map takes the mouse from the handles and from selecting.
+    let tiles = tile_target(view, editor);
+    let hovered = target.as_ref().filter(|_| tiles.is_none()).and_then(|(_, world, _, _)| {
         // A drag starts once the pointer has moved, maybe off the handle: test where it was pressed.
         let pointer = if response.drag_started() { ui.input(|i| i.pointer.press_origin()) } else { response.hover_pos() }?;
         gizmo::hit(&projector, projector.relative(*world), view.tool, pointer, 7.0)
@@ -573,13 +577,16 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             editor.gesture += 1;
         }
     }
+    if let Some((id, map, world)) = &tiles {
+        paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
+    }
     paint_colliders(ui, editor, &projector, view.show_colliders, response.rect);
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
     let icons = scene_icons(editor, &projector);
     paint_icons(ui, &icons, editor.selected, response.rect);
-    if let Some((_, world, _, _)) = &target {
+    if let Some((_, world, _, _)) = target.as_ref().filter(|_| tiles.is_none()) {
         let active = view.gizmo_drag.as_ref().map(|d| d.handle).or(hovered);
         paint_handles(ui, &projector, projector.relative(*world), view.tool, active, response.rect);
     }
@@ -588,12 +595,12 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged, the view stays put.
     if view.gizmo_drag.is_none() {
-        move_view(view, ui, &response, size);
+        move_view(view, ui, &response, size, tiles.is_some());
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.
     let tiny_drag = response.drag_stopped_by(egui::PointerButton::Primary)
         && ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).is_some_and(|(a, b)| a.distance(b) < 5.0));
-    if response.clicked() || tiny_drag {
+    if (response.clicked() || tiny_drag) && tiles.is_none() {
         response.request_focus();
         if let Some(pos) = response.interact_pointer_pos() {
             let local = (pos - response.rect.min) / response.rect.size();
@@ -647,17 +654,68 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
 }
 
-/// Orbit, pan and zoom with the mouse.
-fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2) {
+/// The selected tile map, its value and where it is, while the brush paints in the 2D view.
+fn tile_target(view: &SceneView, editor: &Editor) -> Option<(bayleaf_core::StableId, bayleaf_engine::scene::components::TileMap, bayleaf_core::math::DMat4)> {
+    if !view.orbit.flat || !editor.tiles.brush.painting || editor.session.is_playing() {
+        return None;
+    }
+    let id = editor.selected?;
+    let scene = editor.session.scene();
+    Some((id, scene.get::<bayleaf_engine::scene::components::TileMap>(id)?.clone(), scene.world_matrix(id)?))
+}
+
+/// Paints the cells the pointer drags over with the brush's tile, or empties them with the right
+/// button or the Erase brush; a stroke is one undo step. The cell under the pointer is outlined.
+fn paint_tiles(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    projector: &gizmo::Projector,
+    (id, map, world): (bayleaf_core::StableId, &bayleaf_engine::scene::components::TileMap, bayleaf_core::math::DMat4),
+) {
+    use crate::tile_palette::{cell_under, line, paint_cell};
+    let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
+    let cell = pointer.and_then(|p| cell_under(projector, world, map.cell_size, p));
+    let erases = response.dragged_by(egui::PointerButton::Secondary) || response.secondary_clicked();
+    let paints = response.dragged_by(egui::PointerButton::Primary) || response.clicked();
+    if (paints || erases)
+        && let Some(cell) = cell
+    {
+        let brush = &editor.tiles.brush;
+        let tile = if erases || brush.erase { None } else { Some(brush.tile) };
+        let cells = match view.tile_stroke {
+            Some(last) if last == cell => Vec::new(),
+            Some(last) => line(last, cell),
+            None => vec![cell],
+        };
+        let cells: Vec<[i32; 2]> = cells.into_iter().filter(|c| map.tile(c[0], c[1]) != tile).collect();
+        view.tile_stroke = Some(cell);
+        if !cells.is_empty() {
+            let key = format!("tiles {}", editor.gesture);
+            editor.dispatch("tilemap.paint", &serde_json::json!({ "id": id, "tile": tile, "cells": cells }), Some(&key));
+        }
+    }
+    if !response.dragged() && view.tile_stroke.take().is_some() {
+        editor.gesture += 1;
+    }
+    if let Some(cell) = cell.filter(|_| response.hovered()) {
+        let t = crate::theme::tokens(ui);
+        let painter = ui.painter().with_clip_rect(response.rect);
+        paint_cell(&painter, projector, world, map.cell_size, cell, egui::Stroke::new(2.0, t.accent));
+    }
+}
+
+/// Orbit, pan and zoom with the mouse. While `paints`, only the middle button moves the view.
+fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2, paints: bool) {
     let shift = ui.input(|i| i.modifiers.shift);
     let delta = response.drag_delta() / size.y;
     // In 2D every drag moves the view.
     let pans = shift || view.orbit.flat;
-    if response.dragged_by(egui::PointerButton::Middle)
-        || ((response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary)) && pans)
-    {
+    let side = !paints && (response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary));
+    if response.dragged_by(egui::PointerButton::Middle) || (side && pans) {
         view.orbit.pan(Vec2::new(delta.x, delta.y));
-    } else if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) {
+    } else if side {
         view.orbit.rotate(-delta.x * 3.0, delta.y * 3.0);
     }
     if response.hovered() {

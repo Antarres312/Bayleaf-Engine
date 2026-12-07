@@ -168,7 +168,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 32
+      "version": 33
     },
     {
       "ids": [
@@ -245,6 +245,11 @@
       {
         "label": "Sprite",
         "name": "sprite",
+        "removable": true
+      },
+      {
+        "label": "Tile Map",
+        "name": "tileMap",
         "removable": true
       },
       {
@@ -479,7 +484,7 @@
             "parent": null
           }
         ],
-        "version": 32
+        "version": 33
       }
     }
   ]

@@ -412,7 +412,7 @@ impl SceneComponent for SpotLight {
 }
 
 /// An optional file path field: empty, or at most 512 characters ending in one of `extensions`.
-fn file_field(name: &str, value: &str, extensions: &[&str]) -> Result<(), String> {
+pub(crate) fn file_field(name: &str, value: &str, extensions: &[&str]) -> Result<(), String> {
     if value.is_empty() || (value.len() <= 512 && extensions.iter().any(|e| value.to_ascii_lowercase().ends_with(&format!(".{e}")))) {
         Ok(())
     } else {
@@ -531,6 +531,107 @@ impl SceneComponent for Light2d {
 
     fn options(field: &str) -> &'static [&'static str] {
         if field == "kind" { &["point", "spot", "global"] } else { &[] }
+    }
+}
+
+/// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
+/// XY plane, drawn as sprites in the world. Cell (x, y) covers x to x + 1 and y to y + 1 cell
+/// sizes from the object's origin, Y up. With 2D Physics the tile set's solid tiles collide.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TileMap {
+    /// The tile set, relative to the project folder.
+    pub tile_set: String,
+    /// Each cell's width and height in scene units.
+    pub cell_size: [f32; 2],
+    /// Linear RGBA, each 0 to 1: tints every tile.
+    pub color: [f32; 4],
+    /// Draw order among sprites, as a Sprite's.
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default)]
+    pub order: i32,
+    /// The painted cells as `[x, y, tile]`, by row from the bottom (y) and then by column (x), each
+    /// place once. Cells not listed are empty.
+    #[serde(default)]
+    pub cells: Vec<[i32; 3]>,
+}
+
+/// Most cells a Tile Map holds.
+pub const MAX_TILE_CELLS: usize = 262_144;
+/// Most cells a Tile Map's cells go from its origin, either way.
+pub const MAX_TILE_REACH: i32 = 100_000;
+
+impl Default for TileMap {
+    fn default() -> Self {
+        Self { tile_set: String::new(), cell_size: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], layer: 0, order: 0, cells: Vec::new() }
+    }
+}
+
+impl TileMap {
+    fn search(&self, x: i32, y: i32) -> Result<usize, usize> {
+        self.cells.binary_search_by(|c| (c[1], c[0]).cmp(&(y, x)))
+    }
+
+    /// The tile at cell (x, y), if one is painted there.
+    pub fn tile(&self, x: i32, y: i32) -> Option<u32> {
+        self.search(x, y).ok().map(|i| self.cells[i][2] as u32)
+    }
+
+    /// Paints `tile` at cell (x, y), or empties it with `None`. False for a cell out of reach or a
+    /// map already full.
+    pub fn paint(&mut self, x: i32, y: i32, tile: Option<u32>) -> bool {
+        if x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH {
+            return false;
+        }
+        match (self.search(x, y), tile) {
+            (Ok(i), Some(tile)) => self.cells[i][2] = tile as i32,
+            (Ok(i), None) => {
+                self.cells.remove(i);
+            }
+            (Err(i), Some(tile)) => {
+                if self.cells.len() >= MAX_TILE_CELLS {
+                    return false;
+                }
+                self.cells.insert(i, [x, y, tile as i32]);
+            }
+            (Err(_), None) => {}
+        }
+        true
+    }
+
+    /// The cell a point in the object's own space falls in.
+    pub fn cell_at(&self, x: f32, y: f32) -> (i32, i32) {
+        ((x / self.cell_size[0]).floor() as i32, (y / self.cell_size[1]).floor() as i32)
+    }
+}
+
+impl SceneComponent for TileMap {
+    const NAME: &'static str = "tileMap";
+    const LABEL: &'static str = "Tile Map";
+    const MENU: &'static str = "Rendering/Tile Map";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("tileSet", &self.tile_set, &[crate::tiles::EXTENSION])?;
+        unit_range("color", &self.color)?;
+        if !self.cell_size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 10_000.0) {
+            return Err("cellSize must be more than 0 and at most 10000".to_owned());
+        }
+        if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
+            return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
+        }
+        if self.cells.len() > MAX_TILE_CELLS {
+            return Err(format!("a tile map holds at most {MAX_TILE_CELLS} cells"));
+        }
+        let max_tile = (crate::tiles::MAX_TILES_ACROSS * crate::tiles::MAX_TILES_ACROSS) as i32;
+        if self.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
+            return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
+        }
+        if !self.cells.windows(2).all(|w| (w[0][1], w[0][0]) < (w[1][1], w[1][0])) {
+            return Err("cells must list each place once, by y and then x".to_owned());
+        }
+        Ok(())
     }
 }
 

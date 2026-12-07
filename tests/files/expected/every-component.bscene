@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 32,
+  "version": 33,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -194,6 +194,38 @@
             2.0,
             1.0
           ]
+        },
+        "tileMap": {
+          "cellSize": [
+            0.5,
+            0.5
+          ],
+          "cells": [
+            [
+              -2,
+              -1,
+              4
+            ],
+            [
+              0,
+              -1,
+              5
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "layer": -1,
+          "order": 3,
+          "tileSet": "tiles/ground.btileset"
         },
         "transform": {
           "position": [

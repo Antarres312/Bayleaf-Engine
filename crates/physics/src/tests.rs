@@ -551,3 +551,39 @@ fn joints_in_2d_hold_their_anchor_on_the_plane_and_slide_along_their_angle() {
         assert!((load_x - cart_x - 2.0).abs() < 0.1, "the load kept its place beside it: {cart_x} and {load_x}");
     }
 }
+
+#[test]
+fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through() {
+    let tiles = bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![0] };
+    let mut scene = Scene::new();
+    // Cells of half a unit at twice the scale: a floor from x = -4 to 4 whose top is at y = 0,
+    // but for the two cells over x = 0 to 2, which hold the tile that is not solid.
+    let cells: Vec<[i32; 3]> = (-4..4).map(|x| [x, -1, if x == 0 || x == 1 { 1 } else { 0 }]).collect();
+    let map = object(
+        &mut scene,
+        "Ground",
+        json!({"tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [0.5, 0.5], "color": [1, 1, 1, 1], "cells": cells}}),
+        [0.0, 0.0, 0.0],
+        [2.0, 2.0, 1.0],
+    );
+    let held = body_2d(&mut scene, "Held", json!({}), 2.0, 0.0);
+    scene.set(held, Transform { position: [-2.0, 2.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let through = body_2d(&mut scene, "Through", json!({"size": [0.8, 0.8]}), 2.0, 0.0);
+    scene.set(through, Transform { position: [1.0, 2.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let only_2d = super::Worlds { three: false, two: true };
+    let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
+    let mut physics = Physics::build_with_tiles(&scene, GRAVITY, Precision::Single, only_2d, sets);
+    let hit = physics.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).expect("the ray meets the map");
+    assert!(hit.object == map && hit.point.y.abs() < 1e-3, "on its top, as the map: {hit:?}");
+    let mut contacts = Vec::new();
+    for _ in 0..120 {
+        contacts.extend(physics.step(&mut scene, STEP));
+    }
+    assert!((y(&scene, held) - 0.5).abs() < 0.05, "the box rests on the solid tiles: {}", y(&scene, held));
+    assert!(y(&scene, through) < -1.0, "the other falls through the tiles that are not solid: {}", y(&scene, through));
+    assert!(contacts.iter().any(|c| c.object == held && c.other == map && c.kind == ContactKind::CollisionStart), "and says it met the map");
+    // A map without its tile set has nothing to collide with.
+    let mut bare = Physics::build_worlds(&scene, GRAVITY, Precision::Single, only_2d);
+    assert!(bare.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).is_none_or(|h| h.object != map));
+    bare.step(&mut scene, STEP);
+}
