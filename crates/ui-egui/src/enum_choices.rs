@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+
+use bayleaf_core::files::Stamp;
 
 use bayleaf_engine::scene::enums::EnumList;
 use bayleaf_engine::scene::inspector::InspectorItem;
@@ -13,7 +14,7 @@ type Read = Result<EnumList, String>;
 
 #[derive(Default)]
 pub(crate) struct EnumChoices {
-    cache: HashMap<PathBuf, (Option<SystemTime>, Read)>,
+    cache: HashMap<PathBuf, (Stamp, Read)>,
 }
 
 impl EnumChoices {
@@ -21,14 +22,14 @@ impl EnumChoices {
     /// flags, read again when the file changed; or why it cannot be read.
     pub(crate) fn list(&mut self, base: &Path, path: &str) -> Read {
         let file = base.join(path);
-        let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-        if let Some((seen, read)) = self.cache.get(&file)
-            && *seen == modified
+        if let Some((stamp, read)) = self.cache.get(&file)
+            && stamp.unchanged(&file)
         {
             return read.clone();
         }
+        let stamp = Stamp::of(&file);
         let read = EnumList::load(&file).map_err(|e| e.to_string());
-        self.cache.insert(file, (modified, read.clone()));
+        self.cache.insert(file, (stamp, read.clone()));
         read
     }
 

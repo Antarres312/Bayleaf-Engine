@@ -72,7 +72,8 @@ fn list_key(element: &bayleaf_interface::Element, index: usize) -> String {
 }
 
 struct Cached {
-    stamps: Vec<Option<SystemTime>>,
+    /// The layout's, then its style and part files'.
+    stamps: Vec<bayleaf_core::files::Stamp>,
     styles: Vec<PathBuf>,
     loaded: Result<Arc<Loaded>, String>,
 }
@@ -85,16 +86,18 @@ impl GameInterfaces {
     /// A layout and its styles, read again when any of the files changed.
     fn load(&mut self, base: &Path, layout: &str) -> Result<Arc<Loaded>, String> {
         let path = base.join(layout);
-        if let Some(cached) = self.files.get(&path) {
-            let now: Vec<Option<SystemTime>> = std::iter::once(&path).chain(&cached.styles).map(|p| modified(p)).collect();
-            if now == cached.stamps && now.iter().all(Option::is_some) {
-                return cached.loaded.clone();
-            }
+        if let Some(cached) = self.files.get(&path)
+            && std::iter::once(&path).chain(&cached.styles).zip(&cached.stamps).all(|(p, stamp)| stamp.unchanged(p))
+        {
+            return cached.loaded.clone();
         }
+        let stamp = bayleaf_core::files::Stamp::of(&path);
         let loaded = bayleaf_engine::interface::load(base, layout).map(Arc::new);
         // Its style and part files: a change to any of them reads it again.
         let styles: Vec<PathBuf> = loaded.as_ref().map(|l| l.files.iter().map(|s| base.join(s)).collect()).unwrap_or_default();
-        let stamps = std::iter::once(&path).chain(&styles).map(|p| modified(p)).collect();
+        // A style read before its stamp was taken and written in between is near its stamp's time,
+        // so it is read again too.
+        let stamps = std::iter::once(stamp).chain(styles.iter().map(bayleaf_core::files::Stamp::of)).collect();
         self.files.insert(path, Cached { stamps, styles, loaded: loaded.clone() });
         loaded
     }

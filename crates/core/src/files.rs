@@ -263,6 +263,34 @@ pub fn modified(path: impl AsRef<Path>) -> Option<SystemTime> {
     imp::modified(path)
 }
 
+/// How coarsely file systems may keep a file's time: to about 16 ms on Windows, 2 s on FAT.
+const COARSE_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A file's time as it was when the file was read, to tell later whether it changed since. A file
+/// written again soon after it was read can keep the same time, so its time alone says nothing
+/// until it is older than that coarseness when read: until then the file counts as changed and is
+/// read again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    modified: Option<SystemTime>,
+    /// Only asked of the clock when the file has a time (a browser has neither).
+    read_at: Option<SystemTime>,
+}
+
+impl Stamp {
+    /// Taken just before `path` is read, so a write after it shows as a change.
+    pub fn of(path: impl AsRef<Path>) -> Self {
+        let modified = modified(path);
+        Self { modified, read_at: modified.map(|_| SystemTime::now()) }
+    }
+
+    /// Whether `path` is surely as it was read; a file without a time never is.
+    pub fn unchanged(&self, path: impl AsRef<Path>) -> bool {
+        let (Some(then), Some(read_at)) = (self.modified, self.read_at) else { return false };
+        modified(path) == Some(then) && then.checked_add(COARSE_TIME).is_some_and(|settled| settled <= read_at)
+    }
+}
+
 pub fn is_file(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
     imp::is_file(path)
@@ -342,6 +370,27 @@ mod tests {
         listed.sort();
         assert_eq!(listed, [PathBuf::from("/game/game.bproject"), PathBuf::from("/game/scenes")], "each entry once, folders by their own name");
         assert!(store.read(Path::new("/game/missing")).is_err());
+    }
+
+    #[test]
+    fn a_stamp_trusts_a_files_time_only_once_it_was_read_well_after_it() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-core-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("layout.bui");
+        std::fs::write(&file, b"one").unwrap();
+        // Just written: written again with the same size (and, on a coarse clock, the same time),
+        // it still reads as changed.
+        let fresh = super::Stamp::of(&file);
+        assert!(!fresh.unchanged(&file), "a file read right after it was written is read again");
+        // Written long ago: its time is trusted, until it is written again.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let settled = super::Stamp::of(&file);
+        assert!(settled.unchanged(&file));
+        std::fs::write(&file, b"two").unwrap();
+        assert!(!settled.unchanged(&file), "a write after the stamp is a change");
+        assert!(!super::Stamp::of(dir.join("missing")).unchanged(dir.join("missing")), "no time, never trusted");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
