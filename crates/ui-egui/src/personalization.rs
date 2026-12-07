@@ -8,10 +8,33 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::tl;
 use crate::theme;
 
+/// Light or dark colours: as the system is set, or one of them always.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeChoice {
+    /// Follows the system's light or dark setting.
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    fn preference(self) -> egui::ThemePreference {
+        match self {
+            ThemeChoice::Auto => egui::ThemePreference::System,
+            ThemeChoice::Light => egui::ThemePreference::Light,
+            ThemeChoice::Dark => egui::ThemePreference::Dark,
+        }
+    }
+}
+
 /// The look's switches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Personalization {
+    /// Light or dark colours; as the system is set unless chosen.
+    pub theme: ThemeChoice,
     /// Lines from an object to its children in the Hierarchy.
     pub tree_lines: bool,
     /// Every other row of long lists shaded (zebra stripes).
@@ -22,7 +45,7 @@ pub struct Personalization {
 
 impl Default for Personalization {
     fn default() -> Self {
-        Self { tree_lines: true, stripes: true, compact: false }
+        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false }
     }
 }
 
@@ -47,9 +70,13 @@ pub(crate) fn current(ctx: &egui::Context) -> Personalization {
     ctx.data(|d| d.get_temp(id())).unwrap_or_default()
 }
 
-/// Makes `personalization` the one [`current`] gives.
+/// Makes `personalization` the one [`current`] gives, in its colours.
 pub(crate) fn apply(ctx: &egui::Context, personalization: Personalization) {
     ctx.data_mut(|d| d.insert_temp(id(), personalization));
+    let wanted = personalization.theme.preference();
+    if ctx.options(|o| o.theme_preference) != wanted {
+        ctx.set_theme(wanted);
+    }
 }
 
 /// The personalization's switches, at the top of Project Settings > Preferences. They are the
@@ -58,9 +85,17 @@ pub(crate) fn section(ui: &mut egui::Ui, t: &theme::Tokens, mine: &mut Personali
     let note = |ui: &mut egui::Ui, text: &str| {
         ui.indent(text, |ui| ui.add(egui::Label::new(egui::RichText::new(tl(text)).small().color(t.text_muted)).wrap()));
     };
-    theme::headed(t, "Lists").show(ui, |ui| {
+    theme::headed(t, "Theme").show(ui, |ui| {
         ui.add(egui::Label::new(egui::RichText::new(tl("How the editor looks to you, in every project.")).small().color(t.text_muted)).wrap());
         ui.add_space(theme::GAP);
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut mine.theme, ThemeChoice::Auto, tl("Auto")).on_hover_text(tl("Light or dark as the system is set"));
+            ui.radio_value(&mut mine.theme, ThemeChoice::Light, tl("Light"));
+            ui.radio_value(&mut mine.theme, ThemeChoice::Dark, tl("Dark"));
+        });
+        note(ui, "Auto follows the system's light or dark setting and changes with it.");
+    });
+    theme::headed(t, "Lists").show(ui, |ui| {
         ui.checkbox(&mut mine.tree_lines, tl("Lines to nested objects"));
         note(ui, "In the Hierarchy, a line joins each object inside another to it.");
         ui.checkbox(&mut mine.stripes, tl("Striped rows"));

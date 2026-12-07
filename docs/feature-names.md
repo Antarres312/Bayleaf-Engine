@@ -141,6 +141,7 @@ Finding nothing does not mean a name is free.
 | 2D Lights (module), Light 2D, Point, Spot, Global, Radius, Falloff, Softness | 2026-12-07 | Pass: the plain "2D" mark on the words the 3D lights already use; other engines' names for their shape-drawn or image-drawn light kinds were not used | Project Settings > Modules, Add Component > Light, Inspector rows, `light2d` |
 | Add a sample game, Sample (a new project's `sample/` folder) | 2026-12-07 | Pass: plain words for what it adds, no product name | New Project window, `project.new` `sample` |
 | Tile Maps (module), Tile Map, Tile Set, Make Tile Set, Tile Size, Cell Size, Solid, Tiles (the palette), Paint in Scene View, Paint, Erase, Fill Cells, Erase Cells | 2026-12-07 | Pass: the ordinary words for a grid of tiles painted from an image cut into tiles, long used by many tools and games and owned by none; other engines' names for their tile brushes, tile palettes and rule-based tiles were not used | Project Settings > Modules, Add Component > Rendering, Inspector card and file card, `tileMap`, `.btileset`, `tileset.*` and `tilemap.*` commands |
+| Theme, Auto, Light, Dark (the editor's colours) | 2026-12-07 | Pass: the ordinary words for choosing light or dark colours or following the system's setting, used by most programs and owned by none | Project Settings > Preferences > Theme |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

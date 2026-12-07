@@ -170,7 +170,8 @@ pub(crate) fn tokens_for(ctx: &egui::Context) -> &'static Tokens {
     if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT }
 }
 
-/// Installs both themes and follows the system's light or dark setting.
+/// Installs both themes and follows the system's light or dark setting (until the person's
+/// personalization chooses one).
 pub(crate) fn install(ctx: &egui::Context) {
     ctx.set_style_of(Theme::Dark, style(&DARK, true));
     ctx.set_style_of(Theme::Light, style(&LIGHT, false));

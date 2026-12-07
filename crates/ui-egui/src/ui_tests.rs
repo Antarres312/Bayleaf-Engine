@@ -4370,3 +4370,36 @@ fn with_a_gpu_dragging_over_the_2d_scene_view_paints_the_selected_tile_map_in_on
     harness.run();
     assert!(cells(&harness).is_empty(), "the stroke is one undo step");
 }
+
+#[test]
+fn the_theme_follows_the_system_unless_light_or_dark_is_chosen_in_preferences() {
+    let mut harness = harness();
+    assert_eq!(harness.state().personalization.theme, crate::personalization::ThemeChoice::Auto, "Auto unless chosen");
+    let preference = |harness: &Harness<'static, Editor>| harness.ctx.options(|o| o.theme_preference);
+    assert_eq!(preference(&harness), egui::ThemePreference::System);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Preferences")))
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("Dark").click();
+    harness.run_steps(2);
+    assert_eq!(preference(&harness), egui::ThemePreference::Dark);
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark, "dark colours whatever the system says");
+    harness.get_by_label("Light").click();
+    harness.run_steps(2);
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light);
+    // Kept with the editor's settings, the choice comes back; settings kept before it was offered read as Auto.
+    let kept = harness.state().personalization_text();
+    let mut again = Editor::default();
+    again.restore_personalization(&kept);
+    assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Light);
+    again.restore_personalization(r#"{"treeLines": false}"#);
+    assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Auto);
+    harness.get_by_label("Auto").click();
+    harness.run_steps(2);
+    assert_eq!(preference(&harness), egui::ThemePreference::System, "Auto follows the system again");
+}
