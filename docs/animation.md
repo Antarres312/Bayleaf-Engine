@@ -118,6 +118,17 @@ the host functions in `docs/script-abi.md`. Changes are made after the step, as 
 (a clip the model lacks) goes to the console with the script's object. Reads see the objects as the
 last step posed them. A clip event arrives as a script event with the object as its value.
 
+## Sprites
+
+The same players play a sprite's frames. A Sprite Animation component (the `animation2d` module)
+gives a sprite clips of tiles from a sheet (a tile set), each at a rate in frames a second and with
+events on frames (`{frame, event}`; a frame's event marks the moment it starts showing). Its clips
+have no joints: a player plays them by name like a model's, its animation states (the **States**
+field) choose among them, and its events reach scripts as clip events do. Where a model's mix blends
+poses, a sprite shows one frame: that of the heaviest part of a mix, and of a layer's top at a weight
+of a half or more, else its base. Outside play mode the editor's views play the component's clip by
+their own clock.
+
 ## Previewing in the editor
 
 Outside play mode the Model Animation card of the Inspector previews a clip on the model: pick it

@@ -109,6 +109,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
     let preview = preview_of(editor, id, &script_dir);
+    // A Sprite Animation's clips, and its sheet's tiles.
+    let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
+        let sheet = (!animation.sheet.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &animation.sheet));
+        (animation, sheet)
+    });
+    let mut clip_editing = editor.sprite_clips.clone();
     // A tile map's palette and brush.
     let mut tile_card = editor.session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).cloned().map(|map| {
         let shown = (!map.tile_set.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &map.tile_set));
@@ -215,12 +221,25 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     .collect();
                 // A tile map's cells are painted, not typed: the card counts them instead.
                 let cells = if *name == "tileMap" { edited.as_object_mut().and_then(|o| o.remove("cells")) } else { None };
+                // A Sprite Animation's clips, and the one it plays, have rows of their own below.
+                let clips = if *name == "spriteAnimation" {
+                    edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip")))
+                } else {
+                    None
+                };
                 let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field));
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
                         if let Some(cells) = &cells {
                             object.insert("cells".to_owned(), cells.clone());
+                        }
+                        if let Some((clips, clip)) = &clips {
+                            for (key, kept) in [("clips", clips), ("clip", clip)] {
+                                if let Some(kept) = kept {
+                                    object.insert(key.to_owned(), kept.clone());
+                                }
+                            }
                         }
                         for (field, path) in fields.iter().zip(&current).filter(|(_, p)| !p.is_empty()) {
                             object.insert(field.field.to_owned(), Value::String(path.clone()));
@@ -236,6 +255,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                             object.insert(field.field.to_owned(), Value::String(chosen));
                         }
                         pending = Some(Pending::Set { component: kind.name, value });
+                    }
+                }
+                if *name == "spriteAnimation"
+                    && let Some((animation, sheet)) = &sprite_animation
+                {
+                    let (made, done) = crate::sprite_card::clip_card(ui, animation, sheet.as_ref(), &mut clip_editing);
+                    gesture_ended |= done;
+                    if let Some(made) = made.and_then(|m| serde_json::to_value(m).ok()) {
+                        pending = Some(Pending::Set { component: "spriteAnimation", value: made });
                     }
                 }
                 if *name == "tileMap"
@@ -347,6 +375,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             editor.open_graph(&path);
         }
     }
+    editor.sprite_clips = clip_editing;
     if let Some(card) = tile_card {
         editor.tiles.brush = card.brush;
         editor.tiles.said = card.said;
@@ -956,6 +985,32 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             files: editor.project.model_files(),
             problem: model,
             editable: false,
+        });
+    }
+    if let Some(animation) = scene.get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned() {
+        let problem = (!animation.sheet.is_empty())
+            .then(|| bayleaf_engine::scene::tiles::TileSet::load(&base.join(&animation.sheet)).err().map(|e| e.to_string()))
+            .flatten();
+        fields.push(FileField {
+            component: "spriteAnimation",
+            field: "sheet",
+            label: "Sheet",
+            none: "None (the sprite's own image)",
+            no_files: "No .btileset files in the project folder",
+            files: editor.project.tileset_files(),
+            problem,
+            editable: false,
+        });
+        let missing = !animation.states.is_empty() && !base.join(&animation.states).is_file();
+        fields.push(FileField {
+            component: "spriteAnimation",
+            field: "states",
+            label: "States",
+            none: "None (plays the clip below)",
+            no_files: "No .banim files in the project folder",
+            files: editor.project.animation_states_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &animation.states.to_string())])),
+            editable: true,
         });
     }
     if let Some(map) = scene.get::<bayleaf_engine::scene::components::TileMap>(id).cloned() {

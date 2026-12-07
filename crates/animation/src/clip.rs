@@ -103,6 +103,40 @@ impl ClipSource for NamedClip {
     }
 }
 
+/// A clip of frames, as a sprite plays it: which frame shows at a moment, rather than a pose. It
+/// moves no part of a skeleton; motions, animation states, events and scripts play it by name like
+/// any other clip, and [`Motion::showing`](crate::Motion::showing) says where in it the object is.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FrameClip {
+    /// What each frame shows (a sprite sheet's tile), in order.
+    pub frames: Vec<u32>,
+    /// Frames a second.
+    pub rate: f32,
+    pub events: Vec<ClipEvent>,
+}
+
+impl FrameClip {
+    /// What shows `time` seconds in (0 to its duration; past it, the last frame); `None` without
+    /// frames.
+    pub fn frame_at(&self, time: f32) -> Option<u32> {
+        let at = (time * self.rate).floor();
+        let index = if at.is_finite() && at > 0.0 { (at as usize).min(self.frames.len().saturating_sub(1)) } else { 0 };
+        self.frames.get(index).copied()
+    }
+}
+
+impl ClipSource for FrameClip {
+    fn duration(&self) -> f32 {
+        if self.rate > 0.0 { self.frames.len() as f32 / self.rate } else { 0.0 }
+    }
+
+    fn sample(&self, _skeleton: &Skeleton, _time: f32, _pose: &mut Pose) {}
+
+    fn events(&self) -> &[ClipEvent] {
+        &self.events
+    }
+}
+
 /// An object's clips by name.
 #[derive(Clone, Debug, Default)]
 pub struct Clips {

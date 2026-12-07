@@ -37,6 +37,7 @@ mod scene_settings;
 mod scene_view;
 mod script_info;
 mod script_panel;
+mod sprite_card;
 mod style_editor;
 mod theme;
 mod thumbnails;
@@ -173,6 +174,8 @@ pub struct Editor {
     inspected_file: Option<file_inspector::Inspected>,
     /// Tile sets as shown, and the brush tile maps are painted with.
     tiles: tile_palette::Tiles,
+    /// The Sprite Animation card's clip and frame being edited.
+    sprite_clips: sprite_card::ClipEditing,
     /// Gamepads, read in play mode.
     gamepads: gamepad::Gamepads,
     /// The settings the Project Settings panel shows.
@@ -237,6 +240,7 @@ impl Default for Editor {
             builds: Vec::new(),
             inspected_file: None,
             tiles: tile_palette::Tiles::default(),
+            sprite_clips: sprite_card::ClipEditing::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
         }

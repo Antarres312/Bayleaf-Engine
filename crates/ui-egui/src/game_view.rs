@@ -109,7 +109,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let options = FrameOptions { show_grid: false, selected: None, time: editor.session.play_time() as f32, shadows, effects };
     let gathering = std::time::Instant::now();
     let mut frame = {
-        let mut posed = bayleaf_engine::animation::Posed { assets: &mut assets, poses: editor.session.animation_poses() };
+        let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     if let Some(particles) = editor.session.particles() {

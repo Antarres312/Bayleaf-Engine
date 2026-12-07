@@ -163,6 +163,24 @@ impl Skeleton {
         self.animations.iter().position(|a| a.name == name)
     }
 
+    /// A skeleton of no nodes: what an animation player plays clips on that pose nothing, such as a
+    /// sprite's frame clips.
+    pub fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            order: Vec::new(),
+            bindings: Vec::new(),
+            vertex_bindings: Vec::new(),
+            vertex_weights: Vec::new(),
+            positions: Vec::new(),
+            normals: Vec::new(),
+            root: Mat4::IDENTITY,
+            animations: Vec::new(),
+            names: Vec::new(),
+            binding_bounds: Vec::new(),
+        }
+    }
+
     /// Every node at rest.
     pub fn rest_pose(&self) -> Pose {
         Pose { locals: self.nodes.iter().map(Node::transform).collect() }

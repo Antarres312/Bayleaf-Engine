@@ -6,16 +6,19 @@
 //! Outside play mode a player is made only by an `animation.*` command (the Inspector's preview);
 //! its clips move only while the editor calls [`Session::animate`], and the scene file is never
 //! changed. Starting or stopping play mode drops every player.
+//!
+//! A Sprite Animation's object gets a player too: its clips are frame clips, played by name like a
+//! model's (states, mixes, scripts, events), and the views show the frame it is on.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bayleaf_animation::states::{self, Machine};
-use bayleaf_animation::{ClipEvent, Clips, Motion, NamedClip, NamedTrack, Number, Parameter, Player};
+use bayleaf_animation::{ClipEvent, Clips, FrameClip, Motion, NamedClip, NamedTrack, Number, Parameter, Player, Rig};
 use bayleaf_core::StableId;
 use bayleaf_core::math::Mat4;
 use bayleaf_render::assets::skeleton::Skeleton;
-use bayleaf_scene::components::{Mesh, ModelAnimation};
+use bayleaf_scene::components::{Mesh, ModelAnimation, SpriteAnimation};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,7 +37,12 @@ pub(crate) struct Animation {
     objects: HashMap<StableId, Animated>,
     /// Each animated object's nodes, as the views draw them (see [`bayleaf_render::AssetSource::pose`]).
     poses: HashMap<StableId, Arc<Vec<Mat4>>>,
+    /// The tile each sprite's player shows (see [`bayleaf_render::AssetSource::sprite_frame`]).
+    frames: HashMap<StableId, u32>,
 }
+
+/// What an animated sprite's `model` starts with, before its sheet: a model file never does.
+const SPRITE: &str = "\u{1}sprite ";
 
 /// One object's player and what it plays on.
 pub(crate) struct Animated {
@@ -47,11 +55,22 @@ pub(crate) struct Animated {
     paused: bool,
     /// Its joints' names, shared with what scripts read.
     names: Arc<[String]>,
+    /// A sprite's clips by name, for the frame each shows; empty for a model.
+    frames: HashMap<String, Arc<FrameClip>>,
 }
 
 impl Animated {
     fn world(&self) -> Vec<Mat4> {
         self.skeleton.world(&self.player.pose(&self.skeleton, &self.clips))
+    }
+
+    /// The tile a sprite's player shows now: of the clip its base layer shows (a mix's heaviest
+    /// part, a layer's top or base by its weight); `None` for a model or when nothing plays.
+    fn frame(&self) -> Option<u32> {
+        let (motion, time) = self.player.layer("")?.current()?;
+        let rig = Rig { skeleton: &self.skeleton, clips: &self.clips, parameters: &self.player.parameters };
+        let (clip, at) = motion.showing(&rig, time)?;
+        self.frames.get(clip)?.frame_at(at)
     }
 }
 
@@ -60,6 +79,20 @@ impl Animation {
     pub(crate) fn clear(&mut self) {
         self.objects.clear();
         self.poses.clear();
+        self.frames.clear();
+    }
+
+    /// Keeps what object `id`'s player shows now for the views: a model's pose, or a sprite's frame.
+    fn keep(&mut self, id: StableId) {
+        let Some(a) = self.objects.get(&id) else { return };
+        if a.frames.is_empty() {
+            let world = Arc::new(a.world());
+            self.poses.insert(id, world);
+        } else if let Some(frame) = a.frame() {
+            self.frames.insert(id, frame);
+        } else {
+            self.frames.remove(&id);
+        }
     }
 }
 
@@ -68,6 +101,12 @@ impl Session {
     /// assets in [`Posed`]).
     pub fn animation_poses(&self) -> &HashMap<StableId, Arc<Vec<Mat4>>> {
         &self.animation.poses
+    }
+
+    /// The tile each sprite an animation player plays shows now, for the views to draw (wrap the
+    /// view's assets in [`Posed`]).
+    pub fn sprite_frames(&self) -> &HashMap<StableId, u32> {
+        &self.animation.frames
     }
 
     /// The preview of object `id` outside play mode: the clip its player shows, how far in, and
@@ -99,8 +138,7 @@ impl Session {
         for id in ids {
             if let Some(a) = self.animation.objects.get_mut(&id) {
                 a.player.advance(&a.skeleton, &a.clips, dt);
-                let world = Arc::new(a.world());
-                self.animation.poses.insert(id, world);
+                self.animation.keep(id);
             }
         }
     }
@@ -120,6 +158,14 @@ pub struct PreviewState {
 pub struct Posed<'a> {
     pub assets: &'a mut dyn bayleaf_render::AssetSource,
     pub poses: &'a HashMap<StableId, Arc<Vec<Mat4>>>,
+    pub frames: &'a HashMap<StableId, u32>,
+}
+
+impl<'a> Posed<'a> {
+    /// `assets` with what `session`'s animation players show now.
+    pub fn new(assets: &'a mut dyn bayleaf_render::AssetSource, session: &'a Session) -> Self {
+        Self { assets, poses: session.animation_poses(), frames: session.sprite_frames() }
+    }
 }
 
 impl bayleaf_render::AssetSource for Posed<'_> {
@@ -138,8 +184,14 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn post(&mut self, path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         self.assets.post(path)
     }
+    fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
+        self.assets.tile_set(path)
+    }
     fn pose(&mut self, object: StableId) -> Option<Arc<Vec<Mat4>>> {
         self.poses.get(&object).cloned()
+    }
+    fn sprite_frame(&mut self, object: StableId) -> Option<u32> {
+        self.frames.get(&object).copied()
     }
 }
 
@@ -203,7 +255,41 @@ fn new_animated(session: &mut Session, id: StableId, model: String, skeleton: Ar
         _ => {}
     }
     let names: Arc<[String]> = Arc::from(skeleton.names.as_slice());
-    Animated { model, skeleton, clips, player, paused: false, names }
+    Animated { model, skeleton, clips, player, paused: false, names, frames: HashMap::new() }
+}
+
+/// A new player for object `id`'s Sprite Animation: its clips as frame clips, playing its clip or
+/// running its animation states when `autoplay` (play mode).
+fn new_sprite(session: &mut Session, id: StableId, autoplay: bool) -> Animated {
+    let settings = session.scene.get::<SpriteAnimation>(id).cloned().unwrap_or_default();
+    let skeleton = Arc::new(Skeleton::empty());
+    let mut clips = Clips::default();
+    let mut frames = HashMap::new();
+    for clip in &settings.clips {
+        let events = clip.events.iter().map(|e| ClipEvent { time: e.frame as f32 / clip.rate, name: e.event.clone() }).collect();
+        let made = Arc::new(FrameClip { frames: clip.frames.clone(), rate: clip.rate, events });
+        clips.insert(&clip.name, made.clone());
+        frames.insert(clip.name.clone(), made);
+    }
+    let mut player = Player::new();
+    if autoplay && !settings.states.is_empty() {
+        match load_states(session, &settings.states) {
+            Ok(machine) => {
+                let problems: Vec<String> = machine.states.iter().flat_map(|s| s.motion.problems(&skeleton, &clips)).collect();
+                for problem in problems {
+                    session.log(Level::Error, format!("{}: {problem}", settings.states));
+                }
+                player.run_states(machine);
+            }
+            Err(problem) => session.log(Level::Error, format!("{}: {problem}; the object plays no animation states", settings.states)),
+        }
+    } else if autoplay
+        && settings.playing
+        && let Some(clip) = settings.clip_named(&settings.clip)
+    {
+        let _ = player.play("", Motion::Clip { clip: clip.name.clone(), speed: settings.speed, looping: settings.looping }, 0.0);
+    }
+    Animated { model: format!("{SPRITE}{}", settings.sheet), skeleton, clips, player, paused: false, names: Arc::from(Vec::new()), frames }
 }
 
 /// Every clip a motion names: its own, and its mix's and layers' clips.
@@ -286,11 +372,17 @@ fn animated(session: &mut Session, id: StableId) -> Result<&mut Animated, Comman
     if !session.scene.contains(id) {
         return Err(CommandError::Failed(format!("there is no object {id}")));
     }
-    let current = session.scene.get::<Mesh>(id).map(|m| m.model.clone());
+    // A Sprite Animation animates its sprite; else the Mesh's model is animated.
+    let sprite = session.scene.get::<SpriteAnimation>(id).map(|s| format!("{SPRITE}{}", s.sheet));
+    let current = sprite.clone().or_else(|| session.scene.get::<Mesh>(id).map(|m| m.model.clone()));
     let fresh = session.animation.objects.get(&id).is_none_or(|a| Some(&a.model) != current.as_ref());
     if fresh {
-        let (model, skeleton) = load_skeleton(session, id)?;
-        let made = new_animated(session, id, model, skeleton, session.is_playing());
+        let made = if sprite.is_some() {
+            new_sprite(session, id, session.is_playing())
+        } else {
+            let (model, skeleton) = load_skeleton(session, id)?;
+            new_animated(session, id, model, skeleton, session.is_playing())
+        };
         session.animation.objects.insert(id, made);
     }
     session.animation.objects.get_mut(&id).ok_or_else(|| CommandError::Failed(format!("object {id} has no animation")))
@@ -308,14 +400,25 @@ fn sync(session: &mut Session) {
     let scene = &session.scene;
     session.animation.objects.retain(|id, _| scene.contains(*id));
     session.animation.poses.retain(|id, _| scene.contains(*id));
-    let wanted: Vec<StableId> = session
+    session.animation.frames.retain(|id, _| scene.contains(*id));
+    let sprites = crate::modules::is_on(session, "animation2d");
+    let wanted: Vec<(StableId, bool)> = session
         .scene
         .world_matrices()
         .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| session.scene.get::<ModelAnimation>(*id).is_some() && !session.animation.objects.contains_key(id))
+        .filter(|(id, _)| !session.animation.objects.contains_key(id))
+        .filter_map(|(id, _)| {
+            let sprite = sprites && session.scene.get::<SpriteAnimation>(id).is_some();
+            (sprite || session.scene.get::<ModelAnimation>(id).is_some()).then_some((id, sprite))
+        })
         .collect();
-    for id in wanted {
+    for (id, sprite) in wanted {
+        if sprite {
+            let made = new_sprite(session, id, true);
+            session.animation.objects.insert(id, made);
+            session.animation.keep(id);
+            continue;
+        }
         // A model that does not load or has no skeleton is drawn as it is; extract reports it.
         if let Ok((model, skeleton)) = load_skeleton(session, id) {
             let made = new_animated(session, id, model, skeleton, true);
@@ -333,8 +436,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     for id in ids {
         let Some(a) = session.animation.objects.get_mut(&id) else { continue };
         let step = a.player.advance(&a.skeleton, &a.clips, dt);
-        let world = Arc::new(a.world());
-        session.animation.poses.insert(id, world);
+        session.animation.keep(id);
         events.extend(step.events.into_iter().map(|e| (id, e)));
         if step.root.length_squared() > 0.0 {
             move_by_root(session, id, step.root);
@@ -359,7 +461,9 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
 fn script_view(session: &Session) -> bayleaf_script::AnimationView {
     let mut view = bayleaf_script::AnimationView::default();
     for (id, a) in &session.animation.objects {
-        let (Some(world), Some(nodes)) = (session.scene.world_matrix(*id), session.animation.poses.get(id)) else { continue };
+        let Some(world) = session.scene.world_matrix(*id) else { continue };
+        // A sprite has no joints, only its state.
+        let nodes = session.animation.poses.get(id).map_or(&[][..], |n| n.as_slice());
         let joints = nodes
             .iter()
             .map(|m| {
@@ -647,9 +751,8 @@ fn play(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     }
     a.player.play(&p.layer, motion, p.fade).map_err(CommandError::Failed)?;
     a.paused = false;
-    let world = Arc::new(a.world());
     let out = describe(a);
-    session.animation.poses.insert(p.id, world);
+    session.animation.keep(p.id);
     Ok(out)
 }
 
@@ -672,9 +775,8 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         return Err(CommandError::Failed(format!("no layer plays on \"{}\"", p.layer)));
     }
     a.player.stop(&p.layer, p.fade);
-    let world = Arc::new(a.world());
     let out = describe(a);
-    session.animation.poses.insert(p.id, world);
+    session.animation.keep(p.id);
     Ok(out)
 }
 
@@ -710,9 +812,8 @@ fn parameter_set(session: &mut Session, params: &Value) -> Result<Value, Command
 fn set_parameter(session: &mut Session, id: StableId, name: &str, value: Parameter) -> Result<Value, CommandError> {
     let a = animated(session, id)?;
     a.player.set_parameter(name, value).map_err(CommandError::Failed)?;
-    let world = Arc::new(a.world());
     let out = describe(a);
-    session.animation.poses.insert(id, world);
+    session.animation.keep(id);
     Ok(out)
 }
 
@@ -778,9 +879,8 @@ fn state_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let a = animated(session, p.id)?;
     a.player.go_to(&p.state, p.fade).map_err(CommandError::Failed)?;
     a.paused = false;
-    let world = Arc::new(a.world());
     let out = describe(a);
-    session.animation.poses.insert(p.id, world);
+    session.animation.keep(p.id);
     Ok(out)
 }
 
@@ -820,9 +920,8 @@ fn preview(session: &mut Session, params: &Value) -> Result<Value, CommandError>
     if let Some(playing) = p.playing {
         a.paused = !playing;
     }
-    let world = Arc::new(a.world());
     let out = describe(a);
-    session.animation.poses.insert(p.id, world);
+    session.animation.keep(p.id);
     Ok(out)
 }
 
@@ -830,6 +929,7 @@ fn preview_stop(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let p: IdParams = parse(params)?;
     session.animation.objects.remove(&p.id);
     session.animation.poses.remove(&p.id);
+    session.animation.frames.remove(&p.id);
     Ok(json!({ "stopped": p.id }))
 }
 
@@ -926,6 +1026,81 @@ mod tests {
         let trigger = node(&mut graph, "trigger", json!({"name": "up"}));
         link(&mut graph, trigger, "value", go, "when");
         std::fs::write(dir.join("arm.banim"), graph.to_json()).unwrap();
+    }
+
+    #[test]
+    fn a_sprite_runs_its_states_on_frame_clips_and_the_views_draw_the_frame_it_is_on() {
+        use bayleaf_animation::states::CATALOG;
+        use bayleaf_graph::{Graph, Link, PinRef};
+        let dir = std::env::temp_dir().join(format!("bayleaf-animation-sprite-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let registry = CommandRegistry::with_builtins();
+        let mut session = Session::default();
+        let run = |session: &mut Session, command: &str, params: Value| registry.execute(session, command, &params);
+        // A sheet of four 8-pixel tiles side by side.
+        bayleaf_render::Image { width: 32, height: 8, pixels: vec![200; 32 * 8 * 4] }.write_png(&dir.join("hero.png")).unwrap();
+        run(&mut session, "scene.saveAs", json!({"path": dir.join("s.bscene")})).unwrap();
+        run(&mut session, "tileset.create", json!({"image": "hero.png", "tileSize": [8, 8]})).unwrap();
+        // Idle, and Walk while the moving flag is set.
+        let mut graph = Graph::empty(&CATALOG);
+        let mut node = |kind: &str, values: Value| {
+            let id = graph.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+            for (name, value) in values.as_object().unwrap() {
+                graph.set_value(&CATALOG, id, name, value.clone()).unwrap();
+            }
+            id
+        };
+        let (idle, walk) = (node("state", json!({"name": "Idle"})), node("state", json!({"name": "Walk"})));
+        let (stand, step) = (node("clip", json!({"clip": "Idle"})), node("clip", json!({"clip": "Walk"})));
+        let (go, moving) = (node("transition", json!({"from": "Idle", "to": "Walk", "fade": 0.2})), node("flag", json!({"name": "moving"})));
+        for (from, out, to, input) in [(stand, "motion", idle, "motion"), (step, "motion", walk, "motion"), (moving, "value", go, "when")] {
+            graph.connect(&CATALOG, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+        }
+        std::fs::write(dir.join("hero.banim"), graph.to_json()).unwrap();
+        let animation = json!({
+            "sheet": "hero.btileset",
+            "clips": [{"name": "Idle", "frames": [0], "rate": 1}, {"name": "Walk", "frames": [1, 2, 3], "rate": 10}],
+            "clip": "", "playing": true, "looping": true, "speed": 1, "states": "hero.banim"
+        });
+        let sprite = json!({"color": [1, 1, 1, 1], "size": [1, 1]});
+        let created =
+            run(&mut session, "scene.object.create", json!({"name": "Hero", "components": {"sprite": sprite, "spriteAnimation": animation}})).unwrap();
+        let id = bayleaf_core::StableId::parse_hex(created["id"].as_str().unwrap()).unwrap();
+        // Outside play mode the sprite plays its first clip by the view's clock.
+        let drawn = |session: &Session, time: f32| {
+            let mut materials = session.material_library();
+            let mut cache = bayleaf_render::assets::AssetCache::new();
+            let allow = |path: &std::path::Path| Ok(path.to_path_buf());
+            let mut files =
+                bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+            let graphics = crate::project_cmds::settings_of(session).graphics;
+            let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
+            let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time, shadows: graphics.shadows(), effects };
+            let camera = bayleaf_render::CameraView::framing(bayleaf_core::math::DVec3::ZERO, 2.0, 1.0);
+            let frame = bayleaf_render::extract_with(session.scene(), camera, options, &mut super::Posed::new(&mut files, session));
+            let item = frame.items.iter().find(|i| i.object == id).expect("the sprite is drawn");
+            assert_eq!(item.textures.len(), 1, "it shows its sheet's image");
+            // Which quarter of the sheet's width it shows.
+            (item.uv_rect[0] * 4.0).floor() as u32
+        };
+        assert_eq!(drawn(&session, 0.0), 0, "the first clip's first frame");
+
+        run(&mut session, "play.start", Value::Null).unwrap();
+        run(&mut session, "play.step", json!({"seconds": 0.05})).unwrap();
+        assert_eq!(run(&mut session, "animation.get", json!({"id": id})).unwrap()["state"], "Idle");
+        assert_eq!(session.sprite_frames().get(&id), Some(&0));
+        run(&mut session, "animation.parameter.set", json!({"id": id, "name": "moving", "value": true})).unwrap();
+        run(&mut session, "play.step", json!({"seconds": 0.15})).unwrap();
+        assert_eq!(run(&mut session, "animation.get", json!({"id": id})).unwrap()["state"], "Walk");
+        assert_eq!(session.sprite_frames().get(&id), Some(&2), "a sprite does not fade: Walk shows at once, on its second frame");
+        assert_eq!(drawn(&session, 0.0), 2, "the views draw the frame the player is on, not the clock's");
+        let clips = run(&mut session, "animation.play", json!({"id": id, "clip": "Run"})).unwrap_err().to_string();
+        assert!(clips.contains("Idle") && clips.contains("Walk"), "a clip it lacks is refused, naming its clips: {clips}");
+
+        run(&mut session, "play.stop", Value::Null).unwrap();
+        assert!(session.sprite_frames().is_empty(), "stopping play drops the players");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

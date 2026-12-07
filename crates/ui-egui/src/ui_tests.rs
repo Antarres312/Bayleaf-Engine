@@ -2355,7 +2355,7 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(project).unwrap()).unwrap();
     assert_eq!(
         file["modules"],
-        json!(["render2d", "lights2d", "tilemap", "physics2d", "audio", "gameplay", "streaming"]),
+        json!(["render2d", "lights2d", "tilemap", "animation2d", "physics2d", "audio", "gameplay", "streaming"]),
         "with the starting point's modules and the one ticked by hand"
     );
     let scene = harness.state().session.scene();
@@ -4402,4 +4402,63 @@ fn the_theme_follows_the_system_unless_light_or_dark_is_chosen_in_preferences() 
     harness.get_by_label("Auto").click();
     harness.run_steps(2);
     assert_eq!(preference(&harness), egui::ThemePreference::System, "Auto follows the system again");
+}
+
+#[test]
+fn a_sprite_animation_clip_is_built_from_its_sheets_tiles_by_keyboard() {
+    let (mut harness, dir) = project_harness("sprite-clips");
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![120; 16 * 16 * 4] }.write_png(&dir.join("hero.png")).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("tileset.create", &json!({ "image": "hero.png", "tileSize": [8, 8] }), None).unwrap();
+    let animation = json!({ "sheet": "hero.btileset", "clips": [], "clip": "", "playing": true, "looping": true, "speed": 1.0 });
+    let sprite = json!({ "color": [1, 1, 1, 1], "size": [1, 1] });
+    editor.dispatch("scene.object.create", &json!({ "name": "Hero", "components": { "sprite": sprite, "spriteAnimation": animation } }), None);
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    let id = harness.state().selected.unwrap();
+    let clips = |harness: &Harness<'static, Editor>| {
+        harness.state().session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).unwrap().clips.clone()
+    };
+    let press = |harness: &mut Harness<'static, Editor>, label: &str| {
+        harness.get_by_label(label).focus();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+    };
+
+    // Choose a tile of the sheet, then make a clip of it.
+    harness.get_by_label_contains("Sheet tiles: tile 0 of 4").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    press(&mut harness, "Add Clip");
+    let made = clips(&harness);
+    assert_eq!(made.len(), 1, "{}", harness.state().status);
+    assert_eq!(made[0].frames, vec![1], "the new clip shows the chosen tile");
+    assert!(harness.query_by_label_contains("Added Clip 1").is_some(), "what happened is read out");
+
+    // The tile below it (the sheet is two by two) after it, and an event on that frame.
+    harness.get_by_label_contains("Sheet tiles: tile 1 of 4").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    press(&mut harness, "Add Frame");
+    press(&mut harness, "Add Event");
+    let made = clips(&harness);
+    assert_eq!(made[0].frames, vec![1, 3], "added after the chosen frame");
+    assert_eq!(made[0].events.len(), 1);
+    assert_eq!(made[0].events[0].frame, 1, "the event marks the chosen frame");
+    assert!(
+        harness
+            .query_by_label("Frame 2: tile 3")
+            .is_some_and(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).toggled() == Some(egui::accesskit::Toggled::True)),
+        "the new frame is the chosen one"
+    );
+
+    // Taking the frame out takes its event with it.
+    press(&mut harness, "Remove Frame");
+    let made = clips(&harness);
+    assert_eq!(made[0].frames, vec![1]);
+    assert!(made[0].events.is_empty(), "an event on a removed frame goes with it");
+    std::fs::remove_dir_all(&dir).ok();
 }

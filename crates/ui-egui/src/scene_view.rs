@@ -438,7 +438,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let options = FrameOptions { show_grid: view.show_grid && !view.orbit.flat, selected: editor.selected, time, shadows, effects };
     let mut skeletons = Vec::new();
     let mut frame = {
-        let mut posed = bayleaf_engine::animation::Posed { assets: &mut assets, poses: editor.session.animation_poses() };
+        let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
         let frame = bayleaf_render::extract_with(editor.session.scene(), view.orbit.view(aspect), options, &mut posed);
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
@@ -453,9 +453,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     frame.highlighted = editor.also_selected.clone();
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);
-    if frame.items.iter().any(|i| i.material.as_ref().is_some_and(|m| m.animated)) {
-        ui.ctx().request_repaint();
-    }
+    repaint_while_moving(ui.ctx(), &frame, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
     let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new() };
     let rect = egui::Rect::from_min_size(ui.cursor().min, ui.available_size());
@@ -704,6 +702,32 @@ fn paint_tiles(
         let painter = ui.painter().with_clip_rect(response.rect);
         paint_cell(&painter, projector, world, map.cell_size, cell, egui::Stroke::new(2.0, t.accent));
     }
+}
+
+/// Draw again while something moves by the view's clock: animated materials at once, Sprite
+/// Animations at the fastest one's next frame.
+fn repaint_while_moving(ctx: &egui::Context, frame: &bayleaf_render::Frame, editor: &Editor) {
+    if frame.items.iter().any(|i| i.material.as_ref().is_some_and(|m| m.animated)) {
+        ctx.request_repaint();
+    }
+    if let Some(rate) = fastest_sprite_clip(editor) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32((1.0 / rate).clamp(0.01, 1.0)));
+    }
+}
+
+/// The rate of the fastest clip a Sprite Animation of the scene plays on its own, in frames a
+/// second; `None` when none moves.
+fn fastest_sprite_clip(editor: &Editor) -> Option<f32> {
+    let scene = editor.session.scene();
+    scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, _)| {
+            let animation = scene.get::<bayleaf_engine::scene::components::SpriteAnimation>(id)?;
+            let clip = animation.clip_named(&animation.clip).filter(|c| animation.playing && c.frames.len() > 1)?;
+            Some(clip.rate * animation.speed.max(0.01))
+        })
+        .max_by(f32::total_cmp)
 }
 
 /// Orbit, pan and zoom with the mouse. While `paints`, only the middle button moves the view.

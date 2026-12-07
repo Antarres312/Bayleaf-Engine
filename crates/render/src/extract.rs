@@ -6,7 +6,8 @@ use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, TileMap, Transform,
+    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, SpriteAnimation, TileMap,
+    Transform,
 };
 
 use bayleaf_assets::{Image, MeshData};
@@ -37,6 +38,12 @@ pub trait AssetSource {
     /// something animates it: the engine's animation states, clips scripts play, or a preview.
     /// `None` leaves it to the object's Model Animation at the frame's time.
     fn pose(&mut self, _object: StableId) -> Option<Arc<Vec<Mat4>>> {
+        None
+    }
+    /// The tile of its sheet `object`'s Sprite Animation shows now, when an animation player
+    /// plays it (play mode, a preview). `None` leaves it to the component's own clip at the
+    /// frame's time.
+    fn sprite_frame(&mut self, _object: StableId) -> Option<u32> {
         None
     }
 }
@@ -335,8 +342,6 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
     }
     let tiles = if map.tile_set.is_empty() { None } else { assets.tile_set(&map.tile_set) };
     let image = tiles.as_ref().and_then(|t| assets.image(&t.image));
-    // Half a pixel in from each edge, so a neighbouring tile never bleeds in.
-    let inset = image.as_ref().map_or([0.0; 2], |i| [0.5 / i.width.max(1) as f32, 0.5 / i.height.max(1) as f32]);
     let [w, h] = map.cell_size;
     let base = DrawItem {
         object: id,
@@ -348,7 +353,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         unlit: true,
         material: None,
         mesh: None,
-        textures: image.map(|i| vec![Some(i)]).unwrap_or_default(),
+        textures: image.clone().map(|i| vec![Some(i)]).unwrap_or_default(),
         part: None,
         additive: false,
         uv_rect: WHOLE_IMAGE,
@@ -356,17 +361,26 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
     };
     for &[x, y, tile] in &map.cells {
-        let uv_rect = match &tiles {
-            Some(tiles) => match tiles.uv_rect(tile as u32) {
-                Some([u, v, du, dv]) => [u + inset[0], v + inset[1], (du - 2.0 * inset[0]).max(0.0), (dv - 2.0 * inset[1]).max(0.0)],
+        let uv_rect = match (&tiles, &image) {
+            (Some(tiles), Some(image)) => match tile_uv(tiles, tile as u32, image) {
+                Some(uv) => uv,
                 None => continue,
             },
-            None => WHOLE_IMAGE,
+            (Some(tiles), None) if tile as u32 >= tiles.count() => continue,
+            _ => WHOLE_IMAGE,
         };
         let centre = Vec3::new((x as f32 + 0.5) * w, (y as f32 + 0.5) * h, 0.0);
         let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, h, 1.0));
         items.push(DrawItem { model, uv_rect, ..base.clone() });
     }
+}
+
+/// Where tile `tile` of `tiles` is in its image, half a pixel in from each edge so a neighbouring
+/// tile never bleeds in; `None` past the last tile.
+fn tile_uv(tiles: &bayleaf_scene::tiles::TileSet, tile: u32, image: &Image) -> Option<[f32; 4]> {
+    let [u, v, du, dv] = tiles.uv_rect(tile)?;
+    let inset = [0.5 / image.width.max(1) as f32, 0.5 / image.height.max(1) as f32];
+    Some([u + inset[0], v + inset[1], (du - 2.0 * inset[0]).max(0.0), (dv - 2.0 * inset[1]).max(0.0)])
 }
 
 /// The whole image, as most items show it.
@@ -827,6 +841,18 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         }
         if let Some(sprite) = scene.get::<Sprite>(id) {
             let model = world * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.0));
+            // A Sprite Animation shows a frame of its sheet in place of the sprite's image.
+            let frame = scene.get::<SpriteAnimation>(id).filter(|a| !a.sheet.is_empty()).and_then(|animation| {
+                let sheet = assets.tile_set(&animation.sheet)?;
+                let tile = assets.sprite_frame(id).or_else(|| animation.frame_at(options.time))?;
+                let image = assets.image(&sheet.image)?;
+                let uv = tile_uv(&sheet, tile, &image)?;
+                Some((image, uv))
+            });
+            let (textures, uv_rect) = match frame {
+                Some((image, uv)) => (vec![Some(image)], uv),
+                None => (if sprite.image.is_empty() { Vec::new() } else { vec![assets.image(&sprite.image)] }, WHOLE_IMAGE),
+            };
             items.push(DrawItem {
                 object: id,
                 shape: Shape::Quad,
@@ -837,10 +863,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 unlit: true,
                 material: None,
                 mesh: None,
-                textures: if sprite.image.is_empty() { Vec::new() } else { vec![assets.image(&sprite.image)] },
+                textures,
                 part: None,
                 additive: false,
-                uv_rect: WHOLE_IMAGE,
+                uv_rect,
                 skin: None,
                 sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
             });

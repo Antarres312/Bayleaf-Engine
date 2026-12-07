@@ -140,7 +140,7 @@ impl Player {
         let options = FrameOptions { show_grid: false, selected: None, time: self.session.play_time() as f32, shadows: self.shadows, effects };
         let gathering = bayleaf_core::time::Instant::now();
         let mut frame = {
-            let mut posed = bayleaf_engine::animation::Posed { assets: &mut assets, poses: self.session.animation_poses() };
+            let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &self.session);
             render::extract_with(scene, camera, options, &mut posed)
         };
         if let Some(particles) = self.session.particles() {

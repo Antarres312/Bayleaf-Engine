@@ -91,6 +91,7 @@ Every feature below works both in the editor and through commands.
 | **Rendering**<br>wgpu | Lights, shadows, sky, models, and sprites and tile maps with their own 2D lights. Positions are double precision, so large worlds don't jitter. |
 | **Post-processing**<br>`.bpost` | Tone mapping, bloom, colour adjustment with a lookup image, vignette, depth fog, ambient occlusion and antialiasing, per scene or per camera. |
 | **Model animation**<br>glTF nodes and skins | A model's animations play by name, looping or held at the end, at any speed. |
+| **Sprite animation** (`animation2d`)<br>Sprite Animation | Clips of frames cut from a sprite sheet, played on their own or by the same animation states as models, with events on frames. |
 | **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves. |
 | **Game interfaces**<br>`.bui`, `.bstyle` | Layouts of panels, text, buttons, toggles, sliders, fields and lists, with style files and reusable parts; on the screen or standing in the world, driven by gamepad, keyboard or pointer. See [interfaces](docs/interface.md). |
 | **Physics** (`physics`)<br>Rapier | Rigid bodies, colliders, characters, joints with motors, ray and shape casts. Precision can be single or double. On desktops each step spreads over the processor's cores with the same results as on one. |

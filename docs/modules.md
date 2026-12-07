@@ -166,6 +166,13 @@ in the world too.
      right-click or Solid marks it), and with Paint in Scene View on, dragging in the 2D Scene view
      paints, right-dragging erases and the middle button moves the view; a stroke is one undo step.
      Fill Cells paints a rectangle without the mouse. The 2D starting point turns it on.
+   - 3d (built). `animation2d` Sprite Animation: the Sprite Animation component (scene format 34)
+     gives a sprite clips of frames, each a tile of a sheet (a `.btileset`), at a rate in frames a
+     second, with events on frames. Outside play the editor's views play the chosen clip by their
+     clock; in play the object gets an animation player like a model's, so the `animation.*`
+     commands, animation states (`.banim`) and the animation script nodes work on sprites, playing
+     clips by name, and frame events reach scripts. The Inspector card builds clips from the sheet's
+     palette by keyboard or pointer and shows the clip moving. The 2D starting point turns it on.
 4. Players built per set, then per project at export.
 5. `splines`.
 

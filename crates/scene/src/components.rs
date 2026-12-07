@@ -635,6 +635,157 @@ impl SceneComponent for TileMap {
     }
 }
 
+/// Shows its object's Sprite as frames of a sprite sheet: the tiles of a tile set (`.btileset`),
+/// played as named clips at a rate of frames a second. Outside play mode it plays `clip` by the
+/// view's clock; in play mode the object gets an animation player, which plays it or runs the
+/// animation states named (the clips are played by name, like a model's).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpriteAnimation {
+    /// The tile set whose tiles are the frames, relative to the project folder; empty for none.
+    pub sheet: String,
+    pub clips: Vec<SpriteClip>,
+    /// The clip it plays, by name; empty for the first.
+    pub clip: String,
+    pub playing: bool,
+    /// Starts over at its end; otherwise it stays on its last frame.
+    pub looping: bool,
+    /// 1 as made; 0.5 half as fast.
+    pub speed: f32,
+    /// Animation states (`.banim`, relative to the project folder) the object runs in play mode in
+    /// place of playing `clip` alone; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub states: String,
+}
+
+/// One clip of a Sprite Animation: tiles of the sheet in the order they show.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpriteClip {
+    pub name: String,
+    /// Tiles of the sheet, by number, in the order shown.
+    pub frames: Vec<u32>,
+    /// Frames a second.
+    pub rate: f32,
+    /// Frames that become script events when they show (a footstep).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<FrameEvent>,
+}
+
+/// A frame of a clip that becomes a script event on the object when it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrameEvent {
+    /// The frame's place in the clip, from 0.
+    pub frame: u32,
+    /// The event the object's scripts get, with the object as its value.
+    pub event: String,
+}
+
+/// Most clips a Sprite Animation holds.
+pub const MAX_SPRITE_CLIPS: usize = 256;
+/// Most frames a clip holds.
+pub const MAX_CLIP_FRAMES: usize = 4096;
+/// Fastest a clip plays, in frames a second.
+pub const MAX_FRAME_RATE: f32 = 1000.0;
+
+impl Default for SpriteAnimation {
+    fn default() -> Self {
+        Self { sheet: String::new(), clips: Vec::new(), clip: String::new(), playing: true, looping: true, speed: 1.0, states: String::new() }
+    }
+}
+
+impl SpriteClip {
+    /// Seconds from its first frame showing to its end.
+    pub fn duration(&self) -> f32 {
+        if self.rate > 0.0 { self.frames.len() as f32 / self.rate } else { 0.0 }
+    }
+
+    /// The frame's place in the clip `time` seconds in (0 to its duration; past it, the last).
+    pub fn frame_index(&self, time: f32) -> usize {
+        let at = (time * self.rate).floor();
+        if at.is_finite() && at > 0.0 { (at as usize).min(self.frames.len().saturating_sub(1)) } else { 0 }
+    }
+
+    /// The tile shown `time` seconds in; `None` for a clip without frames.
+    pub fn frame_at(&self, time: f32) -> Option<u32> {
+        self.frames.get(self.frame_index(time)).copied()
+    }
+}
+
+impl SpriteAnimation {
+    /// The clip called `name`, or the first for an empty name.
+    pub fn clip_named(&self, name: &str) -> Option<&SpriteClip> {
+        if name.is_empty() { self.clips.first() } else { self.clips.iter().find(|c| c.name == name) }
+    }
+
+    /// The tile it shows `time` seconds after its clip started, on its own (no player): its clip,
+    /// at its speed, looping or holding the last frame; the first frame while it is not playing.
+    pub fn frame_at(&self, time: f32) -> Option<u32> {
+        let clip = self.clip_named(&self.clip)?;
+        if !self.playing {
+            return clip.frames.first().copied();
+        }
+        let (t, d) = (time * self.speed, clip.duration());
+        let t = if !t.is_finite() || d <= 0.0 {
+            0.0
+        } else if self.looping {
+            t.rem_euclid(d)
+        } else {
+            t.clamp(0.0, d)
+        };
+        clip.frame_at(t)
+    }
+}
+
+impl SceneComponent for SpriteAnimation {
+    const NAME: &'static str = "spriteAnimation";
+    const LABEL: &'static str = "Sprite Animation";
+    const MENU: &'static str = "Rendering/Sprite Animation";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("sheet", &self.sheet, &[crate::tiles::EXTENSION])?;
+        if self.states.len() > 1024 || !(self.states.is_empty() || self.states.ends_with(".banim")) {
+            return Err("states must be a .banim file of at most 1024 bytes, or empty".to_owned());
+        }
+        if self.clip.len() > 256 {
+            return Err("clip is longer than 256 bytes".to_owned());
+        }
+        if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
+            return Err("speed must be between 0 and 10".to_owned());
+        }
+        if self.clips.len() > MAX_SPRITE_CLIPS {
+            return Err(format!("at most {MAX_SPRITE_CLIPS} clips"));
+        }
+        let max_tile = crate::tiles::MAX_TILES_ACROSS * crate::tiles::MAX_TILES_ACROSS;
+        for (i, clip) in self.clips.iter().enumerate() {
+            if clip.name.is_empty() || clip.name.len() > 256 || clip.name.chars().any(char::is_control) {
+                return Err("each clip needs a name of 1 to 256 bytes".to_owned());
+            }
+            if self.clips[..i].iter().any(|c| c.name == clip.name) {
+                return Err(format!("two clips are named \"{}\"", clip.name));
+            }
+            if clip.frames.len() > MAX_CLIP_FRAMES || clip.frames.iter().any(|f| *f >= max_tile) {
+                return Err(format!("a clip holds at most {MAX_CLIP_FRAMES} frames, each a tile from 0"));
+            }
+            if !(clip.rate.is_finite() && clip.rate > 0.0 && clip.rate <= MAX_FRAME_RATE) {
+                return Err(format!("each clip's rate must be more than 0 and at most {MAX_FRAME_RATE} frames a second"));
+            }
+            if clip.events.len() > MAX_CLIP_FRAMES {
+                return Err(format!("a clip marks at most {MAX_CLIP_FRAMES} events"));
+            }
+            for mark in &clip.events {
+                if mark.frame as usize >= clip.frames.len().max(1) || mark.event.is_empty() || mark.event.len() > 64 || mark.event.chars().any(char::is_control)
+                {
+                    return Err("each event needs a frame of its clip and a name of 1 to 64 bytes".to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What kind of value a script property holds: what the Inspector edits it with and how the script
 /// reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

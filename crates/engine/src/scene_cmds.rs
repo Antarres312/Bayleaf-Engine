@@ -461,7 +461,7 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: camera_object };
     let options = bayleaf_render::FrameOptions { show_grid: p.grid, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
     let frame = {
-        let mut posed = crate::animation::Posed { assets: &mut assets, poses: session.animation_poses() };
+        let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     let mut warnings = assets.warnings;

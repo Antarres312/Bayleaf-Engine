@@ -256,3 +256,38 @@ mod states {
         assert!(b.0.connect(&CATALOG, Link { from: PinRef::new(speed, "value"), to: PinRef::new(twin, "motion") }).is_err());
     }
 }
+
+#[test]
+fn frame_clips_play_by_name_showing_a_mixs_heaviest_part_and_marking_their_events() {
+    let skeleton = Skeleton::empty();
+    let mut clips = Clips::default();
+    let step = vec![ClipEvent { time: 0.5, name: "step".to_owned() }];
+    clips.insert("Walk", Arc::new(crate::FrameClip { frames: vec![10, 11, 12, 13], rate: 4.0, events: step }));
+    clips.insert("Run", Arc::new(crate::FrameClip { frames: vec![20, 21], rate: 8.0, events: Vec::new() }));
+    let shown = |player: &Player| {
+        let (motion, time) = player.layers()[0].current()?;
+        let rig = crate::Rig { skeleton: &skeleton, clips: &clips, parameters: &player.parameters };
+        let (name, at) = motion.showing(&rig, time)?;
+        let frame = match name {
+            "Walk" => crate::FrameClip { frames: vec![10, 11, 12, 13], rate: 4.0, events: Vec::new() }.frame_at(at),
+            _ => crate::FrameClip { frames: vec![20, 21], rate: 8.0, events: Vec::new() }.frame_at(at),
+        };
+        Some((name.to_owned(), frame))
+    };
+
+    let mut player = Player::new();
+    player.play("", Motion::clip("Walk"), 0.0).unwrap();
+    let passed = player.advance(&skeleton, &clips, 0.6);
+    assert_eq!(passed.events, vec!["step".to_owned()], "a frame's event arrives as it shows");
+    assert_eq!(shown(&player), Some(("Walk".to_owned(), Some(12))), "the third frame shows after two quarter seconds");
+    player.advance(&skeleton, &clips, 0.5);
+    assert_eq!(shown(&player), Some(("Walk".to_owned(), Some(10))), "a looping clip starts over");
+
+    let mix = Motion::Mix { items: vec![(Motion::clip("Walk"), 0.0), (Motion::clip("Run"), 1.0)], by: Number::Parameter("speed".to_owned()) };
+    player.play("", mix, 0.0).unwrap();
+    player.set_parameter("speed", Parameter::Number(0.2)).unwrap();
+    assert_eq!(shown(&player).map(|s| s.0), Some("Walk".to_owned()), "a mix shows its heaviest part");
+    player.set_parameter("speed", Parameter::Number(0.8)).unwrap();
+    assert_eq!(shown(&player).map(|s| s.0), Some("Run".to_owned()));
+    assert!(Motion::clip("Jump").problems(&skeleton, &clips).iter().any(|p| p.contains("Jump")), "a clip it lacks is named");
+}

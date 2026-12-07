@@ -241,6 +241,32 @@ impl Motion {
         }
     }
 
+    /// The clip that shows `time` seconds after it started, and how far into it (in the clip's own
+    /// seconds): itself for a clip; the heaviest part of a mix; a layer's top at a weight of a half
+    /// or more, else its base. What a sprite shows, where a skeleton would blend them all.
+    pub fn showing<'m>(&'m self, rig: &Rig<'_>, time: f32) -> Option<(&'m str, f32)> {
+        match self {
+            Motion::Rest => None,
+            Motion::Clip { clip, speed, looping } => {
+                let duration = rig.clips.get(clip).map_or(0.0, |c| c.duration());
+                Some((clip.as_str(), clip_time(duration, *speed, *looping, time)))
+            }
+            Motion::Mix { items, by } => {
+                let parts = self.mix_parts(items, by, rig, time);
+                let heaviest = parts.iter().enumerate().max_by(|a, b| a.1.0.total_cmp(&b.1.0)).map(|(i, _)| i)?;
+                let ((motion, _), (_, at)) = (items.get(heaviest)?, parts.get(heaviest)?);
+                motion.showing(rig, *at)
+            }
+            Motion::Layer { base, top, weight, .. } => {
+                if weight.read(rig.parameters) >= 0.5 {
+                    top.showing(rig, time)
+                } else {
+                    base.showing(rig, time)
+                }
+            }
+        }
+    }
+
     /// The pose `time` seconds after it started.
     pub fn pose(&self, rig: &Rig<'_>, time: f32) -> Pose {
         let mut pose = rig.skeleton.rest_pose();

@@ -333,6 +333,18 @@ tile past the tile set's last; it is one undo step and returns how many cells ch
 each map's solid tiles are fixed colliders in play, one box per run of solid cells in a row, so
 bodies stand on them and pass through the other tiles; a map changed during play is built again.
 
+Sprite animation (the `animation2d` module) plays frames of a sheet on a sprite. A Sprite Animation
+component (`spriteAnimation`, scene format 34: `{sheet, clips, clip, playing, looping, speed,
+states?}`) takes its frames from the tile set `sheet` (a `.btileset`); each clip is `{name, frames,
+rate, events?}`, `frames` lists tile numbers, `rate` is frames a second (above 0, at most 1000) and
+`events` lists `{frame, event}`. `clip` names the clip played on its own (empty: the first). Outside
+play mode the views show the frame of that clip at their clock (the first frame when not
+`playing`); in play mode the object gets an animation player, like a model with a Model Animation,
+which plays `clip` or runs the animation states file `states`. The `animation.*` commands
+(`animation.get`, `.play`, `.stop`, `.parameter.set`, `.trigger`, `.state.set`, `.preview`,
+`.preview.stop`) then work on the sprite, naming its clips; frame events reach its scripts as clip
+events do. A sprite whose sheet is missing draws its own image and is counted in the frame's warnings.
+
 Game interfaces (`docs/interface.md`) are layout files (`.bui`) and style files (`.bstyle`):
 `ui.layout.get` and `ui.layout.set` (`{path, layout}`), `ui.style.get` and `ui.style.set` (`{path,
 style}`) read and write them, checked first; `ui.element.add`, `ui.element.remove`,
