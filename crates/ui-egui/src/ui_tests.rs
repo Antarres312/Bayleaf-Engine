@@ -3846,3 +3846,20 @@ fn a_text_item_in_a_list_property_keeps_the_script_panel_its_width() {
     let remove = harness.get_by_label("Remove names item 0").rect();
     assert!(remove.right() <= before + 0.5, "× ends at {} past the panel's edge {before}", remove.right());
 }
+
+#[test]
+fn a_vector_inputs_fields_take_a_row_of_their_own_inside_the_node() {
+    let mut harness = graph_harness("script");
+    let node = harness.state_mut().dispatch("graph.node.add", &json!({ "kind": "raycast", "position": [40.0, 40.0] }), None).unwrap()["node"].clone();
+    harness.run();
+    let title = harness.get_by_label_contains(&format!("Cast Ray node {node}")).rect();
+    let outputs: Vec<egui::Rect> = harness.query_all_by_label_contains("Output Hit").map(|o| o.rect()).collect();
+    assert!(!outputs.is_empty(), "the node's outputs are shown");
+    for axis in ["X", "Y", "Z"] {
+        let field = harness.get_by_label(&format!("Origin of Cast Ray {node} {axis}")).rect();
+        assert!(field.left() >= title.left() && field.right() <= title.right(), "Origin {axis} ({field:?}) is inside the node ({title:?})");
+        for output in &outputs {
+            assert!(field.bottom() <= output.top() || field.top() >= output.bottom(), "Origin {axis} ({field:?}) shares a row with an output ({output:?})");
+        }
+    }
+}

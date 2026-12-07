@@ -25,6 +25,13 @@ const NODE_WIDTH: f32 = 220.0;
 const TITLE: f32 = 28.0;
 const ROW: f32 = 24.0;
 const PIN_RADIUS: f32 = 5.5;
+/// Room between a node's edge and its labels and fields.
+const FIELD_INSET: f32 = 12.0;
+/// Room between a label and the field after it.
+const FIELD_GAP: f32 = 8.0;
+/// Room inside a node's text field, small enough that it keeps to its row and fields in rows
+/// one under another stay apart.
+const FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(4, 1);
 /// Arrow-key step for moving a node; Shift moves finely.
 const NUDGE: f32 = 20.0;
 
@@ -301,10 +308,27 @@ const COMMENT_PADDING: f32 = 30.0;
 /// Size of a comment's corner handle.
 const COMMENT_HANDLE: f32 = 16.0;
 
-/// Height of a node of kind `def`: its settings, then rows that each hold an input on the left and
-/// an output on the right.
+/// Height of a node of kind `def`: its settings, then its pin rows.
 fn node_height(def: &NodeDef) -> f32 {
-    TITLE + (shown_settings(def) + def.outputs.len().max(def.inputs.len())) as f32 * ROW + 6.0
+    TITLE + (shown_settings(def) + pin_rows(def).len()) as f32 * ROW + 6.0
+}
+
+/// Whether an input leaves room for an output's label in its row: it has no field (a flow, an
+/// object, a list, …) or a short one (a number, a check box, a colour). A vector's or a text's
+/// field takes a row of its own, so its digits are never cut.
+fn shares_row(pin: &PinDef) -> bool {
+    matches!(pin.default, PinDefault::Implicit(_)) || !matches!(pin.ty, PinType::Vec3 | PinType::Text)
+}
+
+/// A node's pin rows, each an input on the left, an output on the right, or both. The inputs at
+/// the top that leave room each sit beside the next output (Run beside Then); the outputs left
+/// then come, and the other inputs after them, each in a row of its own, in their order.
+fn pin_rows(def: &NodeDef) -> Vec<(Option<usize>, Option<usize>)> {
+    let paired = def.inputs.iter().take_while(|p| shares_row(p)).count().min(def.outputs.len());
+    let mut rows: Vec<_> = (0..paired).map(|i| (Some(i), Some(i))).collect();
+    rows.extend((paired..def.outputs.len()).map(|o| (None, Some(o))));
+    rows.extend((paired..def.inputs.len()).map(|i| (Some(i), None)));
+    rows
 }
 
 /// How many settings a node shows as rows.
@@ -316,13 +340,12 @@ fn node_rect(node: &Node, def: &NodeDef) -> Rect {
     Rect::from_min_size(pos2(node.position[0], node.position[1]), vec2(NODE_WIDTH, node_height(def)))
 }
 
-/// Centre of a pin on the canvas. Rows: settings, then the pins, the nth input beside the nth output
-/// (Run beside Then), so a node is no taller than its longer side.
+/// Centre of a pin on the canvas. Rows: settings, then the pins (see [`pin_rows`]).
 fn pin_pos(node: &Node, def: &NodeDef, name: &str, output: bool) -> Option<Pos2> {
     let rect = node_rect(node, def);
     let pins = if output { def.outputs } else { def.inputs };
     let index = pins.iter().position(|p| p.name == name)?;
-    let row = shown_settings(def) + index;
+    let row = shown_settings(def) + pin_rows(def).iter().position(|(i, o)| if output { *o == Some(index) } else { *i == Some(index) })?;
     let y = rect.top() + TITLE + 3.0 + (row as f32 + 0.5) * ROW;
     Some(pos2(if output { rect.right() } else { rect.left() }, y))
 }
@@ -1284,29 +1307,35 @@ fn node_ui(
     });
     title.on_hover_text(tl(def.description));
 
+    let label_font = egui::FontId::proportional(13.0);
+    let text_width = |text: &str| painter.layout_no_wrap(text.to_owned(), label_font.clone(), t.text).size().x;
+    let column = field_column(def, rect, text_width);
+    let rows = pin_rows(def);
     let mut y = rect.top() + TITLE + 3.0;
     for setting in def.settings.iter().filter(|s| s.shown()) {
-        let row = Rect::from_min_size(pos2(rect.left() + 10.0, y), vec2(rect.width() - 20.0, ROW));
-        setting_row(ui, &Lists { graph, search: &view.search }, node, setting, row, gesture, requests);
+        let row = Rect::from_min_max(pos2(rect.left() + FIELD_INSET, y), pos2(rect.right() - FIELD_INSET, y + ROW));
+        setting_row(ui, &Lists { graph, search: &view.search }, node, setting, (row, column), gesture, requests);
         y += ROW;
     }
     for (index, pin) in def.inputs.iter().enumerate() {
         let center = pin_pos(node, def, pin.name, false).unwrap_or(rect.left_top());
-        // A field on this input ends before the label of the output beside it, if there is one.
-        let right = match def.outputs.get(index) {
-            Some(beside) => {
-                let width = painter.layout_no_wrap(tl(beside.label).to_owned(), egui::FontId::proportional(13.0), t.text).size().x;
-                (rect.right() - 12.0 - width - 8.0).max(rect.left() + rect.width() * 0.42 + 36.0)
-            }
-            None => rect.right() - 10.0,
-        };
+        let right = field_end(def, &rows, index, rect, column, text_width);
         pin_ui(ui, t, graph, catalog, node, def, pin, false, center, view, requests, hovered_pin);
         let linked = graph.link_into(node.id, pin.name).is_some();
-        let label_rect = Rect::from_min_size(pos2(rect.left() + 12.0, center.y - ROW / 2.0), vec2(rect.width() * 0.42, ROW));
+        let has_field = !linked && pin.ty != PinType::Flow && !matches!(pin.default, PinDefault::Implicit(_));
+        // A label longer than the column is cut where a field starts, never drawn under it.
+        let label_end = if has_field { column - 4.0 } else { right };
+        let label_rect = Rect::from_min_max(pos2(rect.left() + FIELD_INSET, center.y - ROW / 2.0), pos2(label_end, center.y + ROW / 2.0));
         ui.interact(label_rect, ui.scope_id().with(("pin label", node.id, pin.name, false)), Sense::hover()).on_hover_text(pin_hint(pin));
-        painter.text(pos2(label_rect.left(), center.y), egui::Align2::LEFT_CENTER, tl(pin.label), egui::FontId::proportional(13.0), t.text);
-        if !linked && pin.ty != PinType::Flow && !matches!(pin.default, PinDefault::Implicit(_)) {
-            let field = Rect::from_min_max(pos2(rect.left() + rect.width() * 0.42, center.y - ROW / 2.0 + 2.0), pos2(right, center.y + ROW / 2.0 - 2.0));
+        painter.with_clip_rect(label_rect.intersect(painter.clip_rect())).text(
+            pos2(label_rect.left(), center.y),
+            egui::Align2::LEFT_CENTER,
+            tl(pin.label),
+            label_font.clone(),
+            t.text,
+        );
+        if has_field {
+            let field = Rect::from_min_max(pos2(column, center.y - ROW / 2.0 + 2.0), pos2(right, center.y + ROW / 2.0 - 2.0));
             input_editor(ui, node, def, pin, field, gesture, requests);
         } else if let PinDefault::Implicit(meaning) = pin.default
             && !linked
@@ -1325,6 +1354,28 @@ fn node_ui(
         let label_rect = Rect::from_min_max(pos2(rect.right() - 12.0 - width - 4.0, center.y - ROW / 2.0), pos2(rect.right() - 12.0, center.y + ROW / 2.0));
         ui.interact(label_rect, ui.scope_id().with(("pin label", node.id, pin.name, true)), Sense::hover()).on_hover_text(pin_hint(pin));
         painter.text(pos2(rect.right() - 12.0, center.y), egui::Align2::RIGHT_CENTER, tl(pin.label), egui::FontId::proportional(13.0), t.text);
+    }
+}
+
+/// Where the fields of a node's settings and inputs start: every label ends before this one
+/// column, between a third and half of the node's width.
+fn field_column(def: &NodeDef, rect: Rect, text_width: impl Fn(&str) -> f32) -> f32 {
+    let widest = def
+        .settings
+        .iter()
+        .filter(|s| s.shown())
+        .map(|s| text_width(tl(s.label)))
+        .chain(def.inputs.iter().map(|p| text_width(tl(p.label))))
+        .fold(0.0_f32, f32::max);
+    rect.left() + (FIELD_INSET + widest + FIELD_GAP).clamp(rect.width() * 0.3, rect.width() * 0.5)
+}
+
+/// Where the field of input `index` ends: before the label of the output beside it, if there is one.
+fn field_end(def: &NodeDef, rows: &[(Option<usize>, Option<usize>)], index: usize, rect: Rect, column: f32, text_width: impl Fn(&str) -> f32) -> f32 {
+    let beside = rows.iter().find(|(i, _)| *i == Some(index)).and_then(|(_, o)| *o).and_then(|o| def.outputs.get(o));
+    match beside {
+        Some(beside) => (rect.right() - FIELD_INSET - text_width(tl(beside.label)) - FIELD_GAP).max(column + 36.0),
+        None => rect.right() - FIELD_INSET,
     }
 }
 
@@ -1574,7 +1625,7 @@ fn input_editor(ui: &mut egui::Ui, node: &Node, def: &NodeDef, pin: &PinDef, rec
                 _ => "",
             };
             let mut text = value_or(node, pin.name, json!(default)).as_str().unwrap_or(default).to_owned();
-            let response = ui.put(rect, egui::TextEdit::singleline(&mut text).font(egui::TextStyle::Small)).on_hover_text(&hint);
+            let response = text_field(ui, rect, &mut text).on_hover_text(&hint);
             labelled(ui, &response, &name);
             commit(&response, requests, || ("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": text })), key);
         }
@@ -1583,6 +1634,14 @@ fn input_editor(ui: &mut egui::Ui, node: &Node, def: &NodeDef, pin: &PinDef, rec
         // A list or map comes only from a link; unlinked, the node works on the one it names.
         PinType::List(_) | PinType::Map(..) => {}
     }
+}
+
+/// A one-line text field filling `rect` and no taller, so fields in rows one under another stay apart.
+fn text_field(ui: &mut egui::Ui, rect: Rect, text: &mut String) -> egui::Response {
+    ui.put(rect, |ui: &mut egui::Ui| {
+        ui.spacing_mut().interact_size.y = rect.height();
+        ui.add(egui::TextEdit::singleline(text).margin(FIELD_MARGIN).align(egui::Align2::LEFT_CENTER).desired_width(rect.width()).min_size(rect.size()))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1620,14 +1679,21 @@ fn setting_row(
     lists: &Lists<'_>,
     node: &Node,
     setting: &bayleaf_engine::graph::SettingDef,
-    row: Rect,
+    (row, column): (Rect, f32),
     gesture: u64,
     requests: &mut Requests,
 ) {
     let t = theme::tokens(ui);
-    let label_width = row.width() * 0.36;
-    ui.painter().text(pos2(row.left(), row.center().y), egui::Align2::LEFT_CENTER, tl(setting.label), egui::FontId::proportional(13.0), t.text_muted);
-    let field = Rect::from_min_max(pos2(row.left() + label_width, row.top() + 2.0), pos2(row.right(), row.bottom() - 2.0));
+    // The label is cut where the field starts, never drawn under it.
+    let label = Rect::from_min_max(row.min, pos2(column - 4.0, row.bottom()));
+    ui.painter().with_clip_rect(label.intersect(ui.painter().clip_rect())).text(
+        pos2(row.left(), row.center().y),
+        egui::Align2::LEFT_CENTER,
+        tl(setting.label),
+        egui::FontId::proportional(13.0),
+        t.text_muted,
+    );
+    let field = Rect::from_min_max(pos2(column, row.top() + 2.0), pos2(row.right(), row.bottom() - 2.0));
     let key = format!("graph set {} {} {gesture}", node.id, setting.name);
     let name = crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]);
     // A variable node picks its variable from the script's own; its Value takes that one's type.
@@ -1698,7 +1764,7 @@ fn setting_row(
         }
         SettingKind::Text(default) | SettingKind::Name(default) => {
             let mut text = value_or(node, setting.name, json!(default)).as_str().unwrap_or(default).to_owned();
-            let response = ui.put(field, egui::TextEdit::singleline(&mut text));
+            let response = text_field(ui, field, &mut text);
             labelled(ui, &response, &name);
             if response.changed() {
                 requests.merge("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": text }), key);
@@ -1730,6 +1796,7 @@ fn setting_row(
                 craft_ui::ComboBox::from_id_salt(("graph choice", node.id, setting.name))
                     .selected_text(current.as_str())
                     .width(field.width())
+                    .truncate()
                     .show_ui(ui, |ui| {
                         for choice in choices {
                             if ui.selectable_label(current == *choice, *choice).clicked() && current != *choice {
