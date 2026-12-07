@@ -7,28 +7,65 @@ use std::cmp::Ordering;
 
 use bayleaf_core::math::Vec3;
 
-use crate::extract::{DrawItem, SpriteOrder};
-use crate::gpu::{DEPTH_FORMAT, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, VERTEX_ATTRIBUTES, with_common};
+use crate::extract::{DrawItem, Frame, SpriteOrder};
+use crate::gpu::{DEPTH_FORMAT, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, VERTEX_ATTRIBUTES, indices, texture_key, with_common};
 use crate::mesh::Vertex;
+use crate::path::{DrawPath, Drawn, Layouts, Shared, Stage};
 
-/// The pipelines of the 2D path: sprites in the world, and sprites over the 3D scene.
-pub(crate) struct SpritePipelines {
-    pub(crate) world: wgpu::RenderPipeline,
-    pub(crate) overlay: wgpu::RenderPipeline,
+/// The 2D path: sprites in the world ([`Stage::World`]), and sprites over the 3D scene
+/// ([`Stage::Overlay`]).
+pub(crate) struct Path2d {
+    world: wgpu::RenderPipeline,
+    overlay: wgpu::RenderPipeline,
 }
 
-impl SpritePipelines {
-    /// `layout` is the scene's pipeline layout: the frame's values in group 0, images in group 2.
-    pub(crate) fn new(device: &wgpu::Device, layout: &wgpu::PipelineLayout, samples: u32) -> Self {
+impl Path2d {
+    /// Its pipelines use the scene's layout: the frame's values in group 0, images in group 2.
+    pub(crate) fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf sprite shader"),
             source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/sprite.wgsl")).into()),
         });
+        let (layout, samples) = (layouts.scene, layouts.samples);
         Self { world: pipeline(device, layout, &shader, false, samples), overlay: pipeline(device, layout, &shader, true, samples) }
     }
 
-    pub(crate) fn of(&self, order: SpriteOrder) -> &wgpu::RenderPipeline {
+    fn of(&self, order: SpriteOrder) -> &wgpu::RenderPipeline {
         if order.overlay { &self.overlay } else { &self.world }
+    }
+}
+
+impl DrawPath for Path2d {
+    fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
+        let overlay = match stage {
+            Stage::World => false,
+            Stage::Overlay => true,
+            Stage::Background | Stage::Opaque | Stage::Transparent => return Vec::new(),
+        };
+        let items = frame.items.iter().filter(|i| i.sprite.is_some_and(|s| s.overlay == overlay));
+        sorted(items, frame.camera.position)
+    }
+
+    /// Runs of the same image and pipeline are one instanced call.
+    fn draw(&self, _stage: Stage, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, sprites: &[&DrawItem], first: u32, drawn: &mut Drawn) {
+        let Some(quad) = sprites.first().and_then(|s| shared.mesh(s)) else { return };
+        pass.set_vertex_buffer(0, quad.vertices.slice(..));
+        pass.set_index_buffer(quad.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut start = 0usize;
+        while start < sprites.len() {
+            let head = sprites[start];
+            let key = (texture_key(head), head.sprite.unwrap_or_default().overlay);
+            let run = sprites[start..].iter().take_while(|i| (texture_key(i), i.sprite.unwrap_or_default().overlay) == key).count();
+            if let Some(group) = shared.images.get(&key.0) {
+                pass.set_pipeline(self.of(head.sprite.unwrap_or_default()));
+                pass.set_bind_group(2, group, &[]);
+                let at = first + start as u32;
+                pass.draw_indexed(indices(head, quad), 0, at..at + run as u32);
+                drawn.0 += 1;
+                drawn.1 += u64::from(indices(head, quad).len() as u32 / 3) * run as u64;
+            }
+            start += run;
+        }
     }
 }
 

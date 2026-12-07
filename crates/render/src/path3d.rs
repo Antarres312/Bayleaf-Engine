@@ -1,0 +1,706 @@
+//! The 3D path: lit shapes and models with their materials, material outlines, shapes that add
+//! their light, the sky, and the shadows of the lights that cast them.
+
+use std::collections::HashMap;
+
+use bayleaf_core::math::{Mat4, Vec3};
+
+use crate::extract::{DrawItem, Frame, LightKind, MAX_LIGHTS};
+use crate::gpu::{
+    DEPTH_FORMAT, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, SHADOW_FORMAT, VERTEX_ATTRIBUTES,
+    indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
+};
+use crate::material::CompiledMaterial;
+use crate::mesh::Vertex;
+use crate::path::{DrawPath, Drawn, Layouts, Placed, Shared, Stage};
+
+/// The GPU's answer on whether it takes a material's shader: no error, or why not.
+type ShaderCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Option<wgpu::Error>>>>;
+
+pub(crate) struct Path3d {
+    samples: u32,
+    layout: wgpu::PipelineLayout,
+    /// Opaque and transparent pipelines by material key; 0 is the built-in surface, `None` a
+    /// material whose shader the GPU refused (drawn with the built-in surface instead).
+    pipelines: HashMap<u64, Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>>,
+    /// Outline pipelines of the materials that have an outline, by material key.
+    outlines: HashMap<u64, wgpu::RenderPipeline>,
+    /// Additive pipelines by material key (0 the built-in surface).
+    additive: HashMap<u64, wgpu::RenderPipeline>,
+    /// Why the last refused material shader was refused.
+    material_error: Option<String>,
+    /// Materials whose shader the GPU has not yet said it takes or refuses (a browser answers a
+    /// frame or more later); their pipelines draw meanwhile.
+    checks: Vec<(u64, ShaderCheck)>,
+    sky: wgpu::RenderPipeline,
+    /// The shadow map's layers, to draw into, and its size per side.
+    shadow_layers: Vec<wgpu::TextureView>,
+    shadow_size: u32,
+    shadow_sampler: wgpu::Sampler,
+    shadow_faces: wgpu::Buffer,
+    shadow_face_group: wgpu::BindGroup,
+    shadow_group: wgpu::BindGroup,
+    shadow_pipeline: wgpu::RenderPipeline,
+    /// This frame's lights that cast shadows, with their faces.
+    views: Vec<ShadowView>,
+}
+
+impl Path3d {
+    pub(crate) fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
+        let samples = layouts.samples;
+        // Each layer's matrix, at its own offset, for the shadow pass.
+        let shadow_faces = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bayleaf shadow faces"),
+            size: FACE_STRIDE * MAX_SHADOW_LAYERS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let face_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bayleaf shadow face layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(64) },
+                count: None,
+            }],
+        });
+        let shadow_face_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bayleaf shadow face group"),
+            layout: &face_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &shadow_faces, offset: 0, size: wgpu::BufferSize::new(64) }),
+            }],
+        });
+        let shadow_sampler = shadow_sampler(device);
+        // A small map for now; the first frame makes it the size the frame's settings ask for.
+        let (shadow_group, shadow_layers) = shadow_map(device, layouts.light, &shadow_sampler, 1, 1);
+        let shadow_pass_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bayleaf shadow pass layout"),
+            bind_group_layouts: &[Some(layouts.globals), Some(&face_layout)],
+            immediate_size: 0,
+        });
+        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf shadow shader"),
+            source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/shadow.wgsl")).into()),
+        });
+        let shadow_pipeline = shadow_pipeline(device, &shadow_pass_layout, &shadow_shader);
+        let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf mesh shader"),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(DEFAULT_SURFACE).into()),
+        });
+        let layout = layouts.scene;
+        let mut pipelines = HashMap::new();
+        pipelines.insert(0, Some((mesh_pipeline(device, layout, &mesh_shader, false, samples), mesh_pipeline(device, layout, &mesh_shader, true, samples))));
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf sky shader"),
+            source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/sky.wgsl")).into()),
+        });
+        let sky = sky_pipeline(device, layout, &sky_shader, samples);
+        let additive = HashMap::from([(0, additive_mesh_pipeline(device, layout, &mesh_shader, samples))]);
+        Self {
+            samples,
+            layout: layout.clone(),
+            pipelines,
+            outlines: HashMap::new(),
+            additive,
+            material_error: None,
+            checks: Vec::new(),
+            sky,
+            shadow_layers,
+            shadow_size: 1,
+            shadow_sampler,
+            shadow_faces,
+            shadow_face_group,
+            shadow_group,
+            shadow_pipeline,
+            views: Vec::new(),
+        }
+    }
+
+    /// Builds the pipelines of a material the first time it is drawn. A shader the GPU refuses
+    /// is remembered as refused, so it is tried once, and its objects use the built-in surface.
+    fn prepare_material(&mut self, device: &wgpu::Device, material: &CompiledMaterial) {
+        if self.pipelines.contains_key(&material.key) {
+            return;
+        }
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf material shader"),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(&material.surface).into()),
+        });
+        let samples = self.samples;
+        let pipelines = (mesh_pipeline(device, &self.layout, &shader, false, samples), mesh_pipeline(device, &self.layout, &shader, true, samples));
+        let outline = material.outline.is_some().then(|| outline_mesh_pipeline(device, &self.layout, &shader, samples));
+        let additive = additive_mesh_pipeline(device, &self.layout, &shader, samples);
+        if let Some(outline) = outline {
+            self.outlines.insert(material.key, outline);
+        }
+        self.additive.insert(material.key, additive);
+        self.pipelines.insert(material.key, Some(pipelines));
+        // Never waits for the answer: a browser gives it only after this frame, and waiting here
+        // would stop the page.
+        self.checks.push((material.key, Box::pin(scope.pop())));
+        self.settle_checks();
+    }
+
+    /// Takes the GPU's answers that have come: a refused shader's material goes back to the
+    /// built-in surface.
+    fn settle_checks(&mut self) {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut refused = Vec::new();
+        self.checks.retain_mut(|(key, check)| match check.as_mut().poll(&mut context) {
+            std::task::Poll::Pending => true,
+            std::task::Poll::Ready(answer) => {
+                if let Some(error) = answer {
+                    refused.push((*key, error_chain(&error)));
+                }
+                false
+            }
+        });
+        for (key, why) in refused {
+            self.pipelines.insert(key, None);
+            self.outlines.remove(&key);
+            self.additive.remove(&key);
+            self.material_error = Some(why);
+        }
+    }
+
+    fn pipeline(&self, key: u64, transparent: bool) -> Option<&wgpu::RenderPipeline> {
+        let pair = match self.pipelines.get(&key) {
+            Some(Some(pair)) => pair,
+            _ => self.pipelines.get(&0)?.as_ref()?,
+        };
+        Some(if transparent { &pair.1 } else { &pair.0 })
+    }
+
+    /// Draws `items` (from instance `first`) in runs that share a material, a mesh and images, one
+    /// instanced call a run, each with the pipeline `pick` gives for the run's material.
+    fn draw_runs<'p>(
+        &'p self,
+        pass: &mut wgpu::RenderPass<'_>,
+        shared: &Shared<'_>,
+        items: &[&DrawItem],
+        first: u32,
+        drawn: &mut Drawn,
+        pick: impl Fn(&'p Self, u64) -> Option<&'p wgpu::RenderPipeline>,
+    ) {
+        let mut start = 0usize;
+        while start < items.len() {
+            let head = items[start];
+            let key = (material_key(head), mesh_key(head), texture_key(head), head.part);
+            let run = items[start..].iter().take_while(|i| (material_key(i), mesh_key(i), texture_key(i), i.part) == key).count();
+            if let (Some(pipeline), Some(mesh), Some(group)) = (pick(self, key.0), shared.mesh(head), shared.images(head)) {
+                let at = first + start as u32;
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(2, group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(indices(head, mesh), 0, at..at + run as u32);
+                drawn.0 += 1;
+                drawn.1 += u64::from(indices(head, mesh).len() as u32 / 3) * run as u64;
+            }
+            start += run;
+        }
+    }
+}
+
+impl DrawPath for Path3d {
+    fn prepare(&mut self, device: &wgpu::Device, layouts: &Layouts<'_>, frame: &Frame) {
+        // The shadow map as large as the settings ask, with a layer for each face the frame's
+        // shadow-casting lights use (a sun one per cascade, a point light six).
+        let settings = frame.shadows.clamped();
+        self.views = shadow_views(frame, &settings);
+        let layers = self.views.iter().map(|v| v.faces.len()).sum::<usize>().clamp(1, MAX_SHADOW_LAYERS);
+        if self.shadow_size != settings.resolution || self.shadow_layers.len() != layers {
+            let (group, views) = shadow_map(device, layouts.light, &self.shadow_sampler, settings.resolution, layers as u32);
+            self.shadow_group = group;
+            self.shadow_layers = views;
+            self.shadow_size = settings.resolution;
+        }
+        for material in frame.items.iter().filter_map(|i| i.material.as_deref()) {
+            self.prepare_material(device, material);
+        }
+        self.settle_checks();
+    }
+
+    fn globals(&self, frame: &Frame, globals: &mut Globals) {
+        let mut lights = [LightRaw { direction: [0.0; 4], position: [0.0; 4], radiance: [0.0; 4], extra: [0.0; 4] }; MAX_LIGHTS];
+        for (slot, light) in lights.iter_mut().zip(&frame.lights) {
+            let kind = match light.kind {
+                LightKind::Directional => 0.0,
+                LightKind::Point => 1.0,
+                LightKind::Spot => 2.0,
+            };
+            *slot = LightRaw {
+                direction: light.direction.extend(kind).to_array(),
+                position: light.position.extend(light.range).to_array(),
+                radiance: light.radiance.extend(light.cos_outer).to_array(),
+                extra: [light.cos_inner, 0.0, 0.0, 0.0],
+            };
+        }
+        let count = frame.lights.len().min(MAX_LIGHTS) as f32;
+        let sky = frame.sky.unwrap_or(crate::extract::Sky { zenith: Vec3::ZERO, horizon: Vec3::ZERO, ground: Vec3::ZERO });
+        let shadows = &self.views;
+        let mut first = 0usize;
+        for (slot, view) in shadows.iter().take(MAX_SHADOW_LIGHTS).enumerate() {
+            globals.shadow_lights[slot] = [view.index as f32, view.bias, view.normal_offset, first as f32];
+            globals.shadow_modes[slot] = [view.faces.len() as f32, view.mode, 0.0, 0.0];
+            globals.shadow_splits[slot] = view.splits;
+            for (layer, face) in globals.shadow_faces.iter_mut().skip(first).zip(&view.faces) {
+                *layer = face.to_cols_array_2d();
+            }
+            first += view.faces.len();
+        }
+        globals.ambient = frame.ambient.extend(count).to_array();
+        globals.light_view_proj = shadows.first().map_or(Mat4::IDENTITY, |v| v.faces[0]).to_cols_array_2d();
+        globals.shadow_count = [shadows.len().min(MAX_SHADOW_LIGHTS) as f32, 1.0 / frame.shadows.clamped().resolution.max(1) as f32, 0.0, 0.0];
+        globals.ambient_ground = frame.ambient_ground.extend(0.0).to_array();
+        globals.sky_zenith = sky.zenith.extend(0.0).to_array();
+        // w: 1 when there is a sky to reflect.
+        globals.sky_horizon = sky.horizon.extend(if frame.sky.is_some() { 1.0 } else { 0.0 }).to_array();
+        globals.sky_ground = sky.ground.extend(0.0).to_array();
+        globals.lights = lights;
+    }
+
+    /// Opaque shapes grouped by material, mesh and images; transparent ones back to front.
+    fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
+        let shapes = || frame.items.iter().filter(|i| i.sprite.is_none());
+        match stage {
+            Stage::Opaque => {
+                let mut opaque: Vec<&DrawItem> = shapes().filter(|i| !i.is_transparent()).collect();
+                opaque.sort_by_key(|i| (material_key(i), mesh_key(i), i.part, texture_key(i)));
+                opaque
+            }
+            Stage::Transparent => {
+                let eye = frame.camera.position;
+                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent()).collect();
+                transparent.sort_by(|a, b| distance(b.model, eye).total_cmp(&distance(a.model, eye)));
+                transparent
+            }
+            Stage::Background | Stage::World | Stage::Overlay => Vec::new(),
+        }
+    }
+
+    /// The opaque shapes, as seen from each light that casts shadows, into its layers.
+    fn before_scene(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared<'_>, placed: &[Placed<'_>]) {
+        let faces: Vec<Mat4> = self.views.iter().flat_map(|v| v.faces.iter().copied()).collect();
+        for (layer, matrix) in faces.iter().enumerate() {
+            queue.write_buffer(&self.shadow_faces, layer as u64 * FACE_STRIDE, bytemuck::bytes_of(&matrix.to_cols_array_2d()));
+        }
+        let (opaque, first) = placed.iter().find(|p| p.stage == Stage::Opaque).map_or((&[][..], 0), |p| (&p.items[..], p.first));
+        for face in 0..faces.len() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bayleaf shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_layers[face],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow_pipeline);
+            pass.set_bind_group(0, shared.globals, &[]);
+            pass.set_bind_group(1, &self.shadow_face_group, &[(face as u64 * FACE_STRIDE) as u32]);
+            pass.set_vertex_buffer(1, shared.instances.slice(..));
+            let mut start = 0usize;
+            while start < opaque.len() {
+                let head = opaque[start];
+                let run = opaque[start..].iter().take_while(|i| (mesh_key(i), i.part) == (mesh_key(head), head.part)).count();
+                if let Some(mesh) = shared.mesh(head) {
+                    let at = first + start as u32;
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(indices(head, mesh), 0, at..at + run as u32);
+                }
+                start += run;
+            }
+        }
+    }
+
+    fn light_group(&self) -> Option<&wgpu::BindGroup> {
+        Some(&self.shadow_group)
+    }
+
+    fn draw(&self, stage: Stage, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, items: &[&DrawItem], first: u32, drawn: &mut Drawn) {
+        match stage {
+            Stage::Background => {
+                if shared.frame.sky.is_some() && shared.frame.background {
+                    pass.set_pipeline(&self.sky);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            Stage::Opaque => {
+                // Runs of opaque items that share a material, a mesh and images are drawn as one instanced call.
+                self.draw_runs(pass, shared, items, first, drawn, |path, key| path.pipeline(key, false));
+                // Outlines of the opaque shapes whose material has one: their back faces, grown.
+                self.draw_runs(pass, shared, items, first, drawn, |path, key| path.outlines.get(&key));
+            }
+            Stage::Transparent => {
+                for (offset, item) in items.iter().enumerate() {
+                    let pipeline = if item.additive {
+                        self.additive.get(&material_key(item)).or_else(|| self.additive.get(&0))
+                    } else {
+                        self.pipeline(material_key(item), true)
+                    };
+                    if let (Some(pipeline), Some(mesh), Some(group)) = (pipeline, shared.mesh(item), shared.images(item)) {
+                        let index = first + offset as u32;
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(2, group, &[]);
+                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(indices(item, mesh), 0, index..index + 1);
+                        drawn.0 += 1;
+                        drawn.1 += u64::from(indices(item, mesh).len() as u32 / 3);
+                    }
+                }
+            }
+            Stage::World | Stage::Overlay => {}
+        }
+    }
+
+    fn material_error(&self) -> Option<&str> {
+        self.material_error.as_deref()
+    }
+
+    fn refused(&self, material: &CompiledMaterial) -> bool {
+        matches!(self.pipelines.get(&material.key), Some(None))
+    }
+}
+
+/// Bytes between face matrices in the face buffer (the uniform offset alignment).
+const FACE_STRIDE: u64 = 256;
+
+/// The light that casts shadows, the matrices from the world to its shadow map's faces (one, or six
+/// for a point light), and how far to push tested points away from their surface so a lit surface
+/// does not shadow itself.
+#[derive(Clone, Debug)]
+struct ShadowView {
+    index: usize,
+    faces: Vec<Mat4>,
+    /// 0: one face; 1: six faces around a point light; 2: sun cascades, picked by view depth.
+    mode: f32,
+    /// View depths where the second, third and fourth cascades start (beyond the last cascade's
+    /// end nothing is shadowed).
+    splits: [f32; 4],
+    /// In shadow-map depth units.
+    bias: f32,
+    /// Along the normal, in world units.
+    normal_offset: f32,
+}
+
+/// The lights that cast shadows, as many as `settings` allow (sun-like lights come first, then the
+/// nearest), with their faces: a directional light is seen orthographically so the map covers every
+/// drawn shape (or in cascades by view depth), a spot light through its cone, a point light through
+/// six faces around it.
+fn shadow_views(frame: &Frame, settings: &crate::extract::ShadowSettings) -> Vec<ShadowView> {
+    let size = settings.resolution.max(1) as f32;
+    let mut views = Vec::new();
+    for (index, light) in frame.lights.iter().enumerate().filter(|(_, l)| l.shadows).take(settings.lights as usize) {
+        let view = match light.kind {
+            LightKind::Directional => {
+                let Some((center, radius)) = crate::extract::item_bounds(frame.items.iter().filter(|i| !i.unlit)) else { continue };
+                let radius = radius.max(0.5);
+                let dir = light.direction.normalize_or(Vec3::NEG_Y);
+                // Cascades follow the camera in a large scene, or when the shadow reaches less far than the scene.
+                let large = settings.cascades > 1 && radius > CASCADE_MIN_RADIUS;
+                let limited = settings.reach > 0.0 && settings.reach < frame.camera.position.distance(center) + radius;
+                if (large || limited) && frame.camera.proj.w_axis.w == 0.0 {
+                    cascades(frame, index, dir, center, radius, settings)
+                } else {
+                    let eye = center - dir * radius * 2.0;
+                    let view = Mat4::look_at_rh(eye, center, up_for(dir));
+                    let matrix = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.01, radius * 4.0) * view;
+                    // One texel of world size: the box width 2r maps to 2 in x.
+                    let texel = 2.0 / matrix.x_axis.truncate().length().max(1e-6) / size;
+                    // Depth per world unit along the light: the length of the matrix's depth row.
+                    let bias = texel * Vec3::new(matrix.x_axis.z, matrix.y_axis.z, matrix.z_axis.z).length() * 1.5;
+                    ShadowView { index, faces: vec![matrix], mode: 0.0, splits: [0.0; 4], bias, normal_offset: texel * 1.5 }
+                }
+            }
+            LightKind::Spot => {
+                let half = light.cos_outer.clamp(-1.0, 1.0).acos().clamp(0.01, 1.55);
+                let dir = light.direction.normalize_or(Vec3::NEG_Y);
+                let (near, far) = (SPOT_SHADOW_NEAR, light.range.max(SPOT_SHADOW_NEAR * 2.0));
+                let matrix = Mat4::perspective_rh(half * 2.0, 1.0, near, far) * Mat4::look_at_rh(light.position, light.position + dir, up_for(dir));
+                // Texel size a third of the way out, where shadows usually fall.
+                let texel = 2.0 * half.tan() * far / 3.0 / size;
+                ShadowView { index, faces: vec![matrix], mode: 0.0, splits: [0.0; 4], bias: SPOT_SHADOW_BIAS, normal_offset: texel * 1.5 }
+            }
+            LightKind::Point => {
+                let (near, far) = (SPOT_SHADOW_NEAR, light.range.max(SPOT_SHADOW_NEAR * 2.0));
+                // A little wider than a quarter turn, so the filter's taps near a face's edge stay on it.
+                let fov = 2.0 * POINT_FACE_SPREAD.atan();
+                let proj = Mat4::perspective_rh(fov, 1.0, near, far);
+                let faces = POINT_FACES.iter().map(|(dir, up)| proj * Mat4::look_at_rh(light.position, light.position + *dir, *up)).collect();
+                let texel = 2.0 * POINT_FACE_SPREAD * far / 3.0 / size;
+                ShadowView { index, faces, mode: 1.0, splits: [0.0; 4], bias: SPOT_SHADOW_BIAS, normal_offset: texel * 1.5 }
+            }
+        };
+        views.push(view);
+    }
+    views
+}
+
+/// Scenes with a bounding radius above this get sun shadows in cascades.
+const CASCADE_MIN_RADIUS: f32 = 40.0;
+/// Where 1, 2, 3 or 4 cascades split the view depth they cover, as fractions of it: nearer slices
+/// smaller.
+fn cascade_splits(count: u32) -> &'static [f32] {
+    match count {
+        0..=1 => &[0.0, 1.0],
+        2 => &[0.0, 0.15, 1.0],
+        3 => &[0.0, 0.06, 0.25, 1.0],
+        _ => &[0.0, 0.04, 0.12, 0.35, 1.0],
+    }
+}
+
+/// Shadow maps for a sun, one per cascade: each covers a slice of what the camera sees, nearer
+/// slices smaller, so shadows close by stay sharp in a large world. They reach to the far side of
+/// the scene, or as far as the settings say.
+fn cascades(frame: &Frame, index: usize, dir: Vec3, scene_center: Vec3, scene_radius: f32, settings: &crate::extract::ShadowSettings) -> ShadowView {
+    let camera = &frame.camera;
+    let forward = camera.view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+    let inverse = camera.view_proj().inverse();
+    let rays: Vec<Vec3> =
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(x, y)| inverse.project_point3(Vec3::new(*x, *y, 1.0)) - camera.position).collect();
+    let mut far = (camera.position.distance(scene_center) + scene_radius).max(1.0);
+    if settings.reach > 0.0 {
+        far = far.min(settings.reach);
+    }
+    let depths: Vec<f32> = cascade_splits(settings.cascades).iter().map(|s| (s * far).max(0.05)).collect();
+    let size = settings.resolution.max(1) as f32;
+    let mut faces = Vec::new();
+    for slice in depths.windows(2) {
+        let corners: Vec<Vec3> = slice.iter().flat_map(|d| rays.iter().map(move |ray| camera.position + *ray * (*d / ray.dot(forward).max(1e-4)))).collect();
+        let center = corners.iter().copied().sum::<Vec3>() / corners.len() as f32;
+        let radius = corners.iter().map(|c| c.distance(center)).fold(0.0f32, f32::max).max(0.5);
+        // Far enough back along the light to catch every shape that can shadow the slice.
+        let back = center.distance(scene_center) + scene_radius + radius;
+        let up = up_for(dir);
+        let mut eye = center - dir * back;
+        // Moving in whole texels keeps shadow edges from crawling as the camera moves.
+        let view = Mat4::look_at_rh(eye, center, up);
+        let texel = 2.0 * radius / size;
+        let local = view.transform_point3(center);
+        let snapped = Vec3::new((local.x / texel).round() * texel, (local.y / texel).round() * texel, local.z);
+        eye += view.inverse().transform_vector3(snapped - local);
+        let view = Mat4::look_at_rh(eye, eye + dir, up);
+        faces.push(Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.01, back * 2.0 + radius) * view);
+    }
+    // Where each later cascade starts, then where the last one ends.
+    let mut splits = [f32::MAX; 4];
+    for (slot, depth) in splits.iter_mut().zip(depths.iter().skip(1)) {
+        *slot = *depth;
+    }
+    ShadowView { index, faces, mode: 2.0, splits, bias: 0.0, normal_offset: 0.0 }
+}
+
+/// The directions and up vectors of a point light's faces, in the order the shader picks them:
+/// +X, -X, +Y, -Y, +Z, -Z.
+const POINT_FACES: [(Vec3, Vec3); 6] =
+    [(Vec3::X, Vec3::NEG_Y), (Vec3::NEG_X, Vec3::NEG_Y), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::NEG_Z), (Vec3::Z, Vec3::NEG_Y), (Vec3::NEG_Z, Vec3::NEG_Y)];
+/// Tangent of half a point-light face's view angle.
+const POINT_FACE_SPREAD: f32 = 1.1;
+/// Closest a spot light's shadow map sees, in world units.
+const SPOT_SHADOW_NEAR: f32 = 0.1;
+/// Depth bias of spot light shadows, in perspective depth units.
+const SPOT_SHADOW_BIAS: f32 = 0.0005;
+
+/// An up vector for looking along `dir`.
+fn up_for(dir: Vec3) -> Vec3 {
+    if dir.cross(Vec3::Y).length_squared() < 1e-6 { Vec3::Z } else { Vec3::Y }
+}
+
+fn distance(model: Mat4, eye: Vec3) -> f32 {
+    model.w_axis.truncate().distance_squared(eye)
+}
+
+fn mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, transparent: bool, samples: u32) -> wgpu::RenderPipeline {
+    mesh_pipeline_build(device, layout, shader, Kind { transparent, outline: false, additive: false }, samples)
+}
+
+/// Items that add their light (particles of fire and sparks): no depth written, colour added.
+fn additive_mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> wgpu::RenderPipeline {
+    mesh_pipeline_build(device, layout, shader, Kind { transparent: true, outline: false, additive: true }, samples)
+}
+
+/// A material's outline: its back faces only (front faces culled), grown by `vs_outline`.
+fn outline_mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> wgpu::RenderPipeline {
+    mesh_pipeline_build(device, layout, shader, Kind { transparent: false, outline: true, additive: false }, samples)
+}
+
+/// Which mesh pipeline: blended over what is behind, a material's outline, or added light.
+#[derive(Clone, Copy)]
+struct Kind {
+    transparent: bool,
+    outline: bool,
+    additive: bool,
+}
+
+/// Light added to what is behind, weighted by the item's opacity.
+const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+};
+
+fn mesh_pipeline_build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, kind: Kind, samples: u32) -> wgpu::RenderPipeline {
+    let Kind { transparent, outline, additive } = kind;
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if outline {
+            "bayleaf material outline"
+        } else if transparent {
+            "bayleaf transparent"
+        } else {
+            "bayleaf opaque"
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(if outline { "vs_outline" } else { "vs_main" }),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<InstanceRaw>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INSTANCE_ATTRIBUTES,
+                }),
+            ],
+        },
+        // No culling: quads and planes are visible from both sides; the shader flips back-face
+        // normals. An outline draws only the back faces.
+        primitive: wgpu::PrimitiveState { cull_mode: outline.then_some(wgpu::Face::Front), ..wgpu::PrimitiveState::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(!transparent),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, ..wgpu::MultisampleState::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(if outline { "fs_outline" } else { "fs_main" }),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: if additive { Some(ADDITIVE) } else { transparent.then_some(wgpu::BlendState::ALPHA_BLENDING) },
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The built-in surface: the mesh component's colour, metallic and roughness.
+const DEFAULT_SURFACE: &str = "fn surface(s: SurfaceIn) -> Surface {
+    let image = textureSample(t0, material_sampler, s.uv);
+    // glTF images: roughness in green and metallic in blue (t1), a tangent-space normal map (t2).
+    // Both hold plain numbers, not colours, and are bound to be read as stored.
+    let metal_rough = textureSample(t1, material_sampler, s.uv).rgb;
+    let mapped = textureSample(t2, material_sampler, s.uv).rgb * 2.0 - vec3<f32>(1.0);
+    let normal = bl_normal_map(s.normal, s.position, s.uv, mapped);
+    return Surface(s.color.rgb * image.rgb, s.params.x * metal_rough.b, s.params.y * metal_rough.g, vec3<f32>(0.0), s.color.a * image.a, normal);
+}
+const USES_LIGHTS: bool = false;
+const CUSTOM_LIGHTING: bool = false;
+const OUTLINE: vec4<f32> = vec4<f32>(0.0);";
+
+/// The mesh shader with `surface` filled in.
+fn mesh_source(surface: &str) -> String {
+    with_common(&include_str!("shaders/mesh.wgsl").replace("// @surface", surface))
+}
+
+fn material_key(item: &DrawItem) -> u64 {
+    item.material.as_ref().map_or(0, |m| m.key)
+}
+
+/// An error and its causes, for messages.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// Depth-only pipeline for the shadow map. Back faces are kept: a closed shape's far side is
+/// what keeps light from leaking under it.
+fn shadow_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bayleaf shadow"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<InstanceRaw>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INSTANCE_ATTRIBUTES,
+                }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..wgpu::PrimitiveState::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: SHADOW_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The sky: drawn first, behind everything, without touching the depth buffer.
+fn sky_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bayleaf sky"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..wgpu::PrimitiveState::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, ..wgpu::MultisampleState::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
