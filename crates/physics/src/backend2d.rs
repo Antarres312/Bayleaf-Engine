@@ -11,6 +11,9 @@ struct Body {
     scale: DVec3,
     /// The object's world Z, which the body leaves as it is.
     depth: f64,
+    /// The transform the last step wrote for a dynamic body; a different one at the next step
+    /// means a script or a command moved the object, and the body goes there.
+    placed: Option<Transform>,
 }
 
 pub(crate) struct World {
@@ -122,7 +125,7 @@ impl World {
             let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(mass))), Some(handle));
             self.owners.insert(collider_handle, id);
-            self.bodies.insert(id, Body { handle, kind, scale, depth });
+            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None });
         }
         self.sync_tile_maps(scene);
         self.sync_joints(scene);
@@ -168,6 +171,7 @@ impl World {
 
     pub(crate) fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
         self.sync_objects(scene);
+        self.follow_moves(scene);
         for (id, body) in &self.bodies {
             if body.kind == BodyKind::Kinematic
                 && let Some(world) = scene.world_matrix(*id)
@@ -181,7 +185,7 @@ impl World {
             self.world.step_with_events(&(), &self.collector);
             self.pending -= STEP;
         }
-        for (id, body) in &self.bodies {
+        for (id, body) in &mut self.bodies {
             if body.kind != BodyKind::Dynamic {
                 continue;
             }
@@ -195,6 +199,7 @@ impl World {
             };
             let transform = Transform::from_matrix(local);
             if transform.is_finite() {
+                body.placed = Some(transform.clone());
                 let _ = scene.set(*id, transform);
             }
         }
@@ -216,6 +221,24 @@ impl World {
             contacts.push(Contact { object: second, other: first, kind });
         }
         contacts
+    }
+
+    /// Puts each dynamic body whose object was moved since the last step (by a script's Set
+    /// Position, a command) where the object now is, keeping its velocity.
+    fn follow_moves(&mut self, scene: &Scene) {
+        for (id, body) in &mut self.bodies {
+            let Some(placed) = &body.placed else { continue };
+            if scene.get::<Transform>(*id) == Some(placed) {
+                continue;
+            }
+            body.placed = None;
+            let Some(world) = scene.world_matrix(*id) else { continue };
+            let (pose, _, depth) = pose_of(world);
+            body.depth = depth;
+            if let Some(rb) = self.world.bodies.get_mut(body.handle) {
+                rb.set_position(pose, true);
+            }
+        }
     }
 
     /// Pushes a dynamic body by the X and Y of an impulse.

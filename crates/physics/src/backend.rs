@@ -8,6 +8,9 @@ struct Body {
     scale: DVec3,
     /// A walking character, moved by its controller rather than by forces.
     character: Option<Walker>,
+    /// The transform the last step wrote for a dynamic body or a character; a different one at the
+    /// next step means a script or a command moved the object, and the body goes there.
+    placed: Option<Transform>,
 }
 
 /// A character's controller and what scripts asked of it.
@@ -117,7 +120,7 @@ impl World {
             let handle = self.world.bodies.insert(builder);
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(settings.mass))), Some(handle));
             self.owners.insert(collider_handle, id);
-            self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None });
+            self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None, placed: None });
         }
         self.sync_joints(scene);
     }
@@ -146,6 +149,7 @@ impl World {
 
     pub(crate) fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
         self.sync_objects(scene);
+        self.follow_moves(scene);
         for (id, body) in &self.bodies {
             if body.kind == BodyKind::Kinematic
                 && body.character.is_none()
@@ -161,7 +165,7 @@ impl World {
             self.world.step_with_events(&(), &self.collector);
             self.pending -= STEP;
         }
-        for (id, body) in &self.bodies {
+        for (id, body) in &mut self.bodies {
             if body.kind != BodyKind::Dynamic && body.character.is_none() {
                 continue;
             }
@@ -183,6 +187,7 @@ impl World {
                 transform.scale = own.scale;
             }
             if transform.is_finite() {
+                body.placed = Some(transform.clone());
                 let _ = scene.set(*id, transform);
             }
         }
@@ -204,6 +209,26 @@ impl World {
             contacts.push(Contact { object: second, other: first, kind });
         }
         contacts
+    }
+
+    /// Puts each dynamic body and character whose object was moved since the last step (by a
+    /// script's Set Position, a command) where the object now is, keeping its velocity.
+    fn follow_moves(&mut self, scene: &Scene) {
+        for (id, body) in &mut self.bodies {
+            let Some(placed) = &body.placed else { continue };
+            if scene.get::<Transform>(*id) == Some(placed) {
+                continue;
+            }
+            body.placed = None;
+            let Some(world) = scene.world_matrix(*id) else { continue };
+            let pose = pose_of(world).0;
+            if let Some(rb) = self.world.bodies.get_mut(body.handle) {
+                rb.set_position(pose, true);
+                if body.character.is_some() {
+                    rb.set_next_kinematic_position(pose);
+                }
+            }
+        }
     }
 
     pub(crate) fn apply_impulse(&mut self, id: StableId, impulse: [f32; 3]) -> bool {
@@ -272,7 +297,7 @@ impl World {
             ..ctl::KinematicCharacterController::default()
         };
         let walker = Walker { controller, shape, walk: DVec3::ZERO, vertical: 0.0, grounded: false };
-        self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, character: Some(walker) });
+        self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, character: Some(walker), placed: None });
     }
 
     /// Moves every character by one step: its walking velocity, its jump and gravity, stopped and

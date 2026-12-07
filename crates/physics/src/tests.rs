@@ -587,3 +587,30 @@ fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through()
     assert!(bare.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).is_none_or(|h| h.object != map));
     bare.step(&mut scene, STEP);
 }
+
+#[test]
+fn a_body_moved_by_a_script_goes_on_from_its_new_place() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        floor(&mut scene);
+        floor_2d(&mut scene, 0.0);
+        let box_3d = crate_box(&mut scene, "Crate", 1.0);
+        let box_2d = body_2d(&mut scene, "Crate 2D", json!({}), 1.0, 0.0);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..60 {
+            physics.step(&mut scene, STEP);
+        }
+        // A respawn: Set Position puts each object far to the side and up in the air.
+        for id in [box_3d, box_2d] {
+            scene.set(id, Transform { position: [6.0, 4.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+        }
+        for _ in 0..10 {
+            physics.step(&mut scene, STEP);
+        }
+        for id in [box_3d, box_2d] {
+            let at = scene.get::<Transform>(id).unwrap().position;
+            assert!((at[0] - 6.0).abs() < 0.05, "it stays where it was put across: {at:?}");
+            assert!(at[1] < 4.0 && at[1] > 2.0, "and falls from there, not from where it was: {at:?}");
+        }
+    }
+}
