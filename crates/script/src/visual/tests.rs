@@ -485,9 +485,11 @@ fn every_node_kind_compiles_and_runs() {
     let rest = b.node("remainder", json!({}));
     b.link(seven, "result", rest, "a");
     b.link(made, "result", rest, "b");
-    // Flags: added, removed and checked.
-    let lit = b.node("addFlags", json!({ "flags": 4 }));
+    // Flags: added (the third name of an enum of flags), removed and checked.
+    let lit = b.node("addFlags", json!({}));
     b.link(rest, "result", lit, "value");
+    let fire = b.node("enumValue", json!({ "enum": "elements.benum", "value": 4 }));
+    b.link(fire, "value", lit, "flags");
     let cooled = b.node("removeFlags", json!({ "flags": 1 }));
     b.link(lit, "result", cooled, "value");
     let burning = b.node("hasFlags", json!({ "flags": 4 }));
@@ -2673,4 +2675,29 @@ fn file_variables_and_properties_hold_paths_of_their_kind_and_read_as_text() {
     assert!(b.0.retype_variable("enemy", VariableType::Number, Shape::Map, VariableType::Prefab).is_err(), "files are no map keys");
     // The graph's sound files are the scene's.
     assert_eq!(bayleaf_graph::SOUND_EXTENSIONS, bayleaf_scene::components::SOUND_EXTENSIONS);
+}
+
+/// An Enum Value node gives the whole number it keeps for the names chosen, which the compiler takes
+/// as it is; one without an enum, or with a value no name gives, says what to choose.
+#[test]
+fn an_enum_value_gives_a_names_place_or_its_flags_bits() {
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let hard = b.node("enumValue", json!({ "enum": "difficulty.benum", "value": 2 }));
+    let say = b.node("log", json!({ "message": "level" }));
+    b.link(start, "then", say, "run");
+    b.link(hard, "value", say, "value");
+    let (_, _, mut host) = run(&b.bytes(), &[]);
+    assert_eq!(host.take_logs()[0].text, "level 2");
+
+    for values in [json!({}), json!({ "enum": "difficulty.benum", "value": 1.5 }), json!({ "enum": "difficulty.benum", "value": -1 })] {
+        let mut b = Builder::new();
+        let start = b.node("start", json!({}));
+        let bad = b.node("enumValue", values.clone());
+        let say = b.node("log", json!({ "message": "level" }));
+        b.link(start, "then", say, "run");
+        b.link(bad, "value", say, "value");
+        let problems = compile(&b.0).unwrap_err();
+        assert_eq!(problems[0].node, Some(bad), "{values}");
+    }
 }

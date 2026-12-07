@@ -114,6 +114,9 @@ struct SearchChoices {
     /// The events each of the project's scripts declares, by the script's name.
     events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)>,
     tags: Vec<String>,
+    /// The project's enums, and those Enum Value nodes name, read (or why they cannot be).
+    enum_files: Vec<String>,
+    enums: Vec<(String, Result<bayleaf_engine::scene::enums::EnumList, String>)>,
 }
 
 /// The node kinds that read or set a component's fields, named in their `component` setting.
@@ -261,7 +264,7 @@ impl SearchChoices {
             .collect();
         tags.sort_unstable();
         tags.dedup();
-        Self { components, scripts, events, tags }
+        Self { components, scripts, events, tags, enum_files: Vec::new(), enums: Vec::new() }
     }
 }
 
@@ -433,6 +436,16 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     } else {
         SearchChoices::default()
     };
+    if doc.graph.nodes.iter().any(|n| n.kind == "enumValue") {
+        let dir = editor.session.script_dir();
+        view.search.enum_files = editor.project.enum_files();
+        for path in doc.graph.nodes.iter().filter(|n| n.kind == "enumValue").filter_map(|n| n.values.get("enum").and_then(Value::as_str)) {
+            if !path.is_empty() && !view.search.enums.iter().any(|(p, _)| p == path) {
+                let read = editor.enums.list(&dir, path);
+                view.search.enums.push((path.to_owned(), read));
+            }
+        }
+    }
     refresh_script_fields(editor, &doc.graph, &view.search);
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
@@ -1749,6 +1762,15 @@ fn setting_row(
         kind_picker(ui, lists.search, node, setting, field, requests);
         return;
     }
+    // An Enum Value picks an enum of the project, then one of its names (or flags).
+    if node.kind == "enumValue" && setting.name == "enum" {
+        enum_file_picker(ui, lists.search, node, setting, field, requests);
+        return;
+    }
+    if node.kind == "enumValue" && setting.name == "value" {
+        enum_name_picker(ui, lists.search, node, setting, field, requests);
+        return;
+    }
     match setting.kind {
         // Kept by the node, not shown.
         SettingKind::Names => {}
@@ -2199,6 +2221,109 @@ fn property_picker(
         &response,
         &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &current)]),
     );
+}
+
+/// The enum an Enum Value names: one of the project's, or one dragged from the Project panel. A new
+/// enum starts at its first name.
+fn enum_file_picker(ui: &mut egui::Ui, search: &SearchChoices, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
+    let current = node.values.get("enum").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let is_enum = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::enums::EXTENSION));
+    let mut chosen = None;
+    let response = ui.put(field, |ui: &mut egui::Ui| {
+        let shown = if current.is_empty() { tl("Choose an enum").to_owned() } else { current.clone() };
+        craft_ui::ComboBox::from_id_salt(("enum file", node.id))
+            .width(field.width())
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for path in &search.enum_files {
+                    if ui.selectable_label(*path == current, path).clicked() && *path != current {
+                        chosen = Some(path.clone());
+                    }
+                }
+                if search.enum_files.is_empty() {
+                    ui.label(tl("No enums in the project: make one with Create > Data > Enum."));
+                }
+            })
+            .response
+    });
+    if let Some(dropped) = crate::value_editor::file_drop(ui, &response, is_enum).filter(|p| *p != current) {
+        chosen = Some(dropped);
+    }
+    labelled(
+        ui,
+        &response,
+        &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &current)]),
+    );
+    if let Some(path) = chosen {
+        requests.run("graph.node.set", json!({ "node": node.id, "name": "enum", "value": path }));
+        requests.run("graph.node.set", json!({ "node": node.id, "name": "value", "value": 0 }));
+    }
+}
+
+/// The name (or, for an enum of flags, the names) an Enum Value gives, kept as the whole number a
+/// property choosing it holds. A value no name gives shows as such.
+fn enum_name_picker(ui: &mut egui::Ui, search: &SearchChoices, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
+    use bayleaf_engine::scene::enums::{flag_bit, flags_text};
+    let path = node.values.get("enum").and_then(Value::as_str).unwrap_or_default();
+    let value = node.values.get("value").and_then(Value::as_f64).unwrap_or(0.0) as i64;
+    let list = match search.enums.iter().find(|(p, _)| p == path).map(|(_, read)| read) {
+        Some(Ok(list)) => list,
+        other => {
+            let note = match other {
+                Some(Err(problem)) => crate::i18n::tf("Cannot read the enum: {problem}", &[("problem", problem)]),
+                _ => tl("Choose an enum first").to_owned(),
+            };
+            let response = ui.put(field, egui::Label::new(egui::RichText::new(note.clone()).color(theme::tokens(ui).text_muted)).truncate());
+            labelled(
+                ui,
+                &response,
+                &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &note)]),
+            );
+            return;
+        }
+    };
+    let held: Vec<usize> = (0..list.values.len()).filter(|&i| flag_bit(i).is_some_and(|bit| value & bit != 0)).collect();
+    let not_a_choice = || crate::i18n::tf("{value} (not a choice)", &[("value", &value.to_string())]);
+    let shown = if list.flags {
+        let known: i64 = (0..list.values.len()).filter_map(flag_bit).sum();
+        match (held.is_empty(), value & !known) {
+            (_, rest) if rest != 0 => not_a_choice(),
+            (true, _) => tl("None").to_owned(),
+            (false, _) => flags_text(&list.values, &held),
+        }
+    } else {
+        usize::try_from(value).ok().and_then(|i| list.values.get(i)).cloned().unwrap_or_else(not_a_choice)
+    };
+    let mut picked = None;
+    let response = ui.put(field, |ui: &mut egui::Ui| {
+        let combo = craft_ui::ComboBox::from_id_salt(("enum name", node.id)).width(field.width()).truncate().selected_text(shown.clone());
+        // Flags stay open while they are ticked.
+        let combo = if list.flags { combo.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside) } else { combo };
+        combo
+            .show_ui(ui, |ui| {
+                for (i, name) in list.values.iter().enumerate() {
+                    if list.flags {
+                        let Some(bit) = flag_bit(i) else { continue };
+                        let mut on = value & bit != 0;
+                        if ui.checkbox(&mut on, name).changed() {
+                            picked = Some(if on { value | bit } else { value & !bit });
+                        }
+                    } else if ui.selectable_label(i64::try_from(i).is_ok_and(|i| i == value), name).clicked() {
+                        picked = i64::try_from(i).ok();
+                    }
+                }
+            })
+            .response
+    });
+    labelled(
+        ui,
+        &response,
+        &crate::i18n::tf("{setting} of node {id}: {current}", &[("setting", tl(setting.label)), ("id", &node.id.to_string()), ("current", &shown)]),
+    );
+    if let Some(new) = picked.filter(|new| *new != value) {
+        requests.run("graph.node.set", json!({ "node": node.id, "name": "value", "value": new }));
+    }
 }
 
 fn labelled(ui: &egui::Ui, response: &egui::Response, name: &str) {

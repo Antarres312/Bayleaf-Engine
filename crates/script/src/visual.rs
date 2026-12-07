@@ -1203,6 +1203,19 @@ pub const CATALOG: Catalog = Catalog {
             &[pin("result", "Result", PinType::Int)],
         ),
         NodeDef {
+            kind: "enumValue",
+            label: "Enum Value",
+            category: "Values",
+            description: "A name of an enum (.benum) as the whole number a property choosing it holds: the name's place (0 first), or for an enum of flags the bits of the names chosen, added up. Compare it with such a property, or keep it in one.",
+            inputs: &[],
+            outputs: &[pin("value", "Value", PinType::Int)],
+            settings: &[
+                SettingDef { name: "enum", label: "Enum", kind: SettingKind::Text("") },
+                SettingDef { name: "value", label: "Name", kind: SettingKind::Float(0.0) },
+            ],
+            unique: false,
+        },
+        NodeDef {
             kind: "toWhole",
             label: "To Whole Number",
             category: "Math",
@@ -1581,6 +1594,20 @@ fn typed_property_kinds(ty: VariableType) -> [&'static str; 2] {
 /// The property type a Property or Set Property node kind reads or sets.
 fn typed_property_type(kind: &str) -> Option<VariableType> {
     VariableType::ALL.into_iter().find(|ty| typed_property_kinds(*ty).contains(&kind))
+}
+
+/// The whole number an Enum Value node gives: the place, or bits, it keeps for the names chosen in
+/// the editor. It must name an enum, and keep a whole number from 0.
+fn enum_value(node: &bayleaf_graph::Node) -> Result<String, Problem> {
+    let path = node.values.get("enum").and_then(serde_json::Value::as_str).unwrap_or_default();
+    if !path.to_ascii_lowercase().ends_with(".benum") {
+        return Err(Problem::on(node.id, "choose an enum (.benum), then one of its names"));
+    }
+    let value = node.values.get("value").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    if value.fract() != 0.0 || !(0.0..=f64::from(i32::MAX)).contains(&value) {
+        return Err(Problem::on(node.id, "choose one of the enum's names again"));
+    }
+    Ok(format!("(i32.const {})", value as i32))
 }
 
 /// How the scene and the Inspector call a property of this type.
@@ -2968,6 +2995,7 @@ impl Compiler<'_> {
             }
             "text" => Val::T(self.input(node, "value").and_then(|v| as_text(node, v))?),
             "wholeNumber" => Val::I(self.input(node, "value").and_then(|v| as_int(node, v))?),
+            "enumValue" => Val::I(enum_value(n)?),
             "toWhole" => {
                 let v = self.input(node, "value").and_then(|v| as_float(node, v))?;
                 let rounded = match self.setting_text(node, "rounding", "Nearest").as_str() {

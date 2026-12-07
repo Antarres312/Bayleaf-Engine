@@ -1974,6 +1974,45 @@ fn a_prefab_variable_starts_at_a_prefab_of_the_project_and_refuses_other_files()
 }
 
 #[test]
+fn an_enum_value_node_picks_an_enum_of_the_project_then_a_name_or_its_flags() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-enum-value-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("level.bscene") }), None);
+    harness.state_mut().dispatch("enum.set", &json!({ "path": "Elements.benum", "values": ["Fire", "Ice", "Poison"] }), None).unwrap();
+    harness.state_mut().dispatch("graph.new", &json!({ "domain": "script" }), None);
+    let node =
+        harness.state_mut().dispatch("graph.node.add", &json!({ "kind": "enumValue", "position": [40, 40] }), None).unwrap()["node"].as_u64().unwrap() as u32;
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let setting = |harness: &Harness<'static, Editor>, name: &str| graph(harness).node(node).and_then(|n| n.values.get(name).cloned());
+    let choose = |harness: &mut Harness<'static, Editor>, field: &str, choice: &str| {
+        harness.get_by_label_contains(&format!("{field} of node {node}:")).click();
+        harness.run();
+        harness.get_by_label(choice).click();
+        harness.run_steps(2);
+    };
+
+    choose(&mut harness, "Enum", "Elements.benum");
+    assert_eq!(setting(&harness, "enum"), Some(json!("Elements.benum")));
+    choose(&mut harness, "Name", "Poison");
+    assert_eq!(setting(&harness, "value").and_then(|v| v.as_f64()), Some(2.0), "a name keeps its place");
+
+    // Once the enum is flags, the names are ticked and their bits added up; the list stays open.
+    harness.state_mut().dispatch("enum.set", &json!({ "path": "Elements.benum", "values": ["Fire", "Ice", "Poison"], "flags": true }), None).unwrap();
+    harness.run_steps(2);
+    let (fire, ice) = (bayleaf_engine::scene::enums::flag_bit(0).unwrap(), bayleaf_engine::scene::enums::flag_bit(1).unwrap());
+    let held = 2 | fire;
+    choose(&mut harness, "Name", "Fire");
+    assert_eq!(setting(&harness, "value").and_then(|v| v.as_f64()), Some(held as f64), "a ticked flag adds its bit");
+    harness.get_by_label("Ice").click();
+    harness.run_steps(2);
+    assert_eq!(setting(&harness, "value").and_then(|v| v.as_f64()), Some((held ^ ice) as f64), "ticking another flips its bit, leaving the rest");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn split_into_streamed_areas_asks_with_a_form_that_takes_the_keyboard() {
     let mut harness = harness();
     let base = std::env::temp_dir().join(format!("bayleaf-ui-split-{}", std::process::id()));

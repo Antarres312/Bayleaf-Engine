@@ -5093,6 +5093,30 @@
           "settings": []
         },
         {
+          "category": "Values",
+          "description": "A name of an enum (.benum) as the whole number a property choosing it holds: the name's place (0 first), or for an enum of flags the bits of the names chosen, added up. Compare it with such a property, or keep it in one.",
+          "inputs": [],
+          "kind": "enumValue",
+          "label": "Enum Value",
+          "outputs": [
+            {
+              "label": "Value",
+              "name": "value",
+              "type": "int"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Enum",
+              "name": "enum"
+            },
+            {
+              "label": "Name",
+              "name": "value"
+            }
+          ]
+        },
+        {
           "category": "Math",
           "description": "A number made whole: Nearest (halves away from zero), Down, Up or Toward Zero. Numbers past the 32-bit range stop at its ends.",
           "inputs": [

@@ -263,7 +263,10 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   **To Whole Number** makes a number whole (Nearest, with halves away from zero; Down; Up; Toward
   Zero), and **Remainder** gives what is left after a whole division. A whole number also holds
   flags, one bit each (an enum of flags' names, 1, 2, 4 and on): **Add Flags** and **Remove Flags**
-  turn some on or off, and **Has Flags** says whether every one of them is on. Add, Subtract, Multiply and
+  turn some on or off, and **Has Flags** says whether every one of them is on. **Enum Value** gives
+  a name of an enum of the project as the whole number a property choosing it holds: the name's place
+  (0 first), or for an enum of flags the bits of the names ticked, added up; the node keeps that
+  number, so renaming a name keeps it and reordering the names changes what it means. Add, Subtract, Multiply and
   Divide on two whole numbers stay whole (they wrap past the 32-bit range; Divide keeps the whole
   part and gives 0 for a divisor of 0); a whole number links anywhere a number does. Text Length,
   Find in Text, Count Objects With and For Each Object With's Index are whole numbers, and Log and
