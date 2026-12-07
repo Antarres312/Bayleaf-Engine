@@ -68,15 +68,9 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
             ui.push_id(("variable", &variable.name), |ui| {
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    // The type on the right, the name field in what is left, so a long type name never
-                    // makes the row (and the panel) wider.
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let holds = Holds::of(variable.ty, variable.shape, variable.key);
-                        if let Some(new) = type_menu(ui, t, holds, &variable.name) {
-                            let mut params = new.params();
-                            params["name"] = json!(variable.name);
-                            editor.dispatch("graph.variable.set", &params, None);
-                        }
+                    // The name across the row, then what it holds in fields of even width below, so
+                    // nothing makes the row (and the panel) wider.
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let text = panel.renaming.entry(variable.name.clone()).or_insert_with(|| variable.name.clone());
                         let field = ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT - 4.0], egui::TextEdit::singleline(text));
                         ui.ctx().accesskit_node_builder(field.id, |node| {
@@ -92,8 +86,13 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                             *text = variable.name.clone();
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(tl("Starts at")).color(t.text_muted));
+                    if let Some(new) = holds_fields(ui, t, Holds::of(variable.ty, variable.shape, variable.key), &variable.name) {
+                        let mut params = new.params();
+                        params["name"] = json!(variable.name);
+                        editor.dispatch("graph.variable.set", &params, None);
+                    }
+                    ui.horizontal(|ui| {
+                        row_label(ui, t, "Starts at");
                         let key = format!("variable {}", variable.name);
                         if let Some(start) =
                             shaped_editor(ui, panel, &key, Holds::of(variable.ty, variable.shape, variable.key), &variable.start, &variable.name)
@@ -154,20 +153,30 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
     });
 }
 
+/// The size of each of `count` fields sharing what is left of the row.
+fn field_size(ui: &egui::Ui, count: usize) -> [f32; 2] {
+    let gaps = ui.spacing().item_spacing.x * (count.saturating_sub(1) as f32);
+    [((ui.available_width() - gaps - 1.0) / count as f32).floor().max(32.0), ROW_HEIGHT - 4.0]
+}
+
 /// An editor for a starting value of `ty`. Returns the new value when it changed.
 fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str) -> Option<Value> {
+    // Fields are sized to the row here; the theme's least width for a control would wrap them.
+    ui.spacing_mut().interact_size.x = 32.0;
     match ty {
         VariableType::Number => {
             let mut v = start.as_f64().unwrap_or(0.0);
-            let field = ui.add(egui::DragValue::new(&mut v).speed(0.05).max_decimals(3)).wrap_drag();
+            let field = ui.add_sized(field_size(ui, 1), egui::DragValue::new(&mut v).speed(0.05).max_decimals(3)).wrap_drag();
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(v))
         }
         VariableType::Vector => {
             let mut v: Vec<f64> = (0..3).map(|i| start[i].as_f64().unwrap_or(0.0)).collect();
             let mut changed = false;
+            // Three fields sharing the row, so a vector never wraps or widens the panel.
+            let size = field_size(ui, 3);
             for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
-                let field = ui.add(egui::DragValue::new(&mut v[i]).speed(0.05).max_decimals(2)).wrap_drag();
+                let field = ui.add_sized(size, egui::DragValue::new(&mut v[i]).speed(0.05).max_decimals(2)).wrap_drag();
                 ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name} {axis}", &[("name", name), ("axis", axis)])));
                 changed |= field.changed();
             }
@@ -181,7 +190,7 @@ fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str) 
         }
         VariableType::WholeNumber => {
             let mut v = start.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
-            let field = ui.add(egui::DragValue::new(&mut v).speed(0.1)).wrap_drag();
+            let field = ui.add_sized(field_size(ui, 1), egui::DragValue::new(&mut v).speed(0.1)).wrap_drag();
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(v))
         }
@@ -222,21 +231,20 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
             ui.push_id(("property", &property.name), |ui| {
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let holds = Holds::of(property.ty, property.shape, property.key);
-                        if let Some(new) = type_menu(ui, t, holds, &property.name) {
-                            let mut params = new.params();
-                            params["name"] = json!(property.name);
-                            editor.dispatch("graph.property.set", &params, None);
-                        }
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let key = format!("property {}", property.name);
                         let label = crate::i18n::tf("Name of property {name}", &[("name", &property.name)]);
                         if let Some(typed) = name_field(ui, panel, &key, &property.name, &label) {
                             editor.dispatch("graph.property.set", &json!({ "name": property.name, "rename": typed }), None);
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(tl("Default")).color(t.text_muted));
+                    if let Some(new) = holds_fields(ui, t, Holds::of(property.ty, property.shape, property.key), &property.name) {
+                        let mut params = new.params();
+                        params["name"] = json!(property.name);
+                        editor.dispatch("graph.property.set", &params, None);
+                    }
+                    ui.horizontal(|ui| {
+                        row_label(ui, t, "Default");
                         let key = format!("property default {}", property.name);
                         if property.ty == VariableType::Object {
                             let note = if property.shape.is_single() {
@@ -359,11 +367,6 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                                             kept.remove(index);
                                             changed = Some(kept);
                                         }
-                                        if let Some(new) = type_menu(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name) {
-                                            let mut retyped = params.clone();
-                                            (retyped[index].ty, retyped[index].shape, retyped[index].key) = (new.ty, new.shape, new.key);
-                                            changed = Some(retyped);
-                                        }
                                         let key = format!("function {} {side} {index}", function.name);
                                         let label = crate::i18n::tf("Name of {name} of {function}", &[("name", &param.name), ("function", &function.name)]);
                                         if let Some(typed) = name_field(ui, panel, &key, &param.name, &label) {
@@ -373,6 +376,11 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                                         }
                                     },
                                 );
+                                if let Some(new) = holds_fields(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name) {
+                                    let mut retyped = params.clone();
+                                    (retyped[index].ty, retyped[index].shape, retyped[index].key) = (new.ty, new.shape, new.key);
+                                    changed = Some(retyped);
+                                }
                             });
                         }
                         let add = if side == "inputs" { tl("Add Input") } else { tl("Add Output") };
@@ -519,11 +527,6 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                                     kept.remove(index);
                                     changed = Some(kept);
                                 }
-                                if let Some(new) = type_menu(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name) {
-                                    let mut retyped = event.params.clone();
-                                    (retyped[index].ty, retyped[index].shape, retyped[index].key) = (new.ty, new.shape, new.key);
-                                    changed = Some(retyped);
-                                }
                                 let key = format!("event {} value {index}", event.name);
                                 let label = crate::i18n::tf("Name of {name} of {event}", &[("name", &param.name), ("event", &event.name)]);
                                 if let Some(typed) = name_field(ui, panel, &key, &param.name, &label) {
@@ -532,6 +535,11 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                                     changed = Some(renamed);
                                 }
                             });
+                            if let Some(new) = holds_fields(ui, t, Holds::of(param.ty, param.shape, param.key), &param.name) {
+                                let mut retyped = event.params.clone();
+                                (retyped[index].ty, retyped[index].shape, retyped[index].key) = (new.ty, new.shape, new.key);
+                                changed = Some(retyped);
+                            }
                         });
                     }
                     ui.menu_button(tl("Add Value"), |ui| {
@@ -618,15 +626,6 @@ impl Holds {
         Self { ty, shape, key }
     }
 
-    /// As words: `Number`, `List of Number`, or `Map from Text to Number`.
-    fn words(self) -> String {
-        match self.shape {
-            Shape::Single => tl(self.ty.label()).to_owned(),
-            Shape::List => crate::i18n::tf("List of {type}", &[("type", tl(self.ty.label()))]),
-            Shape::Map => crate::i18n::tf("Map from {key} to {type}", &[("key", tl(self.key.label())), ("type", tl(self.ty.label()))]),
-        }
-    }
-
     /// The type codes list and map nodes keep in `item`: the values', then the keys'.
     fn item(self) -> Value {
         json!([self.ty.code(), self.key.code()])
@@ -663,43 +662,75 @@ fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &
     ui.ctx().accesskit_node_builder(id, |node| node.set_label(crate::i18n::tf("Place a node for {name}", &[("name", name)])));
 }
 
-/// What a variable or property holds, as a menu that changes it: its type, whether it is one value,
-/// a list or a map, and a map's keys' type. What it holds then, when something new is picked.
-fn type_menu(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Option<Holds> {
-    let current = holds.words();
+/// What a variable, property, input or event value holds, as labelled rows: its type, its kind (one
+/// value, a list or a map) and, for a map, its keys' type. Each drop-down takes the row's width after
+/// its label, so a long name never widens the panel. What it holds then, when something new is picked.
+fn holds_fields(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Option<Holds> {
     let mut picked = None;
-    let menu = ui.menu_button(egui::RichText::new(&current).small().color(t.text_muted), |ui| {
-        ui.label(egui::RichText::new(tl("Type")).small().color(t.text_muted));
+    let ty = tl(holds.ty.label()).to_owned();
+    choice_row(ui, t, "Type", ("type", name), &ty, &crate::i18n::tf("Type of {name}: {type}", &[("name", name), ("type", &ty)]), |ui| {
         for other in VariableType::ALL {
             if ui.selectable_label(other == holds.ty, tl(other.label())).clicked() {
                 picked = Some(Holds { ty: other, ..holds });
-                ui.close();
-            }
-        }
-        ui.separator();
-        ui.label(egui::RichText::new(tl("Holds")).small().color(t.text_muted));
-        for other in Shape::ALL {
-            if ui.selectable_label(other == holds.shape, tl(other.label())).clicked() {
-                picked = Some(Holds { shape: other, ..holds });
-                ui.close();
-            }
-        }
-        // A map's keys can be of any type too.
-        if holds.shape == Shape::Map {
-            ui.separator();
-            ui.label(egui::RichText::new(tl("Key")).small().color(t.text_muted));
-            for other in VariableType::ALL {
-                let label = crate::i18n::tf("Keys of {type}", &[("type", tl(other.label()))]);
-                if ui.selectable_label(other == holds.key, label).clicked() {
-                    picked = Some(Holds { key: other, ..holds });
-                    ui.close();
-                }
             }
         }
     });
-    let id = menu.response.on_hover_text(tl("Change the type, make it a list or a map, or change a map's keys")).id;
-    ui.ctx().accesskit_node_builder(id, |node| node.set_label(crate::i18n::tf("What {name} holds: {type}", &[("name", name), ("type", &current)])));
+    let kind = tl(holds.shape.label()).to_owned();
+    choice_row(ui, t, "Kind", ("kind", name), &kind, &crate::i18n::tf("Kind of {name}: {kind}", &[("name", name), ("kind", &kind)]), |ui| {
+        for other in Shape::ALL {
+            if ui.selectable_label(other == holds.shape, tl(other.label())).on_hover_text(tl(shape_hint(other))).clicked() {
+                picked = Some(Holds { shape: other, ..holds });
+            }
+        }
+    });
+    if holds.shape == Shape::Map {
+        let key = tl(holds.key.label()).to_owned();
+        choice_row(ui, t, "Keys", ("key", name), &key, &crate::i18n::tf("Keys of {name}: {type}", &[("name", name), ("type", &key)]), |ui| {
+            for other in VariableType::ALL {
+                if ui.selectable_label(other == holds.key, tl(other.label())).clicked() {
+                    picked = Some(Holds { key: other, ..holds });
+                }
+            }
+        });
+    }
     picked.filter(|p| *p != holds)
+}
+
+/// What each kind means, for its entry's hint.
+fn shape_hint(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Single => "One value",
+        Shape::List => "Values in order, reached by place",
+        Shape::Map => "Values reached by a key",
+    }
+}
+
+/// Width of the labels before a value's fields (Type, Kind, Keys, Starts at, Default), so the
+/// fields of a card start in one column.
+const ROW_LABEL_WIDTH: f32 = 62.0;
+
+/// A row's label, at the left of [`ROW_LABEL_WIDTH`].
+fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
+    ui.allocate_ui_with_layout(egui::vec2(ROW_LABEL_WIDTH, ROW_HEIGHT - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(ROW_LABEL_WIDTH);
+        ui.add(egui::Label::new(egui::RichText::new(tl(label)).color(t.text_muted)).truncate());
+    });
+}
+
+/// A row: `label`, then a drop-down across the rest showing `shown`, named `name` for screen readers.
+fn choice_row(ui: &mut egui::Ui, t: &Tokens, label: &str, id: (&str, &str), shown: &str, name: &str, entries: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(ROW_HEIGHT);
+        row_label(ui, t, label);
+        let width = (ui.available_width() - 1.0).floor().max(48.0);
+        // At most that wide: the drop-down's own width is only its least, and a long type would push
+        // the row (and the panel) wider; in a box of that width its text is cut instead.
+        ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_max_width(width);
+            let response = craft_ui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(shown).show_ui(ui, entries).response;
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(name));
+        });
+    });
 }
 
 /// A start or default of `holds`: one value's editor, or a list's items or a map's keys and values,

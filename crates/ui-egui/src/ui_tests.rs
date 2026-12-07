@@ -3691,7 +3691,7 @@ fn a_property_becomes_a_list_in_the_panel_and_the_inspector_adds_to_each_objects
     harness.get_by_label("Whole Number").click();
     harness.run();
     // Its type menu makes it a list; it starts empty, and the panel adds an item.
-    harness.get_by_label("What count holds: Whole Number").click();
+    harness.get_by_label("Kind of count: Single Value").click();
     harness.run();
     // The open menu's choice: the one drawn last, on top.
     harness.get_all_by_label("List").last().expect("the menu offers List").click();
@@ -3736,9 +3736,9 @@ fn a_variables_type_changes_from_its_menu_and_its_nodes_follow() {
     harness.run();
     harness.get_by_label("Get number").click();
     harness.run();
-    harness.get_by_label("What number holds: Number").click();
+    harness.get_by_label("Type of number: Number").click();
     harness.run();
-    harness.get_by_label("Text").click();
+    harness.get_all_by_label("Text").last().expect("the drop-down offers Text").click();
     harness.run();
     let g = graph(&harness);
     assert_eq!(g.variable("number").map(|v| v.ty), Some(bayleaf_engine::graph::VariableType::Text));
@@ -3770,9 +3770,11 @@ fn a_maps_keys_type_is_chosen_from_its_type_menu() {
     let mut harness = graph_harness("script");
     harness.state_mut().dispatch("graph.variable.add", &json!({ "name": "waves", "type": "text", "shape": "map" }), None);
     harness.run();
-    harness.get_by_label("What waves holds: Map from Text to Text").click();
+    assert!(harness.query_by_label("Kind of waves: Map").is_some(), "a map shows its kind");
+    harness.get_by_label("Keys of waves: Text").click();
     harness.run();
-    harness.get_by_label("Keys of Whole Number").click();
+    // The open drop-down's entry: the one drawn last, on top.
+    harness.get_all_by_label("Whole Number").last().expect("the drop-down offers Whole Number").click();
     harness.run();
     let variable = graph(&harness).variable("waves").cloned().unwrap();
     assert_eq!(variable.key, bayleaf_engine::graph::VariableType::WholeNumber, "the map's keys are whole numbers now");
@@ -3780,7 +3782,7 @@ fn a_maps_keys_type_is_chosen_from_its_type_menu() {
     harness.get_by_label("Add a key to waves").click();
     harness.run();
     assert_eq!(graph(&harness).variable("waves").map(|v| v.start.clone()), Some(json!({ "0": "" })));
-    assert!(harness.query_by_label("What waves holds: Map from Whole Number to Text").is_some());
+    assert!(harness.query_by_label("Keys of waves: Whole Number").is_some());
 }
 
 #[test]
@@ -3831,7 +3833,7 @@ fn a_text_item_in_a_list_property_keeps_the_script_panel_its_width() {
     let mut harness = graph_harness("script");
     harness.state_mut().dispatch("graph.property.add", &json!({ "name": "names", "type": "text", "shape": "list" }), None);
     harness.run();
-    let edge = |harness: &Harness<'static, Editor>| harness.get_by_label("What names holds: List of Text").rect().right();
+    let edge = |harness: &Harness<'static, Editor>| harness.get_by_label("Kind of names: List").rect().right();
     let before = edge(&harness);
     harness.get_by_label("Add an item to names").click();
     harness.run();
