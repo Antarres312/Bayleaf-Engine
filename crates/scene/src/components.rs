@@ -1669,6 +1669,101 @@ impl SceneComponent for Joint {
     }
 }
 
+/// How a Joint 2D lets its object move against what it holds on to, on the XY plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JointKind2d {
+    /// Held fast, as if glued.
+    #[default]
+    Fixed,
+    /// Turns about the anchor only, like a wheel on its axle.
+    Hinge,
+    /// Slides along the direction Angle gives only, like a lift in its shaft.
+    Slider,
+}
+
+/// The Joint for 2D bodies: holds the object's Rigid Body 2D to another object's 2D body, or to
+/// the world, at the anchor on the XY plane. Physics makes it when play starts (or when the object
+/// or the other one appears) and updates its motor and limits when they change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Joint2d {
+    pub kind: JointKind2d,
+    /// The object it holds on to, by name (the first with that name); empty for the world.
+    pub connected: String,
+    /// Where it holds, in the object's own X and Y.
+    pub anchor: [f32; 2],
+    /// The slider's direction, in degrees from the object's own X toward its Y.
+    pub angle: f32,
+    /// Whether movement stops at Lower and Upper: degrees for a hinge, world units for a slider.
+    pub limited: bool,
+    pub lower: f32,
+    pub upper: f32,
+    /// A hinge or slider driven at this speed: degrees (counter-clockwise) or units per second (0
+    /// holds it still, as a brake).
+    pub motor_speed: f32,
+    /// The most force (or turning force) the motor uses; 0 for no motor.
+    pub motor_force: f32,
+}
+
+impl Default for Joint2d {
+    fn default() -> Self {
+        Self {
+            kind: JointKind2d::Hinge,
+            connected: String::new(),
+            anchor: [0.0; 2],
+            angle: 0.0,
+            limited: false,
+            lower: -45.0,
+            upper: 45.0,
+            motor_speed: 0.0,
+            motor_force: 0.0,
+        }
+    }
+}
+
+impl Joint2d {
+    /// The same joint as a Joint in the plane: anchored at Z 0, a hinge turning about Z, a slider
+    /// along its angle.
+    pub fn to_joint(&self) -> Joint {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let (kind, axis) = match self.kind {
+            JointKind2d::Fixed => (JointKind::Fixed, [0.0, 0.0, 1.0]),
+            JointKind2d::Hinge => (JointKind::Hinge, [0.0, 0.0, 1.0]),
+            JointKind2d::Slider => (JointKind::Slider, [cos, sin, 0.0]),
+        };
+        Joint {
+            kind,
+            connected: self.connected.clone(),
+            anchor: [self.anchor[0], self.anchor[1], 0.0],
+            axis,
+            limited: self.limited,
+            lower: self.lower,
+            upper: self.upper,
+            motor_speed: self.motor_speed,
+            motor_force: self.motor_force,
+        }
+    }
+}
+
+impl SceneComponent for Joint2d {
+    const NAME: &'static str = "joint2d";
+    const LABEL: &'static str = "Joint 2D";
+    const MENU: &'static str = "Physics 2D/Joint 2D";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.angle.is_finite() || self.angle.abs() > 1.0e6 {
+            return Err("joint values must be finite numbers of at most a million".to_owned());
+        }
+        self.to_joint().validate()
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "kind" { &["fixed", "hinge", "slider"] } else { &[] }
+    }
+}
+
 /// A walking character for play mode: an upright capsule that scripts steer and jump, which
 /// climbs steps and gentle slopes, slides along walls and falls under gravity. It needs no Rigid
 /// Body or Collider.

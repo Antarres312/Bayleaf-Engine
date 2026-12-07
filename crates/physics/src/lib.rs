@@ -25,7 +25,7 @@ use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DQuat, DVec3};
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{
-    BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Joint, JointKind, RigidBody, RigidBody2d, Transform, convex_outline,
+    BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Joint, Joint2d, JointKind, RigidBody, RigidBody2d, Transform, convex_outline,
 };
 
 /// Length of one physics step, in seconds.
@@ -127,7 +127,7 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 mod single {
     use super::{
         BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH, HashMap, Joint,
-        JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
+        Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
     };
     use rapier3d::control as ctl;
     use rapier3d::prelude as rp;
@@ -148,7 +148,7 @@ mod single {
 mod double {
     use super::{
         BodyKind, CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Contact, ContactKind, DMat4, DQuat, DVec3, FLAT_DEPTH, HashMap, Joint,
-        JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
+        Joint2d, JointKind, MAX_STEPS_PER_FRAME, Receiver, RigidBody, RigidBody2d, STEP, Scene, StableId, Transform, channel, convex_outline,
     };
     use rapier3d_f64::control as ctl;
     use rapier3d_f64::prelude as rp;

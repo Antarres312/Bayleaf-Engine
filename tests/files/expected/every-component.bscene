@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 30,
+  "version": 31,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -281,6 +281,20 @@
             0.0,
             0.0
           ],
+          "connected": "Lights",
+          "kind": "slider",
+          "limited": true,
+          "lower": -2.0,
+          "motorForce": 10.0,
+          "motorSpeed": 0.5,
+          "upper": 2.0
+        },
+        "joint2d": {
+          "anchor": [
+            0.5,
+            1.0
+          ],
+          "angle": 30.0,
           "connected": "Lights",
           "kind": "slider",
           "limited": true,

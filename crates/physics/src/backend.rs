@@ -31,7 +31,8 @@ pub(crate) struct World {
     collector: rp::ChannelEventCollector,
     /// Time not yet stepped.
     pending: f32,
-    /// Joints made, by the object whose Joint asked for them, with the settings they were made with.
+    /// Joints made, by the object whose Joint (Joint 2D in the 2D world, as the Joint it stands for)
+    /// asked for them, with the settings they were made with.
     joints: HashMap<StableId, (rp::ImpulseJointHandle, Joint)>,
     /// A fixed body at the origin that joints to the world hold on to, once one does.
     ground: Option<rp::RigidBodyHandle>,
@@ -141,9 +142,7 @@ impl World {
             self.owners.insert(collider_handle, id);
             self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None, depth });
         }
-        if !self.flat {
-            self.sync_joints(scene);
-        }
+        self.sync_joints(scene);
     }
 
     /// The body the object asks for in this world, if any: its settings, its pose, the scale and
@@ -471,8 +470,9 @@ fn flat_collider_for(shape: &Collider2d, scale: DVec3) -> rp::ColliderBuilder {
 }
 
 /// The joint a Joint component asks for, between the object's body (world matrix `world1`) and
-/// what it holds on to (`world2`; `None` for the world, a fixed body at the origin).
-fn joint_data(settings: &Joint, world1: DMat4, world2: Option<DMat4>) -> rp::GenericJoint {
+/// what it holds on to (`world2`; `None` for the world, a fixed body at the origin). On the `flat`
+/// plane it holds only what a 2D body can move: along X and Y, and turning about Z.
+fn joint_data(settings: &Joint, world1: DMat4, world2: Option<DMat4>, flat: bool) -> rp::GenericJoint {
     let (_, rotation1, position1) = world1.to_scale_rotation_translation();
     let anchor_world = world1.transform_point3(DVec3::from(settings.anchor.map(f64::from)));
     let anchor1 = rotation1.inverse() * (anchor_world - position1);
@@ -510,6 +510,16 @@ fn joint_data(settings: &Joint, world1: DMat4, world2: Option<DMat4>) -> rp::Gen
             data.set_local_anchor2(vector(anchor1));
         }
     }
+    if flat {
+        // A constraint on an axis neither body can move along fights the bodies' own locks and
+        // slows them: each joint's frame has X along its axis, and Z along the plane's Z for a
+        // slider and a fixed joint.
+        data.locked_axes = match settings.kind {
+            JointKind::Hinge => rp::JointAxesMask::LIN_Y | rp::JointAxesMask::LIN_Z,
+            JointKind::Slider => rp::JointAxesMask::LIN_Y | rp::JointAxesMask::ANG_Z,
+            JointKind::Fixed | JointKind::Ball => rp::JointAxesMask::LIN_X | rp::JointAxesMask::LIN_Y | rp::JointAxesMask::ANG_Z,
+        };
+    }
     drive(&mut data, settings);
     data
 }
@@ -544,23 +554,36 @@ fn same_joint(a: &Joint, b: &Joint) -> bool {
 }
 
 impl World {
+    /// The joint the object asks for in this world: its Joint, or in the 2D world its Joint 2D.
+    fn joint_of(&self, scene: &Scene, id: StableId) -> Option<Joint> {
+        if self.flat { scene.get::<Joint2d>(id).map(Joint2d::to_joint) } else { scene.get::<Joint>(id).cloned() }
+    }
+
     /// Joints for objects that have a Joint and a body, once what they hold on to has a body (or
     /// at once, for the world). Changed limits and motors apply to the joint; other changes make
     /// it again where the bodies are now.
     fn sync_joints(&mut self, scene: &Scene) {
-        let mut stale: Vec<StableId> = self.joints.keys().filter(|id| !self.bodies.contains_key(id) || scene.get::<Joint>(**id).is_none()).copied().collect();
+        let mut stale: Vec<StableId> = self.joints.keys().filter(|id| !self.bodies.contains_key(id) || self.joint_of(scene, **id).is_none()).copied().collect();
         stale.sort_unstable();
         for id in stale {
             if let Some((handle, _)) = self.joints.remove(&id) {
                 self.world.impulse_joints.remove(handle, true);
             }
         }
-        let mut wanted: Vec<(StableId, Joint)> = self.bodies.keys().filter_map(|id| scene.get::<Joint>(*id).map(|j| (*id, j.clone()))).collect();
+        let mut wanted: Vec<(StableId, Joint)> = self.bodies.keys().filter_map(|id| self.joint_of(scene, *id).map(|j| (*id, j))).collect();
         if wanted.is_empty() {
             return;
         }
         wanted.sort_unstable_by_key(|(id, _)| *id);
-        let objects = scene.world_matrices();
+        let mut objects = scene.world_matrices();
+        if self.flat {
+            // Where the 2D bodies are: on the plane, turned about Z only, at their scale.
+            for (_, world) in &mut objects {
+                let (pose, scale, _) = flat_pose_of(*world);
+                let turn = DQuat::from_xyzw(wide(pose.rotation.x), wide(pose.rotation.y), wide(pose.rotation.z), wide(pose.rotation.w));
+                *world = DMat4::from_scale_rotation_translation(scale, turn, from_vector(pose.translation));
+            }
+        }
         for (id, settings) in wanted {
             if let Some((handle, made)) = self.joints.get(&id).cloned() {
                 if made == settings {
@@ -586,7 +609,7 @@ impl World {
                 let Some(body2) = self.bodies.get(&other).map(|b| b.handle) else { continue };
                 (body2, Some(world2))
             };
-            let handle = self.world.impulse_joints.insert(body2, body1, joint_data(&settings, world1, world2), true);
+            let handle = self.world.impulse_joints.insert(body2, body1, joint_data(&settings, world1, world2, self.flat), true);
             self.joints.insert(id, (handle, settings));
         }
     }

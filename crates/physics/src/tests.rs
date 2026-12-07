@@ -451,3 +451,59 @@ fn rays_in_2d_hit_shapes_at_any_depth_but_not_along_z() {
     assert!(slanted.distance > down.distance && (slanted.point.y).abs() < 1e-3, "the distance runs along the ray: {slanted:?}");
     assert!(physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, None).is_none(), "a ray along Z has no length on the plane");
 }
+
+fn joint_2d(kind: &str, anchor: [f32; 2], angle: f32) -> serde_json::Value {
+    json!({"kind": kind, "connected": "", "anchor": anchor, "angle": angle, "limited": false, "lower": -45, "upper": 45, "motorSpeed": 0, "motorForce": 0})
+}
+
+/// A dynamic 2D box held by `joint`, at `position`.
+fn jointed_2d(scene: &mut Scene, name: &str, joint: serde_json::Value, position: [f32; 3]) -> StableId {
+    let components = json!({
+        "rigidBody2d": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false},
+        "collider2d": collider_2d(json!({})),
+        "joint2d": joint,
+    });
+    object(scene, name, components, position, [1.0; 3])
+}
+
+#[test]
+fn joints_in_2d_hold_their_anchor_on_the_plane_and_slide_along_their_angle() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        // Hinged at its left edge, at a depth of its own.
+        let bob = jointed_2d(&mut scene, "Bob", joint_2d("hinge", [-0.5, 0.0], 0.0), [0.0, 2.0, 4.0]);
+        let anchor = world_point(&scene, bob, [-0.5, 0.0, 0.0]);
+        // A slider up and to the right, free to slide one unit back down along it.
+        let mut slider = joint_2d("slider", [0.0, 0.0], 45.0);
+        slider["limited"] = json!(true);
+        slider["lower"] = json!(-1.0);
+        slider["upper"] = json!(0.0);
+        let lift = jointed_2d(&mut scene, "Lift", slider, [10.0, 5.0, 0.0]);
+        // Weightless, held fast to a cart that a push moves.
+        let weightless = json!({"kind": "dynamic", "mass": 1, "gravityScale": 0, "lockRotation": false});
+        let cart = object(&mut scene, "Cart", json!({"rigidBody2d": weightless, "collider2d": collider_2d(json!({}))}), [20.0, 5.0, 0.0], [1.0; 3]);
+        let mut fixed = joint_2d("fixed", [0.0, 0.0], 0.0);
+        fixed["connected"] = json!("Cart");
+        let load = jointed_2d(&mut scene, "Load", fixed, [22.0, 5.0, 0.0]);
+        scene.set_component(load, "rigidBody2d", weightless).unwrap();
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        assert!(physics.apply_impulse(cart, [3.0, 0.0, 0.0]));
+        let (mut lowest, mut drift) = (f64::MAX, 0.0f64);
+        for _ in 0..120 {
+            physics.step(&mut scene, STEP);
+            lowest = lowest.min(y(&scene, bob));
+            drift = drift.max(world_point(&scene, bob, [-0.5, 0.0, 0.0]).distance(anchor));
+        }
+        assert!(drift < 0.05, "the hinge holds: it moved {drift}");
+        assert!(lowest < 1.6 && lowest > 1.3, "the box swings down about it, no further: lowest y = {lowest}");
+        assert_eq!(z(&scene, bob), 4.0, "it keeps its depth");
+        let moved = scene.get::<Transform>(lift).unwrap().position;
+        let (dx, dy) = (moved[0] - 10.0, moved[1] - 5.0);
+        assert!(dy < -0.5, "the lift slid down: {dx}, {dy}");
+        assert!((dx - dy).abs() < 0.05, "along its diagonal only: {dx}, {dy}");
+        assert!((dx.hypot(dy) - 1.0).abs() < 0.1, "as far as its limit: {}", dx.hypot(dy));
+        let (cart_x, load_x) = (scene.get::<Transform>(cart).unwrap().position[0], scene.get::<Transform>(load).unwrap().position[0]);
+        assert!(cart_x > 20.5, "the push moved the cart: x = {cart_x}");
+        assert!((load_x - cart_x - 2.0).abs() < 0.1, "the load kept its place beside it: {cart_x} and {load_x}");
+    }
+}

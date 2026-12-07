@@ -168,7 +168,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 30
+      "version": 31
     },
     {
       "ids": [
@@ -305,6 +305,11 @@
       {
         "label": "Collider 2D",
         "name": "collider2d",
+        "removable": true
+      },
+      {
+        "label": "Joint 2D",
+        "name": "joint2d",
         "removable": true
       },
       {
@@ -469,7 +474,7 @@
             "parent": null
           }
         ],
-        "version": 30
+        "version": 31
       }
     }
   ]

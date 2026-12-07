@@ -164,6 +164,17 @@ pub const COMPONENTS: &[ComponentNodes] = &[
             ("upper", "Upper", Float),
         ]
     ),
+    component!(
+        "joint2d",
+        "Joint 2D",
+        [
+            ("motorSpeed", "Motor Speed", Float),
+            ("motorForce", "Motor Force", Float),
+            ("limited", "Limited", Bool),
+            ("lower", "Lower", Float),
+            ("upper", "Upper", Float),
+        ]
+    ),
     component!("gameRules", "Game Rules", [("respawn", "Respawn", Bool), ("respawnHeight", "Respawn Height", Float), ("timeLimit", "Time Limit", Float)]),
 ];
 

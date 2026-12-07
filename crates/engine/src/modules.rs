@@ -96,7 +96,7 @@ pub const MODULES: &[Module] = &[
         name: "2D Physics",
         description: "Rigid bodies and colliders (boxes, circles, capsules and polygons) that move and collide on the XY plane in play mode",
         needs: &[],
-        components: &["rigidBody2d", "collider2d"],
+        components: &["rigidBody2d", "collider2d", "joint2d"],
         // Contacts, pushes, velocities and rays work the same in 2D; walking and jumping are for 3D characters.
         nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast"],
         commands: &["physics.raycast"],

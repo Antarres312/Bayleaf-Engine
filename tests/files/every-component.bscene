@@ -60,6 +60,7 @@
         "collider2d": {"shape": "polygon", "size": [1, 1], "offset": [0.25, 0], "points": [[0, 0], [1, 0], [1, 1], [0, 1]], "friction": 0.2, "restitution": 0.5, "trigger": true},
         "characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3},
         "joint": {"kind": "slider", "connected": "Lights", "anchor": [0, 1, 0], "axis": [1, 0, 0], "limited": true, "lower": -2, "upper": 2, "motorSpeed": 0.5, "motorForce": 10},
+        "joint2d": {"kind": "slider", "connected": "Lights", "anchor": [0.5, 1], "angle": 30, "limited": true, "lower": -2, "upper": 2, "motorSpeed": 0.5, "motorForce": 10},
         "playerControl": {"speed": 5, "jumpSpeed": 6, "turnToMove": false, "camera": "none", "cameraDistance": 6, "cameraHeight": -3},
         "gameRules": {"playerPrefab": "prefabs/player.bprefab", "respawn": true, "respawnHeight": -20, "timeLimit": 90, "timeUp": "win"},
         "playerStart": {},

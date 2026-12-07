@@ -5934,6 +5934,18 @@
     },
     {
       "fields": [
+        "motorSpeed",
+        "motorForce",
+        "limited",
+        "lower",
+        "upper"
+      ],
+      "label": "Joint 2D",
+      "name": "joint2d",
+      "settable": true
+    },
+    {
+      "fields": [
         "respawn",
         "respawnHeight",
         "timeLimit"
