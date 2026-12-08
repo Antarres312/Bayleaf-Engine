@@ -544,6 +544,37 @@ fn duplicate_copy_and_paste_make_new_objects_as_one_undo_step_each() {
 }
 
 #[test]
+fn each_new_project_s_objects_get_their_own_ids_and_are_found_by_name() {
+    let registry = CommandRegistry::with_builtins();
+    let base = std::env::temp_dir().join(format!("bayleaf-fresh-ids-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let ids_of = |name: &str, sample: bool| {
+        let mut session = Session::default();
+        registry.execute(&mut session, "project.new", &json!({"path": base.join(name), "sample": sample})).unwrap();
+        let ids: Vec<String> = session.scene().world_matrices().into_iter().map(|(id, _)| id.to_hex()).collect();
+        (session, ids)
+    };
+    let (mut session, first) = ids_of("one", false);
+    let (_, second) = ids_of("two", false);
+    assert!(first.len() > 2 && !first.iter().any(|id| second.contains(id)), "two projects share no id: {first:?} {second:?}");
+    let short: std::collections::HashSet<&str> = first.iter().map(|id| &id[..8]).collect();
+    assert_eq!(short.len(), first.len(), "the Inspector's short IDs differ: {first:?}");
+    let (_, sample_one) = ids_of("three", true);
+    let (_, sample_two) = ids_of("four", true);
+    assert!(!sample_one.iter().any(|id| sample_two.contains(id)), "nor do two samples");
+
+    let cube = registry.execute(&mut session, "scene.object.find", &json!({"name": "Cube"})).unwrap();
+    assert_eq!(session.scene().name(bayleaf_core::StableId::parse_hex(cube["id"].as_str().unwrap()).unwrap()), Some("Cube"));
+    let child = create(&registry, &mut session, json!({"name": "Cube", "parent": cube["id"]}));
+    let both = registry.execute(&mut session, "scene.object.find", &json!({"name": "Cube"})).unwrap();
+    assert_eq!(both["ids"], json!([cube["id"], child]), "every one, in hierarchy order");
+    let under = registry.execute(&mut session, "scene.object.find", &json!({"name": "Cube", "parent": cube["id"]})).unwrap();
+    assert_eq!(under["id"], json!(child), "only under the parent given");
+    assert!(registry.execute(&mut session, "scene.object.find", &json!({"name": "Nobody"})).unwrap_err().to_string().contains("Nobody"));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn a_new_project_has_a_working_starting_scene_and_paths_start_at_its_folder() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

@@ -1,6 +1,7 @@
 [
   {"cmd": "project.new", "params": {"path": "$out/s"}},
-  {"cmd": "scene.object.delete", "params": {"id": "0b1f6e3a8c2d4e5f9a7b6c5d4e3f2a13"}},
+  {"cmd": "scene.object.find", "params": {"name": "Cube"}},
+  {"cmd": "scene.object.delete", "params": {"id": "$1.id"}},
   {"cmd": "game.state"},
   {"cmd": "play.start"},
   {"cmd": "game.state.set", "params": {"name": "best", "value": 12, "saved": true}},

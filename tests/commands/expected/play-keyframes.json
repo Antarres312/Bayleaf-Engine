@@ -5,6 +5,12 @@
       "path": "$out/k",
       "scene": "$out/k/scenes/main.bscene"
     },
+    {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
     {},
     {
       "path": "$out/k/prefabs/cube.bprefab",

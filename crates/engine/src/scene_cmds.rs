@@ -250,6 +250,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             run: object_inspect,
         },
         CommandSpec {
+            id: "scene.object.find",
+            label: "Find Object",
+            menu: "",
+            shortcut: "",
+            params: "{name, parent?: id}; the objects named exactly so, under parent when given, in hierarchy order; returns {id: the first, ids: every one}, or fails when there is none",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: object_find,
+        },
+        CommandSpec {
             id: "scene.object.reparent",
             label: "Move Object",
             menu: "",
@@ -682,6 +693,36 @@ fn object_inspect(session: &mut Session, params: &Value) -> Result<Value, Comman
     let scene = &session.scene;
     let components: serde_json::Map<String, Value> = scene.components(p.id)?.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
     Ok(json!({ "id": p.id, "parent": scene.parent(p.id), "children": scene.children(Some(p.id)), "components": components }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindParams {
+    name: String,
+    #[serde(default)]
+    parent: Option<StableId>,
+}
+
+/// Objects by name, so a batch of commands or an agent can reach an object without knowing its id.
+fn object_find(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: FindParams = parse(params)?;
+    let scene = &session.scene;
+    if let Some(parent) = p.parent
+        && !scene.contains(parent)
+    {
+        return Err(CommandError::Said(crate::msg!("no object with id {id}", id = parent)));
+    }
+    // Depth first, in the order the hierarchy shows.
+    let mut ids = Vec::new();
+    let mut stack: Vec<StableId> = scene.children(p.parent).iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        if scene.name(id) == Some(p.name.as_str()) {
+            ids.push(id);
+        }
+        stack.extend(scene.children(Some(id)).iter().rev().copied());
+    }
+    let Some(first) = ids.first() else { return Err(CommandError::Said(crate::msg!("no object is named {name}", name = p.name))) };
+    Ok(json!({ "id": first, "ids": ids }))
 }
 
 #[derive(Clone, Copy)]

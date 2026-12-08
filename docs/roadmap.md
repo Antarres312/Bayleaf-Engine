@@ -123,6 +123,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Inspector's short ID is the same for every object, and every new project shares the same IDs.
   Each object gets a fresh ID when the project is made. The command batches and tests that name
   these IDs (`tests/commands/`) find the objects by name or by an earlier step's result instead.
+  (Done: a new project's scenes, its sample's too, get random IDs as they are written;
+  `scene.object.find` gives the objects of a name, and the command batches find the starter
+  objects with it.)
 
 - **Cameras show what they see in the Scene view.** Today a camera is an icon with, when selected, a
   line toward where it looks. Instead, thin lines draw its view: for a perspective camera the

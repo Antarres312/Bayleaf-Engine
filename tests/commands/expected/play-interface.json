@@ -6,6 +6,12 @@
       "scene": "$out/u/scenes/main.bscene"
     },
     {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
+    {
       "deleted": 1
     },
     {
@@ -30,7 +36,7 @@
     },
     {},
     {
-      "id": "<id 0>"
+      "id": "<id 1>"
     },
     {
       "running": 0,

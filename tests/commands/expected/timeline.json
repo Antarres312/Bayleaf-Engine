@@ -6,6 +6,12 @@
       "scene": "$out/t/scenes/main.bscene"
     },
     {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
+    {
       "path": "$out/t/prefabs/cube.bprefab",
       "source": "prefabs/cube.bprefab"
     },

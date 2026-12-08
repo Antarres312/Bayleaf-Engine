@@ -64,6 +64,12 @@
       "scene": "$out/game/scenes/main.bscene"
     },
     {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
+    {
       "mainScene": "scenes/main.bscene",
       "name": "My Game!",
       "path": "$out/game"
@@ -160,7 +166,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -193,7 +199,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 2>",
             "parent": null
           },
           {
@@ -230,7 +236,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -271,7 +277,7 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           }
         ],
@@ -731,22 +737,22 @@
     [
       {
         "children": [],
-        "id": "<id 0>",
+        "id": "<id 1>",
         "name": "Camera"
       },
       {
         "children": [],
-        "id": "<id 1>",
+        "id": "<id 2>",
         "name": "Sun"
       },
       {
         "children": [],
-        "id": "<id 2>",
+        "id": "<id 3>",
         "name": "Ground"
       },
       {
         "children": [],
-        "id": "<id 3>",
+        "id": "<id 0>",
         "name": "Cube"
       }
     ],
@@ -799,7 +805,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -832,7 +838,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 2>",
             "parent": null
           },
           {
@@ -869,7 +875,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -916,7 +922,7 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           },
           {
@@ -981,7 +987,7 @@
     [
       {
         "children": [],
-        "id": "<id 3>",
+        "id": "<id 0>",
         "name": "Cube"
       }
     ],
@@ -1035,7 +1041,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -1068,7 +1074,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 2>",
             "parent": null
           },
           {
@@ -1105,7 +1111,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -1152,7 +1158,7 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           },
           {

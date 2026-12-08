@@ -219,6 +219,15 @@
     "enabled": true
   },
   {
+    "id": "scene.object.find",
+    "label": "Find Object",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, parent?: id}; the objects named exactly so, under parent when given, in hierarchy order; returns {id: the first, ids: every one}, or fails when there is none",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "scene.object.reparent",
     "label": "Move Object",
     "menu": "",

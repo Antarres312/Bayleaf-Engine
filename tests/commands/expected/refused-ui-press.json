@@ -1,6 +1,6 @@
 {
   "error": "invalid params: \"Title\" is a text without On Click; only buttons, toggles and elements with On Click are pressed",
-  "failedStep": 5,
+  "failedStep": 6,
   "results": [
     {
       "name": "p",
@@ -8,10 +8,16 @@
       "scene": "$out/p/scenes/main.bscene"
     },
     {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
+    {
       "path": "$out/p/menu.bui"
     },
     {
-      "id": "<id 0>"
+      "id": "<id 1>"
     },
     {
       "deleted": 1

@@ -6,6 +6,18 @@
       "scene": "$out/p/scenes/main.bscene"
     },
     {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
+    {
+      "id": "<id 1>",
+      "ids": [
+        "<id 1>"
+      ]
+    },
+    {
       "imported": [
         {
           "kind": "image",
@@ -21,7 +33,7 @@
       "material": "assets/png-rgba8 2.bmaterial"
     },
     {
-      "id": "<id 0>"
+      "id": "<id 2>"
     },
     {},
     {},
@@ -179,7 +191,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -212,7 +224,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 4>",
             "parent": null
           },
           {
@@ -249,7 +261,7 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           },
           {
@@ -291,7 +303,7 @@
                 ]
               }
             },
-            "id": "<id 4>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -315,7 +327,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 2>",
             "parent": null
           }
         ],

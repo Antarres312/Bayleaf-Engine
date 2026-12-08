@@ -606,7 +606,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         crate::modules::StartScene::Flat => FLAT_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
         crate::modules::StartScene::Empty => EMPTY_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
     };
-    write("scenes/main.bscene", &scene_text)?;
+    write("scenes/main.bscene", &fresh_ids(&scene_text)?)?;
     // The sky and light around everything; the Sun object is the scene's own sun.
     let daylight = bayleaf_scene::lighting::Lighting { sun: bayleaf_scene::lighting::Sun { enabled: false, ..Default::default() }, ..Default::default() };
     write("scenes/daylight.blight", &daylight.to_text())?;
@@ -623,7 +623,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     )?;
     if let Some(sample) = sample {
         for (relative, text) in sample_files(sample) {
-            write(relative, text)?;
+            if relative.ends_with(".bscene") { write(relative, &fresh_ids(text)?)? } else { write(relative, text)? }
         }
         write("sample/README.md", SAMPLE_README)?;
     }
@@ -717,6 +717,22 @@ fn move_inline_actions(session: &mut Session, file: &Path, dir: &Path, project: 
         ),
         Err(error) => session.say(crate::Level::Info, crate::msg!("The project's input actions stay in the project file for now: {error}", error = error)),
     }
+}
+
+/// `scene` with each object's id, wherever the scene names it, made a new random one, so no two
+/// projects, and no two objects in the Inspector, share the template's ids.
+fn fresh_ids(scene: &str) -> Result<String, CommandError> {
+    const KEY: &str = "\"id\": \"";
+    let mut out = scene.to_owned();
+    for (at, _) in scene.match_indices(KEY) {
+        let Some(old) = scene.get(at + KEY.len()..at + KEY.len() + 32) else { continue };
+        if !old.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let new = bayleaf_core::StableId::random().map_err(|e| CommandError::Failed(e.to_string()))?;
+        out = out.replace(old, &new.to_hex());
+    }
+    Ok(out)
 }
 
 fn open_scene_at(session: &mut Session, scene: &Path) -> Result<(), CommandError> {
