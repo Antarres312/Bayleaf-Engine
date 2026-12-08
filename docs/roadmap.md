@@ -217,7 +217,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   selected. Shift on a handle snaps the drag (Ctrl and Shift by a tenth of the step).
   (Done: a shape counts when its whole box on screen is inside the rectangle; the scene has no
   hidden objects or helper switches for icons yet, so everything drawn takes part. The hint above
-  the view says how many were selected for a few seconds, as a live region.)
+  the view says how many were selected for a few seconds, as a live region. Since: a left drag without
+  keys draws the rectangle and Shift adds; Alt and a left drag orbits, and Preferences > Scene View
+  makes the right button fly, first person, or orbit the view as a turntable, Shift panning.)
 - **Dragging several objects in the hierarchy.** Dragging a selected row moves every selected
   object with it (into an object, before or after one, or to the top), in the hierarchy's order and
   as one undo step; a row that is not selected moves alone. (Asked for during this supplement;

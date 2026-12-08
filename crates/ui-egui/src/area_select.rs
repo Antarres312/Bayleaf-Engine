@@ -1,4 +1,4 @@
-//! Selecting by a rectangle in the Scene view: Ctrl + drag, started off a handle, draws one, and
+//! Selecting by a rectangle in the Scene view: a left drag, started off a handle, draws one, and
 //! releasing the button selects every object whose drawn shape (or camera and light icon) lies
 //! inside it, the nearest becoming the primary object. With Shift too it adds to the selection.
 //! Escape drops the rectangle. Each object counts by its own shapes, so children are selected for
@@ -22,7 +22,8 @@ pub(crate) struct AreaDrag {
 }
 
 /// Starts, draws and finishes a rectangle selection. `icons` are the camera and light icons, by
-/// object, where they show; `blocked` while the press is on a handle or grip (Ctrl snaps those).
+/// object, where they show; `blocked` while the press is on a handle or grip. Alt leaves the drag
+/// to orbit the view.
 /// Returns how many objects a finished rectangle selected.
 pub(crate) fn update(
     drag: &mut Option<AreaDrag>,
@@ -36,7 +37,7 @@ pub(crate) fn update(
     let modifiers = ui.input(|i| i.modifiers);
     if drag.is_none()
         && !blocked
-        && modifiers.command
+        && !modifiers.alt
         && response.drag_started_by(egui::PointerButton::Primary)
         && let Some(from) = ui.input(|i| i.pointer.press_origin())
     {
@@ -57,7 +58,7 @@ pub(crate) fn update(
         return None;
     }
     *drag = None;
-    // A press that barely moved is a Ctrl + click, which the click handles.
+    // A press that barely moved is a click, which the click handles.
     if area.width().max(area.height()) < 5.0 {
         return None;
     }

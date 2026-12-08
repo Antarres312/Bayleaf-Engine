@@ -5245,17 +5245,17 @@ fn drag_with(harness: &mut Harness<'static, Editor>, (from, to): (egui::Pos2, eg
 }
 
 #[test]
-fn with_a_gpu_ctrl_drag_in_the_scene_view_selects_what_lies_inside_the_rectangle() {
+fn with_a_gpu_a_left_drag_in_the_scene_view_selects_what_lies_inside_the_rectangle() {
     let Some((_turn, mut harness)) = gpu_harness() else { return };
     let crates = crates_in_a_row(&mut harness);
     let [(a, at_a), (b, at_b), (c, at_c)]: [_; 3] = crates.try_into().unwrap();
     let unit = (at_b.x - at_a.x) / 2.0;
     let around = |left: egui::Pos2, right: egui::Pos2| (left + egui::vec2(-unit, -unit), right + egui::vec2(unit, unit));
-    let looks = |harness: &Harness<'static, Editor>| harness.state().scene_view.orbit.view(1.0).view_proj();
+    let looks = |harness: &Harness<'static, Editor>| (harness.state().scene_view.orbit.eye(), harness.state().scene_view.orbit.target);
     let view_before = looks(&harness);
 
     // Around the first two, not the third.
-    drag_with(&mut harness, around(at_a, at_b), egui::Modifiers::COMMAND, false);
+    drag_with(&mut harness, around(at_a, at_b), egui::Modifiers::NONE, false);
     let mut selection = harness.state().selection();
     selection.sort_by_key(|id| id.to_hex());
     let mut expected = vec![a, b];
@@ -5265,18 +5265,62 @@ fn with_a_gpu_ctrl_drag_in_the_scene_view_selects_what_lies_inside_the_rectangle
     assert_eq!(looks(&harness), view_before, "drawing the rectangle does not move the view");
     assert!(harness.query_by_label("2 objects selected").is_some(), "screen readers hear how many");
 
-    // Shift too adds; a crate only half inside is left out.
-    drag_with(&mut harness, (at_c + egui::vec2(-unit, -unit), at_c + egui::vec2(0.0, unit)), egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, false);
+    // Shift adds; a crate only half inside is left out.
+    drag_with(&mut harness, (at_c + egui::vec2(-unit, -unit), at_c + egui::vec2(0.0, unit)), egui::Modifiers::SHIFT, false);
     assert_eq!(harness.state().selection().len(), 2, "half of the third crate is not enough: {:?}", harness.state().selection());
-    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, false);
+    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::SHIFT, false);
     assert_eq!(harness.state().selection().len(), 3, "with Shift it adds");
     assert_eq!(harness.state().selected, Some(b), "and keeps the primary object");
 
     // Without Shift it replaces; Escape drops the rectangle.
-    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::COMMAND, false);
+    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::NONE, false);
     assert_eq!(harness.state().selection(), vec![c]);
-    drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::COMMAND, true);
+    drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::NONE, true);
     assert_eq!(harness.state().selection(), vec![c], "Escape left the selection as it was");
+    assert_eq!(looks(&harness), view_before, "no rectangle moved the view");
+
+    // With Alt the left drag moves the view instead (in 2D it pans), and selects nothing.
+    let eye = harness.state().scene_view.orbit.eye();
+    drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::ALT, false);
+    assert!(harness.state().scene_view.orbit.eye().distance(eye) > 1e-3, "Alt and a drag move the view");
+    assert_eq!(harness.state().selection(), vec![c], "and leave the selection");
+}
+
+#[test]
+fn with_a_gpu_the_right_button_orbits_as_a_turntable_when_the_preference_says_so() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    harness.state_mut().personalization.right_drag = crate::personalization::RightDrag::Turntable;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let right_drag = |harness: &mut Harness<'static, Editor>, modifiers: egui::Modifiers| {
+        harness.hover_at(view.center());
+        harness.run();
+        harness.event(egui::Event::ModifiersChanged(modifiers));
+        harness.event(egui::Event::PointerButton { pos: view.center(), button: egui::PointerButton::Secondary, pressed: true, modifiers });
+        harness.run();
+        for step in 1..=6 {
+            harness.hover_at(view.center() + egui::vec2(12.0 * step as f32, 0.0));
+            harness.run();
+            assert!(!harness.state().scene_view.flying, "a turntable does not fly");
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: view.center() + egui::vec2(72.0, 0.0),
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers,
+        });
+        harness.run();
+        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        harness.run();
+    };
+    let (eye, target) = (harness.state().scene_view.orbit.eye(), harness.state().scene_view.orbit.target);
+    right_drag(&mut harness, egui::Modifiers::NONE);
+    let orbit = harness.state().scene_view.orbit;
+    assert!(orbit.target.distance(target) < 1e-5 && orbit.eye().distance(eye) > 0.01, "the eye circled the point it looks at");
+    assert!((orbit.eye().distance(orbit.target) - eye.distance(target)).abs() < 1e-3, "at the same distance");
+    let target = orbit.target;
+    right_drag(&mut harness, egui::Modifiers::SHIFT);
+    assert!(harness.state().scene_view.orbit.target.distance(target) > 0.01, "with Shift it pans");
 }
 
 #[test]

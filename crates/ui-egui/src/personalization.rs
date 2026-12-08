@@ -29,6 +29,17 @@ impl ThemeChoice {
     }
 }
 
+/// What holding the right button does in the Scene view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RightDrag {
+    /// The view turns where the eye stands, and W, A, S, D, Q and E move it.
+    #[default]
+    FirstPerson,
+    /// The view circles the point it looks at; with Shift it pans.
+    Turntable,
+}
+
 /// The edge of the Scene view its tool palette sits on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +95,8 @@ pub struct Personalization {
     pub link_scale: bool,
     /// The steps the Scene view's tools go in with Shift held.
     pub snap: SnapSteps,
+    /// What a drag with the right button does in the Scene view.
+    pub right_drag: RightDrag,
 }
 
 impl Default for Personalization {
@@ -96,6 +109,7 @@ impl Default for Personalization {
             palette: PalettePlace::default(),
             link_scale: false,
             snap: SnapSteps::default(),
+            right_drag: RightDrag::default(),
         }
     }
 }
@@ -189,5 +203,13 @@ pub(crate) fn section(ui: &mut egui::Ui, t: &theme::Tokens, mine: &mut Personali
         note(ui, "Every other row of a long list is shaded, so a row is easy to follow across.");
         ui.checkbox(&mut mine.compact, tl("Compact view"));
         note(ui, "In the Project panel's icon view, files sit closer together, so more fit in a row.");
+    });
+    theme::headed(t, "Scene View").show(ui, |ui| {
+        ui.label(tl("Right-drag"));
+        ui.radio_value(&mut mine.right_drag, RightDrag::FirstPerson, tl("First person"));
+        note(ui, "The view turns where it stands; W, A, S and D move it, Q and E down and up.");
+        ui.radio_value(&mut mine.right_drag, RightDrag::Turntable, tl("Turntable"));
+        note(ui, "The view circles the point it looks at; with Shift it pans.");
+        note(ui, "A left drag selects the objects inside a rectangle; Alt and a left drag orbits, the middle button pans.");
     });
 }
