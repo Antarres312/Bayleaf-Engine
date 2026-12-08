@@ -17,7 +17,17 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Streamed Areas on the web; screen readers reading the game's interface on the web (M8, M10).
 - **Particles in 2D games.** Particle Emitters draw only with 3D Drawing; a 2D game without it gets
   none.
-- **Sharp images by default in 2D projects.** Pixel art needs Sharp Pixels set on every image by hand.
+- **Import defaults in Project Settings.** An Import tab holds what each new file brought in starts
+  with: for images Sharp Pixels, mipmaps, compression and colour or data; for models the scale and
+  up axis; for sounds whether they stream. Images stay smooth by default, 2D projects too (art
+  rendered or painted in Blender is not pixel art); a pixel-art project turns Sharp Pixels on once
+  there instead of on every image. Files already in the project keep their own settings, and a
+  command applies the defaults to the files of a folder when asked.
+- **Gathering what is in an area.** Sphere and box queries that give every collider and character
+  inside them (not only the first a cast meets), in 3D and in 2D (a circle and a box there), for
+  scripts (SDK calls and visual script nodes giving a list of objects) and agents (a
+  `physics.*` command). With them: casts that give every hit along their way, and collision layers
+  (which colliders meet which), so a query, a ray or a body can leave some objects out.
 - **`scene.render` draws everything the views draw.** It leaves out particles and interfaces and
   always draws time 0, so a headless picture of a scene differs from the Game view.
 - **Scripts change the scene's lighting while playing.** The sky, the light around everything and fog
@@ -25,14 +35,63 @@ Items earlier milestones left open, and gaps found while building the sample gam
 - **Set Component says when it does nothing.** Setting a component an object does not have is
   silently ignored; it should warn in the console, as other refused calls do.
 - **Rays against a model's exact shape** (M3): today they meet colliders only.
-- **Images and models still waiting for libraries.** FBX (craft-zip's licence question), KTX2, OpenEXR
-  kept above 1 (today clipped to 8 bits), and glTF morph targets (left out).
+- **Images and models still waiting for libraries.** FBX (craft-zip's licence question), KTX2, and
+  OpenEXR kept above 1 (today clipped to 8 bits).
 - **Languages.** Right-to-left languages once the layout mirrors; the engine's own messages
   (command errors, the console, the CLI) through the translation system (AA 16 departure).
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
   layout of wrapped text inside fixed-size boxes.
 
-## M13 Rendering at scale
+## M13 Working with Blender
+
+Blender is the art tool Bayleaf projects are made with, for 3D models and for 2D art alike. glTF 2.0
+is the bridge: Blender's own glTF exporter writes it, and Bayleaf never reads `.blend` files (an
+undocumented format, and its reference reader is GPL source we must not read). What works today: a
+`.glb` (or `.gltf` with its files beside it) gives its meshes with normals and the first texture
+coordinates, its materials' base colour, metallic and roughness with their images and a normal map,
+skinned meshes and every action as a clip, Z up turned to Y up and a scale as import settings, and
+the model loads again when the file is exported over. What is missing:
+
+- **A guide and checked export settings.** `docs/blender.md`: which exporter options to use for a
+  model, a character with actions, a level and 2D art, and what each Blender feature becomes. Test
+  files exported from Blender (our own work, recorded in `ATTRIBUTION.md`) join `tests/files/`, so
+  a change in reading them shows.
+- **A file's objects stay objects.** Today every node of a file is merged into one mesh. Placing a
+  model can instead make one object per node, with its name, its place in the hierarchy and its
+  transform, linked to the file like a prefab: exporting again updates them and keeps what was
+  changed in the editor (components added, values set). A level made in Blender comes in as a
+  level, not as one lump.
+- **Custom properties become components.** Blender's custom properties, exported as glTF extras,
+  set up the objects they are on, by a small documented convention: a collider (box, sphere,
+  capsule, convex or exact mesh), a rigid body, a trigger, a prefab to place there, a tag, script
+  property values. Objects named with a suffix for colliders only (drawn nowhere) and for levels of
+  detail (M14) work the same way.
+- **The rest of a glTF material.** Emission (with its strength), the alpha mode (opaque, cut out at a
+  threshold, or blended) and double sides, the occlusion image, vertex colours, a second set of
+  texture coordinates, moved and scaled textures, and unlit materials. A command turns a model's
+  material into a `.bmaterial` graph to edit further.
+- **Lights and cameras from the file.** Point, spot and sun lights (with Blender's watts turned into
+  the engine's units, documented) and cameras, when a model is placed as objects.
+- **Shape keys.** glTF morph targets (faces, correctives), weighted by animations and by scripts.
+- **Files that say why they do not load.** `.gltf` files with their buffers inside as text are read;
+  meshes compressed with Draco or meshopt, which no library on the licence list decodes, are refused
+  with a message naming the exporter option to turn off.
+- **2D art rendered in Blender.** Blender renders animation frames as numbered images
+  (`walk_0001.png`…). Importing such a sequence, or a folder of them, makes one sprite sheet: the
+  frames trimmed of empty borders and packed into one image, a tile set, and a Sprite Animation clip
+  per sequence named after it at its frame rate; rendering again updates the sheet. A pivot per
+  sheet (a character's feet) keeps trimmed frames in place.
+- **Normal maps for sprites.** Blender renders a normal pass beside the colours; a sprite with a
+  normal image is lit by Light 2D by its shape, and the sequence import pairs `_normal` images with
+  their frames.
+- **Pixels per unit from the camera.** The guide shows how an orthographic camera's scale and the
+  render size give a sprite's pixels per unit, and the sequence import can take it as a setting.
+- **Open question: a Blender add-on.** One-click export into a project's folder would be a Python
+  add-on against Blender's API, which makes the add-on GPL. Whether to write one, and where it
+  would live, is the operator's decision (and a craft-contrib question); until then glTF and the
+  conventions above are the whole bridge.
+
+## M14 Rendering at scale
 
 What a larger 3D scene needs to stay fast and look finished.
 
@@ -40,7 +99,8 @@ What a larger 3D scene needs to stay fast and look finished.
   objects hidden behind others.
 - **Many copies drawn at once.** Objects that share a mesh and material draw as one instanced call;
   static objects can be merged.
-- **Level of detail.** A model gives simpler meshes for distance, switched (or faded) by screen size.
+- **Level of detail.** A model gives simpler meshes for distance (from Blender, objects named for
+  their level, M13), switched (or faded) by screen size.
 - **More lights.** Beyond 8 lights a frame: lights sorted into screen tiles or clusters, so a scene
   can have hundreds of small lights.
 - **Light from the surroundings.** A sky from an HDR image or a cube of images that lights and
@@ -54,7 +114,7 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Image streaming.** Large images load their smaller mip levels first and the rest as the camera
   nears.
 
-## M14 Building worlds
+## M15 Building worlds
 
 - **Terrain** (a module): a height map sculpted in the Scene view (raise, lower, smooth, flatten),
   painted with material layers, with collision for physics, split into chunks for culling and
@@ -65,21 +125,35 @@ What a larger 3D scene needs to stay fast and look finished.
   spread along them; meshes bent along them (roads, fences, rails).
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
-- **More collider shapes.** Convex hulls and exact meshes of models for 3D physics, height fields for
-  terrain; one-way platforms for 2D.
+- **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
+  from Blender, M13), height fields for terrain; one-way platforms for 2D.
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
 
-## M15 Gameplay systems
+## M16 Gameplay systems
 
 - **Save games.** Slots that save and load the state of a scene's objects (their components and
   script properties, chosen per object), beside today's saved values.
 - **Game text in many languages.** Text tables for the game's own text, chosen by the player's
   language, read by interfaces and scripts; the editor edits and exports them.
-- **Behaviour for characters.** State graphs for behaviour (the animation states' editor and runtime
-  used for decisions), with nodes for seeing, hearing and moving along a navigation path.
+- **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
+  graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
+  run by a component on the object, a few times a second or every step:
+  - *Flow nodes*: Sequence (each child in turn until one fails), Selector (the first child that
+    succeeds), Parallel, Random choice and weighted choice.
+  - *Decorators* on a node: Invert, Repeat, Retry, Cooldown, Time Limit, Run Once, and conditions
+    that stop a running branch when they change (a target seen, health low).
+  - *Task nodes*: Wait, Move To (along a navigation path, M15), Look At, Play Animation (clips and
+    animation states), Play Sound, Set Value, Send Event, Spawn, and Run Function, which calls a
+    function of the object's visual script or Rust script, so a game adds its own tasks.
+  - *Senses*: nodes that see (a cone and a ray against walls) and hear (sounds and events within a
+    range), built on the area queries of M12.
+  - *Values shared by the tree* (a target, a last seen place), typed like visual script variables,
+    readable and writable from scripts.
+  - While playing, the Graph panel shows the running branch and each node's last result (running,
+    succeeded, failed), and the values' current contents. Agents read the same through a command.
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target.
@@ -93,7 +167,7 @@ What a larger 3D scene needs to stay fast and look finished.
   bindings in the game's menu (saved between plays), gamepad vibration.
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
 
-## M16 Editor and workflow
+## M17 Editor and workflow
 
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
@@ -113,9 +187,9 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Version control.** Scene and prefab files that merge cleanly, and a way to mend a conflicted file
   in the editor.
 
-## M17 Platforms and reach
+## M18 Platforms and reach
 
-- **Phones and tablets.** Android first, then iOS: the player built for them, touch input (M15),
+- **Phones and tablets.** Android first, then iOS: the player built for them, touch input (M16),
   safe areas, pausing when sent to the background.
 - **Desktop packages.** A signed macOS app bundle; Linux and macOS built and tested on every change.
 - **Assets made per platform at export.** Image compression each platform reads (BC7 for desktops,
