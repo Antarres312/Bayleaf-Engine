@@ -114,20 +114,29 @@ fn link_button(ui: &mut egui::Ui, on: &mut bool, place: Option<egui::Rect>) {
     if response.clicked() {
         *on = !*on;
     }
+    let hovered = response.hovered() || response.has_focus();
     let color = if *on {
-        t.accent
-    } else if response.hovered() || response.has_focus() {
+        t.on_accent
+    } else if hovered {
         t.text
     } else {
         t.text_muted
     };
+    // A square behind the icon: the accent while on, the control's own colour while hovered.
+    let square = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), rect.width()));
+    if *on || hovered {
+        let fill = if *on { t.accent } else { t.control_hover };
+        ui.painter().rect_filled(square, theme::RADIUS, fill);
+    }
+    // A chain of two links on the diagonal: hooked into each other while on, pulled apart while off.
+    let c = square.center();
+    let along = egui::vec2(1.0, -1.0).normalized();
+    // Hooked: each reaches past the other's middle. Apart: shorter, with a gap between them.
+    let (apart, reach) = if *on { (2.8, 2.0) } else { (4.6, 1.3) };
     let stroke = egui::Stroke::new(1.5, color);
-    let c = rect.center();
-    // Two rounded links, one above the other; apart (with a gap) while off.
-    let apart = if *on { 0.0 } else { 2.0 };
-    for dy in [-1.0, 1.0] {
-        let link = egui::Rect::from_center_size(egui::pos2(c.x, c.y + dy * (3.5 + apart)), egui::vec2(6.0, 8.0));
-        ui.painter().rect_stroke(link, 3.0, stroke, egui::StrokeKind::Middle);
+    for side in [-1.0, 1.0] {
+        let points = chain_link(c + along * apart * side, along, reach, 1.9);
+        ui.painter().add(egui::Shape::closed_line(points, stroke));
     }
     if response.has_focus() {
         ui.painter().rect_stroke(rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
@@ -138,6 +147,21 @@ fn link_button(ui: &mut egui::Ui, on: &mut bool, place: Option<egui::Rect>) {
         "Each axis of Scale is its own; turn on to keep the proportions"
     };
     response.on_hover_text(crate::i18n::tl(hint));
+}
+
+/// The outline of one chain link centred at `centre`, lying along `along` (unit length): two half
+/// circles of `radius` whose centres are `reach` from the middle, joined by straight sides.
+fn chain_link(centre: egui::Pos2, along: egui::Vec2, reach: f32, radius: f32) -> Vec<egui::Pos2> {
+    let angle = along.y.atan2(along.x);
+    let mut points = Vec::with_capacity(20);
+    for (end, start) in [(1.0, -std::f32::consts::FRAC_PI_2), (-1.0, std::f32::consts::FRAC_PI_2)] {
+        let middle = centre + along * reach * end;
+        for step in 0..=9 {
+            let a = angle + start + std::f32::consts::PI * step as f32 / 9.0;
+            points.push(middle + egui::vec2(a.cos(), a.sin()) * radius);
+        }
+    }
+    points
 }
 
 /// `after` (a list of numbers that was `before`, with one changed) with the others changed by the

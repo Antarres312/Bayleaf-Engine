@@ -1849,11 +1849,16 @@ fn the_scale_link_keeps_proportions_is_a_toggle_by_keyboard_and_is_remembered() 
     harness.run();
     let toggled = |harness: &Harness<'static, Editor>| egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Keep Proportions")).toggled();
     assert_eq!(toggled(&harness), Some(Toggled::False), "a toggle, off at first");
+    keep_for_review(&picture(&mut harness), "scale-link-off");
     harness.get_by_label("Keep Proportions").focus();
     harness.run();
     harness.key_press(egui::Key::Space);
     harness.run();
     assert_eq!(toggled(&harness), Some(Toggled::True), "Space turns it on, and screen readers hear it");
+    // Away from it, as it shows while on.
+    harness.get_by_label("Add Component").focus();
+    harness.run();
+    keep_for_review(&picture(&mut harness), "scale-link-on");
     assert!(harness.state().personalization.link_scale, "the editor keeps the choice");
     let mut again = Editor::default();
     again.restore_personalization(&harness.state().personalization_text());
