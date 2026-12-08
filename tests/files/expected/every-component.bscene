@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 34,
+  "version": 35,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -30,6 +30,7 @@
           "metallic": 0.25,
           "model": "models/a.glb",
           "roughness": 0.5,
+          "shading": "flat",
           "shape": "sphere"
         },
         "name": "Łódź \"quoted\"\ttab\u0001 😀 \\ / end",

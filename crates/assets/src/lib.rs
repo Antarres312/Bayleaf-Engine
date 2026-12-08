@@ -16,6 +16,7 @@ use std::time::SystemTime;
 pub mod fixtures;
 pub mod import;
 mod neutral;
+pub mod shading;
 pub mod skeleton;
 
 /// Largest image side, in pixels.
@@ -798,6 +799,9 @@ type Cached<T> = HashMap<PathBuf, ((Option<SystemTime>, Option<SystemTime>), Res
 pub struct AssetCache {
     images: Cached<Arc<Image>>,
     models: Cached<Arc<MeshData>>,
+    /// Meshes with their normals made again, by the mesh's id and how; each with the version of
+    /// the mesh it was made from.
+    shaded: HashMap<(u64, shading::Normals), (u64, Arc<MeshData>)>,
 }
 
 impl AssetCache {
@@ -812,7 +816,28 @@ impl AssetCache {
     pub fn model(&mut self, path: &Path) -> Result<Arc<MeshData>, String> {
         cached(&mut self.models, path, |p| load_model(p).map(Arc::new))
     }
+
+    /// `mesh` with its normals made again (see [`shading::shaded`]), made once for each version of
+    /// the mesh.
+    pub fn shaded(&mut self, mesh: &Arc<MeshData>, normals: shading::Normals) -> Arc<MeshData> {
+        let key = (mesh.id, normals);
+        if let Some((version, made)) = self.shaded.get(&key)
+            && *version == mesh.version
+        {
+            return made.clone();
+        }
+        // Meshes that are no longer drawn are let go now and then, not kept for good.
+        if self.shaded.len() >= MAX_SHADED {
+            self.shaded.clear();
+        }
+        let made = Arc::new(shading::shaded(mesh, normals));
+        self.shaded.insert(key, (mesh.version, made.clone()));
+        made
+    }
 }
+
+/// How many meshes with their normals made again the cache keeps.
+const MAX_SHADED: usize = 512;
 
 fn cached<T: Clone>(map: &mut Cached<T>, path: &Path, load: impl Fn(&Path) -> Result<T, String>) -> Result<T, String> {
     // The file and its import settings: either changing loads it again.

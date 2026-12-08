@@ -16,7 +16,7 @@
           "rotation": [10, -90, 33.3],
           "scale": [1, 0.5, 2]
         },
-        "mesh": {"shape": "sphere", "color": [0.8, 0.1, 0.2, 1], "metallic": 0.25, "roughness": 0.5, "material": "materials/a.bmaterial", "model": "models/a.glb"},
+        "mesh": {"shape": "sphere", "color": [0.8, 0.1, 0.2, 1], "metallic": 0.25, "roughness": 0.5, "material": "materials/a.bmaterial", "model": "models/a.glb", "shading": "flat"},
         "camera": {"projection": "orthographic", "fov": 60, "size": 5.5, "near": 0.1, "far": 1000, "postProcessing": "post/cam.bpost", "pixelsPerUnit": 16},
         "tags": ["enemy", "boss", ""],
         "scripts": [

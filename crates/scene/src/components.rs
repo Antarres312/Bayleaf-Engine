@@ -134,6 +134,28 @@ impl Shape {
     const NAMES: &'static [&'static str] = &["cube", "sphere", "plane", "quad"];
 }
 
+/// How light falls across a mesh's triangles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Shading {
+    /// As the model or shape was made: its own normals.
+    #[default]
+    AsMade,
+    /// Rounded: where triangles meet at a corner, they share one normal, so light passes smoothly
+    /// from one to the next.
+    Smooth,
+    /// Faceted: each triangle is lit as one flat face.
+    Flat,
+}
+
+impl Shading {
+    const NAMES: &'static [&'static str] = &["asMade", "smooth", "flat"];
+
+    pub fn is_as_made(&self) -> bool {
+        *self == Shading::AsMade
+    }
+}
+
 /// A lit shape with a simple physically based material.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,11 +175,22 @@ pub struct Mesh {
     /// folder; drawn instead of `shape`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// Smooth or flat light across the triangles, or the model's own normals.
+    #[serde(default, skip_serializing_if = "Shading::is_as_made")]
+    pub shading: Shading,
 }
 
 impl Default for Mesh {
     fn default() -> Self {
-        Self { shape: Shape::Cube, color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, material: String::new(), model: String::new() }
+        Self {
+            shape: Shape::Cube,
+            color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            material: String::new(),
+            model: String::new(),
+            shading: Shading::AsMade,
+        }
     }
 }
 
@@ -176,7 +209,11 @@ impl SceneComponent for Mesh {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "shape" { Shape::NAMES } else { &[] }
+        match field {
+            "shape" => Shape::NAMES,
+            "shading" => Shading::NAMES,
+            _ => &[],
+        }
     }
 }
 

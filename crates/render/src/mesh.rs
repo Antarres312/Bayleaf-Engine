@@ -37,6 +37,39 @@ pub(crate) fn build(shape: Shape) -> MeshData {
     }
 }
 
+/// A built-in shape as a model's mesh data, for drawing it with its normals made again. Each shape
+/// is made once; its id is its own and stays the same.
+pub(crate) fn shape_mesh(shape: Shape) -> std::sync::Arc<bayleaf_assets::MeshData> {
+    static SHAPES: std::sync::OnceLock<Vec<std::sync::Arc<bayleaf_assets::MeshData>>> = std::sync::OnceLock::new();
+    let all = SHAPES.get_or_init(|| {
+        Shape::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, &shape)| {
+                let built = build(shape);
+                let positions: Vec<[f32; 3]> = built.vertices.iter().map(|v| v.position).collect();
+                let count = built.indices.len() as u32;
+                std::sync::Arc::new(bayleaf_assets::MeshData {
+                    id: 0x5a4e_0000_0000_0000 | ((index as u64) << 1) | 1,
+                    normals: built.vertices.iter().map(|v| v.normal).collect(),
+                    uvs: built.vertices.iter().map(|v| v.uv).collect(),
+                    min: positions.iter().fold([f32::MAX; 3], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].min(p[2])]),
+                    max: positions.iter().fold([f32::MIN; 3], |m, p| [m[0].max(p[0]), m[1].max(p[1]), m[2].max(p[2])]),
+                    positions,
+                    indices: built.indices,
+                    material: None,
+                    parts: vec![bayleaf_assets::MeshPart { first: 0, count, material: None }],
+                    warnings: Vec::new(),
+                    skeleton: None,
+                    version: 0,
+                })
+            })
+            .collect()
+    });
+    let index = Shape::ALL.iter().position(|s| *s == shape).unwrap_or(0);
+    all[index].clone()
+}
+
 /// One square face of side 1 with normal `normal`; `place` maps (u, v) in −0.5..0.5 to a position.
 fn square(normal: [f32; 3], place: impl Fn(f32, f32) -> [f32; 3]) -> MeshData {
     let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];

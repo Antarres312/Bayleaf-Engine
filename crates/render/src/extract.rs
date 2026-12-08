@@ -6,10 +6,11 @@ use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shape, SpotLight, Sprite, SpriteAnimation, TileMap,
-    Transform,
+    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight, Sprite, SpriteAnimation,
+    TileMap, Transform,
 };
 
+use bayleaf_assets::shading::Normals;
 use bayleaf_assets::{Image, MeshData};
 use bayleaf_scene::lighting::Lighting;
 
@@ -21,6 +22,11 @@ pub trait AssetSource {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>>;
     fn image(&mut self, path: &str) -> Option<Arc<Image>>;
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>>;
+    /// `mesh` with its normals made again, smooth or flat. A source with a cache keeps what it
+    /// made; this one makes it each time.
+    fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
+        Arc::new(bayleaf_assets::shading::shaded(mesh, normals))
+    }
     /// A lighting asset (`.blight`) the scene's settings name.
     fn lighting(&mut self, _path: &str) -> Option<Arc<Lighting>> {
         None
@@ -84,6 +90,9 @@ impl AssetSource for FileAssets<'_> {
     }
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>> {
         self.load(path, |s, full| s.cache.model(full))
+    }
+    fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
+        self.cache.shaded(mesh, normals)
     }
     fn lighting(&mut self, path: &str) -> Option<Arc<Lighting>> {
         self.load(path, |s, full| s.materials.lighting(full))
@@ -793,6 +802,15 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if let Some(mesh) = scene.get::<Mesh>(id) {
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
             let model = if mesh.model.is_empty() { None } else { assets.model(&mesh.model) };
+            // Smooth or flat: the model, or the shape as a mesh of its own, with its normals made again.
+            let model = match mesh.shading {
+                Shading::AsMade => model,
+                Shading::Smooth | Shading::Flat => {
+                    let normals = if mesh.shading == Shading::Smooth { Normals::Smooth } else { Normals::Flat };
+                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.shape));
+                    Some(assets.shaded(&made, normals))
+                }
+            };
             let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
             let mut item = DrawItem {
                 object: id,

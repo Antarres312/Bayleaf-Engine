@@ -2379,6 +2379,48 @@ fn noise_has_no_seams_between_its_cells() {
 }
 
 #[test]
+fn a_meshs_shading_changes_how_light_falls_on_a_shape() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.new", &json!({})).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {
+            "transform": {"position": [0, 0, 3], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+            "camera": {"projection": "perspective", "fov": 40, "size": 1, "near": 0.1, "far": 100}}}),
+    );
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Sun", "components": {"directionalLight": {"color": [1, 1, 1], "intensity": 3, "shadows": false},
+        "transform": {"position": [0, 0, 0], "rotation": [-10, 70, 0], "scale": [1, 1, 1]}}}),
+    );
+    let shape = create(
+        &registry,
+        &mut session,
+        json!({"name": "Shape", "components": {"mesh": {"shape": "sphere", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6}}}),
+    );
+    let base = std::env::temp_dir().join(format!("bayleaf-shading-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let render = |session: &mut Session, shape_name: &str, shading: &str| {
+        let mesh = json!({"shape": shape_name, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6, "shading": shading});
+        registry.execute(session, "scene.component.set", &json!({"id": shape, "component": "mesh", "value": mesh})).unwrap();
+        let png = base.join(format!("{shape_name}-{shading}.png"));
+        registry.execute(session, "scene.render", &json!({"path": png, "width": 96, "height": 96})).ok()?;
+        Some(bayleaf_render::assets::load_image(&png).unwrap().rgba)
+    };
+    let Some(round) = render(&mut session, "sphere", "asMade") else { return }; // no GPU here
+    let faceted = render(&mut session, "sphere", "flat").unwrap();
+    let boxy = render(&mut session, "cube", "asMade").unwrap();
+    let rounded = render(&mut session, "cube", "smooth").unwrap();
+    let differing = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
+    assert!(differing(&round, &faceted) > 100, "a flat sphere shows its faces");
+    assert!(differing(&boxy, &rounded) > 100, "a smooth cube's light passes round its edges");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn a_scenes_post_processing_asset_changes_its_render_as_far_as_the_project_allows() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

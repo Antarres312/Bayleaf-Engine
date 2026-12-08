@@ -146,6 +146,7 @@ Finding nothing does not mean a name is free.
 | Longest call (a script's limit, in million instructions) | 2026-12-07 | Pass: plain words for how long one call may run; the usual technical word for the metering ("fuel") stays out of the editor | Project Settings > Scripts, `settings.game.scriptFuel` |
 | Presets (the New Project window's tab of starting points; was Start From), Modules (its tab of modules) | 2026-12-07 | Pass: the ordinary word for a ready set of choices to start from, used by many programs and owned by none | File > New Project |
 | Move Tool, Rotate Tool, Scale Tool, Edit Collider, Paint Tiles, Erase Tiles, Pick Tile (the Scene view's tool palette) | 2026-12-08 | Pass: the checked Move, Rotate, Scale, Collider, Paint, Erase and Tile with plain words for what each does; the palette itself has no name in the editor, and other engines' names for their scene toolbars, overlays and collider editing were not used | Scene view, keys M, R, S, C, B, E, I |
+| Shading, with As Made, Smooth and Flat (a Mesh's choice of how light falls across its triangles) | 2026-12-08 | Pass: the ordinary graphics words for normals shared at a corner or kept per face, used by many programs and owned by none; As Made says the model's own normals stay | Inspector > Mesh |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

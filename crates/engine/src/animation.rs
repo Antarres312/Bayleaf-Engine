@@ -178,6 +178,13 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn model(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::MeshData>> {
         self.assets.model(path)
     }
+    fn shaded(
+        &mut self,
+        mesh: &Arc<bayleaf_render::assets::MeshData>,
+        normals: bayleaf_render::assets::shading::Normals,
+    ) -> Arc<bayleaf_render::assets::MeshData> {
+        self.assets.shaded(mesh, normals)
+    }
     fn lighting(&mut self, path: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
         self.assets.lighting(path)
     }
