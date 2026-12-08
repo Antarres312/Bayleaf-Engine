@@ -1,0 +1,38 @@
+{
+  "results": [
+    {
+      "id": "<id 0>"
+    },
+    {
+      "running": 0,
+      "runtime": "interpreted",
+      "scripts": 0
+    },
+    {
+      "lines": [
+        {
+          "level": "info",
+          "text": "Play mode started: 0 of 0 scripts running."
+        },
+        {
+          "level": "info",
+          "text": "Streamed Areas wait for a camera: the scene has none."
+        }
+      ],
+      "total": 2
+    },
+    {
+      "areas": [
+        {
+          "id": "<id 0>",
+          "keepMargin": 1.0,
+          "loadDistance": 10.0,
+          "name": "Area",
+          "objects": [],
+          "scene": "a.bscene",
+          "state": "away"
+        }
+      ]
+    }
+  ]
+}

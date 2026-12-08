@@ -9,6 +9,11 @@
 //! same on every machine: the two folders become `$root` and `$out` again (with `/`), ids become
 //! `<id 0>`, `<id 1>`… in the order they first appear, and a params error from the JSON reader keeps
 //! only its first words, so a reworded reader error does not fail every batch.
+//!
+//! The expected files are what the default build gives back. A build with world streaming runs
+//! some batches differently (one the default build refuses runs there), so where its result differs,
+//! its own expected file is in `tests/commands/expected/streaming/`; blessing in such a build writes
+//! only those.
 
 use std::path::{Path, PathBuf};
 
@@ -151,12 +156,19 @@ fn run_batch(path: &Path) -> String {
     format!("{}\n", serde_json::to_string_pretty(&printed).unwrap())
 }
 
+/// The folder of this build's own expected files, for a build that gives some batches back
+/// differently from the default one.
+fn build_folder() -> Option<&'static str> {
+    cfg!(feature = "streaming").then_some("streaming")
+}
+
 #[test]
 fn the_command_batches_give_back_what_the_expected_files_say() {
     let dir = root().join("tests").join("commands");
     let expected_dir = dir.join("expected");
     let bless = std::env::var_os("BAYLEAF_BLESS").is_some_and(|v| v == "1");
-    if bless {
+    let build_dir = build_folder().map(|name| expected_dir.join(name));
+    if bless && build_dir.is_none() {
         std::fs::create_dir_all(&expected_dir).unwrap();
         let list = serde_json::to_string_pretty(&CommandRegistry::with_builtins().list(&Session::default())).unwrap();
         std::fs::write(expected_dir.join("commands.json"), format!("{list}\n")).unwrap();
@@ -165,13 +177,24 @@ fn the_command_batches_give_back_what_the_expected_files_say() {
         std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
     batches.sort();
     assert!(!batches.is_empty(), "no batches in {}", dir.display());
+    let read = |path: &Path| std::fs::read_to_string(path).ok().map(|text| text.replace("\r\n", "\n"));
     for batch in batches {
         let written = run_batch(&batch);
-        let expected_path = expected_dir.join(batch.file_name().unwrap());
+        let base_path = expected_dir.join(batch.file_name().unwrap());
+        let own_path = build_dir.as_ref().map(|dir| dir.join(batch.file_name().unwrap()));
         if bless {
-            std::fs::write(&expected_path, &written).unwrap();
+            match &own_path {
+                // A build of its own keeps a file only where it differs from the default build's.
+                Some(own) if read(&base_path).as_deref() != Some(written.as_str()) => {
+                    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+                    std::fs::write(own, &written).unwrap();
+                }
+                Some(_) => {}
+                None => std::fs::write(&base_path, &written).unwrap(),
+            }
         }
-        let expected = std::fs::read_to_string(&expected_path).unwrap_or_default().replace("\r\n", "\n");
+        let expected_path = own_path.filter(|own| own.is_file()).unwrap_or(base_path);
+        let expected = read(&expected_path).unwrap_or_default();
         assert_eq!(written, expected, "{} gives back something else than {}", batch.display(), expected_path.display());
     }
 }
