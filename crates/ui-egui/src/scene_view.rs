@@ -1,6 +1,8 @@
 //! Scene view: the scene rendered with wgpu from an orbiting editor camera.
 //!
-//! Mouse: drag to orbit, Shift+drag or middle-drag to pan, scroll to zoom, click to select.
+//! Mouse: drag or Alt+drag to orbit, Shift+drag or middle-drag to pan, scroll to zoom, click to
+//! select. Holding the right button flies: the mouse turns the view where it stands, W, A, S and D
+//! move, Q and E move down and up, Shift moves faster and the wheel sets the speed.
 //! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection;
 //! the palette's tools: W Move, E Rotate, R Scale, T Bounds, C Edit Collider, B Paint Tiles, X Erase
 //! Tiles, I Pick Tile.
@@ -79,6 +81,29 @@ impl Orbit {
         self.target += ((-right * delta.x + up * delta.y) * scale).as_dvec3();
     }
 
+    /// Turns the view where the eye stands, first person; in 2D it stays facing the plane.
+    pub fn look(&mut self, yaw: f32, pitch: f32) {
+        if self.flat {
+            return;
+        }
+        let eye = self.eye();
+        self.rotate(yaw, pitch);
+        self.target = eye - self.offset().as_dvec3();
+    }
+
+    /// Moves the eye and the target together by `by`: right, up and forward from the view, with
+    /// up the world's. In 2D forward is up the plane too.
+    pub fn fly(&mut self, by: Vec3) {
+        let step = if self.flat {
+            Vec3::new(by.x, by.y + by.z, 0.0)
+        } else {
+            let forward = (-self.offset()).normalize_or(Vec3::NEG_Z);
+            let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+            right * by.x + Vec3::Y * by.y + forward * by.z
+        };
+        self.target += step.as_dvec3();
+    }
+
     pub fn zoom(&mut self, factor: f32) {
         self.distance = (self.distance * factor).clamp(0.05, 10_000.0);
     }
@@ -143,7 +168,17 @@ pub(crate) struct SceneView {
     pub(crate) bounds_tool: bool,
     /// A Bounds tool grip, or the inside of its face, being dragged.
     pub(crate) bounds_drag: Option<crate::bounds_tool::BoundsDrag>,
+    /// The right button went down on the view and is held: the view flies, and W, A, S, D, Q and E
+    /// move it instead of picking tools.
+    pub(crate) flying: bool,
+    /// How fast flying goes, as a share of [`FLY_SPEED`]; 0 until the wheel first changes it.
+    fly_speed: f32,
 }
+
+/// Units a second the view flies at, before the wheel changes it.
+const FLY_SPEED: f32 = 5.0;
+/// How much faster flying goes with Shift.
+const FLY_FAST: f32 = 3.0;
 
 impl SceneView {
     /// Frames what is shown again on the next draw (another level of an open prefab).
@@ -347,8 +382,10 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&
         // While a handle is dragged: how to move it in steps.
         let hint = if view.gizmo_drag.is_some() {
             "Hold Ctrl to go in steps: whole units, 15°, tenths of a size"
+        } else if view.flying {
+            "W A S D: move · Q E: down, up · Shift: faster · Scroll: speed"
         } else {
-            "Drag: orbit · Shift+drag: pan · Scroll: zoom · Click: select"
+            "Drag: orbit · Shift+drag: pan · Right-drag: fly · Scroll: zoom · Click: select"
         };
         ui.add(egui::Label::new(egui::RichText::new(tl(hint)).weak()).truncate());
     });
@@ -583,23 +620,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
     }
     paint_colliders(ui, editor, &mut view.assets, &projector, view.show_colliders, response.rect);
-    // Grips on the selected collider take the mouse from moving the view and selecting.
-    let gripping = match crate::scene_tools::collider_target(view, editor) {
-        Some(collider) => crate::scene_tools::edit_collider(view, editor, ui, &response, &projector, collider),
-        None => {
-            view.collider_drag = None;
-            false
-        }
-    };
-    // So do the Bounds tool's grips and the inside of its face.
-    let gripping = gripping
-        || match crate::bounds_tool::target(view, editor, &frame, &projector) {
-            Some(face) => crate::bounds_tool::edit(view, editor, ui, &response, &projector, face),
-            None => {
-                view.bounds_drag = None;
-                false
-            }
-        };
+    let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
@@ -617,7 +638,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged, the view stays put.
     if view.gizmo_drag.is_none() && view.collider_drag.is_none() && view.bounds_drag.is_none() {
-        move_view(view, ui, &response, size, tiles.is_some() || gripping);
+        move_view(view, ui, &response, size, tiles.is_some() || gripping, !editor.session.is_playing());
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.
     let tiny_drag = response.drag_stopped_by(egui::PointerButton::Primary)
@@ -661,7 +682,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         if ui.input(|i| i.key_pressed(egui::Key::F)) {
             view.frame_selection(editor);
         }
-        crate::scene_tools::keys(view, editor, ui);
+        if !view.flying {
+            crate::scene_tools::keys(view, editor, ui);
+        }
         if ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k))) {
             ui.ctx().request_repaint();
         }
@@ -767,12 +790,53 @@ fn fastest_sprite_clip(editor: &Editor) -> Option<f32> {
 }
 
 /// Orbit, pan and zoom with the mouse. While `paints`, only the middle button moves the view.
-fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2, paints: bool) {
+/// The grips of the palette's collider and Bounds tools; returns whether one is held or under the
+/// pointer, which takes the mouse from moving the view and selecting.
+fn tool_grips(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    projector: &gizmo::Projector,
+    frame: &bayleaf_render::Frame,
+) -> bool {
+    let collider = match crate::scene_tools::collider_target(view, editor) {
+        Some(collider) => crate::scene_tools::edit_collider(view, editor, ui, response, projector, collider),
+        None => {
+            view.collider_drag = None;
+            false
+        }
+    };
+    let bounds = match crate::bounds_tool::target(view, editor, frame, projector) {
+        Some(face) => crate::bounds_tool::edit(view, editor, ui, response, projector, face),
+        None => {
+            view.bounds_drag = None;
+            false
+        }
+    };
+    collider || bounds
+}
+
+/// The mouse moves the view: the left button orbits (or pans with Shift, and in 2D), the middle one
+/// pans, the wheel zooms, and holding the right one flies (with the keys when `keys`). While
+/// `paints`, the left and right buttons are the brush's.
+fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2, paints: bool, keys: bool) {
     let shift = ui.input(|i| i.modifiers.shift);
+    if !paints && response.hovered() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
+        view.flying = true;
+        response.request_focus();
+    }
+    if paints || !ui.input(|i| i.pointer.secondary_down()) {
+        view.flying = false;
+    }
+    if view.flying {
+        fly(view, ui, size, keys);
+        return;
+    }
     let delta = response.drag_delta() / size.y;
     // In 2D every drag moves the view.
     let pans = shift || view.orbit.flat;
-    let side = !paints && (response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary));
+    let side = !paints && response.dragged_by(egui::PointerButton::Primary);
     if response.dragged_by(egui::PointerButton::Middle) || (side && pans) {
         view.orbit.pan(Vec2::new(delta.x, delta.y));
     } else if side {
@@ -783,6 +847,35 @@ fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, siz
         if scroll != 0.0 {
             view.orbit.zoom((-scroll * 0.0025).exp());
         }
+    }
+}
+
+/// While the right button is held: the mouse turns the view where it stands (pans it in 2D), the
+/// wheel sets the speed and, when `keys`, W, A, S, D, Q and E move it.
+fn fly(view: &mut SceneView, ui: &egui::Ui, size: egui::Vec2, keys: bool) {
+    let (delta, scroll, dt, shift) = ui.input(|i| (i.pointer.delta() / size.y, i.smooth_scroll_delta.y, i.stable_dt.min(0.1), i.modifiers.shift));
+    if view.orbit.flat {
+        view.orbit.pan(Vec2::new(delta.x, delta.y));
+    } else {
+        view.orbit.look(-delta.x * 3.0, delta.y * 3.0);
+    }
+    if view.fly_speed <= 0.0 {
+        view.fly_speed = 1.0;
+    }
+    if scroll != 0.0 {
+        view.fly_speed = (view.fly_speed * (scroll * 0.002).exp()).clamp(0.01, 200.0);
+    }
+    if !keys {
+        return;
+    }
+    let by = ui.input(|i| {
+        let axis = |plus: egui::Key, minus: egui::Key| f32::from(u8::from(i.key_down(plus))) - f32::from(u8::from(i.key_down(minus)));
+        Vec3::new(axis(egui::Key::D, egui::Key::A), axis(egui::Key::E, egui::Key::Q), axis(egui::Key::W, egui::Key::S))
+    });
+    if by != Vec3::ZERO {
+        let speed = FLY_SPEED * view.fly_speed * if shift { FLY_FAST } else { 1.0 };
+        view.orbit.fly(by.normalize() * speed * dt);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -1262,6 +1355,23 @@ mod tests {
         let pixels = Camera { pixels_per_unit: 16.0, ..ortho };
         let (whole, _, _) = planes(&pixels, Viewport::new(320.0, 180.0), 40.0);
         assert!((whole[1] - 180.0 / 16.0).abs() < 1e-3, "pixel art shows what whole pixels give: {whole:?}");
+    }
+
+    #[test]
+    fn looking_turns_the_view_where_the_eye_stands_and_flying_moves_it_where_it_looks() {
+        let mut orbit = Orbit::default();
+        let eye = orbit.eye();
+        let target = orbit.target;
+        orbit.look(0.4, -0.2);
+        assert!(orbit.eye().distance(eye) < 1e-5, "the eye stays");
+        assert!(orbit.target.distance(target) > 0.1, "the view turned");
+        let forward = (orbit.target - orbit.eye()).normalize();
+        orbit.fly(bayleaf_core::math::Vec3::new(0.0, 0.0, 2.0));
+        let went = orbit.eye() - eye;
+        assert!((went.length() - 2.0).abs() < 1e-4 && went.normalize().dot(forward) > 0.999, "forward is where it looks: {went:?}");
+        let before = orbit.eye();
+        orbit.fly(bayleaf_core::math::Vec3::new(0.0, 1.0, 0.0));
+        assert!((orbit.eye() - before - DVec3::Y).length() < 1e-5, "up is the world's");
     }
 
     #[test]

@@ -4777,6 +4777,45 @@ fn with_a_gpu_the_bounds_tool_sizes_an_object_from_its_other_side_and_moves_it_f
 }
 
 #[test]
+fn with_a_gpu_holding_the_right_button_flies_the_scene_view_and_keeps_the_keys_from_the_tools() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    harness.state_mut().scene_view.tool = crate::gizmo::Tool::Rotate;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let button = |harness: &Harness<'static, Editor>, pressed: bool| {
+        harness.event(egui::Event::PointerButton { pos: view.center(), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    };
+    harness.hover_at(view.center());
+    harness.run();
+    button(&harness, true);
+    harness.run();
+    assert!(harness.state().scene_view.flying, "the right button flies");
+    let eye = harness.state().scene_view.orbit.eye();
+    let forward = (harness.state().scene_view.orbit.target - eye).normalize();
+    harness.key_down(egui::Key::W);
+    harness.run_steps(6);
+    harness.key_up(egui::Key::W);
+    harness.run();
+    let went = harness.state().scene_view.orbit.eye() - eye;
+    assert!(went.length() > 0.0 && went.normalize().dot(forward) > 0.99, "W flew forward: {went:?}");
+    assert_eq!(harness.state().scene_view.tool, crate::gizmo::Tool::Rotate, "W did not pick the Move tool while flying");
+    // The mouse turns the view where it stands.
+    let eye = harness.state().scene_view.orbit.eye();
+    let target = harness.state().scene_view.orbit.target;
+    harness.hover_at(view.center() + egui::vec2(60.0, 0.0));
+    harness.run();
+    let orbit = harness.state().scene_view.orbit;
+    assert!(orbit.eye().distance(eye) < 1e-3 && orbit.target.distance(target) > 0.01, "turned in place");
+
+    button(&harness, false);
+    harness.run();
+    assert!(!harness.state().scene_view.flying, "releasing gives the keys back");
+    harness.key_press(egui::Key::W);
+    harness.run();
+    assert_eq!(harness.state().scene_view.tool, crate::gizmo::Tool::Move, "W picks the Move tool again");
+}
+
+#[test]
 fn with_a_gpu_the_scene_palette_is_dragged_to_the_top_edge_and_lays_its_tools_in_a_row() {
     use crate::personalization::Edge;
     let Some((_turn, mut harness)) = gpu_harness() else { return };

@@ -175,7 +175,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   where it stands (first person, not around a target), W, A, S and D move it forward, left, back and
   right, Q and E move it down and up, Shift moves faster and the wheel changes the speed. Releasing
   the button gives the keys back to the tools. Orbiting around the target stays on Alt + left drag
-  (and the middle button pans).
+  (and the middle button pans). (Done: the left button still orbits without Alt too, and in 2D the
+  held right button pans and W, A, S and D move across the plane; the hint above the view says
+  the flying keys while the button is held.)
 - **Scale with proportions kept.** A link toggle beside Transform's Scale in the Inspector: on,
   changing one axis changes the others by the same factor; off, each axis is its own. The choice is
   remembered per editor, read by screen readers as a toggle with its state, and works by keyboard.
