@@ -102,6 +102,11 @@ impl HeadlessGpu {
     /// [`Self::render`] with `samples` per pixel: 1 without multisampling. A count the GPU lacks
     /// draws with the most it has below it ([`crate::usable_samples`]).
     pub fn render_with_samples(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<Image, RenderError> {
+        self.render_counted(frame, width, height, samples).map(|(image, _)| image)
+    }
+
+    /// [`Self::render_with_samples`], with what drawing it took (draw calls and triangles).
+    pub fn render_counted(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<(Image, crate::RenderStats), RenderError> {
         let samples = crate::usable_samples(samples, &self.samples);
         let mut renderer = Renderer::with_samples(&self.device, samples, &self.paths);
         let target = RenderTarget::with_samples(&self.device, width, height, samples);
@@ -109,7 +114,7 @@ impl HeadlessGpu {
         if let Some(error) = renderer.material_error() {
             return Err(RenderError::Gpu(format!("a material shader was refused: {error}")));
         }
-        self.read_back(&target)
+        Ok((self.read_back(&target)?, renderer.stats()))
     }
 
     /// Reads what was last drawn into `target` back as pixels.

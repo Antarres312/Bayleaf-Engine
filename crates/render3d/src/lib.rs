@@ -267,18 +267,27 @@ impl DrawPath for Path3d {
         globals.lights = lights;
     }
 
-    /// Opaque shapes grouped by material, mesh and images; transparent ones back to front.
+    /// Opaque shapes grouped by material, mesh and images, those the camera sees first and then,
+    /// while a light casts shadows, the rest (which only cast shadows); transparent ones the camera
+    /// sees, back to front.
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
         let shapes = || frame.items.iter().filter(|i| i.sprite.is_none());
+        let view_proj = frame.camera.view_proj();
         match stage {
             Stage::Opaque => {
-                let mut opaque: Vec<&DrawItem> = shapes().filter(|i| !i.is_transparent()).collect();
-                opaque.sort_by_key(|i| (material_key(i), mesh_key(i), i.part, texture_key(i)));
-                opaque
+                let key = |i: &&DrawItem| (material_key(i), mesh_key(i), i.part, texture_key(i));
+                let (mut seen, mut unseen): (Vec<&DrawItem>, Vec<&DrawItem>) = shapes().filter(|i| !i.is_transparent()).partition(|i| in_view(i, view_proj));
+                seen.sort_by_key(key);
+                if self.views.is_empty() {
+                    unseen.clear();
+                }
+                unseen.sort_by_key(key);
+                seen.extend(unseen);
+                seen
             }
             Stage::Transparent => {
                 let eye = frame.camera.position;
-                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent()).collect();
+                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent() && in_view(i, view_proj)).collect();
                 transparent.sort_by(|a, b| distance(b.model, eye).total_cmp(&distance(a.model, eye)));
                 transparent
             }
@@ -310,10 +319,17 @@ impl DrawPath for Path3d {
             pass.set_bind_group(0, shared.globals, &[]);
             pass.set_bind_group(1, &self.shadow_face_group, &[(face as u64 * FACE_STRIDE) as u32]);
             pass.set_vertex_buffer(1, shared.instances.slice(..));
+            // Only the shapes this face sees, in runs of one mesh drawn as one instanced call.
+            let seen: Vec<bool> = opaque.iter().map(|i| in_view(i, faces[face])).collect();
             let mut start = 0usize;
             while start < opaque.len() {
                 let head = opaque[start];
-                let run = opaque[start..].iter().take_while(|i| (mesh_key(i), i.part) == (mesh_key(head), head.part)).count();
+                if !seen[start] {
+                    start += 1;
+                    continue;
+                }
+                let run =
+                    opaque[start..].iter().zip(&seen[start..]).take_while(|(i, seen)| **seen && (mesh_key(i), i.part) == (mesh_key(head), head.part)).count();
                 if let Some(mesh) = shared.mesh(head) {
                     let at = first + start as u32;
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -338,6 +354,9 @@ impl DrawPath for Path3d {
                 }
             }
             Stage::Opaque => {
+                // The shapes the camera sees come first; the rest only cast shadows.
+                let view_proj = shared.frame.camera.view_proj();
+                let items = &items[..items.partition_point(|i| in_view(i, view_proj))];
                 // Runs of opaque items that share a material, a mesh and images are drawn as one instanced call.
                 self.draw_runs(pass, shared, items, first, drawn, |path, key| path.pipeline(key, false));
                 // Outlines of the opaque shapes whose material has one: their back faces, grown.

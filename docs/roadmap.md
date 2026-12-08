@@ -328,6 +328,9 @@ What a larger 3D scene needs to stay fast and look finished.
 
 - **Culling.** Objects outside the camera's view (and a light's, for shadows) are not drawn; later,
   objects hidden behind others.
+  (Done for the view and for lights: a shape is drawn when any of its box is inside the camera's
+  view, and into each shadow map face that sees it; shapes out of view still cast shadows into it.
+  Hiding what is behind other shapes is still to come.)
 - **Many copies drawn at once.** Objects that share a mesh and material draw as one instanced call;
   static objects can be merged.
 - **Level of detail.** A model gives simpler meshes for distance (from Blender, objects named for

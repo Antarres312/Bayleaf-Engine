@@ -1487,3 +1487,29 @@ fn a_shape_far_out_of_view_leaves_the_sun_s_shadows_in_view_as_sharp() {
         .count();
     assert!(changed < 8, "{changed} pixels of the view changed with a box far out of it");
 }
+
+#[test]
+fn a_shape_out_of_view_is_not_drawn_but_still_casts_its_shadow_into_it() {
+    let Some(gpu) = gpu() else { return };
+    // A sun at 45 degrees toward -z, over a floor the camera looks straight down at.
+    let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-45.0, 0.0, 0.0]);
+    let camera = top_down();
+    let render = |pillar: bool| {
+        let mut scene = floor_scene(std::slice::from_ref(&sun));
+        if pillar {
+            // Twenty units tall, beyond the view's edge: its shadow reaches across the middle.
+            let id = mesh(&mut scene, "cube", [0.0, 10.0, 12.0]);
+            scene.set_component(id, "transform", json!({"position": [0, 10, 12], "rotation": [0, 0, 0], "scale": [1, 20, 1]})).unwrap();
+        }
+        let frame = extract(&scene, camera, OPTIONS);
+        gpu.render_counted(&frame, 64, 64, bayleaf_render::DEFAULT_SAMPLES).unwrap()
+    };
+    let (without, drawn_without) = render(false);
+    let (with, drawn_with) = render(true);
+    assert_eq!(drawn_with.triangles, drawn_without.triangles, "the pillar out of view is not drawn");
+    let frame = extract(&floor_scene(&[]), camera, OPTIONS);
+    let (middle, aside) = (camera_pixel(&frame.camera, Vec3::ZERO, 64), camera_pixel(&frame.camera, Vec3::new(3.0, 0.0, 0.0), 64));
+    let at = |image: &bayleaf_render::Image, (x, y): (u32, u32)| brightness(image.pixel(x, y).unwrap());
+    assert!(at(&with, aside) > at(&with, middle) + 60, "its shadow falls across the middle: {} beside {}", at(&with, middle), at(&with, aside));
+    assert!(at(&without, middle).abs_diff(at(&without, aside)) < 30, "and only its");
+}
