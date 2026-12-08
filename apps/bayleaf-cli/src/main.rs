@@ -78,7 +78,7 @@ struct Step {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let registry = CommandRegistry::with_builtins();
-    let mut session = Session::default();
+    let mut session = bayleaf_ui_egui::with_interface_pictures(Session::default());
     match cli.command {
         Cmd::Commands => {
             println!("{}", serde_json::to_string_pretty(&registry.list(&session))?);
@@ -119,7 +119,8 @@ fn main() -> anyhow::Result<()> {
                     mcp::serve(&mut BridgeBackend::new(client), std::io::BufReader::new(std::io::stdin()), stdout.lock())?;
                 }
                 None => {
-                    let mut backend = LocalBackend::new(confinement);
+                    let mut backend =
+                        LocalBackend::new(confinement).with_interface_painter(Box::new(bayleaf_ui_egui::interface_picture::InterfacePictures::default()));
                     if let Some(scene) = scene {
                         backend.execute("scene.open", &json!({ "path": scene })).map_err(anyhow::Error::msg)?;
                     }

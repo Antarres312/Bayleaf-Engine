@@ -70,7 +70,7 @@
     "label": "Render Image…",
     "menu": "",
     "shortcut": "",
-    "params": "{path?, width?, height?, camera?, grid?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side). camera: an object with a camera component; default: the first camera in the scene, else a view framing every object",
+    "params": "{path?, width?, height?, camera?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; default: the first camera in the scene, else a view framing every object. time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
     "prompt": "none",
     "enabled": true
   },

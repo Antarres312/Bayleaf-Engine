@@ -582,6 +582,7 @@ dependencies = [
  "anyhow",
  "bayleaf-automation",
  "bayleaf-engine",
+ "bayleaf-ui-egui",
  "clap",
  "serde",
  "serde_json",

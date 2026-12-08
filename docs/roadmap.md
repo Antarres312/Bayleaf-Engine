@@ -78,6 +78,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   key button beside a field adds its track. `timeline.key.move` takes `scale` and `pivot`.)
 - **`scene.render` draws everything the views draw.** It leaves out particles and interfaces and
   always draws time 0, so a headless picture of a scene differs from the Game view.
+  (Done: particles, world panels and screen interfaces are in the picture, the interfaces painted
+  on the CPU by the editor's layer, which `bayleaf-cli` and the editor install; `time` picks the
+  moment, the particles run up to it, and while the game plays the picture is of its moment.)
 - **Scripts change the scene's lighting while playing.** The sky, the light around everything and fog
   come from a lighting asset that scripts cannot touch; only lights are reachable today.
 - **Set Component says when it does nothing.** Setting a component an object does not have is

@@ -64,9 +64,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Render Image…",
             menu: "",
             shortcut: "",
-            params: "{path?, width?, height?, camera?, grid?}; writes a PNG, or without a path returns it as {png: base64} \
-                     (at most 2048 on a side). camera: an object with a camera component; \
-                     default: the first camera in the scene, else a view framing every object",
+            params: "{path?, width?, height?, camera?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} \
+                     (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera \
+                     component; default: the first camera in the scene, else a view framing every object. time: the \
+                     moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -411,7 +412,14 @@ struct RenderParams {
     camera: Option<StableId>,
     #[serde(default)]
     grid: bool,
+    #[serde(default)]
+    time: Option<f64>,
 }
+
+/// Latest moment `scene.render` draws, in seconds: the particles are run up to it.
+const MAX_RENDER_TIME: f64 = 600.0;
+/// Step the particles are run in up to the moment drawn, in seconds.
+const PARTICLE_STEP: f64 = 1.0 / 30.0;
 
 fn default_width() -> u32 {
     1280
@@ -432,6 +440,20 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     if !(1..=largest).contains(&p.width) || !(1..=largest).contains(&p.height) {
         return Err(CommandError::BadParams(format!("width and height must be between 1 and {largest}")));
     }
+    if p.time.is_some_and(|t| !(0.0..=MAX_RENDER_TIME).contains(&t)) {
+        return Err(CommandError::BadParams(format!("time must be between 0 and {MAX_RENDER_TIME} seconds")));
+    }
+    // While the game plays, its moment and its particles; otherwise the particles as they would be
+    // that long after the start.
+    let time = p.time.unwrap_or_else(|| session.play_time());
+    let started;
+    let particles = match (session.particles(), p.time) {
+        (Some(live), None) => live,
+        _ => {
+            started = particles_at(session, time);
+            &started
+        }
+    };
     let scene = &session.scene;
     let aspect = p.width as f32 / p.height as f32;
     let viewport = bayleaf_render::Viewport::new(p.width as f32, p.height as f32);
@@ -459,26 +481,78 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
         None => bayleaf_render::camera_object(scene),
     };
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: camera_object };
-    let options = bayleaf_render::FrameOptions { show_grid: p.grid, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
-    let frame = {
+    let options = bayleaf_render::FrameOptions { show_grid: p.grid, selected: None, time: time as f32, shadows: graphics.shadows(), effects };
+    let mut frame = {
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
+    frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets, crate::draw_paths(session).particles_as_sprites()));
     let mut warnings = assets.warnings;
+    // The interfaces, by the painter the program installed: those in the world into the frame,
+    // the screen's over the picture.
+    let mut painter = session.interface_painter.take();
+    let screen = match painter.as_mut() {
+        Some(painter) => {
+            frame.items.extend(painter.world(session, &frame.camera));
+            painter.screen(session, p.width, p.height)
+        }
+        None => {
+            if has_interfaces(&session.scene) {
+                warnings.push("the scene's interfaces are not in the picture: this program cannot draw them".to_owned());
+            }
+            None
+        }
+    };
+    session.interface_painter = painter;
     let gpu = bayleaf_render::HeadlessGpu::new().map_err(|e| CommandError::Failed(e.to_string()))?.with_paths(&crate::draw_paths(session).makers());
     let samples = bayleaf_render::usable_samples(graphics.samples(), gpu.supported_samples());
     if samples != graphics.samples() {
         warnings.push(format!("this GPU cannot draw {} samples a pixel, so the picture has {samples}", graphics.samples()));
     }
-    let image = gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
+    let mut image = gpu.render_with_samples(&frame, p.width, p.height, samples).map_err(|e| CommandError::Failed(e.to_string()))?;
+    if let Some(layer) = screen {
+        over(&mut image.pixels, &layer);
+    }
     match path {
         Some(path) => {
             image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "path": path, "width": p.width, "height": p.height, "camera": source, "warnings": warnings }))
+            Ok(json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "warnings": warnings }))
         }
         None => {
             let png = image.png_bytes().map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "png": base64(&png), "width": p.width, "height": p.height, "camera": source, "warnings": warnings }))
+            Ok(json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "warnings": warnings }))
+        }
+    }
+}
+
+/// The scene's particles `time` seconds after the start, run in small steps from it.
+fn particles_at(session: &Session, time: f64) -> bayleaf_particles::Particles {
+    let mut particles = bayleaf_particles::Particles::new();
+    particles.set_base(session.script_dir());
+    particles.step(&session.scene, 0.0);
+    let mut left = time;
+    while left > 0.0 {
+        let step = left.min(PARTICLE_STEP);
+        particles.step(&session.scene, step as f32);
+        left -= step;
+    }
+    particles
+}
+
+/// Whether any object shows an interface.
+fn has_interfaces(scene: &Scene) -> bool {
+    scene.world_matrices().into_iter().any(|(id, _)| scene.get::<bayleaf_scene::components::Interface>(id).is_some_and(|c| !c.layout.is_empty()))
+}
+
+/// Lays `layer` (premultiplied RGBA) over `pixels` (RGBA) of the same size.
+fn over(pixels: &mut [u8], layer: &[u8]) {
+    if pixels.len() != layer.len() {
+        return;
+    }
+    for (to, from) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(layer.as_chunks::<4>().0) {
+        let keep = 255 - u32::from(from[3]);
+        for (t, f) in to.iter_mut().zip(from) {
+            *t = (u32::from(*f) + (u32::from(*t) * keep + 127) / 255).min(255) as u8;
         }
     }
 }

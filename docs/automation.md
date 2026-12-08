@@ -59,7 +59,12 @@ The server also offers resources, which a client can read and subscribe to:
 After `resources/subscribe`, the server sends `notifications/resources/updated` when the resource
 changes: after each request, and every half second while none arrives. That includes changes you
 make in the editor in bridge mode. `scene.render` without a `path` returns the picture as base64 PNG
-(`{png}`, at most 2048 pixels on a side); with a path it writes the file as before. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
+(`{png}`, at most 2048 pixels on a side); with a path it writes the file as before. The picture holds
+what the Game view shows: the particles, the interfaces standing in the world and those over the screen
+(painted by `bayleaf-cli` and the editor; a program without the editor's layer leaves them out and says
+so in `warnings`). `time` picks the moment, in seconds: the particles are run up to it from the start
+(scripts and physics do not run); while the game plays it defaults to the game's moment and its own
+particles. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
 pixel as a whole number of the picture's pixels and stands on whole pixels, as in the Game view and the player.
 
 To add it to Claude Code, put this in the project's `.mcp.json` (paths are examples):

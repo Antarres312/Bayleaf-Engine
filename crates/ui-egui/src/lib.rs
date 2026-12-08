@@ -27,6 +27,7 @@ mod hierarchy;
 pub mod i18n;
 mod input_editor;
 mod inspector;
+pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
 mod new_project_window;
@@ -184,11 +185,17 @@ pub struct Editor {
     project_settings: project_settings::Shown,
 }
 
+/// `session`, drawing the game's interfaces into the pictures `scene.render` makes.
+pub fn with_interface_pictures(mut session: Session) -> Session {
+    session.set_interface_painter(Box::new(interface_picture::InterfacePictures::default()));
+    session
+}
+
 impl Default for Editor {
     fn default() -> Self {
         Self {
             registry: CommandRegistry::with_builtins(),
-            session: Session::default(),
+            session: with_interface_pictures(Session::default()),
             status: String::new(),
             selected: None,
             also_selected: Vec::new(),

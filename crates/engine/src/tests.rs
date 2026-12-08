@@ -179,7 +179,14 @@ fn render_refuses_bad_sizes_and_non_camera_objects_before_writing() {
     let mut session = Session::default();
     let id = create(&registry, &mut session, json!({}));
     let path = std::env::temp_dir().join(format!("bayleaf-render-refused-{}.png", std::process::id()));
-    for params in [json!({"path": path, "width": 0}), json!({"path": path, "height": 100_000}), json!({"path": path, "camera": id})] {
+    for params in [
+        json!({"path": path, "width": 0}),
+        json!({"path": path, "height": 100_000}),
+        json!({"path": path, "camera": id}),
+        json!({"path": path, "time": -1}),
+        json!({"path": path, "time": 1e9}),
+        json!({"path": path, "time": "noon"}),
+    ] {
         assert!(registry.execute(&mut session, "scene.render", &params).is_err(), "accepted {params}");
     }
     assert!(!path.exists());
@@ -2383,6 +2390,60 @@ fn a_smooth_sprites_edge_shows_its_own_pixels_not_the_images_other_side() {
     let (middle, left_edge) = (at(32, 32), at(16, 32));
     assert!(middle[0] > 100 && middle[2] > 100, "the two halves meet smoothly in the middle: {middle:?}");
     assert!(left_edge[0] > 200 && left_edge[2] < 40, "the left edge is the image's own red: {left_edge:?}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// Lays a red band over the top half of every picture, as an interface would.
+struct Banner;
+
+impl crate::InterfacePainter for Banner {
+    fn screen(&mut self, _: &mut Session, width: u32, height: u32) -> Option<Vec<u8>> {
+        let mut layer = vec![0; (width * height * 4) as usize];
+        for pixel in layer.as_chunks_mut::<4>().0.iter_mut().take((width * height / 2) as usize) {
+            pixel.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        Some(layer)
+    }
+
+    fn world(&mut self, _: &mut Session, _: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_rendered_picture_shows_the_particles_of_its_moment_and_the_interfaces() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-render-moment-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    let emitter = create(&registry, &mut session, json!({"name": "Sparks"}));
+    registry.execute(&mut session, "scene.component.add", &json!({"id": emitter, "component": "particleEmitter"})).unwrap();
+    let render = |session: &mut Session, name: &str, extra: Value| {
+        let mut params = json!({"path": base.join(name), "width": 64, "height": 64});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let result = registry.execute(session, "scene.render", &params).ok()?;
+        Some((bayleaf_render::assets::load_image(&base.join(name)).unwrap(), result))
+    };
+    let Some((start, result)) = render(&mut session, "start.png", json!({})) else {
+        return; // no GPU here
+    };
+    assert_eq!(result["time"], 0.0, "out of play mode a picture shows the start");
+    let (later, result) = render(&mut session, "later.png", json!({"time": 1.5})).unwrap();
+    assert_eq!(result["time"], 1.5);
+    assert!(start.rgba != later.rgba, "a second and a half in, the emitter has sent out particles");
+
+    // An interface is left out, and the picture says so, unless the program can paint it.
+    let menu = json!({"layout": "menu.bui", "visible": true, "order": 0});
+    create(&registry, &mut session, json!({"name": "Menu", "components": {"interface": menu}}));
+    let (_, result) = render(&mut session, "plain.png", json!({})).unwrap();
+    assert!(result["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("interfaces")), "{result}");
+    session.set_interface_painter(Box::new(Banner));
+    let (banner, result) = render(&mut session, "banner.png", json!({})).unwrap();
+    assert!(!result["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("interfaces")), "{result}");
+    let at = |x: usize, y: usize| &banner.rgba[(y * 64 + x) * 4..(y * 64 + x) * 4 + 3];
+    assert_eq!(at(10, 5), [255, 0, 0], "the interface is over the top half");
+    assert_ne!(at(10, 60), [255, 0, 0], "and only there");
     std::fs::remove_dir_all(&base).ok();
 }
 

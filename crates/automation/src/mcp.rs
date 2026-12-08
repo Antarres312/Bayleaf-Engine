@@ -38,6 +38,12 @@ impl LocalBackend {
         session.set_confinement(Some(confinement));
         Self { registry: CommandRegistry::with_builtins(), session }
     }
+
+    /// Lets `scene.render` draw the game's interfaces with `painter`.
+    pub fn with_interface_painter(mut self, painter: Box<dyn bayleaf_engine::InterfacePainter>) -> Self {
+        self.session.set_interface_painter(painter);
+        self
+    }
 }
 
 impl Backend for LocalBackend {

@@ -181,7 +181,7 @@ pub struct View<'a> {
 }
 
 /// A panel's place in the world: at its object, turned with it or toward the eye, sized.
-fn panel_matrix(world: DMat4, component: &Interface, eye: DVec3) -> DMat4 {
+pub(crate) fn panel_matrix(world: DMat4, component: &Interface, eye: DVec3) -> DMat4 {
     let size = DMat4::from_scale(DVec3::new(f64::from(component.size[0]), f64::from(component.size[1]), 1.0));
     if !component.face_camera {
         return world * size;
@@ -207,7 +207,7 @@ fn hit(model: bayleaf_core::math::Mat4, origin: Vec3, direction: Vec3) -> Option
 }
 
 /// The picture's id, apart from images read from files (theirs are hashes of their paths).
-fn picture_id(object: StableId, points: [u32; 2]) -> u64 {
+pub(crate) fn picture_id(object: StableId, points: [u32; 2]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     ("world interface", object.as_u128(), points).hash(&mut hasher);
     hasher.finish() | 1
@@ -220,13 +220,7 @@ impl WorldInterfaces {
     pub fn prepare(&mut self, view: View<'_>, session: &mut Session, cache: &mut GameInterfaces, items: &mut Vec<DrawItem>) -> bool {
         let View { gpu, renderer, camera, pointer, interactive, rect } = view;
         self.accessible.clear();
-        let scene = session.scene();
-        let list: Vec<(StableId, Interface, DMat4)> = scene
-            .world_matrices()
-            .into_iter()
-            .filter_map(|(id, world)| scene.get::<Interface>(id).filter(|c| c.space == "world" && !c.layout.is_empty()).map(|c| (id, c.clone(), world)))
-            .filter(|(id, c, _)| session.interface_state(*id).and_then(|s| s.visible).unwrap_or(c.visible))
-            .collect();
+        let list = shown(session);
         self.panels.retain(|id, _| list.iter().any(|(l, _, _)| l == id));
         let eye = camera.origin + camera.position.as_dvec3();
         let ray = pointer.ndc.map(|ndc| camera.ray(ndc));
@@ -235,7 +229,7 @@ impl WorldInterfaces {
         let mut nearest: Option<(f32, StableId, Vec2)> = None;
         for (id, component, world) in list {
             let model = camera.relative(panel_matrix(world, &component, eye));
-            let points = component.size.map(|s| (s * component.points_per_unit).clamp(16.0, MAX_PANEL_POINTS).round() as u32);
+            let points = panel_points(&component);
             if let Some(ray) = ray.filter(|_| interactive)
                 && let Some((t, spot)) = hit(model, ray.origin, ray.direction)
                 && nearest.is_none_or(|(best, _, _)| t < best)
@@ -301,25 +295,46 @@ impl WorldInterfaces {
             }
             paint(gpu, panel, output);
             renderer.set_texture(panel.image.id, panel.texture.clone(), panel.view.clone());
-            items.push(DrawItem {
-                object: id,
-                shape: bayleaf_engine::scene::components::Shape::Quad,
-                model,
-                color: Vec4::ONE,
-                metallic: 0.0,
-                roughness: 1.0,
-                unlit: true,
-                material: None,
-                mesh: None,
-                textures: vec![Some(Arc::clone(&panel.image))],
-                part: None,
-                additive: false,
-                uv_rect: bayleaf_render::WHOLE_IMAGE,
-                skin: None,
-                sprite: None,
-            });
+            items.push(panel_item(id, model, Arc::clone(&panel.image)));
         }
         blocked
+    }
+}
+
+/// How many points wide and high a panel's picture is.
+pub(crate) fn panel_points(component: &Interface) -> [u32; 2] {
+    component.size.map(|s| (s * component.points_per_unit).clamp(16.0, MAX_PANEL_POINTS).round() as u32)
+}
+
+/// The interfaces standing in the world that show now, with their objects' matrices.
+pub(crate) fn shown(session: &Session) -> Vec<(StableId, Interface, DMat4)> {
+    let scene = session.scene();
+    scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, world)| scene.get::<Interface>(id).filter(|c| c.space == "world" && !c.layout.is_empty()).map(|c| (id, c.clone(), world)))
+        .filter(|(id, c, _)| session.interface_state(*id).and_then(|s| s.visible).unwrap_or(c.visible))
+        .collect()
+}
+
+/// The panel of object `object`'s interface: a quad at `model` showing `picture`, unlit.
+pub(crate) fn panel_item(object: StableId, model: bayleaf_core::math::Mat4, picture: Arc<bayleaf_render::assets::Image>) -> DrawItem {
+    DrawItem {
+        object,
+        shape: bayleaf_engine::scene::components::Shape::Quad,
+        model,
+        color: Vec4::ONE,
+        metallic: 0.0,
+        roughness: 1.0,
+        unlit: true,
+        material: None,
+        mesh: None,
+        textures: vec![Some(picture)],
+        part: None,
+        additive: false,
+        uv_rect: bayleaf_render::WHOLE_IMAGE,
+        skin: None,
+        sprite: None,
     }
 }
 

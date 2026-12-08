@@ -235,6 +235,20 @@ pub struct Session {
     timeline: Option<timeline_cmds::TimelineDoc>,
     /// Animation players and the poses the views draw.
     animation: animation::Animation,
+    /// Paints the game's interfaces into `scene.render`'s pictures, where the program has one.
+    interface_painter: Option<Box<dyn InterfacePainter>>,
+}
+
+/// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
+/// the engine does not reach, so a program that renders pictures with them installs one
+/// ([`Session::set_interface_painter`]); without it a picture leaves them out and says so.
+pub trait InterfacePainter: Send {
+    /// The screen's interfaces over a picture `width` by `height` pixels: rows of premultiplied
+    /// RGBA, or `None` when the scene shows none.
+    fn screen(&mut self, session: &mut Session, width: u32, height: u32) -> Option<Vec<u8>>;
+    /// The interfaces standing in the world, each a panel showing its picture, for the frame
+    /// `camera` sees.
+    fn world(&mut self, session: &mut Session, camera: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem>;
 }
 
 /// How important a console line is.
@@ -360,6 +374,11 @@ impl Session {
             let excess = self.console.len() - CONSOLE_LIMIT;
             self.console.drain(..excess);
         }
+    }
+
+    /// Lets `scene.render` draw the game's interfaces (see [`InterfacePainter`]).
+    pub fn set_interface_painter(&mut self, painter: Box<dyn InterfacePainter>) {
+        self.interface_painter = Some(painter);
     }
 
     /// Limits file access to the given folders (automation), or lifts the limit with `None`.
