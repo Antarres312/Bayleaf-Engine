@@ -30,7 +30,7 @@ use std::sync::mpsc::{Receiver, channel};
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DQuat, DVec3};
 use bayleaf_scene::Scene;
-use bayleaf_scene::components::{BodyKind, Transform};
+use bayleaf_scene::components::{BodyKind, Layer, Transform};
 
 /// Length of one physics step, in seconds.
 pub const STEP: f32 = 1.0 / 60.0;
@@ -158,11 +158,75 @@ impl CastShape {
     }
 }
 
-/// What a query leaves out: one object's own body, and the colliders of objects already met.
+/// Which layers meet which: bit `j` of `meets[i]` is set when what is on layer `i` meets what is on
+/// layer `j` (collides, touches a trigger, stops a character). Every layer meets every other by
+/// default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerTable {
+    meets: [u32; 32],
+}
+
+impl Default for LayerTable {
+    fn default() -> Self {
+        Self { meets: [u32::MAX; 32] }
+    }
+}
+
+impl LayerTable {
+    /// The table `meets` gives, kept even: two layers meet only when each says it meets the other.
+    pub fn new(meets: [u32; 32]) -> Self {
+        let mut even = [0u32; 32];
+        for (i, row) in even.iter_mut().enumerate() {
+            for j in 0..32 {
+                if meets[i] & (1 << j) != 0 && meets[j] & (1 << i) != 0 {
+                    *row |= 1 << j;
+                }
+            }
+        }
+        Self { meets: even }
+    }
+
+    /// The layers `layer` meets, one bit each; none for a layer past the last.
+    pub fn meets_of(&self, layer: u8) -> u32 {
+        self.meets.get(usize::from(layer)).copied().unwrap_or(0)
+    }
+}
+
+/// What a query looks at: colliders on the layers `layers` has a bit for (bit `n` for layer `n`),
+/// leaving out `skip`'s own body. Triggers are always left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filter {
+    pub skip: Option<StableId>,
+    pub layers: u32,
+}
+
+impl Filter {
+    /// Every layer, leaving nothing out.
+    pub const ALL: Filter = Filter { skip: None, layers: u32::MAX };
+
+    /// Every layer, leaving out `id`'s own body.
+    pub fn skipping(id: StableId) -> Self {
+        Self { skip: Some(id), ..Self::ALL }
+    }
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// What a query leaves out: what its filter does, and the colliders of objects already met.
 #[derive(Clone, Copy)]
 pub(crate) struct Leave<'a> {
-    pub(crate) body: Option<StableId>,
+    pub(crate) filter: Filter,
     pub(crate) objects: &'a [StableId],
+}
+
+impl Leave<'_> {
+    fn only(filter: Filter) -> Self {
+        Leave { filter, objects: &[] }
+    }
 }
 
 /// How precisely physics counts positions.
@@ -182,8 +246,8 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 #[cfg(feature = "three")]
 mod single {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
-        STEP_SLACK, Scene, StableId, Transform, channel, shown,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
+        STEP, STEP_SLACK, Scene, StableId, Transform, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
     use rapier3d::control as ctl;
@@ -207,8 +271,8 @@ mod single {
 #[cfg(feature = "three")]
 mod double {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
-        STEP_SLACK, Scene, StableId, Transform, channel, shown,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
+        STEP, STEP_SLACK, Scene, StableId, Transform, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
     use rapier3d_f64::control as ctl;
@@ -232,8 +296,8 @@ mod double {
 #[cfg(feature = "two")]
 mod single2 {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
-        STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
+        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
     };
     use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
@@ -257,8 +321,8 @@ mod single2 {
 #[cfg(feature = "two")]
 mod double2 {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
-        STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
+        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
     };
     use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
@@ -308,29 +372,29 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision) -> Option<Self> {
+    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
-            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity))),
-            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity))),
+            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers))),
+            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, layers))),
         });
         #[cfg(not(feature = "three"))]
         {
-            let _ = (scene, gravity, precision);
+            let _ = (scene, gravity, precision, layers);
             None
         }
     }
 
     /// The 2D world, if this build has it.
-    fn two(scene: &Scene, gravity: [f64; 3], precision: Precision, tile_sets: TileSets) -> Option<Self> {
+    fn two(scene: &Scene, gravity: [f64; 3], precision: Precision, tile_sets: TileSets, layers: LayerTable) -> Option<Self> {
         #[cfg(feature = "two")]
         return Some(match precision {
-            Precision::Single => Backend::Single2(Box::new(single2::World::build(scene, gravity, tile_sets))),
-            Precision::Double => Backend::Double2(Box::new(double2::World::build(scene, gravity, tile_sets))),
+            Precision::Single => Backend::Single2(Box::new(single2::World::build(scene, gravity, tile_sets, layers))),
+            Precision::Double => Backend::Double2(Box::new(double2::World::build(scene, gravity, tile_sets, layers))),
         });
         #[cfg(not(feature = "two"))]
         {
-            let _ = (scene, gravity, precision, tile_sets);
+            let _ = (scene, gravity, precision, tile_sets, layers);
             None
         }
     }
@@ -339,6 +403,15 @@ impl Backend {
 /// The tile sets Tile Maps name, by the path they name them with: where 2D physics finds which
 /// tiles are solid. Maps whose tile set is not here have no colliders.
 pub type TileSets = HashMap<String, std::sync::Arc<bayleaf_scene::tiles::TileSet>>;
+
+/// What a world is built with beyond its gravity, precision and worlds.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    /// The tile sets Tile Maps name, by the path they name them with.
+    pub tile_sets: TileSets,
+    /// Which layers meet which.
+    pub layers: LayerTable,
+}
 
 /// Which worlds [`Physics::build_worlds`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,15 +442,15 @@ impl Physics {
 
     /// The worlds `worlds` asks for that this build has, with `gravity` (the 2D world leaves out its Z).
     pub fn build_worlds(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds) -> Self {
-        Self::build_with_tiles(scene, gravity, precision, worlds, TileSets::new())
+        Self::build_with(scene, gravity, precision, worlds, Extras::default())
     }
 
-    /// As [`Physics::build_worlds`], with the tile sets the scene's Tile Maps name, so their solid
-    /// tiles collide in the 2D world.
-    pub fn build_with_tiles(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, tile_sets: TileSets) -> Self {
+    /// As [`Physics::build_worlds`], with what [`Extras`] adds: the tile sets the scene's Tile Maps
+    /// name, so their solid tiles collide in the 2D world, and which layers meet.
+    pub fn build_with(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, extras: Extras) -> Self {
         Self {
-            three: if worlds.three { Backend::three(scene, gravity, precision) } else { None },
-            two: if worlds.two { Backend::two(scene, gravity, precision, tile_sets) } else { None },
+            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers) } else { None },
+            two: if worlds.two { Backend::two(scene, gravity, precision, extras.tile_sets, extras.layers) } else { None },
             precision,
         }
     }
@@ -474,23 +547,23 @@ impl Physics {
     }
 
     /// The first collider a ray hits within `max` (`direction` need not be unit length), leaving out
-    /// `skip`'s body and triggers: the object, the distance, the hit point and the surface normal.
+    /// triggers and what `filter` leaves out: the object, the distance, the hit point and the surface normal.
     /// In the 2D world the ray goes along its X and Y at every Z, as 2D bodies meet.
-    pub fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<RayHit> {
+    pub fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, filter: Filter) -> Option<RayHit> {
         let direction = direction.try_normalize()?;
         let (object, distance, normal) =
-            self.backends().filter_map(|b| on!(b, w => w.raycast(origin, direction, max, skip))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+            self.backends().filter_map(|b| on!(b, w => w.raycast(origin, direction, max, Leave::only(filter)))).min_by(|a, b| a.1.total_cmp(&b.1))?;
         Some(RayHit { object, distance, point: origin + direction * distance, normal })
     }
 
     /// The first collider a shape hits when it moves from `origin`, turned by `rotation`, along
-    /// `direction` (need not be unit length) up to `max`, leaving out `skip`'s body and triggers.
+    /// `direction` (need not be unit length) up to `max`, leaving out triggers and what `filter` leaves out.
     /// A shape that starts touching a collider hits it at distance 0. In the 2D world the shape
     /// moves along its X and Y at every Z, turned only about Z, as 2D bodies meet; the point is
     /// then at the depth the shape's centre has when it touches. `None` for a shape that is not
     /// finite or not larger than nothing.
-    pub fn shape_cast(&self, shape: CastShape, origin: DVec3, rotation: DQuat, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<RayHit> {
-        self.shape_cast_leaving(shape, origin, rotation, direction, max, Leave { body: skip, objects: &[] })
+    pub fn shape_cast(&self, shape: CastShape, origin: DVec3, rotation: DQuat, direction: DVec3, max: f64, filter: Filter) -> Option<RayHit> {
+        self.shape_cast_leaving(shape, origin, rotation, direction, max, Leave::only(filter))
     }
 
     /// As [`shape_cast`](Self::shape_cast), leaving out what `leave` names.
@@ -507,9 +580,10 @@ impl Physics {
 
     /// Every collider a ray meets within `max`, as [`raycast`](Self::raycast) finds the first: each
     /// object once, where the ray first meets it, nearest first, at most `limit` of them.
-    pub fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>, limit: usize) -> Vec<RayHit> {
+    pub fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, filter: Filter, limit: usize) -> Vec<RayHit> {
         let Some(direction) = direction.try_normalize() else { return Vec::new() };
-        let mut hits: Vec<(StableId, f64, DVec3)> = self.backends().flat_map(|b| on!(b, w => w.raycast_all(origin, direction, max, skip))).collect();
+        let mut hits: Vec<(StableId, f64, DVec3)> =
+            self.backends().flat_map(|b| on!(b, w => w.raycast_all(origin, direction, max, Leave::only(filter)))).collect();
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         let mut seen = std::collections::HashSet::new();
         hits.into_iter()
@@ -529,26 +603,26 @@ impl Physics {
         rotation: DQuat,
         direction: DVec3,
         max: f64,
-        skip: Option<StableId>,
+        filter: Filter,
     ) -> impl Iterator<Item = RayHit> + '_ {
         let mut past: Vec<StableId> = Vec::new();
         std::iter::from_fn(move || {
-            let hit = self.shape_cast_leaving(shape, origin, rotation, direction, max, Leave { body: skip, objects: &past })?;
+            let hit = self.shape_cast_leaving(shape, origin, rotation, direction, max, Leave { filter, objects: &past })?;
             past.push(hit.object);
             Some(hit)
         })
     }
 
     /// The objects whose colliders a shape at `centre`, turned by `rotation`, touches or holds,
-    /// leaving out `skip`'s body and triggers, in no set order; at most `limit` of them. In the 2D
+    /// leaving out triggers and what `filter` leaves out, in no set order; at most `limit` of them. In the 2D
     /// world the shape meets 2D bodies at any Z, turned only about Z. Empty for a shape that is not
     /// finite or not larger than nothing.
-    pub fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, skip: Option<StableId>, limit: usize) -> Vec<StableId> {
+    pub fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, filter: Filter, limit: usize) -> Vec<StableId> {
         if !shape.sized() || !rotation.is_finite() || !centre.is_finite() {
             return Vec::new();
         }
         let rotation = rotation.normalize();
-        let mut found: Vec<StableId> = self.backends().flat_map(|b| on!(b, w => w.overlap(shape, centre, rotation, skip))).collect();
+        let mut found: Vec<StableId> = self.backends().flat_map(|b| on!(b, w => w.overlap(shape, centre, rotation, Leave::only(filter)))).collect();
         found.sort_unstable();
         found.dedup();
         found.truncate(limit);

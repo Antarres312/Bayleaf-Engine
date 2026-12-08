@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 36,
+  "version": 37,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -19,6 +19,7 @@
           "projection": "orthographic",
           "size": 5.5
         },
+        "layer": 5,
         "mesh": {
           "color": [
             0.800000011920929,

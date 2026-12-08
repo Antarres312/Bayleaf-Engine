@@ -116,6 +116,38 @@ impl SceneComponent for Tags {
     const REMOVABLE: bool = true;
 }
 
+/// How many layers a project has.
+pub const LAYERS: u8 = 32;
+
+/// The layers every project has, by number: what objects are on by default, the player's, and
+/// triggers'.
+pub const BUILT_IN_LAYERS: [&str; 3] = ["Default", "Player", "Triggers"];
+
+/// The layer an object is on, 0 to 31: physics meets only the layers the project says it meets,
+/// and queries look on the layers they are given. An object without one is on layer 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Layer(pub u8);
+
+impl Layer {
+    /// The layer of the object `id`: 0 without a Layer.
+    pub fn of(scene: &crate::Scene, id: bayleaf_core::StableId) -> u8 {
+        scene.get::<Layer>(id).map_or(0, |l| l.0)
+    }
+}
+
+impl SceneComponent for Layer {
+    const NAME: &'static str = "layer";
+    const LABEL: &'static str = "Layer";
+    const REMOVABLE: bool = true;
+    /// The Inspector shows it under the name.
+    const LISTED: bool = false;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.0 < LAYERS { Ok(()) } else { Err(format!("a layer is 0 to {}", LAYERS - 1)) }
+    }
+}
+
 /// Built-in mesh shapes, all one unit across and centred on the origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

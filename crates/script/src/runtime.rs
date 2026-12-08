@@ -204,6 +204,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_tile_sets(tile_sets))
     }
 
+    /// The project's layer names, by number, which scripts find layers by.
+    pub fn set_layer_names(&mut self, names: Vec<String>) {
+        each!(&mut self.0, host => host.set_layer_names(names))
+    }
+
     pub fn set_interface_values(&mut self, values: crate::InterfaceValues) {
         each!(&mut self.0, host => host.set_interface_values(values))
     }

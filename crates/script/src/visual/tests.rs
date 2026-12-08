@@ -411,6 +411,16 @@ fn every_node_kind_compiles_and_runs() {
     b.link(hit_log, "then", hit_move, "run");
     b.link(hits, "object", hit_move, "target");
     b.link(hits, "point", hit_move, "position");
+    // Layers: the one a hit object is on, and moving it to another.
+    let hit_layer = b.node("layerOf", json!({}));
+    b.link(hits, "object", hit_layer, "target");
+    let to_player = b.node("setLayer", json!({ "layer": "Player" }));
+    b.link(hit_move, "then", to_player, "run");
+    b.link(hits, "object", to_player, "target");
+    let layer_log = b.node("log", json!({ "message": "layer" }));
+    b.link(to_player, "then", layer_log, "run");
+    b.link(hit_layer, "name", layer_log, "text");
+    b.link(hit_layer, "number", layer_log, "value");
     // On Init, and text: every text node feeding a log behind a branch that stays false.
     let init = b.node("init", json!({}));
     let text_gate = b.node("branch", json!({}));
@@ -1078,6 +1088,48 @@ fn areas_and_every_ray_hit_find_colliders_only() {
         ["near Crate", "box Pole", "ray Crate", "ray Far"],
         "triggers and meshes without a collider are left out, the box is turned, the ray's hits come nearest first"
     );
+}
+
+#[test]
+fn rays_look_on_the_layers_they_are_given_and_objects_change_layer() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let hits = b.node("forEachRayHit", json!({ "origin": [-10.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0], "distance": 50.0, "layers": "player, Triggers" }));
+    b.link(update, "then", hits, "run");
+    let layer = b.node("layerOf", json!({}));
+    b.link(hits, "object", layer, "target");
+    let log = b.node("log", json!({ "message": "on" }));
+    b.link(hits, "each", log, "run");
+    b.link(layer, "name", log, "text");
+    b.link(layer, "number", log, "value");
+    let move_me = b.node("setLayer", json!({ "layer": "Triggers" }));
+    b.link(hits, "then", move_me, "run");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    let solid = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    for (name, at, layer) in [("Crate", 2.0, 0), ("Hero", 4.0, 1), ("Gate", 6.0, 2)] {
+        let object = scene.create_object(None, name).unwrap();
+        scene.add_component(object, "collider").unwrap();
+        scene.set_component(object, "collider", solid.clone()).unwrap();
+        scene.set(object, Transform { position: [at, 0.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+        if layer > 0 {
+            scene.set(object, bayleaf_scene::components::Layer(layer)).unwrap();
+        }
+    }
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["on Player 1", "on Triggers 2"], "the ray passes the crate on Default; names are found whatever their letter case");
+    assert_eq!(host.take_requests(), [crate::Request::SetLayer { by: id, object: id, layer: 2 }]);
+
+    // A layer the project has not named stops the script and says which.
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let nowhere = b.node("setLayer", json!({ "layer": "Nowhere" }));
+    b.link(update, "then", nowhere, "run");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_requests().is_empty());
+    let faults = host.take_faults();
+    assert!(faults.iter().any(|f| f.error.to_string().contains("Nowhere")), "{faults:?}");
 }
 
 #[test]

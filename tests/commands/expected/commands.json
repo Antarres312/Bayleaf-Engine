@@ -363,7 +363,7 @@
     "label": "Cast Physics Ray",
     "menu": "",
     "shortcut": "",
-    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
+    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false, layers?: [name | number]}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}. With layers, only colliders on those layers (Project Settings > Layers) count",
     "prompt": "none",
     "enabled": true
   },
@@ -372,7 +372,7 @@
     "label": "Cast Physics Shape",
     "menu": "",
     "shortcut": "",
-    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false, layers?: [name | number]}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}. With layers, only colliders on those layers count",
     "prompt": "none",
     "enabled": true
   },
@@ -381,7 +381,7 @@
     "label": "Find Colliders in an Area",
     "menu": "",
     "shortcut": "",
-    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], layers?: [name | number]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}. With layers, only colliders on those layers count",
     "prompt": "none",
     "enabled": true
   },
@@ -1041,7 +1041,7 @@
     "label": "Project Settings",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}), or the defaults and project: false outside a project",
+    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}), or the defaults and project: false outside a project",
     "prompt": "none",
     "enabled": true
   },
@@ -1734,5 +1734,14 @@
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; scenes outside a project use every module"
+  },
+  {
+    "id": "scene.object.setLayer",
+    "label": "Set Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], layer: name | number}: puts the objects on a layer of the project (Project Settings > Layers; 0 \"Default\", 1 \"Player\", 2 \"Triggers\", others as the project names them, by name or number 0 to 31). Physics meets only the layers the project's table says meet, and queries take the layers they look on. On Default an object needs no layer component, and it loses its own",
+    "prompt": "none",
+    "enabled": true
   }
 ]

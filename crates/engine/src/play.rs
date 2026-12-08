@@ -179,7 +179,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Cast Physics Ray",
             menu: "",
             shortcut: "",
-            params: "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
+            params: "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false, layers?: [name | number]}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}. With layers, only colliders on those layers (Project Settings > Layers) count",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -190,7 +190,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Cast Physics Shape",
             menu: "",
             shortcut: "",
-            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
+            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false, layers?: [name | number]}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}. With layers, only colliders on those layers count",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -201,7 +201,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Find Colliders in an Area",
             menu: "",
             shortcut: "",
-            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}",
+            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], layers?: [name | number]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}. With layers, only colliders on those layers count",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -438,9 +438,11 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
         })
         .with_natives(session.native_scripts.clone());
     // Before any script loads: a module that runs many objects is split for several threads then.
-    let game = crate::project_cmds::settings_of(session).game;
+    let project = crate::project_cmds::settings_of(session);
+    let game = project.game;
     host.set_parallel(game.script_threads);
     host.set_fuel_per_call(game.script_fuel);
+    host.set_layer_names(project.layers.all_names());
     match project_input(session) {
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
         Err(problem) => problems.push(format!("The project's Input Map: {problem}")),
@@ -463,7 +465,8 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
 /// physics off or neither module is on.
 #[cfg(any(feature = "physics", feature = "physics2d"))]
 fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
-    let settings = crate::project_cmds::settings_of(session).physics;
+    let project = crate::project_cmds::settings_of(session);
+    let settings = project.physics;
     let precision = match settings.precision {
         crate::project_cmds::PhysicsPrecision::Single => bayleaf_physics::Precision::Single,
         crate::project_cmds::PhysicsPrecision::Double => bayleaf_physics::Precision::Double,
@@ -473,8 +476,10 @@ fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
         two: cfg!(feature = "physics2d") && crate::modules::is_on(session, "physics2d"),
     };
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
+    let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
+    let extras = bayleaf_physics::Extras { tile_sets, layers };
     (settings.enabled && (worlds.three || worlds.two))
-        .then(|| bayleaf_physics::Physics::build_with_tiles(&session.scene, settings.gravity.map(f64::from), precision, worlds, tile_sets))
+        .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
 }
 
 /// Reads a scene file of the project for play: a `.bscene`, relative to the project folder.
@@ -976,6 +981,13 @@ fn apply_requests(session: &mut Session) {
                     session.log(Level::Error, format!("[{who}] could not spawn {prefab}: {error}"));
                 }
             }
+            Request::SetLayer { by, object, layer } => {
+                if let Err(error) = crate::layers::put_on(&mut session.scene, object, layer) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+                    session.log(Level::Error, format!("[{who}] could not put {target} on layer {layer}: {error}"));
+                }
+            }
             Request::SetField { by, object, component, field, value } => {
                 // The field keeps its shape (a colour keeps its alpha); the component checks the value.
                 let updated = session.scene.component(object, component).ok().and_then(|mut current| {
@@ -1041,6 +1053,7 @@ struct RaycastParams {
     distance: f64,
     #[serde(default)]
     all: bool,
+    layers: Option<Vec<crate::layers::LayerRef>>,
 }
 
 /// The most hits or objects a physics query gives back.
@@ -1057,19 +1070,26 @@ fn physics_raycast(session: &mut Session, params: &Value) -> Result<Value, Comma
     if !finite || p.direction.iter().all(|v| *v == 0.0) {
         return Err(CommandError::BadParams("give a finite origin, a direction that is not zero, and a distance of 0 or more".to_owned()));
     }
-    cast(session, p)
+    let layers = crate::project_cmds::settings_of(session).layers.mask(p.layers.as_deref())?;
+    cast(session, p, layers)
 }
 
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
+fn cast(session: &mut Session, p: RaycastParams, layers: u32) -> Result<Value, CommandError> {
     use bayleaf_core::math::DVec3;
     let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
     if p.all {
-        let hits = query_physics(session, |physics| Some(physics.raycast_all(origin, direction, p.distance, None, MAX_FOUND)))?;
+        let hits = query_physics(session, |physics| Some(physics.raycast_all(origin, direction, p.distance, looking_on(layers), MAX_FOUND)))?;
         return Ok(hits_value(session, hits.unwrap_or_default()));
     }
-    let hit = query_physics(session, |physics| physics.raycast(origin, direction, p.distance, None))?;
+    let hit = query_physics(session, |physics| physics.raycast(origin, direction, p.distance, looking_on(layers)))?;
     Ok(hit_value(session, hit))
+}
+
+/// A physics query looking on the layers `layers` has bits for.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn looking_on(layers: u32) -> bayleaf_physics::Filter {
+    bayleaf_physics::Filter { layers, ..bayleaf_physics::Filter::ALL }
 }
 
 /// Every hit of a ray or a cast shape, as a command gives them back.
@@ -1121,8 +1141,8 @@ fn hit_value(session: &Session, hit: Option<bayleaf_physics::RayHit>) -> Value {
 }
 
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
-fn cast(_: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
-    let _ = (p.distance, p.all);
+fn cast(_: &mut Session, p: RaycastParams, layers: u32) -> Result<Value, CommandError> {
+    let _ = (p.distance, p.all, layers);
     Err(CommandError::Failed("this build has no physics".to_owned()))
 }
 
@@ -1141,6 +1161,7 @@ struct CastShapeParams {
     distance: f64,
     #[serde(default)]
     all: bool,
+    layers: Option<Vec<crate::layers::LayerRef>>,
 }
 
 /// The kind of shape a `physics.castShape` asks for. Its sizes go with it, as halves: a ball's
@@ -1159,7 +1180,8 @@ fn physics_cast_shape(session: &mut Session, params: &Value) -> Result<Value, Co
         return Err(CommandError::BadParams("give a finite origin and rotation, a direction that is not zero, and a distance of 0 or more".to_owned()));
     }
     let shape = shape_asked(&p.shape, p.radius, p.size, p.height)?;
-    cast_shape(session, shape, &p)
+    let layers = crate::project_cmds::settings_of(session).layers.mask(p.layers.as_deref())?;
+    cast_shape(session, shape, &p, layers)
 }
 
 /// The shape a `physics.castShape` or `physics.overlap` asks for, with its sizes as halves.
@@ -1202,6 +1224,7 @@ struct OverlapParams {
     #[serde(default)]
     rotation: [f64; 3],
     origin: [f64; 3],
+    layers: Option<Vec<crate::layers::LayerRef>>,
 }
 
 fn physics_overlap(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -1210,7 +1233,8 @@ fn physics_overlap(session: &mut Session, params: &Value) -> Result<Value, Comma
         return Err(CommandError::BadParams("give a finite origin and rotation".to_owned()));
     }
     let shape = shape_asked(&p.shape, p.radius, p.size, p.height)?;
-    overlap(session, shape, &p)
+    let layers = crate::project_cmds::settings_of(session).layers.mask(p.layers.as_deref())?;
+    overlap(session, shape, &p, layers)
 }
 
 /// The physics shape of a shape asked for, and the turn its rotation in degrees gives.
@@ -1231,37 +1255,38 @@ fn physics_shape((kind, size): (CastShapeKind, [f64; 3]), rotation: [f64; 3]) ->
 }
 
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn overlap(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams) -> Result<Value, CommandError> {
+fn overlap(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams, layers: u32) -> Result<Value, CommandError> {
     let (shape, rotation) = physics_shape(shape, p.rotation);
     let centre = bayleaf_core::math::DVec3::from(p.origin);
-    let found = query_physics(session, |physics| Some(physics.overlap(shape, centre, rotation, None, MAX_FOUND)))?.unwrap_or_default();
+    let found = query_physics(session, |physics| Some(physics.overlap(shape, centre, rotation, looking_on(layers), MAX_FOUND)))?.unwrap_or_default();
     let objects: Vec<Value> = found.into_iter().map(|id| json!({"object": id, "name": session.scene.name(id)})).collect();
     Ok(json!({ "objects": objects }))
 }
 
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
-fn overlap(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams) -> Result<Value, CommandError> {
-    let _ = (shape, p.rotation);
+fn overlap(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams, layers: u32) -> Result<Value, CommandError> {
+    let _ = (shape, p.rotation, layers);
     Err(CommandError::Failed("this build has no physics".to_owned()))
 }
 
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn cast_shape(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
+fn cast_shape(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams, layers: u32) -> Result<Value, CommandError> {
     use bayleaf_core::math::DVec3;
     let (shape, rotation) = physics_shape(shape, p.rotation);
     let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
     if p.all {
-        let hits =
-            query_physics(session, |physics| Some(physics.shape_cast_all(shape, origin, rotation, direction, p.distance, None).take(MAX_FOUND).collect()))?;
+        let hits = query_physics(session, |physics| {
+            Some(physics.shape_cast_all(shape, origin, rotation, direction, p.distance, looking_on(layers)).take(MAX_FOUND).collect())
+        })?;
         return Ok(hits_value(session, hits.unwrap_or_default()));
     }
-    let hit = query_physics(session, |physics| physics.shape_cast(shape, origin, rotation, direction, p.distance, None))?;
+    let hit = query_physics(session, |physics| physics.shape_cast(shape, origin, rotation, direction, p.distance, looking_on(layers)))?;
     Ok(hit_value(session, hit))
 }
 
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
-fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
-    let _ = (shape, p.distance, p.all);
+fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams, layers: u32) -> Result<Value, CommandError> {
+    let _ = (shape, p.distance, p.all, layers);
     Err(CommandError::Failed("this build has no physics".to_owned()))
 }
 

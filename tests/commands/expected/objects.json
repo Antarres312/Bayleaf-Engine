@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 36
+      "version": 37
     },
     {
       "ids": [
@@ -238,6 +238,11 @@
         "label": "Transform",
         "name": "transform",
         "removable": false
+      },
+      {
+        "label": "Layer",
+        "name": "layer",
+        "removable": true
       },
       {
         "label": "Mesh",
@@ -491,7 +496,7 @@
             "parent": null
           }
         ],
-        "version": 36
+        "version": 37
       }
     }
   ]

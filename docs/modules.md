@@ -156,7 +156,14 @@ in the world too.
      `all` on `physics.raycast` and `physics.castShape` every one met along the way, nearest first;
      scripts ask the same of the colliders as the step began (`overlap`, `raycast_all`; the For
      Each Object Within Radius, For Each Object in Box and For Each Ray Hit nodes), and these meet
-     colliders only, not meshes or sprites without one.
+     colliders only, not meshes or sprites without one. Layers: each object is on one of 32 (the
+     `layer` component, scene format 37; Default without it, Player and Triggers built in, the
+     rest named in Project Settings > Layers), and a table there says which layers meet. Bodies,
+     characters and triggers on layers that do not meet pass through each other, in both worlds;
+     queries look on the layers they are given (`layers` on `physics.raycast`, `physics.castShape`
+     and `physics.overlap`; the Layers setting of the For Each nodes; `layer_mask` in the ABI).
+     `scene.object.setLayer` moves objects, and scripts read and change layers (Layer Of, Set
+     Layer, `layer_of`, `layer_set`).
    - 3b (built). `lights2d` 2D Lights: the Light 2D (scene format 32) lights sprites in the world
      by their place on the XY plane: a point light over a circle of its radius, a spot over a cone
      along its object's X, of its angle and softness, a global light everywhere. Falloff sets how

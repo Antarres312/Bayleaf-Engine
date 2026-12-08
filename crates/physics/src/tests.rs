@@ -198,12 +198,12 @@ fn rays_hit_colliders_but_not_triggers_or_the_caster() {
         let ball = crate_box(&mut scene, "Ball", 4.0);
         let physics = Physics::build(&scene, GRAVITY, precision);
         let down = bayleaf_core::math::DVec3::NEG_Y;
-        let hit = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, Some(ball)).unwrap();
+        let hit = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, super::Filter::skipping(ball)).unwrap();
         assert_eq!(hit.object, floor, "the trigger and the caster's own box are left out");
         assert!((hit.distance - 10.0).abs() < 1e-3 && hit.normal.y > 0.99, "{hit:?}");
-        let blocked = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, None).unwrap();
+        let blocked = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, super::Filter::ALL).unwrap();
         assert_eq!(blocked.object, ball, "without leaving it out, the box is hit first");
-        assert!(physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 3.0, None).is_none(), "nothing within 3 units");
+        assert!(physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 3.0, super::Filter::ALL).is_none(), "nothing within 3 units");
     }
 }
 
@@ -451,13 +451,16 @@ fn rays_in_2d_hit_shapes_at_any_depth_but_not_along_z() {
     let mut scene = Scene::new();
     let floor = floor_2d(&mut scene, -2.0);
     let physics = Physics::build_worlds(&scene, GRAVITY, Precision::Single, super::Worlds { three: false, two: true });
-    let down = physics.raycast([0.0, 10.0, 7.0].into(), [0.0, -2.0, 0.0].into(), 100.0, None).expect("the floor is under the ray");
+    let down = physics.raycast([0.0, 10.0, 7.0].into(), [0.0, -2.0, 0.0].into(), 100.0, super::Filter::ALL).expect("the floor is under the ray");
     assert_eq!(down.object, floor);
     assert!((down.distance - 10.0).abs() < 1e-3, "{}", down.distance);
     assert!(down.normal.y > 0.99, "{:?}", down.normal);
-    let slanted = physics.raycast([0.0, 10.0, 0.0].into(), [0.0, -1.0, 1.0].into(), 100.0, None).expect("a slanted ray meets it too");
+    let slanted = physics.raycast([0.0, 10.0, 0.0].into(), [0.0, -1.0, 1.0].into(), 100.0, super::Filter::ALL).expect("a slanted ray meets it too");
     assert!(slanted.distance > down.distance && (slanted.point.y).abs() < 1e-3, "the distance runs along the ray: {slanted:?}");
-    assert!(physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, None).is_none(), "a ray along Z has no length on the plane");
+    assert!(
+        physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, super::Filter::ALL).is_none(),
+        "a ray along Z has no length on the plane"
+    );
 }
 
 #[test]
@@ -470,7 +473,7 @@ fn cast_shapes_stop_where_they_first_touch_in_3d_and_on_the_plane() {
         let flat = floor_2d(&mut scene, -2.0);
         let three = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: true, two: false });
         let down = DVec3::NEG_Y;
-        let cast = |physics: &Physics, shape, origin: [f64; 3], turn| physics.shape_cast(shape, origin.into(), turn, down, 100.0, None);
+        let cast = |physics: &Physics, shape, origin: [f64; 3], turn| physics.shape_cast(shape, origin.into(), turn, down, 100.0, super::Filter::ALL);
         let ball = cast(&three, CastShape::Ball(0.5), [0.0, 10.0, 0.0], DQuat::IDENTITY).expect("the floor is under the ball");
         assert!((ball.distance - 9.5).abs() < 1e-3, "the ball stops with its side on the floor: {ball:?}");
         assert!(ball.point.y.abs() < 1e-3 && ball.normal.y > 0.99, "it touches the top: {ball:?}");
@@ -489,10 +492,13 @@ fn cast_shapes_stop_where_they_first_touch_in_3d_and_on_the_plane() {
         let tipped_2d = cast(&two, CastShape::Box(DVec3::new(1.0, 0.25, 1.0)), [0.0, 10.0, 0.0], DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4)).unwrap();
         assert!((tipped_2d.distance - tipped.distance).abs() < 1e-2, "a box turned on the plane meets it by its outline: {tipped_2d:?}");
         assert!(
-            two.shape_cast(CastShape::Ball(0.5), DVec3::new(0.0, 10.0, 7.0), DQuat::IDENTITY, DVec3::NEG_Z, 100.0, None).is_none(),
+            two.shape_cast(CastShape::Ball(0.5), DVec3::new(0.0, 10.0, 7.0), DQuat::IDENTITY, DVec3::NEG_Z, 100.0, super::Filter::ALL).is_none(),
             "no length on the plane"
         );
-        assert!(three.shape_cast(CastShape::Ball(-1.0), DVec3::Y, DQuat::IDENTITY, down, 100.0, None).is_none(), "a shape of no size casts nothing");
+        assert!(
+            three.shape_cast(CastShape::Ball(-1.0), DVec3::Y, DQuat::IDENTITY, down, 100.0, super::Filter::ALL).is_none(),
+            "a shape of no size casts nothing"
+        );
     }
 }
 
@@ -511,38 +517,94 @@ fn areas_gather_every_collider_in_them_and_all_hits_come_nearest_first() {
         let aside = object(&mut scene, "Aside", solid([1.0; 3], false), [8.0, 2.0, 0.0], [1.0; 3]);
         let physics = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: true, two: false });
 
-        let around = physics.overlap(CastShape::Ball(3.5), DVec3::new(0.0, 3.0, 0.0), DQuat::IDENTITY, None, 100);
+        let around = physics.overlap(CastShape::Ball(3.5), DVec3::new(0.0, 3.0, 0.0), DQuat::IDENTITY, super::Filter::ALL, 100);
         assert!(around.contains(&near) && around.contains(&far) && around.contains(&floor), "{around:?}");
         assert!(!around.contains(&aside), "what is outside is left out, triggers too: {around:?}");
         assert_eq!(around.len(), 3, "each object once: {around:?}");
-        let thin = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(0.0, 2.0, 0.0), DQuat::IDENTITY, Some(near), 100);
+        let thin = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(0.0, 2.0, 0.0), DQuat::IDENTITY, super::Filter::skipping(near), 100);
         assert!(thin.is_empty(), "the caller's own body is left out: {thin:?}");
         // Laid along X, a long box reaches the one aside.
         let turned = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
-        let long = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(4.0, 2.0, 0.0), turned, None, 100);
+        let long = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(4.0, 2.0, 0.0), turned, super::Filter::ALL, 100);
         assert!(long.contains(&aside) && long.contains(&near), "{long:?}");
 
-        let down = physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, None, 100);
+        let down = physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, super::Filter::ALL, 100);
         let order: Vec<StableId> = down.iter().map(|h| h.object).collect();
         assert_eq!(order, [far, near, floor], "nearest first, triggers left out");
         assert!(down.windows(2).all(|w| w[0].distance < w[1].distance));
-        assert_eq!(physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, None, 2).len(), 2, "no more than asked for");
+        assert_eq!(physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, super::Filter::ALL, 2).len(), 2, "no more than asked for");
         let swept: Vec<StableId> = physics
-            .shape_cast_all(CastShape::Ball(0.25), DVec3::new(0.0, 10.0, 0.0), DQuat::IDENTITY, DVec3::NEG_Y, 100.0, Some(far))
+            .shape_cast_all(CastShape::Ball(0.25), DVec3::new(0.0, 10.0, 0.0), DQuat::IDENTITY, DVec3::NEG_Y, 100.0, super::Filter::skipping(far))
             .map(|h| h.object)
             .collect();
         assert_eq!(swept, [near, floor], "a moving shape meets each in turn");
-        assert!(physics.overlap(CastShape::Ball(f64::NAN), DVec3::ZERO, DQuat::IDENTITY, None, 100).is_empty());
+        assert!(physics.overlap(CastShape::Ball(f64::NAN), DVec3::ZERO, DQuat::IDENTITY, super::Filter::ALL, 100).is_empty());
 
         let mut plane = Scene::new();
         let ground = floor_2d(&mut plane, -2.0);
         let block = object(&mut plane, "Block", flat(false), [0.0, 2.0, 9.0], [1.0; 3]);
         object(&mut plane, "Sensor", flat(true), [0.0, 4.0, 0.0], [1.0; 3]);
         let two = Physics::build_worlds(&plane, GRAVITY, precision, super::Worlds { three: false, two: true });
-        let circle = two.overlap(CastShape::Ball(1.0), DVec3::new(0.0, 2.5, -30.0), DQuat::IDENTITY, None, 100);
+        let circle = two.overlap(CastShape::Ball(1.0), DVec3::new(0.0, 2.5, -30.0), DQuat::IDENTITY, super::Filter::ALL, 100);
         assert_eq!(circle, [block], "2D bodies are met at any depth: {circle:?}");
-        let through: Vec<StableId> = two.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, None, 100).iter().map(|h| h.object).collect();
+        let through: Vec<StableId> =
+            two.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, super::Filter::ALL, 100).iter().map(|h| h.object).collect();
         assert_eq!(through, [block, ground]);
+    }
+}
+
+#[test]
+fn layers_that_do_not_meet_pass_through_each_other_and_queries_look_on_theirs() {
+    use super::{Extras, Filter, LayerTable};
+    use bayleaf_core::math::DVec3;
+    use bayleaf_scene::components::Layer;
+    // Layer 4 meets every layer but 0, where the floor is.
+    let mut meets = [u32::MAX; 32];
+    meets[4] &= !1;
+    let table = LayerTable::new(meets);
+    assert_eq!(table.meets_of(0) & (1 << 4), 0, "a pair meets only when both say so");
+    for precision in [Precision::Single, Precision::Double] {
+        for two in [false, true] {
+            let mut scene = Scene::new();
+            let floor = if two { floor_2d(&mut scene, 0.0) } else { floor(&mut scene) };
+            let body = |name: &str, x: f32| {
+                let falling = if two {
+                    json!({"rigidBody2d": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider2d": collider_2d(json!({}))})
+                } else {
+                    json!({"rigidBody": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}})
+                };
+                (falling, [x, 3.0, 0.0], name.to_owned())
+            };
+            let (falling, at, name) = body("Kept", -3.0);
+            let kept = object(&mut scene, &name, falling, at, [1.0; 3]);
+            let (falling, at, name) = body("Ghost", 3.0);
+            let ghost = object(&mut scene, &name, falling, at, [1.0; 3]);
+            scene.set(ghost, Layer(4)).unwrap();
+            let worlds = super::Worlds { three: !two, two };
+            let mut physics = Physics::build_with(&scene, GRAVITY, precision, worlds, Extras { layers: table, ..Default::default() });
+
+            let only_4 = Filter { layers: 1 << 4, ..Filter::ALL };
+            let down = |x: f64, filter| physics.raycast(DVec3::new(x, 10.0, 0.0), DVec3::NEG_Y, 100.0, filter).map(|h| h.object);
+            assert_eq!(down(3.0, only_4), Some(ghost), "a ray on layer 4 sees only what is there");
+            assert_eq!(down(-3.0, only_4), None);
+            assert_eq!(down(-3.0, Filter { layers: 1, ..Filter::ALL }), Some(kept));
+
+            let mut contacts = Vec::new();
+            for _ in 0..120 {
+                contacts.extend(physics.step(&mut scene, STEP));
+            }
+            assert!((y(&scene, kept) - 0.5).abs() < 0.05, "a body on the floor's layer lands on it");
+            assert!(y(&scene, ghost) < -2.0, "a body on a layer that does not meet the floor's falls through it");
+            assert!(!contacts.iter().any(|c| c.object == ghost && c.other == floor), "and nothing tells of a touch");
+
+            // Moved to the floor's layer, it lands as well.
+            scene.set(ghost, Layer(0)).unwrap();
+            scene.set(ghost, Transform { position: [3.0, 3.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+            for _ in 0..120 {
+                physics.step(&mut scene, STEP);
+            }
+            assert!((y(&scene, ghost) - 0.5).abs() < 0.05, "a layer changed in play takes effect");
+        }
     }
 }
 
@@ -622,8 +684,8 @@ fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through()
     scene.set(through, Transform { position: [1.0, 2.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let only_2d = super::Worlds { three: false, two: true };
     let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
-    let mut physics = Physics::build_with_tiles(&scene, GRAVITY, Precision::Single, only_2d, sets);
-    let hit = physics.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).expect("the ray meets the map");
+    let mut physics = Physics::build_with(&scene, GRAVITY, Precision::Single, only_2d, super::Extras { tile_sets: sets, ..Default::default() });
+    let hit = physics.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, super::Filter::ALL).expect("the ray meets the map");
     assert!(hit.object == map && hit.point.y.abs() < 1e-3, "on its top, as the map: {hit:?}");
     let mut contacts = Vec::new();
     for _ in 0..120 {
@@ -634,7 +696,7 @@ fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through()
     assert!(contacts.iter().any(|c| c.object == held && c.other == map && c.kind == ContactKind::CollisionStart), "and says it met the map");
     // A map without its tile set has nothing to collide with.
     let mut bare = Physics::build_worlds(&scene, GRAVITY, Precision::Single, only_2d);
-    assert!(bare.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).is_none_or(|h| h.object != map));
+    assert!(bare.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, super::Filter::ALL).is_none_or(|h| h.object != map));
     bare.step(&mut scene, STEP);
 }
 

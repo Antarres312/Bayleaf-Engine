@@ -41,8 +41,8 @@ Items earlier milestones left open, and gaps found while building the sample gam
   that takes only some layers (below).
   (Done: `physics.overlap` and `all` on `physics.raycast` and `physics.castShape` for agents, in
   both worlds; `overlap` and `raycast_all` in the script ABI and SDK, and the For Each Object
-  Within Radius, For Each Object in Box and For Each Ray Hit nodes, which meet colliders only.
-  Layers come with the next item.)
+  Within Radius, For Each Object in Box and For Each Ray Hit nodes, which meet colliders only,
+  and take layers since the next item.)
 - **Layers.** Named layers the project defines in Project Settings (up to 32, a few built in: the
   default one, the player's, triggers), and a layer for each object, chosen in the Inspector and
   kept by prefabs. Physics filters by them: a table in Project Settings says which layers meet
@@ -51,6 +51,13 @@ Items earlier milestones left open, and gaps found while building the sample gam
   read and change an object's layer and pass layer lists to queries (SDK calls and visual script
   nodes), and agents do the same through commands. Later the same layers choose what a camera
   draws and what a light lights.
+  (Done: the `layer` component (scene format 37) and Project Settings > Layers (project format
+  16), with names for layers 3 to 31 and a table of which layers meet; the Inspector's Layer field
+  under the name; Rapier collision groups in both worlds, so bodies, characters and triggers on
+  layers kept apart never meet; `layers` on `physics.raycast`, `physics.castShape` and
+  `physics.overlap`; `scene.object.setLayer`; `layer_*` in the script ABI and SDK, Layer Of and
+  Set Layer nodes and a Layers setting on the For Each nodes. Cast Ray takes layers with the item
+  on rays below.)
 - **A Keyframes panel fit for work.** Today it is cramped and stiff: in a low docked panel only the
   first track shows, the end of the ruler is cut off, and the focused key's settings sit below the
   lanes where a short panel never shows them. Needed: a layout that works at any panel size (the

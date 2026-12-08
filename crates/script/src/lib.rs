@@ -256,6 +256,8 @@ pub enum Request {
     /// Set a field of a component (`pointLight`, `intensity`): a number takes `value[0]`, true/false
     /// whether it is not 0, a vector or colour its first parts from `value`.
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
+    /// Put an object on a layer, 0 to 31.
+    SetLayer { by: StableId, object: StableId, layer: u8 },
 }
 
 /// Named numbers the game keeps while it plays: the game's own, each player's (a player is an
@@ -515,6 +517,8 @@ struct Layout {
     players: Vec<StableId>,
     script_names: Vec<Vec<String>>,
     shapes: Vec<Option<ShapeSpec>>,
+    /// Each object's layer.
+    layers: Vec<u8>,
 }
 
 impl Layout {
@@ -557,6 +561,7 @@ impl Layout {
                 })
                 .collect(),
             shapes: ids.iter().map(|id| shape_spec(scene, *id, tile_sets)).collect(),
+            layers: ids.iter().map(|id| bayleaf_scene::components::Layer::of(scene, *id)).collect(),
             ids,
         }
     }
@@ -581,6 +586,8 @@ struct WorldView {
     scripts: HashMap<StableId, Vec<ScriptValues>>,
     /// What changes only with the scene's structure.
     layout: Option<Arc<Layout>>,
+    /// The project's layer names, by number (empty for a layer without one).
+    layer_names: Arc<[String]>,
 }
 
 impl WorldView {
@@ -710,13 +717,15 @@ impl WorldView {
     /// Each collider's shape (a character's capsule, a collider's, a Tile Map's solid tiles; not a
     /// mesh's or sprite's box) in a pose that only moves and turns, other than `skip`'s: its index,
     /// the pose's inverse, the pose and the shape.
-    fn colliders(&self, skip: StableId) -> impl Iterator<Item = (usize, DMat4, DMat4, RayShape)> + '_ {
+    /// Only objects on the layers `layers` has bits for count.
+    fn colliders(&self, skip: StableId, layers: u32) -> impl Iterator<Item = (usize, DMat4, DMat4, RayShape)> + '_ {
         let layout = self.layout();
         let worlds = self.worlds();
         layout.into_iter().flat_map(move |layout| {
             layout.shapes.iter().enumerate().filter_map(move |(index, spec)| {
                 let spec = spec.as_ref().filter(|s| !matches!(s, ShapeSpec::Half(_)))?;
-                if layout.ids.get(index) == Some(&skip) {
+                let on = layout.layers.get(index).and_then(|l| 1u32.checked_shl(u32::from(*l))).unwrap_or(0);
+                if layout.ids.get(index) == Some(&skip) || on & layers == 0 {
                     return None;
                 }
                 let (pose, shape) = spec.rigid(*worlds.get(index)?);
@@ -726,9 +735,9 @@ impl WorldView {
     }
 
     /// The colliders (not meshes' or sprites' boxes, not triggers) that `area` touches or holds,
-    /// other than `skip`'s: their indices, in hierarchy order.
-    fn overlap(&self, area: &Area, skip: StableId) -> Vec<usize> {
-        self.colliders(skip)
+    /// other than `skip`'s, on the layers `layers` has bits for: their indices, in hierarchy order.
+    fn overlap(&self, area: &Area, skip: StableId, layers: u32) -> Vec<usize> {
+        self.colliders(skip, layers)
             .filter(|(_, inverse, _, shape)| {
                 let area = area.moved(*inverse);
                 match shape {
@@ -742,10 +751,10 @@ impl WorldView {
 
     /// Every collider (not a mesh's or sprite's box, not a trigger) a ray, or a ball of `radius`
     /// along it, meets within `max`, other than `skip`'s: its index, the distance and where it
-    /// first touched, nearest first.
-    fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId) -> Vec<(usize, f64, DVec3)> {
+    /// first touched, nearest first. Only colliders on the layers `layers` has bits for count.
+    fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId, layers: u32) -> Vec<(usize, f64, DVec3)> {
         let mut hits: Vec<(usize, f64, DVec3)> = self
-            .colliders(skip)
+            .colliders(skip, layers)
             .filter_map(|(index, inverse, pose, shape)| {
                 let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
                 let t = if radius > 0.0 { shape.swept_hit(o, d, radius) } else { shape.hit(o, d) }.filter(|t| *t <= max)?;
@@ -755,6 +764,18 @@ impl WorldView {
             .collect();
         hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         hits
+    }
+
+    /// The layer of the object at `index`.
+    fn layer(&self, index: usize) -> u8 {
+        self.layout().and_then(|l| l.layers.get(index)).copied().unwrap_or(0)
+    }
+
+    /// The number of the layer named `name` (letter case aside).
+    fn layer_named(&self, name: &str) -> Option<u8> {
+        let name = name.trim();
+        let found = self.layer_names.iter().position(|n| !n.is_empty() && n.eq_ignore_ascii_case(name))?;
+        u8::try_from(found).ok()
     }
 
     /// The handles of the objects that are `kind` (a component or a script, see `kind_key`), in

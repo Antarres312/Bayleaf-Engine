@@ -243,6 +243,8 @@ pub struct ScriptHost {
     layout: Option<Arc<crate::Layout>>,
     /// The tile sets of the scene's Tile Maps, by the path they give, so rays meet solid tiles.
     tile_sets: Arc<crate::TileSets>,
+    /// The project's layer names, by number.
+    layer_names: Arc<[String]>,
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -305,6 +307,7 @@ impl ScriptHost {
             linker,
             layout: None,
             tile_sets: Arc::default(),
+            layer_names: Arc::from(default_layer_names()),
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -899,7 +902,11 @@ impl ScriptHost {
                     }
                 }
             }
-            (values, _) => self.view = Arc::new(WorldView::of(scene, values, &mut self.layout, &self.tile_sets)),
+            (values, _) => {
+                let mut view = WorldView::of(scene, values, &mut self.layout, &self.tile_sets);
+                view.layer_names = Arc::clone(&self.layer_names);
+                self.view = Arc::new(view);
+            }
         }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
@@ -1161,6 +1168,14 @@ impl ScriptHost {
     /// what rays and swept balls meet of a Tile Map, as 2D physics meets them.
     pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
         self.tile_sets = Arc::new(tile_sets);
+        self.layout = None;
+        self.view = Arc::default();
+    }
+
+    /// The project's layer names, by number (empty for a layer without one), which scripts find
+    /// layers by.
+    pub fn set_layer_names(&mut self, names: Vec<String>) {
+        self.layer_names = Arc::from(names);
         self.layout = None;
         self.view = Arc::default();
     }
@@ -1794,6 +1809,15 @@ fn interface_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
 }
 
 /// Records a physics request for the object with `handle`, applied after the step.
+/// The layer names a project without names of its own has: the built-in ones.
+fn default_layer_names() -> Vec<String> {
+    let mut names = vec![String::new(); usize::from(bayleaf_scene::components::LAYERS)];
+    for (name, built_in) in names.iter_mut().zip(bayleaf_scene::components::BUILT_IN_LAYERS) {
+        *name = built_in.to_owned();
+    }
+    names
+}
+
 fn physics_request(
     caller: &mut Caller<'_, HostState>,
     what: &str,
@@ -2315,7 +2339,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             write_guest(&mut caller, out, &bytes, "sweep")?;
             Ok(handle)
         })?;
-        linker.func_wrap("bayleaf", "overlap", |mut caller: Caller<'_, HostState>, kind: i32, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+        linker.func_wrap("bayleaf", "overlap", |mut caller: Caller<'_, HostState>, kind: i32, layers: i32, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
             let bytes = read_guest(&mut caller, at, 36, 36).map_err(|m| fault(&mut caller, format!("overlap: {m}")))?;
             let mut values = [0.0f32; 9];
             for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
@@ -2337,12 +2361,12 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let place = bayleaf_scene::components::Transform { position: [cx, cy, cz].map(f64::from), rotation: [rx, ry, rz], scale: [1.0; 3] };
             let area = crate::Area { kind, pose: place.matrix() };
             let state = caller.data();
-            let found = state.world.overlap(&area, state.object);
+            let found = state.world.overlap(&area, state.object, layers as u32);
             let bytes: Vec<u8> = found.iter().take(cap).flat_map(|index| (*index as i32 + 1).to_le_bytes()).collect();
             write_guest(&mut caller, out, &bytes, "overlap")?;
             Ok(i32::try_from(found.len()).unwrap_or(i32::MAX))
         })?;
-        linker.func_wrap("bayleaf", "raycast_all", |mut caller: Caller<'_, HostState>, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+        linker.func_wrap("bayleaf", "raycast_all", |mut caller: Caller<'_, HostState>, at: i32, layers: i32, out: i32, cap: i32| -> Result<i32, Error> {
             let bytes = read_guest(&mut caller, at, 32, 32).map_err(|m| fault(&mut caller, format!("raycast_all: {m}")))?;
             let mut values = [0.0f32; 8];
             for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
@@ -2359,7 +2383,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 ));
             };
             let state = caller.data();
-            let hits = state.world.hits(origin, direction.normalize(), radius, max, state.object);
+            let hits = state.world.hits(origin, direction.normalize(), radius, max, state.object, layers as u32);
             let mut bytes = Vec::with_capacity(hits.len().min(cap) * 20);
             for (index, distance, point) in hits.iter().take(cap) {
                 bytes.extend((*index as i32 + 1).to_le_bytes());
@@ -2369,6 +2393,46 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             }
             write_guest(&mut caller, out, &bytes, "raycast_all")?;
             Ok(i32::try_from(hits.len()).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "layer_of", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((_, index)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("layer_of: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().world.layer(index)))
+        })?;
+        linker.func_wrap("bayleaf", "layer_set", |mut caller: Caller<'_, HostState>, handle: i32, layer: i32| -> Result<i32, Error> {
+            let Some(layer) = u8::try_from(layer).ok().filter(|l| *l < bayleaf_scene::components::LAYERS) else {
+                return Err(fault(&mut caller, format!("layer_set: there is no layer {layer}; layers are 0 to 31")));
+            };
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("layer_set: there is no object with handle {handle}")));
+            };
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SetLayer { by, object, layer });
+            Ok(1)
+        })?;
+        linker.func_wrap("bayleaf", "layer_named", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("layer_named: {m}")))?;
+            Ok(caller.data().world.layer_named(&name).map_or(-1, i32::from))
+        })?;
+        linker.func_wrap("bayleaf", "layer_name", |mut caller: Caller<'_, HostState>, layer: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let name = usize::try_from(layer).ok().and_then(|l| caller.data().world.layer_names.get(l).cloned()).unwrap_or_default();
+            write_text(&mut caller, Some(EventArg::Text(name)), out, cap, "layer_name")
+        })?;
+        linker.func_wrap("bayleaf", "layer_mask", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let names = read_text(&mut caller, ptr, len, 4096).map_err(|m| fault(&mut caller, format!("layer_mask: {m}")))?;
+            let mut mask = 0u32;
+            for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                match caller.data().world.layer_named(name) {
+                    Some(layer) => mask |= 1 << layer,
+                    None => return Err(fault(&mut caller, format!("layer_mask: the project has no layer named {name:?}"))),
+                }
+            }
+            Ok(if names.trim().is_empty() { -1 } else { mask as i32 })
         })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {

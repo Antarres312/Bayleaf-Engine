@@ -213,6 +213,8 @@ const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind
 const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]) };
 /// What a search looks for: a component (Point Light, Character), a tag, or a script (by its name).
 const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light") };
+/// The layers a query looks on, by name and separated by commas; empty for every layer.
+const LAYERS: SettingDef = SettingDef { name: "layers", label: "Layers", kind: SettingKind::Text("") };
 
 const fn node(
     kind: &'static str,
@@ -1066,27 +1068,27 @@ pub const CATALOG: Catalog = Catalog {
             kind: "forEachNear",
             label: "For Each Object Within Radius",
             category: "Object",
-            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) is within Radius of Centre, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. At most 256 objects.",
+            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) is within Radius of Centre, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 objects.",
             inputs: &[RUN, vector("centre", "Centre", [0.0; 3]), number("radius", "Radius", Float, 1.0)],
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
-            settings: &[],
+            settings: &[LAYERS],
             unique: false,
         },
         NodeDef {
             kind: "forEachInBox",
             label: "For Each Object in Box",
             category: "Object",
-            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) a box of Size at Centre, turned by Rotation (degrees), touches or holds, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. At most 256 objects.",
+            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) a box of Size at Centre, turned by Rotation (degrees), touches or holds, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 objects.",
             inputs: &[RUN, vector("centre", "Centre", [0.0; 3]), vector("size", "Size", [1.0; 3]), vector("rotation", "Rotation", [0.0; 3])],
             outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
-            settings: &[],
+            settings: &[LAYERS],
             unique: false,
         },
         NodeDef {
             kind: "forEachRayHit",
             label: "For Each Ray Hit",
             category: "Object",
-            description: "Sends a ray from Origin along Direction, up to Distance, and runs Each once for every other object's collider (or character, or Tile Map's solid tiles) it meets, nearest first, with that object, how far and where; then runs Then. With a Radius above 0 a ball of that size moves along the ray. Triggers, and meshes or sprites without a collider, are left out. At most 256 hits.",
+            description: "Sends a ray from Origin along Direction, up to Distance, and runs Each once for every other object's collider (or character, or Tile Map's solid tiles) it meets, nearest first, with that object, how far and where; then runs Then. With a Radius above 0 a ball of that size moves along the ray. Triggers, and meshes or sprites without a collider, are left out. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 hits.",
             inputs: &[
                 RUN,
                 vector("origin", "Origin", [0.0; 3]),
@@ -1102,7 +1104,27 @@ pub const CATALOG: Catalog = Catalog {
                 pin("index", "Index", PinType::Int),
                 THEN,
             ],
+            settings: &[LAYERS],
+            unique: false,
+        },
+        NodeDef {
+            kind: "layerOf",
+            label: "Layer Of",
+            category: "Object",
+            description: "The layer the linked object (else this object) is on, as the step began: its name (empty for a layer the project has not named) and its number, 0 to 31.",
+            inputs: &[TARGET],
+            outputs: &[pin("name", "Layer", PinType::Text), pin("number", "Layer Number", PinType::Int)],
             settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLayer",
+            label: "Set Layer",
+            category: "Actions",
+            description: "Puts the linked object (else this object) on the layer named in Layer (Project Settings > Layers) after this step. Physics meets only the layers the project's table says meet. A name the project has not given stops the script with a reason.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default") }],
             unique: false,
         },
         NodeDef {
@@ -2399,6 +2421,31 @@ impl Compiler<'_> {
     }
 
     /// The actions that follow the flow output `pin` of `node`.
+    /// The bits of the layers a node's Layers setting names: every layer when it names none.
+    fn layers_mask(&mut self, node: u32) -> String {
+        let names = self.setting_text(node, "layers", "");
+        if names.trim().is_empty() {
+            return "(i32.const -1)".to_owned();
+        }
+        let (at, len) = self.text(names.as_bytes());
+        format!("(call $layer_mask (i32.const {at}) (i32.const {len}))")
+    }
+
+    /// What a Layer Of node gives: the layer's name or its number.
+    fn layer_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        Ok(if pin == "name" { Val::T(format!("(call $layer_text {handle})")) } else { Val::I(format!("(call $layer_of {handle})")) })
+    }
+
+    /// A Set Layer node: the layer it names, by its bit's place.
+    fn set_layer(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let handle = self.target(next, Ok("(call $self_handle)"))?;
+        let name = self.setting_text(next, "layer", "Default");
+        let (at, len) = self.text(name.trim().as_bytes());
+        let _ = writeln!(code, "{indent}(drop (call $layer_set {handle} (i32.ctz (call $layer_mask (i32.const {at}) (i32.const {len})))))");
+        Ok(())
+    }
+
     /// A For Each Object Within Radius, in Box or Ray Hit node: asks once, then runs Each for
     /// what it found. The query's numbers go first in a buffer, then what it found (from byte 48);
     /// the buffer, the count and the index live in globals, so the nodes in Each can read them.
@@ -2408,17 +2455,22 @@ impl Compiler<'_> {
         for global in [&buffer, &count, &index] {
             self.global(format!("(global {global} (mut i32) (i32.const 0))"));
         }
+        let layers = self.layers_mask(next);
         let (numbers, call, size) = match kind {
             "forEachNear" => {
                 let [x, y, z] = vec3(self, "centre")?;
                 let radius = self.input(next, "radius").and_then(|v| as_float(next, v))?;
-                (vec![x, y, z, radius, lit(0.0), lit(0.0), lit(0.0), lit(0.0), lit(0.0)], "(call $overlap (i32.const 0)", 4)
+                (
+                    vec![x, y, z, radius, lit(0.0), lit(0.0), lit(0.0), lit(0.0), lit(0.0)],
+                    format!("(call $overlap (i32.const 0) {layers} (global.get {buffer})"),
+                    4,
+                )
             }
             "forEachInBox" => {
                 let mut numbers = Vec::from(vec3(self, "centre")?);
                 numbers.extend(vec3(self, "size")?);
                 numbers.extend(vec3(self, "rotation")?);
-                (numbers, "(call $overlap (i32.const 1)", 4)
+                (numbers, format!("(call $overlap (i32.const 1) {layers} (global.get {buffer})"), 4)
             }
             _ => {
                 let mut numbers = Vec::from(vec3(self, "origin")?);
@@ -2426,7 +2478,7 @@ impl Compiler<'_> {
                 // The ABI takes the radius before the distance.
                 numbers.push(self.input(next, "radius").and_then(|v| as_float(next, v))?);
                 numbers.push(self.input(next, "distance").and_then(|v| as_float(next, v))?);
-                (numbers, "(call $raycast_all", 20)
+                (numbers, format!("(call $raycast_all (global.get {buffer}) {layers}"), 20)
             }
         };
         let body = self.chain(next, "each", depth + 2)?;
@@ -2436,7 +2488,7 @@ impl Compiler<'_> {
         }
         let _ = writeln!(
             code,
-            "{indent}(global.set {count} {call} (global.get {buffer}) (i32.add (global.get {buffer}) (i32.const 48)) (i32.const {FOUND_MAX})))
+            "{indent}(global.set {count} {call} (i32.add (global.get {buffer}) (i32.const 48)) (i32.const {FOUND_MAX})))
 {indent}(if (i32.gt_s (global.get {count}) (i32.const {FOUND_MAX})) (then (global.set {count} (i32.const {FOUND_MAX}))))
 {indent}(global.set {index} (i32.const 0))
 {indent}(block $done_{next} (loop $next_{next}
@@ -2548,6 +2600,7 @@ impl Compiler<'_> {
                 );
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
+            "setLayer" => self.set_layer(next, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
                 let (at, len) = self.file(next, "prefab", fits, "choose a .bprefab file to spawn, or link one into File", &mut code, &indent)?;
@@ -3212,6 +3265,7 @@ impl Compiler<'_> {
                 Val::I(format!("(call $count_with (i32.const {at}) (i32.const {len}))"))
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
+            "layerOf" => self.layer_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
             "gameValue" => {
@@ -3809,8 +3863,12 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
   (import "bayleaf" "sweep" (func $sweep (param i32 i32) (result i32)))
-  (import "bayleaf" "overlap" (func $overlap (param i32 i32 i32 i32) (result i32)))
-  (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "overlap" (func $overlap (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "layer_of" (func $layer_of (param i32) (result i32)))
+  (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
+  (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "layer_mask" (func $layer_mask (param i32 i32) (result i32)))
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))
@@ -4150,6 +4208,13 @@ const PRELUDE: &str = r#"(module
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $name_of (local.get $h) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; The name of the layer the object with handle h is on (empty for one without a name).
+  (func $layer_text (param $h i32) (result i64) (local $l i32) (local $n i32) (local $p i32)
+    (local.set $l (call $layer_of (local.get $h)))
+    (local.set $n (call $layer_name (local.get $l) (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $layer_name (local.get $l) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
   ;; The animation state of the object with handle h, as text (empty when it runs none).
   (func $anim_state (param $h i32) (result i64) (local $n i32) (local $p i32)

@@ -40,6 +40,8 @@ pub(crate) struct World {
     joints: HashMap<StableId, (rp::ImpulseJointHandle, Joint)>,
     /// A fixed body at the origin that joints to the world hold on to, once one does.
     ground: Option<rp::RigidBodyHandle>,
+    /// Which layers meet which.
+    layers: crate::LayerTable,
 }
 
 fn vector(v: DVec3) -> rp::Vector {
@@ -72,8 +74,8 @@ struct Settings {
 }
 
 impl World {
-    /// A world with `gravity`.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3]) -> Self {
+    /// A world with `gravity`, where the layers meet as `layers` says.
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], layers: crate::LayerTable) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
@@ -91,6 +93,7 @@ impl World {
             pending: 0.0,
             joints: HashMap::new(),
             ground: None,
+            layers,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -135,6 +138,7 @@ impl World {
             self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None, placed: None, before: None });
         }
         self.sync_joints(scene);
+        self.sync_layers(scene);
     }
 
     /// The body the object asks for in this world, if any: its settings, its pose, the scale the
@@ -328,7 +332,9 @@ impl World {
             let Some(rb) = self.world.bodies.get(body.handle) else { continue };
             walker.vertical += gravity.y * dt;
             let desired = DVec3::new(walker.walk.x, walker.walk.y + walker.vertical, walker.walk.z) * dt;
-            let filter = rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors();
+            // The character meets only what its layer meets.
+            let groups = rb.colliders().first().and_then(|c| self.world.colliders.get(*c)).map(|c| c.collision_groups());
+            let filter = rp::QueryFilter { groups, ..rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors() };
             let queries = self.world.query_pipeline_with_filter(filter);
             let pose = *rb.position();
             let moved = walker.controller.move_shape(real(dt), &queries, &*walker.shape, &pose, vector(desired), |_| {});
@@ -389,20 +395,16 @@ impl World {
     }
 
     /// The first collider a ray from `origin` along `direction` (unit length) hits within `max`,
-    /// leaving out `skip`'s own body and triggers: the object, the distance and the surface normal.
-    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<(StableId, f64, DVec3)> {
-        let mut filter = rp::QueryFilter::default().exclude_sensors();
-        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
-            filter = filter.exclude_rigid_body(body.handle);
-        }
+    /// leaving out triggers and what `leave` names: the object, the distance and the surface normal.
+    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, leave: crate::Leave<'_>) -> Option<(StableId, f64, DVec3)> {
+        let keep = self.keeper(leave);
         let ray = rp::Ray::new(vector(origin), vector(direction));
-        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max), true, filter)?;
+        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max), true, self.query_filter(leave, &keep))?;
         Some((*self.owners.get(&collider)?, wide(hit.time_of_impact), from_vector(hit.normal)))
     }
 
     /// The first collider a shape turned by `rotation` hits when it moves from `origin` along
-    /// `direction` (unit length) up to `max`, leaving out what `leave` names and
-    /// triggers: the
+    /// `direction` (unit length) up to `max`, leaving out triggers and what `leave` names: the
     /// object, the distance its centre went, where it touched and the collider's normal there.
     pub(crate) fn shape_cast(
         &self,
@@ -413,13 +415,7 @@ impl World {
         max: f64,
         leave: crate::Leave<'_>,
     ) -> Option<(StableId, f64, DVec3, DVec3)> {
-        let skip = leave.body;
-        let not_past = |c: rp::ColliderHandle, _: &rp::Collider| self.owners.get(&c).is_none_or(|id| !leave.objects.contains(id));
-        let mut filter = rp::QueryFilter::default().exclude_sensors();
-        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
-            filter = filter.exclude_rigid_body(body.handle);
-        }
-        let filter = filter.predicate(&not_past);
+        let keep = self.keeper(leave);
         let cast = shared_shape(shape);
         let turn = rp::Rotation::from_xyzw(real(rotation.x), real(rotation.y), real(rotation.z), real(rotation.w));
         let pose = rp::Pose::from_parts(vector(origin), turn);
@@ -429,45 +425,77 @@ impl World {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let (collider, hit) = self.world.cast_shape(&pose, vector(direction), &*cast, options, filter)?;
+        let (collider, hit) = self.world.cast_shape(&pose, vector(direction), &*cast, options, self.query_filter(leave, &keep))?;
         Some((*self.owners.get(&collider)?, wide(hit.time_of_impact), from_vector(hit.witness1), from_vector(hit.normal1)))
     }
 
     /// The objects whose colliders a shape turned by `rotation` at `centre` touches or holds,
-    /// leaving out `skip`'s own body and triggers. An object with several colliders comes once.
-    pub(crate) fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, skip: Option<StableId>) -> Vec<StableId> {
-        let mut filter = rp::QueryFilter::default().exclude_sensors();
-        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
-            filter = filter.exclude_rigid_body(body.handle);
-        }
+    /// leaving out triggers and what `leave` names. An object with several colliders comes once.
+    pub(crate) fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, leave: crate::Leave<'_>) -> Vec<StableId> {
+        let keep = self.keeper(leave);
         let shape = shared_shape(shape);
         let turn = rp::Rotation::from_xyzw(real(rotation.x), real(rotation.y), real(rotation.z), real(rotation.w));
+        let pose = rp::Pose::from_parts(vector(centre), turn);
         let mut found: Vec<StableId> =
-            self.world.intersect_shape(rp::Pose::from_parts(vector(centre), turn), &*shape, filter).filter_map(|(c, _)| self.owners.get(&c).copied()).collect();
+            self.world.intersect_shape(pose, &*shape, self.query_filter(leave, &keep)).filter_map(|(c, _)| self.owners.get(&c).copied()).collect();
         found.sort_unstable();
         found.dedup();
         found
     }
 
     /// Every collider a ray from `origin` along `direction` (unit length) meets within `max`,
-    /// leaving out `skip`'s own body and triggers: the object, the distance and the surface normal
+    /// leaving out triggers and what `leave` names: the object, the distance and the surface normal
     /// where it first meets each, in no order.
-    pub(crate) fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Vec<(StableId, f64, DVec3)> {
-        let mut filter = rp::QueryFilter::default().exclude_sensors();
-        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
-            filter = filter.exclude_rigid_body(body.handle);
-        }
+    pub(crate) fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, leave: crate::Leave<'_>) -> Vec<(StableId, f64, DVec3)> {
+        let keep = self.keeper(leave);
         let ray = rp::Ray::new(vector(origin), vector(direction));
         self.world
-            .intersect_ray(ray, real(max), true, filter)
+            .intersect_ray(ray, real(max), true, self.query_filter(leave, &keep))
             .filter_map(|(c, _, hit)| Some((*self.owners.get(&c)?, wide(hit.time_of_impact), from_vector(hit.normal))))
             .collect()
+    }
+
+    /// Whether a query keeps a collider: on one of the layers `leave` looks on, and not one of the
+    /// objects it leaves out.
+    fn keeper<'a>(&'a self, leave: crate::Leave<'a>) -> impl Fn(rp::ColliderHandle, &rp::Collider) -> bool + 'a {
+        move |handle, collider| {
+            collider.collision_groups().memberships.bits() & leave.filter.layers != 0 && self.owners.get(&handle).is_none_or(|id| !leave.objects.contains(id))
+        }
+    }
+
+    /// What a query looks at: no triggers, not the body `leave` skips, and what `keep` keeps.
+    fn query_filter<'a>(&self, leave: crate::Leave<'_>, keep: &'a impl Fn(rp::ColliderHandle, &rp::Collider) -> bool) -> rp::QueryFilter<'a> {
+        let filter = rp::QueryFilter::default().exclude_sensors().predicate(keep);
+        match leave.filter.skip.and_then(|id| self.bodies.get(&id)) {
+            Some(body) => filter.exclude_rigid_body(body.handle),
+            None => filter,
+        }
+    }
+
+    /// Puts every collider in its object's layer, with the layers that layer meets.
+    fn sync_layers(&mut self, scene: &Scene) {
+        let table = self.layers;
+        for (handle, id) in &self.owners {
+            let want = layer_groups(&table, Layer::of(scene, *id));
+            if let Some(collider) = self.world.colliders.get_mut(*handle)
+                && collider.collision_groups() != want
+            {
+                collider.set_collision_groups(want);
+            }
+        }
     }
 
     fn dynamic_body(&mut self, id: StableId) -> Option<&mut rp::RigidBody> {
         let body = self.bodies.get(&id).filter(|b| b.kind == BodyKind::Dynamic)?;
         self.world.bodies.get_mut(body.handle)
     }
+}
+
+/// The collision groups of a collider on `layer`: it is in that layer and meets the layers the
+/// table says it meets.
+fn layer_groups(table: &crate::LayerTable, layer: u8) -> rp::InteractionGroups {
+    let bit = 1u32.checked_shl(u32::from(layer)).unwrap_or(0);
+    rp::InteractionGroups::new(rp::Group::from_bits_retain(bit), rp::Group::from_bits_retain(table.meets_of(layer)), rp::InteractionTestMode::And)
 }
 
 /// The Rapier shape a query asks with.

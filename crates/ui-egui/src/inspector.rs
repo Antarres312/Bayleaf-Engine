@@ -127,6 +127,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             said: editor.tiles.said.clone(),
         }
     });
+    // The layer the object is on, and the project's named layers to choose from.
+    let layer = bayleaf_engine::scene::components::Layer::of(editor.session.scene(), id);
+    let layers = crate::project_settings::current(editor).layers.named();
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
@@ -154,6 +157,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             if selected_count > 1 {
                 // Say plainly what applies to all and what only to the object shown.
                 ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("{selected_count} objects selected. Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one.", &[("selected_count", &selected_count.to_string())])).small().color(t.text)).wrap());
+            }
+            ui.add_space(4.0);
+            if let Some(chosen) = layer_row(ui, t, layer, &layers) {
+                pending = Some(Pending::Command("scene.object.setLayer", json!({ "ids": [id], "layer": chosen })));
             }
             ui.add_space(8.0);
         }
@@ -199,7 +206,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             });
         }
 
-        for (name, value) in components.iter().filter(|(n, _)| *n != "name" && *n != Scripts::NAME && *n != "prefab") {
+        for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab") && *n != Scripts::NAME) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
@@ -735,6 +742,34 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         }
         None => {}
     }
+}
+
+/// A layer's name as the editor shows it: the built-in ones translated, the project's as written,
+/// and a layer without one by its number.
+pub(crate) fn layer_name(layer: u8, layers: &[(u8, String)]) -> String {
+    match layers.iter().find(|(n, _)| *n == layer) {
+        Some((n, name)) if usize::from(*n) < bayleaf_engine::layers::BUILT_IN.len() => tl(name).to_owned(),
+        Some((_, name)) => name.clone(),
+        None => crate::i18n::tf("Layer {n}", &[("n", &layer.to_string())]),
+    }
+}
+
+/// The layer an object is on, chosen from the project's named layers (Project Settings > Layers);
+/// gives the one chosen.
+fn layer_row(ui: &mut egui::Ui, t: &theme::Tokens, layer: u8, layers: &[(u8, String)]) -> Option<u8> {
+    let name_of = |n: u8| layer_name(n, layers);
+    let mut chosen = None;
+    value_editor::row(ui, t, "Layer", |ui, label, width| {
+        let combo = craft_ui::ComboBox::from_id_salt("object layer").width(width).truncate().selected_text(name_of(layer)).show_ui(ui, |ui| {
+            for (n, _) in layers {
+                if ui.selectable_label(*n == layer, name_of(*n)).clicked() && *n != layer {
+                    chosen = Some(*n);
+                }
+            }
+        });
+        combo.response.labelled_by(label).on_hover_text(tl("Which objects this one meets, and which rays and areas find it: Project Settings > Layers"));
+    });
+    chosen
 }
 
 /// Centred title and hint for a panel with nothing to show.

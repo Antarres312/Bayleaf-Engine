@@ -203,6 +203,12 @@ the project (`choicesFrom`); the Inspector then offers its names. A text keeps t
 whole number its place (0 first). A name renamed or removed leaves the values that held it as they
 were: the Inspector shows such a value as not a choice. `choicesFrom` and `choices` do not mix.
 
+Layers: `scene.object.setLayer` (`{ids: [id], layer: name | number}`) puts objects on one of the
+project's 32 layers (Default 0, Player 1, Triggers 2, the others as `project.settings` names them
+under `layers.names`); `layers.apart` lists the pairs whose objects pass through each other in
+play. `physics.raycast`, `physics.castShape` and `physics.overlap` take `layers` (names or
+numbers) to look only on those; a name the project has not given is refused with the names it has.
+
 A project chooses the modules it uses (`docs/modules.md`): today `render3d` (3D Drawing: meshes,
 lights, particles, model animations), `render2d` (2D Drawing: sprites), `physics` (3D Physics),
 `physics2d` (2D Physics), `lights2d` (2D Lights), `tilemap` (Tile Maps), `audio` (Sound), `gameplay` (Player Control, Game Rules, Player Start)

@@ -28,8 +28,9 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// (`collider.offset`); version 30 the Effects Area (`effectsArea`); version 31 the Joint 2D
 /// (`joint2d`); version 32 the Light 2D (`light2d`); version 33 the Tile Map (`tileMap`); version 34
 /// the Sprite Animation (`spriteAnimation`); version 35 a mesh's shading (`mesh.shading`); version 36 where a
-/// Particle Emitter's particles draw among sprites (`particleEmitter.layer`, `order`). Older files still load.
-pub const VERSION: u32 = 36;
+/// Particle Emitter's particles draw among sprites (`particleEmitter.layer`, `order`); version 37 an object's
+/// layer (`layer`). Older files still load.
+pub const VERSION: u32 = 37;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

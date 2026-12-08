@@ -349,6 +349,16 @@ impl Object {
         Some(abi::self_handle()).filter(|h| *h != 0).map(Self)
     }
 
+    /// The layer the object is on (0 to 31), as the step began.
+    pub fn layer(self) -> u32 {
+        abi::layer_of(self.0)
+    }
+
+    /// Puts the object on a layer (0 to 31) after the step; false when there were too many requests.
+    pub fn set_layer(self, layer: u32) -> bool {
+        abi::layer_set(self.0, layer)
+    }
+
     /// The first object with this name, in hierarchy order.
     pub fn find(name: &str) -> Option<Self> {
         Some(abi::find(name)).filter(|h| *h != 0).map(Self)
@@ -793,6 +803,40 @@ pub fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Op
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
 }
 
+/// The layers a query looks on: bit `n` for layer `n` (0 to 31). The project names them in
+/// Project Settings > Layers; 0 is Default, 1 Player and 2 Triggers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layers(pub u32);
+
+impl Layers {
+    /// Every layer.
+    pub const ALL: Layers = Layers(u32::MAX);
+
+    /// The layers named, by the names the project gives them (letter case aside). A name the
+    /// project has not given stops the script with a reason.
+    pub fn named(names: &[&str]) -> Layers {
+        if names.is_empty() {
+            return Layers(0);
+        }
+        Layers(abi::layer_mask(&names.join(",")))
+    }
+
+    /// One layer, by number; none for a number past 31.
+    pub fn only(layer: u32) -> Layers {
+        Layers(1u32.checked_shl(layer).unwrap_or(0))
+    }
+}
+
+/// The number of the layer the project names `name` (letter case aside).
+pub fn layer_named(name: &str) -> Option<u32> {
+    abi::layer_named(name)
+}
+
+/// The name the project gives a layer; empty for one without a name.
+pub fn layer_name(layer: u32) -> String {
+    abi::layer_name(layer)
+}
+
 /// An area to look in with [`overlap`]: where it is turned, in degrees about X, Y and Z, as a
 /// transform's rotation is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -815,22 +859,22 @@ pub enum Area {
 
 /// The objects whose colliders an area around `centre` touches or holds, as the objects were when
 /// the step began: a character's capsule, a collider (not a trigger) or a Tile Map's solid tiles,
-/// not a mesh or sprite without one; this script's own object is left out. In hierarchy order.
-/// 2D colliders are met at any depth.
-pub fn overlap(centre: [f32; 3], area: Area) -> Vec<Object> {
+/// not a mesh or sprite without one; this script's own object is left out. Only colliders on
+/// `layers` count. In hierarchy order. 2D colliders are met at any depth.
+pub fn overlap(centre: [f32; 3], area: Area, layers: Layers) -> Vec<Object> {
     let (kind, size, rotation) = match area {
         Area::Ball { radius } => (0, [radius, 0.0, 0.0], [0.0; 3]),
         Area::Box { size, rotation } => (1, size, rotation),
         Area::Capsule { radius, height, rotation } => (2, [radius, height, 0.0], rotation),
     };
-    abi::overlap(kind, centre, size, rotation).into_iter().map(Object).collect()
+    abi::overlap(kind, centre, size, rotation, layers.0).into_iter().map(Object).collect()
 }
 
 /// Every collider a ray from `origin` along `direction` meets within `max`, each once, nearest
 /// first, as [`overlap`] finds colliders. With a `radius` above 0 a ball of that size moves along
-/// the ray, as [`sweep`] moves it.
-pub fn raycast_all(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Vec<Hit> {
-    abi::raycast_all(origin, direction, radius, max)
+/// the ray, as [`sweep`] moves it. Only colliders on `layers` count.
+pub fn raycast_all(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32, layers: Layers) -> Vec<Hit> {
+    abi::raycast_all(origin, direction, radius, max, layers.0)
         .into_iter()
         .map(|(handle, v)| Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
         .collect()

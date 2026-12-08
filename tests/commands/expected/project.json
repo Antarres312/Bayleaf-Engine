@@ -43,6 +43,10 @@
         "input": {
           "map": ""
         },
+        "layers": {
+          "apart": [],
+          "names": {}
+        },
         "physics": {
           "enabled": true,
           "gravity": [
@@ -105,6 +109,10 @@
         },
         "input": {
           "map": "input/game.binput"
+        },
+        "layers": {
+          "apart": [],
+          "names": {}
         },
         "physics": {
           "enabled": true,
@@ -270,7 +278,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 36
+        "version": 37
       }
     },
     {
@@ -461,6 +469,10 @@
         "input": {
           "map": "input/menus.binput"
         },
+        "layers": {
+          "apart": [],
+          "names": {}
+        },
         "physics": {
           "enabled": false,
           "gravity": [
@@ -517,6 +529,10 @@
         },
         "input": {
           "map": "input/menus.binput"
+        },
+        "layers": {
+          "apart": [],
+          "names": {}
         },
         "physics": {
           "enabled": false,
@@ -954,7 +970,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 36
+        "version": 37
       }
     },
     {
@@ -1190,7 +1206,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 36
+        "version": 37
       }
     }
   ]

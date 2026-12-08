@@ -23,9 +23,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// project uses (`modules`, see `crate::modules`); version 12 the drawing modules (`render3d`,
 /// `render2d`), which a version 11 list gains, as both drew before; version 13 multisampling as a
 /// sample count (1, 2, 4 or 8), where on was 4 and off 1; version 14 how long a script's call may
-/// run (`settings.game.scriptFuel`); version 15 what files brought in start with (`settings.import`).
+/// run (`settings.game.scriptFuel`); version 15 what files brought in start with (`settings.import`);
+/// version 16 the layers and which meet which (`settings.layers`).
 /// Older files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 15;
+pub(crate) const PROJECT_VERSION: u32 = 16;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -64,6 +65,9 @@ pub struct ProjectSettings {
     /// What images, models and sounds brought into the project start with.
     #[serde(default)]
     pub import: bayleaf_render::assets::import::ImportDefaults,
+    /// The project's layers and which meet which.
+    #[serde(default)]
+    pub layers: crate::layers::LayerSettings,
 }
 
 /// How the editor and the game draw every scene of the project.
@@ -357,6 +361,7 @@ impl ProjectSettings {
             return Err(CommandError::BadParams(format!("gravity values must be finite and at most {MAX_GRAVITY} in size")));
         }
         self.import.validate().map_err(|e| CommandError::BadParams(format!("import: {e}")))?;
+        self.layers.check().map_err(|e| CommandError::BadParams(format!("layers: {e}")))?;
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));
@@ -478,7 +483,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,

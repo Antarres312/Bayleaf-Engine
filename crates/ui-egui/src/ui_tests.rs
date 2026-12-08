@@ -1396,6 +1396,48 @@ fn project_settings_list_their_categories_on_the_left_physics_first() {
 }
 
 #[test]
+fn layers_are_named_and_kept_apart_in_project_settings_and_objects_go_on_them_in_the_inspector() {
+    use egui_kittest::kittest::{By, NodeT};
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-layers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Layers"))).next().unwrap().click();
+    harness.run();
+    let field = By::new().predicate(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Layer 3"));
+    harness.query_all(field.clone()).next().unwrap().focus();
+    harness.run();
+    harness.query_all(field).next().unwrap().type_text("Ghosts");
+    harness.run();
+    let layers =
+        |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap()["settings"]["layers"].clone();
+    assert!(layers(&mut harness)["names"].get("3").is_none(), "a name counts once the field is left");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(layers(&mut harness)["names"]["3"], "Ghosts");
+    harness.get_by_label("Default meets Ghosts").click();
+    harness.run();
+    assert_eq!(layers(&mut harness)["apart"], json!([[0, 3]]), "unticked, the two layers do not meet");
+    let other = harness.get_by_label("Ghosts meets Default").accesskit_node().toggled();
+    assert_eq!(other, Some(egui::accesskit::Toggled::False), "and the other row says so too");
+
+    let ground = {
+        let scene = harness.state().session.scene();
+        scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some("Ground")).unwrap()
+    };
+    harness.state_mut().select_only(Some(ground));
+    harness.run();
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Layer"))).next().unwrap().click();
+    harness.run();
+    harness.get_by_label("Ghosts").click();
+    harness.run();
+    assert_eq!(bayleaf_engine::scene::components::Layer::of(harness.state().session.scene(), ground), 3, "the choice went through scene.object.setLayer");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn f2_renames_a_file_in_its_own_tile_and_a_click_on_empty_space_clears_the_selection() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-rename-{}", std::process::id()));

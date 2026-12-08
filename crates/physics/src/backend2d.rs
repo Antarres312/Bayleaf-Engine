@@ -36,6 +36,8 @@ pub(crate) struct World {
     tile_sets: TileSets,
     /// A fixed body for each Tile Map with solid tiles, and the map it was made from.
     maps: HashMap<StableId, (rp::RigidBodyHandle, TileMap)>,
+    /// Which layers meet which.
+    layers: crate::LayerTable,
 }
 
 /// X and Y of a vector.
@@ -67,8 +69,9 @@ fn pose_of(world: DMat4) -> (rp::Pose, DVec3, f64) {
 }
 
 impl World {
-    /// A world with the X and Y of `gravity`; Tile Maps' solid tiles come from `tile_sets`.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], tile_sets: TileSets) -> Self {
+    /// A world with the X and Y of `gravity`, where the layers meet as `layers` says; Tile Maps'
+    /// solid tiles come from `tile_sets`.
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], tile_sets: TileSets, layers: crate::LayerTable) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
@@ -88,6 +91,7 @@ impl World {
             ground: None,
             tile_sets,
             maps: HashMap::new(),
+            layers,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -140,6 +144,7 @@ impl World {
         }
         self.sync_tile_maps(scene);
         self.sync_joints(scene);
+        self.sync_layers(scene);
     }
 
     /// A fixed body for each Tile Map with solid tiles, made again when its cells change; none for
@@ -336,20 +341,20 @@ impl World {
     }
 
     /// The first collider a ray from `origin` along `direction` (unit length) hits within `max`,
-    /// leaving out `skip`'s own body and triggers: the object, the distance and the surface normal.
-    /// The ray goes along its X and Y on the plane, and the distance is still measured along
-    /// `direction`.
-    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<(StableId, f64, DVec3)> {
-        let filter = self.filter(skip);
+    /// leaving out triggers and what `leave` names: the object, the distance and the surface
+    /// normal. The ray goes along its X and Y on the plane, and the distance is still measured
+    /// along `direction`.
+    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, leave: crate::Leave<'_>) -> Option<(StableId, f64, DVec3)> {
+        let keep = self.keeper(leave);
         let (planar, along) = planar(direction)?;
         let ray = rp::Ray::new(vector(origin), vector(planar));
-        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max * along), true, filter)?;
+        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max * along), true, self.query_filter(leave, &keep))?;
         Some((*self.owners.get(&collider)?, wide(hit.time_of_impact) / along, from_vector(hit.normal)))
     }
 
     /// The first collider a shape hits when it moves from `origin` along `direction` (unit length)
-    /// up to `max`, turned only about Z as `rotation` turns its X, leaving out what `leave` names and
-    /// triggers: the object, the distance its centre went, where it touched (at the depth its
+    /// up to `max`, turned only about Z as `rotation` turns its X, leaving out triggers and what
+    /// `leave` names: the object, the distance its centre went, where it touched (at the depth its
     /// centre has then) and the collider's normal there. A ball is a circle here, a box its outline.
     pub(crate) fn shape_cast(
         &self,
@@ -360,9 +365,7 @@ impl World {
         max: f64,
         leave: crate::Leave<'_>,
     ) -> Option<(StableId, f64, DVec3, DVec3)> {
-        let skip = leave.body;
-        let not_past = |c: rp::ColliderHandle, _: &rp::Collider| self.owners.get(&c).is_none_or(|id| !leave.objects.contains(id));
-        let filter = self.filter(skip).predicate(&not_past);
+        let keep = self.keeper(leave);
         let (planar, along) = planar(direction)?;
         let cast = shared_shape(shape);
         let pose = rp::Pose::new(vector(origin), real(turn_about_z(rotation)));
@@ -372,7 +375,7 @@ impl World {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let (collider, hit) = self.world.cast_shape(&pose, vector(planar), &*cast, options, filter)?;
+        let (collider, hit) = self.world.cast_shape(&pose, vector(planar), &*cast, options, self.query_filter(leave, &keep))?;
         let distance = wide(hit.time_of_impact) / along;
         let point = from_vector(hit.witness1).with_z(origin.z + direction.z * distance);
         let normal = from_vector(hit.normal1).normalize_or_zero();
@@ -380,36 +383,60 @@ impl World {
     }
 
     /// The objects whose colliders a shape at `centre`, turned only about Z as `rotation` turns
-    /// its X, touches or holds at any Z, leaving out `skip`'s own body and triggers. A ball is a
+    /// its X, touches or holds at any Z, leaving out triggers and what `leave` names. A ball is a
     /// circle here, a box its outline. An object with several colliders comes once.
-    pub(crate) fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, skip: Option<StableId>) -> Vec<StableId> {
+    pub(crate) fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, leave: crate::Leave<'_>) -> Vec<StableId> {
+        let keep = self.keeper(leave);
         let shape = shared_shape(shape);
         let pose = rp::Pose::new(vector(centre), real(turn_about_z(rotation)));
-        let mut found: Vec<StableId> = self.world.intersect_shape(pose, &*shape, self.filter(skip)).filter_map(|(c, _)| self.owners.get(&c).copied()).collect();
+        let mut found: Vec<StableId> =
+            self.world.intersect_shape(pose, &*shape, self.query_filter(leave, &keep)).filter_map(|(c, _)| self.owners.get(&c).copied()).collect();
         found.sort_unstable();
         found.dedup();
         found
     }
 
     /// Every collider a ray from `origin` along `direction` (unit length) meets within `max`,
-    /// going along its X and Y on the plane, leaving out `skip`'s own body and triggers: the
+    /// going along its X and Y on the plane, leaving out triggers and what `leave` names: the
     /// object, the distance along `direction` and the surface normal where it first meets each,
     /// in no order.
-    pub(crate) fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Vec<(StableId, f64, DVec3)> {
+    pub(crate) fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, leave: crate::Leave<'_>) -> Vec<(StableId, f64, DVec3)> {
+        let keep = self.keeper(leave);
         let Some((planar, along)) = planar(direction) else { return Vec::new() };
         let ray = rp::Ray::new(vector(origin), vector(planar));
         self.world
-            .intersect_ray(ray, real(max * along), true, self.filter(skip))
+            .intersect_ray(ray, real(max * along), true, self.query_filter(leave, &keep))
             .filter_map(|(c, _, hit)| Some((*self.owners.get(&c)?, wide(hit.time_of_impact) / along, from_vector(hit.normal))))
             .collect()
     }
 
-    /// What queries leave out: triggers, and `skip`'s own body.
-    fn filter(&self, skip: Option<StableId>) -> rp::QueryFilter<'static> {
-        let filter = rp::QueryFilter::default().exclude_sensors();
-        match skip.and_then(|id| self.bodies.get(&id)) {
+    /// Whether a query keeps a collider: on one of the layers `leave` looks on, and not one of the
+    /// objects it leaves out.
+    fn keeper<'a>(&'a self, leave: crate::Leave<'a>) -> impl Fn(rp::ColliderHandle, &rp::Collider) -> bool + 'a {
+        move |handle, collider| {
+            collider.collision_groups().memberships.bits() & leave.filter.layers != 0 && self.owners.get(&handle).is_none_or(|id| !leave.objects.contains(id))
+        }
+    }
+
+    /// What a query looks at: no triggers, not the body `leave` skips, and what `keep` keeps.
+    fn query_filter<'a>(&self, leave: crate::Leave<'_>, keep: &'a impl Fn(rp::ColliderHandle, &rp::Collider) -> bool) -> rp::QueryFilter<'a> {
+        let filter = rp::QueryFilter::default().exclude_sensors().predicate(keep);
+        match leave.filter.skip.and_then(|id| self.bodies.get(&id)) {
             Some(body) => filter.exclude_rigid_body(body.handle),
             None => filter,
+        }
+    }
+
+    /// Puts every collider, a Tile Map's too, in its object's layer, with the layers that layer meets.
+    fn sync_layers(&mut self, scene: &Scene) {
+        let table = self.layers;
+        for (handle, id) in &self.owners {
+            let want = layer_groups(&table, Layer::of(scene, *id));
+            if let Some(collider) = self.world.colliders.get_mut(*handle)
+                && collider.collision_groups() != want
+            {
+                collider.set_collision_groups(want);
+            }
         }
     }
 
@@ -426,6 +453,13 @@ fn shared_shape(shape: CastShape) -> rp::SharedShape {
         CastShape::Box(half) => rp::SharedShape::cuboid(real(half.x), real(half.y)),
         CastShape::Capsule(half, r) => rp::SharedShape::capsule_y(real(half), real(r)),
     }
+}
+
+/// The collision groups of a collider on `layer`: it is in that layer and meets the layers the
+/// table says it meets.
+fn layer_groups(table: &crate::LayerTable, layer: u8) -> rp::InteractionGroups {
+    let bit = 1u32.checked_shl(u32::from(layer)).unwrap_or(0);
+    rp::InteractionGroups::new(rp::Group::from_bits_retain(bit), rp::Group::from_bits_retain(table.meets_of(layer)), rp::InteractionTestMode::And)
 }
 
 /// Each row's runs of solid cells side by side, as (row, first column, last column).

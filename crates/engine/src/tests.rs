@@ -42,6 +42,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"unexpected": true}),
         json!({"id": real, "from": [i32::MIN, i32::MIN], "to": [i32::MAX, i32::MAX], "tile": 0}),
         json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
+        json!({"ids": [real], "layer": 4_000_000_000_u32}),
+        json!({"ids": [real], "layer": "No Such Layer"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -1101,6 +1103,69 @@ fn a_2d_project_plays_2d_physics_without_the_3d_module() {
     let place = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     assert!((place[1] + 2.0).abs() < 0.05 && place[2] == 4.0, "the crate rests on the ground at its own depth: {place:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Layers: objects go on a layer by name or number, layers the project keeps apart pass through
+/// each other in play, and an agent's rays look only on the layers they are given.
+#[cfg(feature = "physics2d")]
+#[test]
+fn objects_on_layers_kept_apart_pass_through_and_rays_look_on_their_layers() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-layers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let mut settings = registry.execute(&mut session, "project.settings", &Value::Null).unwrap()["settings"].clone();
+    for bad in
+        [json!({"names": {"1": "Heroes"}}), json!({"names": {"3": "Ghosts", "4": "ghosts"}}), json!({"names": {"3": " Ghosts"}}), json!({"apart": [[0, 32]]})]
+    {
+        settings["layers"] = bad.clone();
+        assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "{bad} is refused");
+    }
+    settings["layers"] = json!({"names": {"3": "Ghosts"}, "apart": [[0, 3]]});
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+
+    let ghost = create(&registry, &mut session, json!({"name": "Ghost"}));
+    for component in ["rigidBody2d", "collider2d"] {
+        registry.execute(&mut session, "scene.component.add", &json!({"id": ghost, "component": component})).unwrap();
+    }
+    let id = bayleaf_core::StableId::parse_hex(&ghost).unwrap();
+    session.scene.set(id, bayleaf_scene::components::Transform { position: [3.0, 5.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let set_layer = |session: &mut Session, layer: Value| registry.execute(session, "scene.object.setLayer", &json!({"ids": [ghost], "layer": layer}));
+    for bad in [json!("Nowhere"), json!(32), json!(-1)] {
+        let before = session.scene().to_doc();
+        assert!(matches!(set_layer(&mut session, bad.clone()), Err(CommandError::BadParams(_))), "{bad} is refused");
+        assert_eq!(session.scene().to_doc(), before);
+    }
+    assert_eq!(set_layer(&mut session, json!("ghosts")).unwrap()["layer"], 3, "names are found whatever their letter case");
+    assert_eq!(bayleaf_scene::components::Layer::of(session.scene(), id), 3);
+
+    // From above, the ray meets the ghost first unless it looks only on Default.
+    let ray = |session: &mut Session, layers: Option<Value>| {
+        let mut params = json!({"origin": [3, 10, 0], "direction": [0, -1, 0]});
+        if let Some(layers) = layers {
+            params["layers"] = layers;
+        }
+        registry.execute(session, "physics.raycast", &params)
+    };
+    assert_eq!(ray(&mut session, None).unwrap()["name"], "Ghost");
+    assert_eq!(ray(&mut session, Some(json!(["Default"]))).unwrap()["name"], "Ground");
+    assert_eq!(ray(&mut session, Some(json!([3]))).unwrap()["name"], "Ghost");
+    assert!(matches!(ray(&mut session, Some(json!(["Nowhere"]))), Err(CommandError::BadParams(_))));
+    let held = registry.execute(&mut session, "physics.overlap", &json!({"shape": "ball", "radius": 1, "origin": [3, 5, 0], "layers": ["Default"]})).unwrap();
+    assert_eq!(held["objects"], json!([]), "the area looks past the ghost: {held}");
+
+    // In play the ghost falls through the ground, which is on Default.
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();
+    let place = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(place[1] < -4.0, "the ghost passes through the ground: {place:?}");
+
+    // Back on Default it needs no layer component.
+    set_layer(&mut session, json!(0)).unwrap();
+    assert!(session.scene().component(id, "layer").is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
 

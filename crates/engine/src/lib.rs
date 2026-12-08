@@ -18,6 +18,7 @@ mod graph_cmds;
 pub mod import;
 pub mod input_cmds;
 pub mod interface;
+pub mod layers;
 mod lighting_cmds;
 pub mod modules;
 pub mod native_export;
@@ -665,6 +666,7 @@ impl CommandRegistry {
         commands.extend(tile_cmds::commands());
         commands.extend(animation::commands());
         commands.extend(modules::commands());
+        commands.extend(layers::commands());
         Self { commands }
     }
 

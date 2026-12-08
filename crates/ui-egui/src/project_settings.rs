@@ -27,6 +27,7 @@ enum Category {
     Modules,
     #[default]
     Physics,
+    Layers,
     Input,
     Graphics,
     Import,
@@ -35,13 +36,14 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Category; 7] =
-        [Category::Modules, Category::Physics, Category::Input, Category::Graphics, Category::Import, Category::Game, Category::Preferences];
+    const ALL: [Category; 8] =
+        [Category::Modules, Category::Physics, Category::Layers, Category::Input, Category::Graphics, Category::Import, Category::Game, Category::Preferences];
 
     fn label(self) -> &'static str {
         match self {
             Category::Modules => "Modules",
             Category::Physics => "Physics",
+            Category::Layers => "Layers",
             Category::Input => "Input",
             Category::Graphics => "Graphics",
             Category::Import => "Import",
@@ -54,6 +56,7 @@ impl Category {
         match self {
             Category::Modules => "Parts of the engine this project uses, such as physics and sound",
             Category::Physics => "Physics in play mode, gravity and precision",
+            Category::Layers => "Names for the layers objects are on, and which layers meet",
             Category::Input => "The project's Input Map",
             Category::Graphics => "How sharp shadows are, how far they reach and how many lights cast them",
             Category::Import => "What images, models and sounds brought into the project start with",
@@ -115,6 +118,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 match category {
                     Category::Modules => modules = modules_section(ui, t, &editor.session),
                     Category::Physics => physics_section(ui, t, &mut settings),
+                    Category::Layers => layers_section(ui, t, &mut settings),
                     Category::Input => edit = input_section(ui, t, &input_files, &mut settings),
                     Category::Graphics => graphics_section(ui, t, &mut settings, gpu_samples.as_deref()),
                     Category::Import => import_section(ui, t, &mut settings),
@@ -245,6 +249,84 @@ fn physics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectS
                 }
             });
         });
+    });
+}
+
+/// The project's layers: names for layers 3 to 31 (the first three are built in), and which
+/// layers' objects meet.
+fn layers_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectSettings) {
+    use bayleaf_engine::layers::BUILT_IN;
+    use bayleaf_engine::scene::components::LAYERS;
+    let muted = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(tl(text)).small().color(t.text_muted)).wrap());
+    };
+    theme::headed(t, "Layers").show(ui, |ui| {
+        muted(ui, "Each object is on one layer, chosen in the Inspector under its name. Name a layer to offer it there; clear a name to stop offering it.");
+        ui.add_space(theme::GAP);
+        // The named layers, then one field to name the first free one.
+        let free = (0..LAYERS).find(|n| settings.layers.name(*n).is_none());
+        let shown: Vec<u8> = (0..LAYERS).filter(|n| settings.layers.name(*n).is_some() || Some(*n) == free).collect();
+        for n in shown {
+            ui.horizontal(|ui| {
+                ui.set_min_height(ROW_HEIGHT);
+                let label = ui.add_sized(
+                    [theme::LABEL_WIDTH, ROW_HEIGHT],
+                    egui::Label::new(egui::RichText::new(crate::i18n::tf("Layer {n}", &[("n", &n.to_string())])).color(t.text_muted)),
+                );
+                let width = (ui.available_width() - 1.0).max(16.0);
+                if let Some(built_in) = BUILT_IN.get(usize::from(n)) {
+                    ui.add_sized([width, ROW_HEIGHT], egui::Label::new(tl(built_in)).truncate())
+                        .labelled_by(label.id)
+                        .on_hover_text(tl("Built in: every project has it"));
+                    return;
+                }
+                // What is typed shows as it is and counts once the field is left.
+                let id = ui.make_persistent_id(("layer name", n));
+                let saved = settings.layers.names.get(&n).cloned().unwrap_or_default();
+                let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| saved.clone());
+                let response = ui
+                    .add_sized(
+                        [width, ROW_HEIGHT],
+                        egui::TextEdit::singleline(&mut text).char_limit(bayleaf_engine::layers::MAX_NAME).hint_text(tl("Name a new layer")),
+                    )
+                    .labelled_by(label.id);
+                if response.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                }
+                if response.lost_focus() {
+                    let name = text.trim();
+                    if name.is_empty() {
+                        settings.layers.names.remove(&n);
+                    } else {
+                        settings.layers.names.insert(n, name.to_owned());
+                    }
+                }
+            });
+        }
+    });
+    ui.add_space(theme::SECTION_GAP);
+    let named = settings.layers.named();
+    theme::headed(t, "Which Layers Meet").show(ui, |ui| {
+        muted(ui, "Objects on two layers that do not meet pass through each other and never touch. Rays and areas look on the layers they are given.");
+        ui.add_space(theme::GAP);
+        for (a, _) in &named {
+            let name_a = crate::inspector::layer_name(*a, &named);
+            ui.label(egui::RichText::new(crate::i18n::tf("{layer} meets", &[("layer", &name_a)])).strong());
+            ui.horizontal_wrapped(|ui| {
+                for (b, _) in &named {
+                    let name_b = crate::inspector::layer_name(*b, &named);
+                    let mut meet = settings.layers.meet(*a, *b);
+                    let response = ui.checkbox(&mut meet, &name_b);
+                    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(crate::i18n::tf("{a} meets {b}", &[("a", &name_a), ("b", &name_b)])));
+                    if response.changed() {
+                        settings.layers = settings.layers.with_meeting(*a, *b, meet);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
     });
 }
 
