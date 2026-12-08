@@ -245,6 +245,8 @@ pub struct ScriptHost {
     tile_sets: Arc<crate::TileSets>,
     /// The project's layer names, by number.
     layer_names: Arc<[String]>,
+    /// The scene's lighting, by the names in `LIGHTING_FIELDS`.
+    lighting: Arc<serde_json::Value>,
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -308,6 +310,7 @@ impl ScriptHost {
             layout: None,
             tile_sets: Arc::default(),
             layer_names: Arc::from(default_layer_names()),
+            lighting: Arc::default(),
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -905,6 +908,7 @@ impl ScriptHost {
             (values, _) => {
                 let mut view = WorldView::of(scene, values, &mut self.layout, &self.tile_sets);
                 view.layer_names = Arc::clone(&self.layer_names);
+                view.lighting = Arc::clone(&self.lighting);
                 self.view = Arc::new(view);
             }
         }
@@ -1178,6 +1182,14 @@ impl ScriptHost {
         self.layer_names = Arc::from(names);
         self.layout = None;
         self.view = Arc::default();
+    }
+
+    /// The scene's lighting as scripts read it this step, by the names in `LIGHTING_FIELDS`.
+    pub fn set_lighting(&mut self, lighting: serde_json::Value) {
+        if *self.lighting != lighting {
+            self.lighting = Arc::new(lighting);
+            Arc::make_mut(&mut self.view).lighting = Arc::clone(&self.lighting);
+        }
     }
 
     /// The interface elements as they show, as scripts read them in the next calls.
@@ -2433,6 +2445,31 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 }
             }
             Ok(if names.trim().is_empty() { -1 } else { mask as i32 })
+        })?;
+        linker.func_wrap("bayleaf", "lighting_get", |mut caller: Caller<'_, HostState>, f_ptr: i32, f_len: i32, out: i32| -> Result<i32, Error> {
+            let field = read_text(&mut caller, f_ptr, f_len, 256).map_err(|m| fault(&mut caller, format!("lighting_get: {m}")))?;
+            let numbers = crate::LIGHTING_FIELDS.contains(&field.as_str()).then(|| caller.data().world.lighting.get(&field).and_then(field_numbers)).flatten();
+            let bytes: Vec<u8> = numbers.unwrap_or([0.0; 3]).iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "lighting_get")?;
+            Ok(i32::from(numbers.is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "lighting_set", |mut caller: Caller<'_, HostState>, f_ptr: i32, f_len: i32, ptr: i32| -> Result<i32, Error> {
+            let field = read_text(&mut caller, f_ptr, f_len, 256).map_err(|m| fault(&mut caller, format!("lighting_set: {m}")))?;
+            let bytes = read_guest(&mut caller, ptr, 12, 12).map_err(|m| fault(&mut caller, format!("lighting_set: {m}")))?;
+            let mut value = [0.0f32; 3];
+            for (slot, chunk) in value.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *slot = f32::from_le_bytes(*chunk);
+            }
+            if !value.iter().all(|v| v.is_finite()) {
+                return Err(fault(&mut caller, "lighting_set: give finite numbers".to_owned()));
+            }
+            let state = caller.data_mut();
+            if !crate::LIGHTING_FIELDS.contains(&field.as_str()) || state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SetLighting { by, field, value });
+            Ok(1)
         })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {

@@ -56,6 +56,10 @@ pub(crate) struct Play {
     pub(crate) interface_roots: std::collections::HashMap<bayleaf_core::StableId, (String, Option<bayleaf_interface::Element>)>,
     /// The Keyframe Animations playing.
     pub(crate) timelines: crate::timeline_play::Players,
+    /// The scene's lighting asset as play started.
+    pub(crate) lighting_file: Option<bayleaf_scene::lighting::Lighting>,
+    /// The lighting scripts (or `play.lighting`) gave the scene; `None` until one changes it.
+    pub(crate) lighting: Option<std::sync::Arc<bayleaf_scene::lighting::Lighting>>,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -361,7 +365,10 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     // Particles starting on a model's surface read it from the project.
     let mut particles = bayleaf_particles::Particles::new();
     particles.set_base(session.script_dir());
+    let lighting_file = crate::play_lighting::from_file(session);
     session.play = Some(Play {
+        lighting_file,
+        lighting: None,
         #[cfg(any(feature = "physics", feature = "physics2d"))]
         physics,
         told_no_physics: false,
@@ -798,7 +805,9 @@ fn step_parts(session: &mut Session, dt: f32) {
         }
         // Scripts read the interfaces as they show at the step's start.
         crate::interface::refresh_values(session);
+        let lighting = crate::play_lighting::flat(&crate::play_lighting::current(session));
         let Some(play) = session.play.as_mut() else { return };
+        play.host.set_lighting(lighting);
         let scripts = bayleaf_core::time::Instant::now();
         play.host.update(&mut session.scene, dt, play.time, &input);
         session.profiler.add(Part::Scripts, scripts.elapsed());
@@ -988,6 +997,7 @@ fn apply_requests(session: &mut Session) {
                     session.log(Level::Error, format!("[{who}] could not put {target} on layer {layer}: {error}"));
                 }
             }
+            Request::SetLighting { by, field, value } => crate::play_lighting::apply(session, by, &field, value),
             Request::SetField { by, object, component, field, value } => {
                 // The field keeps its shape (a colour keeps its alpha); the component checks the value.
                 let updated = session.scene.component(object, component).ok().and_then(|mut current| {
@@ -1433,6 +1443,12 @@ fn report_outcome(session: &mut Session, input: &std::sync::Arc<bayleaf_script::
 }
 
 impl Session {
+    /// The lighting scripts gave the scene while it plays, which the views draw in place of its
+    /// asset's; `None` until one changes it.
+    pub fn play_lighting(&self) -> Option<std::sync::Arc<bayleaf_scene::lighting::Lighting>> {
+        self.play.as_ref().and_then(|p| p.lighting.clone())
+    }
+
     /// The scene's particles while it plays.
     pub fn particles(&self) -> Option<&bayleaf_particles::Particles> {
         self.play.as_ref().map(|p| &p.particles)

@@ -254,6 +254,10 @@ many lights cast shadows at once, 1 to 4, sun-like lights first). Project format
 `true` (4) or `false` (1). A GPU without the count draws the most it has below it; `scene.render`
 then says so in its `warnings`.
 
+`play.lighting` changes the scene's lighting while the game plays, as scripts do (`lighting_set`):
+`{"skyColor": [0.1, 0.1, 0.3], "ambient": 0.4, "sun": false}` sets those values until play stops, and
+`{}` only reads them; it returns `{lighting}` by the same names. The lighting asset does not change.
+
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its
 Inspector card (`inspector`, see `docs/script-abi.md`); `graph.property.set` takes a visual script

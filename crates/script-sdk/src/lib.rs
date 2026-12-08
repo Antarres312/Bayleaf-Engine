@@ -207,6 +207,21 @@ impl Data {
     }
 }
 
+/// A value of the scene's lighting, as the step began: `skyColor`, `horizonColor`, `groundColor`
+/// (colours), `ambient`, `fogDistance`, `sunIntensity` (numbers in the first part), `showSky`,
+/// `sun` (true/false as 1 or 0) or `sunRotation` (the sun's direction as an object's rotation, in
+/// degrees). `None` for another name.
+pub fn lighting(field: &str) -> Option<[f32; 3]> {
+    abi::lighting_get(field)
+}
+
+/// Sets a value of the scene's lighting after this step, the way [`lighting`] reads it, until play
+/// stops (the lighting file does not change). A value out of its range is refused with a line in the
+/// console. False for another name, or when this call asked too often.
+pub fn set_lighting(field: &str, value: [f32; 3]) -> bool {
+    abi::lighting_set(field, value)
+}
+
 /// Sets a number property of this script on this object, for the rest of play. A whole-number
 /// property takes it rounded, a true/false one non-zero as true. False when there is no such
 /// property of a number type.

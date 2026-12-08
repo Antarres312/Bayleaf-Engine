@@ -20,6 +20,35 @@ pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
+/// The values of the scene's lighting Get Lighting gives, by their names in `LIGHTING_FIELDS`.
+const LIGHTING_PINS: &[PinDef] = &[
+    pin("skyColor", "Sky Color", PinType::Color),
+    pin("horizonColor", "Horizon Color", PinType::Color),
+    pin("groundColor", "Ground Color", PinType::Color),
+    pin("ambient", "Ambient", Float),
+    pin("fogDistance", "Fog Distance", Float),
+    pin("showSky", "Show Sky", Bool),
+    pin("sun", "Sun", Bool),
+    pin("sunColor", "Sun Color", PinType::Color),
+    pin("sunIntensity", "Sun Intensity", Float),
+    pin("sunRotation", "Sun Rotation", Vec3),
+];
+
+/// The same values as Set Lighting takes them, each unchanged without a link.
+const SET_LIGHTING_PINS: &[PinDef] = &[
+    RUN,
+    PinDef::with("skyColor", "Sky Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("horizonColor", "Horizon Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("groundColor", "Ground Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("ambient", "Ambient", Float, PinDefault::Implicit("unchanged")),
+    PinDef::with("fogDistance", "Fog Distance", Float, PinDefault::Implicit("unchanged")),
+    PinDef::with("showSky", "Show Sky", Bool, PinDefault::Implicit("unchanged")),
+    PinDef::with("sun", "Sun", Bool, PinDefault::Implicit("unchanged")),
+    PinDef::with("sunColor", "Sun Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("sunIntensity", "Sun Intensity", Float, PinDefault::Implicit("unchanged")),
+    PinDef::with("sunRotation", "Sun Rotation", Vec3, PinDefault::Implicit("unchanged")),
+];
+
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
 }
@@ -1125,6 +1154,26 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN, TARGET],
             outputs: &[THEN],
             settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default") }],
+            unique: false,
+        },
+        NodeDef {
+            kind: "getLighting",
+            label: "Get Lighting",
+            category: "Find",
+            description: "The scene's lighting as the step began: the sky, the light around everything, fog and the sun (its rotation in degrees, as an object's).",
+            inputs: &[],
+            outputs: LIGHTING_PINS,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLighting",
+            label: "Set Lighting",
+            category: "Actions",
+            description: "Changes the linked values of the scene's lighting after this step, until play stops; values without a link keep theirs. A value out of its range is refused with a line in the console.",
+            inputs: SET_LIGHTING_PINS,
+            outputs: &[THEN],
+            settings: &[],
             unique: false,
         },
         NodeDef {
@@ -2446,6 +2495,37 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Set Lighting: each linked value, asked for after the step.
+    fn set_lighting(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
+        for field in &SET_LIGHTING_PINS[1..] {
+            if self.graph.link_into(next, field.name).is_none() {
+                continue;
+            }
+            let value = self.input(next, field.name)?;
+            let zero = lit(0.0);
+            let [x, y, z] = match field.ty {
+                Float => [as_float(next, value)?, zero.clone(), zero],
+                Bool => [format!("(f32.convert_i32_u {})", as_bool(next, value)?), zero.clone(), zero],
+                _ => as_vec(next, value)?,
+            };
+            let (at, len) = self.text(field.name.as_bytes());
+            let _ = writeln!(code, "{indent}(drop (call $set_lighting (i32.const {at}) (i32.const {len}) {x} {y} {z}))");
+        }
+        Ok(())
+    }
+
+    /// A value Get Lighting gives.
+    fn lighting_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let field = LIGHTING_PINS.iter().find(|f| f.name == pin).ok_or_else(|| Problem::on(node, format!("the lighting has no value {pin}")))?;
+        let (at, len) = self.text(field.name.as_bytes());
+        let part = |offset: u32| format!("(call $lighting_value (i32.const {at}) (i32.const {len}) (i32.const {offset}))");
+        Ok(match field.ty {
+            Float => Val::F(part(0)),
+            Bool => Val::B(format!("(f32.ne {} (f32.const 0))", part(0))),
+            _ => Val::V([part(0), part(4), part(8)]),
+        })
+    }
+
     /// A For Each Object Within Radius, in Box or Ray Hit node: asks once, then runs Each for
     /// what it found. The query's numbers go first in a buffer, then what it found (from byte 48);
     /// the buffer, the count and the index live in globals, so the nodes in Each can read them.
@@ -2601,6 +2681,7 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
             "setLayer" => self.set_layer(next, &indent, &mut code)?,
+            "setLighting" => self.set_lighting(next, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
                 let (at, len) = self.file(next, "prefab", fits, "choose a .bprefab file to spawn, or link one into File", &mut code, &indent)?;
@@ -3266,6 +3347,7 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
             "layerOf" => self.layer_value(node, pin)?,
+            "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
             "gameValue" => {
@@ -3869,6 +3951,8 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
   (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_mask" (func $layer_mask (param i32 i32) (result i32)))
+  (import "bayleaf" "lighting_get" (func $lighting_get (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "lighting_set" (func $lighting_set (param i32 i32 i32) (result i32)))
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))
@@ -3915,6 +3999,16 @@ const PRELUDE: &str = r#"(module
   (func $ray_value (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (param $offset i32) (result f32)
     (drop (call $ray (local.get $ox) (local.get $oy) (local.get $oz) (local.get $dx) (local.get $dy) (local.get $dz) (local.get $r) (local.get $max)))
     (f32.load (i32.add (i32.const 48) (local.get $offset))))
+  ;; A value of the scene's lighting (through bytes 160..172), from byte offset of it.
+  (func $lighting_value (param $f i32) (param $fl i32) (param $offset i32) (result f32)
+    (drop (call $lighting_get (local.get $f) (local.get $fl) (i32.const 160)))
+    (f32.load (i32.add (i32.const 160) (local.get $offset))))
+  ;; Asks to set a value of the scene's lighting to x, y, z (through bytes 176..188).
+  (func $set_lighting (param $f i32) (param $fl i32) (param $x f32) (param $y f32) (param $z f32) (result i32)
+    (f32.store (i32.const 176) (local.get $x))
+    (f32.store (i32.const 180) (local.get $y))
+    (f32.store (i32.const 184) (local.get $z))
+    (call $lighting_set (local.get $f) (local.get $fl) (i32.const 176)))
   ;; Part $offset (0, 4 or 8) of a component field of the object with handle h, read through bytes 160..172.
   (func $field_value (param $h i32) (param $c i32) (param $cl i32) (param $f i32) (param $fl i32) (param $offset i32) (result f32)
     (drop (call $component_get (local.get $h) (local.get $c) (local.get $cl) (local.get $f) (local.get $fl) (i32.const 160)))

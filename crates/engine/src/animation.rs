@@ -159,12 +159,14 @@ pub struct Posed<'a> {
     pub assets: &'a mut dyn bayleaf_render::AssetSource,
     pub poses: &'a HashMap<StableId, Arc<Vec<Mat4>>>,
     pub frames: &'a HashMap<StableId, u32>,
+    /// The lighting the game gave the scene, while it plays.
+    pub lighting: Option<Arc<bayleaf_scene::lighting::Lighting>>,
 }
 
 impl<'a> Posed<'a> {
     /// `assets` with what `session`'s animation players show now.
     pub fn new(assets: &'a mut dyn bayleaf_render::AssetSource, session: &'a Session) -> Self {
-        Self { assets, poses: session.animation_poses(), frames: session.sprite_frames() }
+        Self { assets, poses: session.animation_poses(), frames: session.sprite_frames(), lighting: session.play_lighting() }
     }
 }
 
@@ -187,6 +189,9 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     }
     fn lighting(&mut self, path: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
         self.assets.lighting(path)
+    }
+    fn lighting_now(&mut self) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
+        self.lighting.clone()
     }
     fn post(&mut self, path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         self.assets.post(path)

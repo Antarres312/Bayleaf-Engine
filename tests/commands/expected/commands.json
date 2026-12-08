@@ -435,6 +435,16 @@
     "disabledReason": "messages go to scripts while the game plays"
   },
   {
+    "id": "play.lighting",
+    "label": "Change Lighting While Playing",
+    "menu": "",
+    "shortcut": "",
+    "params": "{skyColor?, horizonColor?, groundColor?: [r, g, b] (0 to 1), ambient? (0 to 4), fogDistance? (0, or 0.1 to 100000), showSky?, sun?: bool, sunColor?, sunIntensity? (0 to 100), sunRotation?: [x, y, z] degrees}; changes those values of the scene's lighting until play stops, as scripts do (the lighting asset does not change); {} only reads it. Returns {lighting}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
     "id": "audio.playing",
     "label": "Sounds Playing",
     "menu": "",

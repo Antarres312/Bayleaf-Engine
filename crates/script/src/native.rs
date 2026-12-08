@@ -87,6 +87,8 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("layer_named", "i32 i32", "i32"),
     ("layer_name", "i32 i32 i32", "i32"),
     ("layer_mask", "i32 i32", "i32"),
+    ("lighting_get", "i32 i32 i32", "i32"),
+    ("lighting_set", "i32 i32 i32", "i32"),
     ("pad_axis", "i32", "f32"),
     ("pad_button", "i32", "i32"),
     ("state_get", "i32 i32 i32 i32 i32", "i32"),

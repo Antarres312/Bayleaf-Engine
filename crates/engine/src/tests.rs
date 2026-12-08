@@ -44,6 +44,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
         json!({"ids": [real], "layer": 4_000_000_000_u32}),
         json!({"ids": [real], "layer": "No Such Layer"}),
+        json!({"skyColor": "blue", "ambient": 1e9}),
+        json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -2445,6 +2447,48 @@ fn a_rendered_picture_shows_the_particles_of_its_moment_and_the_interfaces() {
     assert_eq!(at(10, 5), [255, 0, 0], "the interface is over the top half");
     assert_ne!(at(10, 60), [255, 0, 0], "and only there");
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn scripts_and_agents_change_the_lighting_while_playing_and_stop_takes_it_back() {
+    // Each step: the sky's colour doubled into the ambient light (once in range, once not).
+    let relight = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "lighting_get" (func $get (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "lighting_set" (func $set (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "ambientskyColor")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+                (drop (call $get (i32.const 7) (i32.const 8) (i32.const 64)))
+                (f32.store (i32.const 64) (f32.mul (f32.load (i32.const 72)) (f32.const 2)))
+                (drop (call $set (i32.const 0) (i32.const 7) (i32.const 64)))
+                (f32.store (i32.const 64) (f32.const 9))
+                (drop (call $set (i32.const 0) (i32.const 7) (i32.const 64)))))"#,
+    )
+    .unwrap();
+    let (registry, mut session, _, dir) = scripted_scene("lighting", &relight);
+    assert!(registry.execute(&mut session, "play.lighting", &json!({})).is_err(), "only while playing");
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let before = registry.execute(&mut session, "play.lighting", &json!({})).unwrap()["lighting"].clone();
+    assert!(session.play_lighting().is_none(), "reading changes nothing");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 1})).unwrap();
+    let after = registry.execute(&mut session, "play.lighting", &json!({})).unwrap()["lighting"].clone();
+    let sky_blue = before["skyColor"][2].as_f64().unwrap();
+    assert!((after["ambient"].as_f64().unwrap() - 2.0 * sky_blue).abs() < 1e-5, "the script set the ambient light: {after}");
+    assert!(session.console().iter().any(|l| l.text.contains("could not set the lighting's ambient")), "out of range is refused and said");
+    assert_eq!(session.play_lighting().unwrap().ambient as f64, after["ambient"].as_f64().unwrap(), "the views draw it");
+
+    let set = registry.execute(&mut session, "play.lighting", &json!({"skyColor": [0, 0, 1], "sun": true})).unwrap();
+    assert_eq!(set["lighting"]["skyColor"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(set["lighting"]["sun"], true);
+    let refused = registry.execute(&mut session, "play.lighting", &json!({"sunIntensity": 500})).unwrap_err();
+    assert!(refused.to_string().contains("sun.intensity"), "{refused}");
+    assert_eq!(session.play_lighting().unwrap().sun.intensity, set["lighting"]["sunIntensity"].as_f64().unwrap() as f32, "a refused change changes nothing");
+
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(session.play_lighting().is_none(), "stop puts the scene's own lighting back");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

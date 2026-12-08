@@ -258,7 +258,15 @@ pub enum Request {
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
     /// Put an object on a layer, 0 to 31.
     SetLayer { by: StableId, object: StableId, layer: u8 },
+    /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
+    /// component's field.
+    SetLighting { by: StableId, field: String, value: [f32; 3] },
 }
+
+/// The values of the scene's lighting scripts read and set (`lighting_get`, `lighting_set`), by
+/// their names: colours, numbers, true/false, and the sun's rotation in degrees.
+pub const LIGHTING_FIELDS: &[&str] =
+    &["skyColor", "horizonColor", "groundColor", "ambient", "fogDistance", "showSky", "sun", "sunColor", "sunIntensity", "sunRotation"];
 
 /// Named numbers the game keeps while it plays: the game's own, each player's (a player is an
 /// object with Player Control), the saved ones that last from one play to the next, and how the
@@ -588,6 +596,8 @@ struct WorldView {
     layout: Option<Arc<Layout>>,
     /// The project's layer names, by number (empty for a layer without one).
     layer_names: Arc<[String]>,
+    /// The scene's lighting as the step began, by the names in [`LIGHTING_FIELDS`].
+    lighting: Arc<serde_json::Value>,
 }
 
 impl WorldView {

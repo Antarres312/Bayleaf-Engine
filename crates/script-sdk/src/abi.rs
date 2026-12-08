@@ -56,6 +56,8 @@ mod raw {
         pub fn object_of(reference: i32) -> i32;
         pub fn component_get(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32;
         pub fn component_set(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, value: *const f32) -> i32;
+        pub fn lighting_get(f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32;
+        pub fn lighting_set(f_ptr: *const u8, f_len: usize, value: *const f32) -> i32;
         pub fn transform_get_of(handle: i32, out: *mut f32);
         pub fn transform_set_of(handle: i32, ptr: *const f32);
         pub fn position_get_of(handle: i32, out: *mut f64);
@@ -578,6 +580,29 @@ mod raw {
             let f = x.put(field)?;
             let v = x.put(&value)?;
             x.call("component_set", &[I32(handle), c, len(component.len()), f, len(field.len()), v])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn lighting_get(f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32 {
+        // SAFETY: the safe wrapper passes a live slice.
+        let field = unsafe { bytes(f_ptr, f_len) };
+        let (found, data) = run(|x| {
+            let f = x.put(field)?;
+            let (found, data) = with_out::<f32>("lighting_get", &[f, len(field.len())], 3, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 3 f32.
+        unsafe { numbers_out(out, &data) }
+        found
+    }
+    pub unsafe fn lighting_set(f_ptr: *const u8, f_len: usize, value: *const f32) -> i32 {
+        // SAFETY: the safe wrapper passes a live slice and 3 readable f32.
+        let (field, value) = unsafe { (bytes(f_ptr, f_len), numbers(value, 3)) };
+        run(|x| {
+            let f = x.put(field)?;
+            let v = x.put(&value)?;
+            x.call("lighting_set", &[f, len(field.len()), v])?.i32()
         })
         .unwrap_or(0)
     }
@@ -1376,6 +1401,21 @@ pub(crate) fn component_set(handle: i32, component: &str, field: &str, value: [f
     // SAFETY: the pointers and lengths describe `component`, `field` and the 3 f32 of `value`; the
     // host only reads.
     unsafe { raw::component_set(handle, component.as_ptr(), component.len(), field.as_ptr(), field.len(), value.as_ptr()) != 0 }
+}
+
+pub(crate) fn lighting_get(field: &str) -> Option<[f32; 3]> {
+    crate::batch::sync();
+    let mut out = [0.0f32; 3];
+    // SAFETY: the pointer and length describe `field`, which the host only reads; `out` is 3
+    // writable f32, exactly what the host writes.
+    let found = unsafe { raw::lighting_get(field.as_ptr(), field.len(), out.as_mut_ptr()) };
+    (found != 0).then_some(out)
+}
+
+pub(crate) fn lighting_set(field: &str, value: [f32; 3]) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `field` and the 3 f32 of `value`; the host only reads.
+    unsafe { raw::lighting_set(field.as_ptr(), field.len(), value.as_ptr()) != 0 }
 }
 
 pub(crate) fn transform_get_of(handle: i32) -> [f32; 9] {

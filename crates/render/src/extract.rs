@@ -31,6 +31,10 @@ pub trait AssetSource {
     fn lighting(&mut self, _path: &str) -> Option<Arc<Lighting>> {
         None
     }
+    /// The lighting the game gave the scene while it plays, in place of its settings' asset.
+    fn lighting_now(&mut self) -> Option<Arc<Lighting>> {
+        None
+    }
     /// A post-processing asset (`.bpost`) the scene's settings or a camera name.
     fn post(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         None
@@ -789,8 +793,9 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut items = Vec::new();
     let mut lights = Vec::new();
     let (mut ambient2d, mut lights2d): (Option<Vec3>, Vec<Light2dItem>) = (None, Vec::new());
-    // The scene's lighting asset, else (in scenes not yet moved to one) its first Environment.
-    let lighting = Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path));
+    // The scene's lighting asset (or what the game made of it while it plays), else (in scenes not
+    // yet moved to one) its first Environment.
+    let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
     for (id, world) in followed_worlds(scene, options.time, assets) {

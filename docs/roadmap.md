@@ -83,6 +83,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   moment, the particles run up to it, and while the game plays the picture is of its moment.)
 - **Scripts change the scene's lighting while playing.** The sky, the light around everything and fog
   come from a lighting asset that scripts cannot touch; only lights are reachable today.
+  (Done: `lighting_get` and `lighting_set` in the script ABI, `lighting` and `set_lighting` in the
+  SDK, Get Lighting and Set Lighting nodes, and `play.lighting` for agents; a change lasts until
+  play stops, and the views, the player and `scene.render` draw it.)
 - **Set Component says when it does nothing.** Setting a component an object does not have is
   silently ignored; it should warn in the console, as other refused calls do.
 - **Rays and casts against model colliders** (M3). Rays meet colliders only, on purpose; what is

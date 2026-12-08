@@ -4738,6 +4738,137 @@
           ]
         },
         {
+          "category": "Find",
+          "description": "The scene's lighting as the step began: the sky, the light around everything, fog and the sun (its rotation in degrees, as an object's).",
+          "inputs": [],
+          "kind": "getLighting",
+          "label": "Get Lighting",
+          "outputs": [
+            {
+              "label": "Sky Color",
+              "name": "skyColor",
+              "type": "color"
+            },
+            {
+              "label": "Horizon Color",
+              "name": "horizonColor",
+              "type": "color"
+            },
+            {
+              "label": "Ground Color",
+              "name": "groundColor",
+              "type": "color"
+            },
+            {
+              "label": "Ambient",
+              "name": "ambient",
+              "type": "float"
+            },
+            {
+              "label": "Fog Distance",
+              "name": "fogDistance",
+              "type": "float"
+            },
+            {
+              "label": "Show Sky",
+              "name": "showSky",
+              "type": "bool"
+            },
+            {
+              "label": "Sun",
+              "name": "sun",
+              "type": "bool"
+            },
+            {
+              "label": "Sun Color",
+              "name": "sunColor",
+              "type": "color"
+            },
+            {
+              "label": "Sun Intensity",
+              "name": "sunIntensity",
+              "type": "float"
+            },
+            {
+              "label": "Sun Rotation",
+              "name": "sunRotation",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Changes the linked values of the scene's lighting after this step, until play stops; values without a link keep theirs. A value out of its range is refused with a line in the console.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Sky Color",
+              "name": "skyColor",
+              "type": "color"
+            },
+            {
+              "label": "Horizon Color",
+              "name": "horizonColor",
+              "type": "color"
+            },
+            {
+              "label": "Ground Color",
+              "name": "groundColor",
+              "type": "color"
+            },
+            {
+              "label": "Ambient",
+              "name": "ambient",
+              "type": "float"
+            },
+            {
+              "label": "Fog Distance",
+              "name": "fogDistance",
+              "type": "float"
+            },
+            {
+              "label": "Show Sky",
+              "name": "showSky",
+              "type": "bool"
+            },
+            {
+              "label": "Sun",
+              "name": "sun",
+              "type": "bool"
+            },
+            {
+              "label": "Sun Color",
+              "name": "sunColor",
+              "type": "color"
+            },
+            {
+              "label": "Sun Intensity",
+              "name": "sunIntensity",
+              "type": "float"
+            },
+            {
+              "label": "Sun Rotation",
+              "name": "sunRotation",
+              "type": "vec3"
+            }
+          ],
+          "kind": "setLighting",
+          "label": "Set Lighting",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
           "category": "Inputs",
           "description": "Where a gamepad stick (Left or Right) points, from -1 to 1 (x right, y up); 0 without a gamepad.",
           "inputs": [],

@@ -418,7 +418,14 @@ fn every_node_kind_compiles_and_runs() {
     b.link(hit_move, "then", to_player, "run");
     b.link(hits, "object", to_player, "target");
     let layer_log = b.node("log", json!({ "message": "layer" }));
-    b.link(to_player, "then", layer_log, "run");
+    // Lighting: the sky read, and given back as the sun's colour.
+    let light = b.node("getLighting", json!({}));
+    let relight = b.node("setLighting", json!({}));
+    b.link(to_player, "then", relight, "run");
+    b.link(light, "skyColor", relight, "sunColor");
+    b.link(light, "showSky", relight, "sun");
+    b.link(light, "ambient", relight, "fogDistance");
+    b.link(relight, "then", layer_log, "run");
     b.link(hit_layer, "name", layer_log, "text");
     b.link(hit_layer, "number", layer_log, "value");
     // On Init, and text: every text node feeding a log behind a branch that stays false.
@@ -1087,6 +1094,33 @@ fn areas_and_every_ray_hit_find_colliders_only() {
         logs,
         ["near Crate", "box Pole", "ray Crate", "ray Far"],
         "triggers and meshes without a collider are left out, the box is turned, the ray's hits come nearest first"
+    );
+}
+
+#[test]
+fn set_lighting_asks_for_the_values_it_has_links_for() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let light = b.node("getLighting", json!({}));
+    let relight = b.node("setLighting", json!({}));
+    b.link(update, "then", relight, "run");
+    // The ambient light doubled; the sun's colour from the sky's.
+    let doubled = b.node("multiply", json!({ "b": 2.0 }));
+    b.link(light, "ambient", doubled, "a");
+    b.link(doubled, "result", relight, "ambient");
+    b.link(light, "skyColor", relight, "sunColor");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    host.set_lighting(json!({ "ambient": 0.75, "skyColor": [0.25, 0.5, 1.0], "sun": true }));
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let mut asked = host.take_requests();
+    asked.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    assert_eq!(
+        asked,
+        [
+            crate::Request::SetLighting { by: id, field: "ambient".to_owned(), value: [1.5, 0.0, 0.0] },
+            crate::Request::SetLighting { by: id, field: "sunColor".to_owned(), value: [0.25, 0.5, 1.0] },
+        ],
+        "only the linked values are asked for"
     );
 }
 

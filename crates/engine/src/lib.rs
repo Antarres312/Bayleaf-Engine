@@ -24,6 +24,7 @@ pub mod modules;
 pub mod native_export;
 pub mod pack;
 mod play;
+mod play_lighting;
 pub mod prefab_cmds;
 pub mod profiler;
 pub mod project_cmds;
@@ -664,6 +665,7 @@ impl CommandRegistry {
         let mut commands = builtin::commands();
         commands.extend(scene_cmds::commands());
         commands.extend(play::commands());
+        commands.extend(play_lighting::commands());
         commands.extend(sound::commands());
         commands.extend(stream::commands());
         commands.extend(export::commands());

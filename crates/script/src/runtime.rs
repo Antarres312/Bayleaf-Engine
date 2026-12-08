@@ -209,6 +209,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_layer_names(names))
     }
 
+    /// The scene's lighting as scripts read it this step, by the names in `LIGHTING_FIELDS`.
+    pub fn set_lighting(&mut self, lighting: serde_json::Value) {
+        each!(&mut self.0, host => host.set_lighting(lighting))
+    }
+
     pub fn set_interface_values(&mut self, values: crate::InterfaceValues) {
         each!(&mut self.0, host => host.set_interface_values(values))
     }
