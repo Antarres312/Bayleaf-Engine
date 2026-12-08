@@ -2343,6 +2343,22 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     harness.run();
     assert!(harness.query_by_label("On for this project").is_some(), "the details show the module just ticked, and that it is on");
 
+    // A click on the empty part of a module's tile, beside its box, shows it without ticking it.
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").scroll_to_me();
+    harness.run();
+    let beside = {
+        let rect = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").rect();
+        egui::pos2(rect.right() + 40.0, rect.center().y)
+    };
+    harness.hover_at(beside);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton { pos: beside, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    harness.run();
+    assert!(harness.query_by_label("Off for this project").is_some(), "the details show the module clicked, and that it is off");
+    let ticked = egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics")).toggled();
+    assert_eq!(ticked, Some(egui::accesskit::Toggled::False), "the click does not tick it");
+
     keep_for_review(&picture(&mut harness), "new-project");
 
     // A folder that is taken is refused, and the window stays to say why.

@@ -270,29 +270,35 @@ fn modules(ui: &mut egui::Ui, t: &Tokens, window: &mut NewProjectWindow) {
         let needed = window.modules.iter().any(|on| bayleaf_engine::modules::module(on).is_some_and(|m| m.needs.contains(&module.id)));
         let locked = checked && needed || !checked && !missing.is_empty();
         let shown = std::ptr::eq(window.module, module);
-        let row = egui::Frame::new()
-            .fill(if shown { t.surface_active } else { t.surface })
-            .corner_radius(theme::SECTION_RADIUS)
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let response = ui.add_enabled(!locked, egui::Checkbox::new(&mut checked, tl(module.name)));
-                let response = if missing.is_empty() {
-                    response.on_disabled_hover_text(tl("Another module chosen here needs it"))
-                } else {
-                    response.on_disabled_hover_text(tf("Needs {modules}: turn it on first", &[("modules", &missing.join(", "))]))
-                };
-                // Its line on what it adds shows it in the details when clicked, without ticking it.
-                let line =
-                    ui.add(egui::Label::new(egui::RichText::new(tl(module.description)).small().color(t.text_muted)).truncate().sense(egui::Sense::click()));
-                (response, line.clicked())
-            });
-        let (response, line_clicked) = row.inner;
+        // A click anywhere on the tile but its box shows it in the details without ticking it. The
+        // tile senses below what it holds, so the box keeps its own clicks; the keyboard reaches the
+        // tile through its box, so the tile itself takes no focus.
+        let tile = egui::UiBuilder::new().id_salt(("module tile", module.id)).sense(egui::Sense::CLICK);
+        let row = ui.scope_builder(tile, |ui| {
+            egui::Frame::new()
+                .fill(if shown { t.surface_active } else { t.surface })
+                .corner_radius(theme::SECTION_RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let response = ui.add_enabled(!locked, egui::Checkbox::new(&mut checked, tl(module.name)));
+                    let response = if missing.is_empty() {
+                        response.on_disabled_hover_text(tl("Another module chosen here needs it"))
+                    } else {
+                        response.on_disabled_hover_text(tf("Needs {modules}: turn it on first", &[("modules", &missing.join(", "))]))
+                    };
+                    ui.add(egui::Label::new(egui::RichText::new(tl(module.description)).small().color(t.text_muted)).truncate());
+                    response
+                })
+                .inner
+        });
+        let tile_clicked = row.response.clicked();
+        let response = row.inner;
         if response.changed() {
             window.modules = MODULES.iter().map(|m| m.id).filter(|id| if *id == module.id { checked } else { window.modules.contains(id) }).collect();
         }
         // The details follow what was ticked, clicked or reached by the keyboard.
-        if response.clicked() || response.gained_focus() || line_clicked {
+        if response.clicked() || response.gained_focus() || tile_clicked {
             window.module = module;
         }
         ui.add_space(theme::GAP);
