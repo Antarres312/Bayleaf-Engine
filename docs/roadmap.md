@@ -169,6 +169,25 @@ What a larger 3D scene needs to stay fast and look finished.
 
 ## M17 Editor and workflow
 
+- **Files dropped on a graph become nodes.** Today the Graph panel takes nothing dragged from the
+  Project panel or the hierarchy. A file dropped on a graph's canvas makes the node that uses it,
+  already pointing at the file; where several nodes fit, a small menu at the pointer offers them,
+  the likeliest first. Dropped on a node's file field or file pin, the file fills it. One undo step,
+  through `graph.*` commands (a command that makes the node for a file, so agents get the same), and
+  a keyboard way to reach the same menu for a file chosen in the Project panel.
+  - *Visual scripts*: a script (Rust or visual) gives Get Component naming it, with its properties
+    as pins, or Try Get Component, Set Component, and its events (Trigger Component Event,
+    Subscribe); a prefab gives Spawn Prefab; a sound Play Sound At; a data file Data File, and a
+    data shape a Data File node of that shape; an enum Enum Value; a scene Load Scene or Unload
+    Scene; an interface layout or part Add Interface Element; animation states their parameters'
+    Set and Trigger nodes and Animation State; a keyframe animation Play Keyframe Animation; an
+    input map Set Input Map and its actions' nodes; a material, image, model or tile set Set
+    Component with the field that takes it (a mesh's material or model, a sprite's image, a sheet).
+  - *Material graphs*: an image gives an Image node with it; a lookup image the colour adjustment
+    that reads it.
+  - *Animation states*: a keyframe animation or a model's clip gives a state that plays it.
+  - *Objects from the hierarchy*: Find Object Named with the object's name, or an object property
+    set to it.
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
