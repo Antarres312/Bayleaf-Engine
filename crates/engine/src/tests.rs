@@ -1460,6 +1460,24 @@ fn player_control_walks_a_character_2d_and_the_camera_slides_along() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The Frame Readout is switched by a command, which says what it shows; with no view drawing
+/// (headless) it says there are no frames instead of making numbers up.
+#[test]
+fn the_frame_readout_shows_and_hides_by_command_and_says_when_no_view_draws() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let hidden = registry.execute(&mut session, "profile.readout", &json!({})).unwrap();
+    assert_eq!(hidden, json!({ "shown": false }));
+    let shown = registry.execute(&mut session, "profile.readout", &json!({ "show": true })).unwrap();
+    assert!(shown["shown"] == true && shown["frames"] == 0 && shown["fps"].is_null(), "{shown}");
+    session.profile_shown(1.0, crate::profiler::DrawnStats { draw_calls: 3, ..Default::default() });
+    session.profile_shown(1.02, crate::profiler::DrawnStats { draw_calls: 3, ..Default::default() });
+    let said = registry.execute(&mut session, "profile.readout", &json!({})).unwrap();
+    assert!(said["frames"] == 2 && said["fps"].as_f64().unwrap() > 0.0 && said["drawCalls"] == 3, "{said}");
+    let hidden = registry.execute(&mut session, "profile.readout", &json!({ "show": false })).unwrap();
+    assert_eq!(hidden, json!({ "shown": false }));
+}
+
 /// Game Rules: the player prefab starts at the Player Start, a fall sends it back there, and the
 /// time limit ends the game once, which every script hears. The state starts empty.
 #[cfg(all(feature = "physics", feature = "gameplay"))]

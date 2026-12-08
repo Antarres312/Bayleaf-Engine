@@ -17,6 +17,7 @@ mod export_window;
 mod file_drop;
 mod file_inspector;
 mod fonts;
+mod frame_readout;
 pub mod game_interface;
 mod game_view;
 pub use game_view::picture_rect;
@@ -623,7 +624,8 @@ impl Editor {
 
     /// The panel layout as text, for saving between runs.
     pub fn saved_layout(&self) -> Option<String> {
-        dock::to_text(&self.dock)
+        let readout = frame_readout::Remembered { shown: self.session.profiler().is_watching(), rows: self.game_view.readout.rows };
+        dock::to_text(&self.dock, readout)
     }
 
     /// Plays sounds out loud in play mode (the app does; tests stay silent).
@@ -635,8 +637,12 @@ impl Editor {
     /// layout when the data is from another version or broken.
     pub fn restore_layout(&mut self, text: &str) -> bool {
         match dock::from_text(text) {
-            Some(dock) => {
+            Some((dock, readout)) => {
                 self.dock = dock;
+                self.game_view.readout.rows = readout.rows;
+                if readout.shown {
+                    self.dispatch("profile.readout", &json!({ "show": true }), None);
+                }
                 true
             }
             None => false,

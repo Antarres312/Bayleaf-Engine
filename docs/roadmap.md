@@ -231,6 +231,11 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Text and backing from theme tokens, readable over any picture; screen readers read the values when
   asked, not every frame. A command switches it and gives agents the same numbers. Later the player
   gets it too, behind a launch option.
+  (Done as the Frame Readout, as "Stats" names another engine's Game view button: the Readout
+  Rows menu beside it chooses the rows, `profile.readout` switches it, and screen readers read it as
+  one group with every value. The numbers refresh every half second; while the game does not play,
+  the view draws only that often, so the frame rate then says how often it drew. The player's
+  launch option is still to come.)
 
 ## M13 Working with Blender
 

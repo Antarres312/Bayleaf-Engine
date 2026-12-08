@@ -460,6 +460,11 @@ impl Session {
         }
     }
 
+    /// The Game view drew a frame at `at` (wall seconds): for the Frame Readout while it shows.
+    pub fn profile_shown(&mut self, at: f64, stats: profiler::DrawnStats) {
+        self.profiler.frame_shown(at, stats);
+    }
+
     /// The prefabs open on their own (`prefab.open`), outermost first, by their paths in the
     /// project; empty while the scene itself is edited.
     pub fn open_prefabs(&self) -> Vec<String> {

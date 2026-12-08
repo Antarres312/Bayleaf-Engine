@@ -316,7 +316,12 @@ player drew (`extract`, `draw`, `drawCalls`, `triangles`, `meshBytes`, `imageByt
 average. It keeps the last 3000 frames. The player's `--profile <file>` records and writes them
 when the game closes. `gpu` is the GPU's own time for a frame, measured with timestamp queries a frame
 or two behind; `gpuMeasured` is false where the graphics device gives none (some drivers offer
-them and write only zeros), and both are null before a view has drawn. `HeadlessGpu` and the
+them and write only zeros), and both are null before a view has drawn. `profile.readout`
+(`{show?}`) shows or hides the Frame Readout over the Game view and returns `{shown}` with, while
+it shows, the numbers it shows: `frames`, `fps`, `frameMs`, `slowestMs` over the frames the Game
+view drew in the last half second, and `drawCalls`, `triangles`, `gpuMs`, `scriptsMs`, `physicsMs`,
+`soundMs`, `meshBytes`, `imageBytes`; it gathers them, recording or not, only while it shows. With
+no view drawing (headless) `frames` is 0 and the times are null. `HeadlessGpu` and the
 windows take `WGPU_BACKEND` and `WGPU_POWER_PREF` to choose another adapter.
 
 Files come into a project with `asset.import` (`{files, folder?}`): models (`.glb`, or `.gltf`, `.obj` or `.fbx` with

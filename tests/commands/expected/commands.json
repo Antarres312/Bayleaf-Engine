@@ -719,6 +719,15 @@
     "enabled": true
   },
   {
+    "id": "profile.readout",
+    "label": "Frame Readout",
+    "menu": "",
+    "shortcut": "",
+    "params": "{show?}: shows (true) or hides (false) the Frame Readout over the Game view, or leaves it; returns {shown} and, while it shows, what it says: {frames, fps, frameMs, slowestMs, drawCalls, triangles, gpuMs, scriptsMs, physicsMs, soundMs, meshBytes, imageBytes} over the frames the Game view drew in the last half second (frames 0 and the times null where no view draws, as headless)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "graph.catalog",
     "label": "Graph Node Kinds",
     "menu": "",

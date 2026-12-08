@@ -35,11 +35,13 @@ pub(crate) struct GameView {
     saved: Option<(std::time::Instant, SavedRead)>,
     /// The picture's size in pixels when last drawn: the Scene view draws cameras' views to it.
     pub size: Option<(u32, u32)>,
+    /// The Frame Readout over the picture: its rows and the numbers shown.
+    pub readout: crate::frame_readout::FrameReadout,
 }
 
 impl Default for GameView {
     fn default() -> Self {
-        Self { gpu: None, show_state: true, saved: None, size: None }
+        Self { gpu: None, show_state: true, saved: None, size: None, readout: crate::frame_readout::FrameReadout::default() }
     }
 }
 
@@ -50,6 +52,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         command = crate::scene_view::play_controls(ui, &editor.session);
         ui.separator();
         ui.checkbox(&mut view.show_state, tl("State")).on_hover_text(tl("Show the game's values, each player's and the saved ones"));
+        crate::frame_readout::toolbar(ui, editor, &mut view.readout);
         if let Some(won) = editor.session.game_state().and_then(|s| s.outcome) {
             ui.separator();
             let text = if won { "Game won" } else { "Game lost" };
@@ -146,7 +149,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     target.renderer.render(&gpu.device, &gpu.queue, &target.target, &frame);
     // The game's frame, for the profiler while it records.
     let stats = target.renderer.stats();
-    editor.session.profile_drawn(bayleaf_engine::profiler::DrawnStats {
+    let drawn = bayleaf_engine::profiler::DrawnStats {
         extract,
         draw: drawing.elapsed(),
         draw_calls: stats.draw_calls,
@@ -155,7 +158,10 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         image_bytes: stats.image_bytes,
         gpu: stats.gpu_ms,
         gpu_timed: stats.gpu_timed,
-    });
+    };
+    editor.session.profile_drawn(drawn);
+    // And for the Frame Readout, while it shows.
+    editor.session.profile_shown(ui.input(|i| i.time), drawn);
 
     let image = egui::Image::new(egui::load::SizedTexture::new(target.texture, size)).sense(egui::Sense::click_and_drag());
     let response = ui.put(rect, image);
@@ -197,6 +203,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     if response.has_focus() {
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
     }
+    crate::frame_readout::paint(ui, editor, &mut view.readout, response.rect);
 }
 
 /// The game's values, each player's and the saved ones, as name and number rows.

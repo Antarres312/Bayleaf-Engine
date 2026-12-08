@@ -5196,3 +5196,48 @@ fn with_a_gpu_ctrl_drag_in_the_scene_view_selects_what_lies_inside_the_rectangle
     drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::COMMAND, true);
     assert_eq!(harness.state().selection(), vec![c], "Escape left the selection as it was");
 }
+
+#[test]
+fn with_a_gpu_the_frame_readout_shows_over_the_game_with_the_rows_chosen_and_hides_again() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-frame-readout-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    // The readout is a group named with its values (the status bar also says "Frame Readout: done").
+    let readout = |harness: &Harness<'static, Editor>| {
+        harness
+            .query_all_by_label_contains("Frame Readout:")
+            .find(|n| egui_kittest::kittest::NodeT::accesskit_node(n).role() == egui::accesskit::Role::Group)
+            .map(|n| (n.rect(), egui_kittest::kittest::NodeT::accesskit_node(&n).label().unwrap_or_default()))
+    };
+    assert!(readout(&harness).is_none(), "hidden at first");
+
+    harness.get_by_label("Frame Readout").click();
+    harness.run_steps(4);
+    let view = harness.get_by_label("Game view, playing").rect();
+    let (shown, said) = readout(&harness).expect("the readout shows");
+    assert!(
+        view.contains_rect(shown) && shown.center().x > view.center().x && shown.center().y < view.center().y,
+        "in the picture's top right corner: {shown:?} in {view:?}"
+    );
+    assert!(said.contains("Frame rate") && said.contains("slowest") && !said.contains("Draw calls"), "only the frame rows at first: {said}");
+    let said = harness.state_mut().dispatch("profile.readout", &json!({}), None).unwrap();
+    assert!(said["shown"] == true && said["frames"].as_u64().unwrap() > 0, "agents get the same numbers: {said}");
+
+    harness.get_by_label("Readout Rows").click();
+    harness.run_steps(2);
+    harness.get_by_label("Draw calls").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(readout(&harness).is_some_and(|(_, said)| said.contains("Draw calls")), "the row chosen joins it");
+    keep_for_review(&picture(&mut harness), "game-frame-readout");
+
+    harness.get_by_label("Frame Readout").click();
+    harness.run_steps(2);
+    assert!(readout(&harness).is_none() && !harness.state().session.profiler().is_watching(), "hidden again, and nothing is gathered");
+    std::fs::remove_dir_all(&dir).ok();
+}
