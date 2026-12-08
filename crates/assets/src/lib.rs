@@ -486,10 +486,117 @@ pub fn load_model(path: &Path) -> Result<MeshData, String> {
     if neutral::reads(&extension_of(path)) {
         return neutral::load_model(path);
     }
-    load_gltf(path)
+    load_gltf(path, None)
 }
 
-fn load_gltf(path: &Path) -> Result<MeshData, String> {
+/// One node of a glTF model's default scene, as placing the model as objects makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelNode {
+    /// Its name, unique in the file: a node without one is "Node <index>", a repeated name gets
+    /// " 2", " 3"... (Blender's object names are unique already).
+    pub name: String,
+    /// Its parent, among the nodes before it; `None` at the top.
+    pub parent: Option<usize>,
+    pub translation: [f32; 3],
+    /// A quaternion: x, y, z, w.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    /// It has triangles, which [`load_model_node`] reads.
+    pub mesh: bool,
+}
+
+/// Most objects one model is placed as.
+pub const MAX_MODEL_NODES: usize = 10_000;
+
+/// The nodes of a glTF model's default scene, each parent before its children, as objects of the
+/// engine: the top ones with the import settings' scale and up axis. A model whose animations or
+/// skins move its nodes together is refused: it is placed as one object.
+pub fn model_nodes(path: &Path) -> Result<Vec<ModelNode>, String> {
+    if neutral::reads(&extension_of(path)) {
+        return Err(format!("{}: only glTF models (.glb, .gltf) are placed as objects", path.display()));
+    }
+    let settings = import::ImportSettings::read_for(path)?.and_then(|s| s.model).unwrap_or_default();
+    let (bytes, _) = read_limited(path)?;
+    let gltf = read_gltf(path, &bytes)?;
+    if gltf.animations().len() > 0 || gltf.skins().len() > 0 {
+        return Err(format!("{}: its animations or skins move its parts together, so it is placed as one object", path.display()));
+    }
+    let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| format!("{}: the model has no scene", path.display()))?;
+    let names = node_names(&gltf);
+    let root = glam::Mat4::from_scale(glam::Vec3::splat(settings.scale)) * up_axis(settings.up_axis);
+    let mut nodes = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // Depth first, so each parent comes before its children.
+    let mut stack: Vec<(gltf::Node<'_>, Option<usize>, usize)> = scene.nodes().collect::<Vec<_>>().into_iter().rev().map(|n| (n, None, 0)).collect();
+    while let Some((node, parent, depth)) = stack.pop() {
+        if depth > 64 {
+            return Err(format!("{}: the node tree is too deep", path.display()));
+        }
+        if !seen.insert(node.index()) {
+            return Err(format!("{}: node {} is in the tree twice", path.display(), names[node.index()]));
+        }
+        if nodes.len() >= MAX_MODEL_NODES {
+            return Err(format!("{}: models are placed as at most {MAX_MODEL_NODES} objects", path.display()));
+        }
+        let own = glam::Mat4::from_cols_array_2d(&node.transform().matrix());
+        let (scale, rotation, translation) = if parent.is_none() {
+            (root * own).to_scale_rotation_translation()
+        } else {
+            let (t, r, s) = node.transform().decomposed();
+            (glam::Vec3::from(s), glam::Quat::from_array(r).normalize(), glam::Vec3::from(t))
+        };
+        let finite = translation.is_finite() && rotation.is_finite() && scale.is_finite();
+        let at = nodes.len();
+        nodes.push(ModelNode {
+            name: names[node.index()].clone(),
+            parent,
+            translation: if finite { translation.to_array() } else { [0.0; 3] },
+            rotation: if finite { rotation.to_array() } else { [0.0, 0.0, 0.0, 1.0] },
+            scale: if finite { scale.to_array() } else { [1.0; 3] },
+            mesh: node.mesh().is_some_and(|m| m.primitives().any(|p| p.mode() == gltf::mesh::Mode::Triangles)),
+        });
+        stack.extend(node.children().collect::<Vec<_>>().into_iter().rev().map(|c| (c, Some(at), depth + 1)));
+    }
+    Ok(nodes)
+}
+
+/// The triangles of node `node` (named as [`model_nodes`] names it) of a glTF model, in the node's
+/// own space: placed as objects, the object's transform puts them where they go.
+pub fn load_model_node(path: &Path, node: &str) -> Result<MeshData, String> {
+    if neutral::reads(&extension_of(path)) {
+        return Err(format!("{}: only glTF models (.glb, .gltf) are placed as objects", path.display()));
+    }
+    load_gltf(path, Some(node))
+}
+
+/// Every node's name, unique in the file (see [`ModelNode::name`]), by node index.
+fn node_names(gltf: &gltf::Gltf) -> Vec<String> {
+    let mut taken = std::collections::HashSet::new();
+    gltf.nodes()
+        .map(|node| {
+            let base = node.name().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("Node {}", node.index()), str::to_owned);
+            let mut name = base.clone();
+            let mut count = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{base} {count}");
+                count += 1;
+            }
+            name
+        })
+        .collect()
+}
+
+/// How the model's axes turn to the engine's (Y up).
+fn up_axis(axis: import::UpAxis) -> glam::Mat4 {
+    match axis {
+        import::UpAxis::Y => glam::Mat4::IDENTITY,
+        // Z up, Y forward becomes Y up, Z toward the viewer.
+        import::UpAxis::Z => glam::Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+    }
+}
+
+/// A glTF model: all of it, or only node `only`'s triangles in its own space.
+fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
     let settings = import::ImportSettings::read_for(path)?.and_then(|s| s.model).unwrap_or_default();
     let (bytes, modified) = read_limited(path)?;
     let gltf = read_gltf(path, &bytes)?;
@@ -512,7 +619,11 @@ fn load_gltf(path: &Path) -> Result<MeshData, String> {
         buffers.push(data);
     }
     let mut mesh = MeshData {
-        id: file_id(path, modified),
+        // A node's triangles are a mesh of their own.
+        id: match only {
+            None => file_id(path, modified),
+            Some(node) => file_id(&path.join(node), modified),
+        },
         positions: Vec::new(),
         normals: Vec::new(),
         uvs: Vec::new(),
@@ -530,18 +641,23 @@ fn load_gltf(path: &Path) -> Result<MeshData, String> {
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| format!("{}: the model has no scene", path.display()))?;
     // Runs of indices and the glTF material each uses.
     let mut runs: Vec<(u32, u32, Option<usize>)> = Vec::new();
-    let up = match settings.up_axis {
-        import::UpAxis::Y => glam::Mat4::IDENTITY,
-        // Z up, Y forward becomes Y up, Z toward the viewer.
-        import::UpAxis::Z => glam::Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2),
-    };
-    let root = glam::Mat4::from_scale(glam::Vec3::splat(settings.scale)) * up;
+    let root = glam::Mat4::from_scale(glam::Vec3::splat(settings.scale)) * up_axis(settings.up_axis);
     let mut rig = Rig::default();
-    for node in scene.nodes() {
-        let mut gathered = Gathered { buffers: &buffers, root, mesh: &mut mesh, runs: &mut runs, rig: &mut rig };
-        add_node(&node, glam::Mat4::IDENTITY, &mut gathered, 0).map_err(|e| format!("{}: {e}", path.display()))?;
+    match only {
+        None => {
+            for node in scene.nodes() {
+                let mut gathered = Gathered { buffers: &buffers, root, mesh: &mut mesh, runs: &mut runs, rig: &mut rig, alone: false };
+                add_node(&node, glam::Mat4::IDENTITY, &mut gathered, 0).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        Some(name) => {
+            let names = node_names(&gltf);
+            let node = gltf.nodes().find(|n| names[n.index()] == name).ok_or_else(|| format!("{}: it has no node named {name}", path.display()))?;
+            let mut gathered = Gathered { buffers: &buffers, root: glam::Mat4::IDENTITY, mesh: &mut mesh, runs: &mut runs, rig: &mut rig, alone: true };
+            add_node(&node, glam::Mat4::IDENTITY, &mut gathered, 0).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
     }
-    if gltf.animations().len() > 0 || gltf.skins().len() > 0 {
+    if only.is_none() && (gltf.animations().len() > 0 || gltf.skins().len() > 0) {
         let skeleton = rig_skeleton(&gltf, &scene, &buffers, rig, root, &mut mesh.warnings).map_err(|e| format!("{}: {e}", path.display()))?;
         // Skinned parts stand as their joints hold them.
         let rest = skeleton.posed(&mesh, None, 0.0, false, mesh.id, 0);
@@ -750,6 +866,8 @@ struct Gathered<'a> {
     mesh: &'a mut MeshData,
     runs: &'a mut Vec<(u32, u32, Option<usize>)>,
     rig: &'a mut Rig,
+    /// Only this node's own triangles, in its own space: no transform, no children.
+    alone: bool,
 }
 
 /// The skeleton of a glTF model: its nodes at rest, the bindings its parts gathered, and its
@@ -859,7 +977,7 @@ fn add_node(node: &gltf::Node<'_>, parent: glam::Mat4, gathered: &mut Gathered<'
         return Err("the node tree is too deep".to_owned());
     }
     let (buffers, root) = (gathered.buffers, gathered.root);
-    let local = parent * glam::Mat4::from_cols_array_2d(&node.transform().matrix());
+    let local = if gathered.alone { glam::Mat4::IDENTITY } else { parent * glam::Mat4::from_cols_array_2d(&node.transform().matrix()) };
     let world = root * local;
     let normal_matrix = glam::Mat3::from_mat4(world).inverse().transpose();
     let local_normals = glam::Mat3::from_mat4(local).inverse().transpose();
@@ -937,8 +1055,10 @@ fn add_node(node: &gltf::Node<'_>, parent: glam::Mat4, gathered: &mut Gathered<'
             bind_part(node.index(), skin.as_ref().map(|(s, j, w)| (s, j.as_slice(), w.as_slice())), &part, gathered)?;
         }
     }
-    for child in node.children() {
-        add_node(&child, local, gathered, depth + 1)?;
+    if !gathered.alone {
+        for child in node.children() {
+            add_node(&child, local, gathered, depth + 1)?;
+        }
     }
     Ok(())
 }
@@ -1008,6 +1128,8 @@ type Cached<T> = HashMap<PathBuf, ((Option<SystemTime>, Option<SystemTime>), Res
 pub struct AssetCache {
     images: Cached<Arc<Image>>,
     models: Cached<Arc<MeshData>>,
+    /// Single nodes' triangles, by the file and the node.
+    nodes: HashMap<String, Cached<Arc<MeshData>>>,
     /// Meshes with their normals made again, by the mesh's id and how; each with the version of
     /// the mesh it was made from.
     shaded: HashMap<(u64, shading::Normals), (u64, Arc<MeshData>)>,
@@ -1024,6 +1146,16 @@ impl AssetCache {
 
     pub fn model(&mut self, path: &Path) -> Result<Arc<MeshData>, String> {
         cached(&mut self.models, path, |p| load_model(p).map(Arc::new))
+    }
+
+    /// Node `node`'s triangles of the model at `path` (see [`load_model_node`]); the whole model
+    /// when `node` is empty.
+    pub fn model_node(&mut self, path: &Path, node: &str) -> Result<Arc<MeshData>, String> {
+        if node.is_empty() {
+            return self.model(path);
+        }
+        let by_file = self.nodes.entry(node.to_owned()).or_default();
+        cached(by_file, path, |p| load_model_node(p, node).map(Arc::new))
     }
 
     /// `mesh` with its normals made again (see [`shading::shaded`]), made once for each version of

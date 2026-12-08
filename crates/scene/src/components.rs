@@ -203,6 +203,10 @@ pub struct Mesh {
     /// folder; drawn instead of `shape`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// With `model`: the one node of it this mesh draws, by its name in the file (a model placed as
+    /// objects, one per node); empty draws the whole model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
     /// Smooth or flat light across the triangles, or the model's own normals.
     #[serde(default)]
     pub shading: Shading,
@@ -217,6 +221,7 @@ impl Default for Mesh {
             roughness: 0.5,
             material: String::new(),
             model: String::new(),
+            node: String::new(),
             shading: Shading::AsMade,
         }
     }
@@ -233,7 +238,11 @@ impl SceneComponent for Mesh {
         unit_range("metallic", &[self.metallic])?;
         unit_range("roughness", &[self.roughness])?;
         file_field("material", &self.material, &["bmaterial"])?;
-        file_field("model", &self.model, MODEL_FILES)
+        file_field("model", &self.model, MODEL_FILES)?;
+        if self.node.chars().count() > MAX_NODE_NAME {
+            return Err(format!("node is a name of at most {MAX_NODE_NAME} characters"));
+        }
+        Ok(())
     }
 
     fn options(field: &str) -> &'static [&'static str] {
@@ -479,6 +488,9 @@ impl SceneComponent for SpotLight {
 /// An optional file path field: empty, or at most 512 characters ending in one of `extensions`.
 /// The model files a Mesh or a Collider may name, by extension.
 pub const MODEL_FILES: &[&str] = &["glb", "gltf", "obj", "fbx"];
+
+/// Longest name of a model's node a mesh draws (`mesh.node`).
+pub const MAX_NODE_NAME: usize = 256;
 
 pub(crate) fn file_field(name: &str, value: &str, extensions: &[&str]) -> Result<(), String> {
     if value.is_empty() || (value.len() <= 512 && extensions.iter().any(|e| value.to_ascii_lowercase().ends_with(&format!(".{e}")))) {
@@ -1265,11 +1277,13 @@ fn unit_range(what: &str, values: &[f32]) -> Result<(), String> {
 }
 
 /// Marks an object as a placed copy of a prefab file. The object and its children came from
-/// the file; Apply writes them back to it, Revert reads them again.
+/// the file; Apply writes them back to it, Revert reads them again. A model file placed as objects
+/// is linked the same way, one object for each of its nodes, but is only read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prefab {
-    /// The `.bprefab` file, relative to the project folder (or the scene's folder outside a project).
+    /// The `.bprefab` file, or the model (`.glb`, `.gltf`) placed as objects, relative to the
+    /// project folder (or the scene's folder outside a project).
     pub source: String,
     /// What this copy changed and keeps when it is updated from the file: `"<index>/<component>"`,
     /// where index counts the copy's objects in hierarchy order (the copy itself is 0).
@@ -1299,8 +1313,10 @@ impl SceneComponent for Prefab {
     const LISTED: bool = false;
 
     fn validate(&self) -> Result<(), String> {
-        if self.source.is_empty() || self.source.len() > 512 || !self.source.ends_with(".bprefab") {
-            return Err("source must be the path of a .bprefab file (at most 512 characters)".to_owned());
+        // A prefab file, or a model file placed as objects.
+        let kind = std::path::Path::new(&self.source).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if self.source.is_empty() || self.source.len() > 512 || !matches!(kind.as_deref(), Some("bprefab" | "glb" | "gltf")) {
+            return Err("source must be the path of a .bprefab, .glb or .gltf file (at most 512 characters)".to_owned());
         }
         let well_formed = |o: &String| {
             o.len() <= 80
@@ -1439,11 +1455,22 @@ impl Collider {
         (!path.is_empty()).then_some(path)
     }
 
-    /// The key a model shape is kept under: its kind and file ("convex:…" or "mesh:…"), as
-    /// physics and scripts look shapes up; `None` as for [`model_path`](Self::model_path).
+    /// The node of [`model_path`](Self::model_path)'s model the shape comes from: the Mesh's node
+    /// when it takes the Mesh's model (a model placed as objects), else none (the whole model).
+    pub fn model_node<'a>(&'a self, mesh: Option<&'a Mesh>) -> &'a str {
+        match mesh {
+            Some(mesh) if self.model.is_empty() && self.shape.from_model() => &mesh.node,
+            _ => "",
+        }
+    }
+
+    /// The key a model shape is kept under: its kind and file ("convex:…" or "mesh:…", and
+    /// "#node" for one node), as physics and scripts look shapes up; `None` as for
+    /// [`model_path`](Self::model_path).
     pub fn model_key(&self, mesh: Option<&Mesh>) -> Option<String> {
         let kind = if self.shape == ColliderShape::Convex { "convex" } else { "mesh" };
-        self.model_path(mesh).map(|path| format!("{kind}:{path}"))
+        let node = self.model_node(mesh);
+        self.model_path(mesh).map(|path| if node.is_empty() { format!("{kind}:{path}") } else { format!("{kind}:{path}#{node}") })
     }
 }
 

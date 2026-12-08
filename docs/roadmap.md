@@ -256,6 +256,11 @@ the model loads again when the file is exported over. What is missing:
   transform, linked to the file like a prefab: exporting again updates them and keeps what was
   changed in the editor (components added, values set). A level made in Blender comes in as a
   level, not as one lump.
+  (Done: Place as Objects, a model import setting and `scene.file.place`'s `asObjects`; each
+  object's Mesh draws its own node. Changes are kept by node name, so a node renamed in Blender
+  loses them. The Prefab card offers Update from File instead of Open and Apply, and the editor
+  updates the objects within a second of the file being exported again. A model with animations or
+  skins is still placed as one object.)
 - **Custom properties become components.** Blender's custom properties, exported as glTF extras,
   set up the objects they are on, by a small documented convention: a collider (box, sphere,
   capsule, convex or exact mesh), a rigid body, a trigger, a prefab to place there, a tag, script

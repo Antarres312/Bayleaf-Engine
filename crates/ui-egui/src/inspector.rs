@@ -113,7 +113,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let model_material = editor.session.scene().get::<bayleaf_engine::scene::components::Mesh>(id).cloned().is_some_and(|mesh| {
         mesh.material.is_empty()
             && !mesh.model.is_empty()
-            && editor.scene_view.assets.model(&script_dir.join(&mesh.model)).is_ok_and(|model| model.parts.iter().any(|p| p.material.is_some()))
+            && editor
+                .scene_view
+                .assets
+                .model_node(&script_dir.join(&mesh.model), &mesh.node)
+                .is_ok_and(|model| model.parts.iter().any(|p| p.material.is_some()))
     });
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
@@ -205,12 +209,24 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     crate::i18n::tf("Own changes, kept when the file changes: {changes}", &[("changes", &(labels.join(", ")).to_string())])
                 };
                 ui.add(egui::Label::new(egui::RichText::new(summary).small().color(t.text_muted)).wrap());
+                // A model file's objects come from the file: it is changed where it was made, so it
+                // offers reading it again instead of Open and Apply.
+                let model = std::path::Path::new(&source)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"));
                 ui.horizontal(|ui| {
-                    if ui.button(tl("Open")).on_hover_text(tl("Edit the prefab on its own; every copy follows when you go back")).clicked() {
-                        pending = Some(Pending::OpenPrefab(source.clone()));
-                    }
-                    if ui.button(tl("Apply")).on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene")).clicked() {
-                        pending = Some(Pending::Prefab("scene.prefab.apply"));
+                    if model {
+                        if ui.button(tl("Update from File")).on_hover_text(tl("Read the model file again, keeping this copy's own changes")).clicked() {
+                            pending = Some(Pending::Command("scene.prefab.update", json!({ "sources": [source.clone()] })));
+                        }
+                    } else {
+                        if ui.button(tl("Open")).on_hover_text(tl("Edit the prefab on its own; every copy follows when you go back")).clicked() {
+                            pending = Some(Pending::OpenPrefab(source.clone()));
+                        }
+                        if ui.button(tl("Apply")).on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene")).clicked() {
+                            pending = Some(Pending::Prefab("scene.prefab.apply"));
+                        }
                     }
                     if ui.button(tl("Revert")).on_hover_text(tl("Throw away this copy's changes and read the prefab file again")).clicked() {
                         pending = Some(Pending::Prefab("scene.prefab.revert"));
@@ -1239,7 +1255,7 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
     {
         // A Mesh or Convex collider takes its shape from this model, else from the object's Mesh's.
         let problem = match collider.model_path(mesh.as_ref()) {
-            Some(path) => editor.scene_view.assets.model(&base.join(path)).err(),
+            Some(path) => editor.scene_view.assets.model_node(&base.join(path), collider.model_node(mesh.as_ref())).err(),
             None if collider.shape.from_model() => {
                 Some(crate::i18n::tl("No model here or on the object's Mesh: physics makes it a box of its size").to_owned())
             }
@@ -1268,7 +1284,7 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             problem: material,
             editable: true,
         });
-        let model = (!mesh.model.is_empty()).then(|| editor.scene_view.assets.model(&base.join(&mesh.model)).err()).flatten();
+        let model = (!mesh.model.is_empty()).then(|| editor.scene_view.assets.model_node(&base.join(&mesh.model), &mesh.node).err()).flatten();
         fields.push(FileField {
             component: "mesh",
             field: "model",

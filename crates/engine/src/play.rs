@@ -507,7 +507,10 @@ fn collider_models(session: &Session) -> (ColliderModels, Vec<crate::Message>) {
         let shape = session
             .allowed(&session.script_dir().join(path), crate::confine::Access::Read)
             .map_err(|e| e.to_string())
-            .and_then(|full| bayleaf_render::assets::load_model(&full))
+            .and_then(|full| match collider.model_node(mesh) {
+                "" => bayleaf_render::assets::load_model(&full),
+                node => bayleaf_render::assets::load_model_node(&full, node),
+            })
             .and_then(|model| match collider.shape {
                 ColliderShape::Convex => ColliderMesh::convex(&model.positions),
                 _ => ColliderMesh::surface(&model.positions, &model.indices),

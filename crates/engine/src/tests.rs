@@ -4323,3 +4323,72 @@ fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leav
     std::fs::remove_dir_all(&elsewhere).ok();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_model_placed_as_objects_follows_its_file_and_keeps_changes_by_node_name() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-objects-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    for name in ["gltf-hierarchy.gltf", "gltf-hierarchy.bin"] {
+        std::fs::copy(files.join(name), dir.join(name)).unwrap();
+    }
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    let find =
+        |session: &Session, name: &str| session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name));
+
+    // Each node is an object, in the file's tree, under a root linked to the file.
+    let root = run(&mut session, "scene.file.place", json!({"path": "gltf-hierarchy.gltf", "asObjects": true}))["id"].as_str().unwrap().to_owned();
+    let root = bayleaf_core::StableId::parse_hex(&root).unwrap();
+    assert_eq!(session.scene().component(root, "prefab").unwrap()["source"], json!("gltf-hierarchy.gltf"));
+    let (arm, tip) = (find(&session, "Arm").unwrap(), find(&session, "Tip").unwrap());
+    assert_eq!(session.scene().parent(tip), Some(arm));
+    assert_eq!(session.scene().component(tip, "mesh").unwrap()["node"], json!("Tip"));
+    assert!(registry.execute(&mut session, "scene.prefab.apply", &json!({"id": root})).is_err(), "a model is changed where it was made");
+    // Together the objects stand where the whole model would.
+    let file = dir.join("gltf-hierarchy.gltf");
+    let whole = bayleaf_render::assets::load_model(&file).unwrap();
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (id, world) in session.scene().world_matrices() {
+        let Some(node) = session.scene().component(id, "mesh").ok().and_then(|m| m["node"].as_str().map(str::to_owned)) else { continue };
+        for p in bayleaf_render::assets::load_model_node(&file, &node).unwrap().positions {
+            let p = world.transform_point3(p.map(f64::from).into()).as_vec3();
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+    }
+    for i in 0..3 {
+        assert!((min[i] - whole.min[i]).abs() < 1e-3 && (max[i] - whole.max[i]).abs() < 1e-3, "{min:?}..{max:?} against {:?}..{:?}", whole.min, whole.max);
+    }
+
+    // The tip gets its own colour, then the file gains a node ahead of the others.
+    let mut mesh = session.scene().component(tip, "mesh").unwrap();
+    mesh["color"] = json!([0.1, 0.2, 0.9, 1]);
+    run(&mut session, "scene.component.set", json!({"id": tip, "component": "mesh", "value": mesh}));
+    let mut gltf: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    gltf["nodes"].as_array_mut().unwrap().push(json!({"name": "Shed", "mesh": 0, "translation": [5, 0, 0]}));
+    let added = gltf["nodes"].as_array().unwrap().len() - 1;
+    gltf["scenes"][1]["nodes"].as_array_mut().unwrap().insert(0, json!(added));
+    std::fs::write(&file, gltf.to_string()).unwrap();
+    let result = run(&mut session, "scene.prefab.update", json!({"sources": ["gltf-hierarchy.gltf"]}));
+    assert_eq!(result["updated"], json!(1), "{result}");
+    assert!(find(&session, "Shed").is_some(), "the new node arrived");
+    let tip = find(&session, "Tip").unwrap();
+    assert!((session.scene().component(tip, "mesh").unwrap()["color"][2].as_f64().unwrap() - 0.9).abs() < 1e-6, "the tip kept its colour");
+    let base = find(&session, "Base").unwrap();
+    assert!((session.scene().component(base, "mesh").unwrap()["color"][2].as_f64().unwrap() - 1.0).abs() < 1e-6, "others still follow the file");
+
+    // Outside the confinement the model is not read.
+    let outside = std::env::temp_dir().join(format!("bayleaf-model-objects-out-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&outside), std::slice::from_ref(&outside)).unwrap()));
+    assert!(registry.execute(&mut session, "scene.file.place", &json!({"path": file, "asObjects": true})).is_err());
+    let result = run(&mut session, "scene.prefab.update", json!({}));
+    assert_eq!(result["updated"], json!(0), "{result}");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&outside).ok();
+}

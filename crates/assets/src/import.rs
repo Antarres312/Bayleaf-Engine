@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 /// The settings file's extension, added after the file's own.
 pub const SETTINGS_EXTENSION: &str = "bimport";
 pub const FORMAT: &str = "bayleaf.import";
-/// Version 2 added an image's sharp pixels (`image.sharp`).
-pub const VERSION: u32 = 2;
+/// Version 2 added an image's sharp pixels (`image.sharp`); version 3 a model placed as objects
+/// (`model.objects`).
+pub const VERSION: u32 = 3;
 /// Largest settings file read, in bytes.
 const MAX_SETTINGS_BYTES: u64 = 64 << 10;
 
@@ -52,11 +53,14 @@ pub struct ModelImport {
     pub scale: f32,
     /// Which axis the model's maker used as up; the engine's up is Y.
     pub up_axis: UpAxis,
+    /// Placed as an object for each of its nodes, linked to the file, instead of one object.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub objects: bool,
 }
 
 impl Default for ModelImport {
     fn default() -> Self {
-        Self { scale: 1.0, up_axis: UpAxis::Y }
+        Self { scale: 1.0, up_axis: UpAxis::Y, objects: false }
     }
 }
 

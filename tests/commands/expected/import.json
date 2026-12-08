@@ -186,7 +186,7 @@
           "compression": "none",
           "mipmaps": true
         },
-        "version": 2
+        "version": 3
       }
     },
     {
@@ -201,7 +201,7 @@
           "compression": "none",
           "mipmaps": false
         },
-        "version": 2
+        "version": 3
       }
     },
     {
@@ -218,7 +218,7 @@
           "scale": 0.009999999776482582,
           "upAxis": "z"
         },
-        "version": 2
+        "version": 3
       }
     },
     {
@@ -229,7 +229,7 @@
           "scale": 1.0,
           "upAxis": "y"
         },
-        "version": 2
+        "version": 3
       }
     },
     {
@@ -505,7 +505,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 40
+        "version": 41
       }
     }
   ]

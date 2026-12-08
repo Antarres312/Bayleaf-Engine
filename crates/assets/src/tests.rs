@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{Image, decode_image, decode_png, load_image, load_model, mip_levels};
+use super::{Image, decode_image, decode_png, load_image, load_model, load_model_node, mip_levels, model_nodes};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bayleaf-assets-{name}-{}", std::process::id()));
@@ -408,4 +408,57 @@ fn a_model_s_animation_moves_its_parts_and_its_skin() {
         assert!(half.max[0] > model.max[0], "its box follows");
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_model_s_nodes_come_parents_first_and_each_node_s_mesh_stays_in_its_own_space() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let model = files.join("gltf-hierarchy.gltf");
+    let nodes = model_nodes(&model).unwrap();
+    let index = |name: &str| nodes.iter().position(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {nodes:?}"));
+    for (i, node) in nodes.iter().enumerate() {
+        assert!(node.parent.is_none_or(|p| p < i), "{} comes after its parent", node.name);
+    }
+    assert_eq!(nodes[index("Tip")].parent, Some(index("Arm")));
+    assert_eq!(nodes[index("Arm")].parent, Some(index("Base")));
+    assert!(nodes.iter().all(|n| n.name != "Elsewhere"), "only the scene the file opens with is placed");
+    assert!(nodes.iter().any(|n| n.name.starts_with("Node ") && n.parent.is_none()), "a node without a name gets one");
+    // Base and Tip draw the same mesh: alone, each is that mesh where the file wrote it.
+    let base = load_model_node(&model, "Base").unwrap();
+    let tip = load_model_node(&model, "Tip").unwrap();
+    assert_eq!(base.positions, tip.positions, "a node's mesh is in its own space, without its place in the tree");
+    assert_ne!(base.id, tip.id, "each node is its own mesh to the cache");
+    let whole = load_model(&model).unwrap();
+    assert!(whole.positions.len() > base.positions.len(), "the whole model is every node's triangles");
+    assert!(load_model_node(&model, "Nowhere").is_err(), "a node the file does not have is refused");
+    assert!(model_nodes(&files.join("gltf-skinned.gltf")).is_err(), "a skinned model stays one object");
+}
+
+#[test]
+fn a_model_s_nodes_placed_by_their_transforms_stand_where_the_whole_model_does() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    // The second turns Z up to Y up and scales by its import settings.
+    for name in ["gltf-hierarchy.gltf", "gltf-zup.gltf"] {
+        let model = files.join(name);
+        let nodes = model_nodes(&model).unwrap();
+        let mut world: Vec<glam::Mat4> = Vec::new();
+        let (mut min, mut max) = (glam::Vec3::MAX, glam::Vec3::MIN);
+        for node in &nodes {
+            let own = glam::Mat4::from_scale_rotation_translation(node.scale.into(), glam::Quat::from_array(node.rotation), node.translation.into());
+            world.push(node.parent.map_or(own, |p| world[p] * own));
+            if node.mesh {
+                for p in load_model_node(&model, &node.name).unwrap().positions {
+                    let p = world[world.len() - 1].transform_point3(p.into());
+                    (min, max) = (min.min(p), max.max(p));
+                }
+            }
+        }
+        let whole = load_model(&model).unwrap();
+        assert!(
+            min.abs_diff_eq(whole.min.into(), 1e-4) && max.abs_diff_eq(whole.max.into(), 1e-4),
+            "{name}: {min}..{max} against {:?}..{:?}",
+            whole.min,
+            whole.max
+        );
+    }
 }

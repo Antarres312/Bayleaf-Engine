@@ -31,9 +31,9 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// Particle Emitter's particles draw among sprites (`particleEmitter.layer`, `order`); version 37 an object's
 /// layer (`layer`); version 38 colliders shaped by a model (`collider.shape` `mesh` and `convex`,
 /// `collider.model`); version 39 the flat plane collider (`collider.shape` `plane`, `collider.plane`); version 40
-/// the Character 2D (`characterBody2d`).
+/// the Character 2D (`characterBody2d`); version 41 the node of a model a mesh draws (`mesh.node`).
 /// Older files still load.
-pub const VERSION: u32 = 40;
+pub const VERSION: u32 = 41;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

@@ -331,7 +331,7 @@ read first, so a file that cannot be read says why and nothing is copied; a name
 a number, and a file already in the project stays where it is. The files must be inside the read
 roots. Models and images get import settings beside them (`robot.glb.bimport`), read with
 `asset.importSettings.get` and written with `asset.importSettings.set` (`{path, settings: {model?:
-{scale, upAxis: "y" | "z"}, image?: {mipmaps, colorSpace: "color" | "data", compression: "none" | "bc1" |
+{scale, upAxis: "y" | "z", objects?}, image?: {mipmaps, colorSpace: "color" | "data", compression: "none" | "bc1" |
 "bc3", sharp}, sound?: {stream}}}`); scenes using the file read it again. A sharp image shows its pixels
 sharp when drawn larger, for pixel art. A data image is read as stored numbers, not as
 sRGB colour (a model's normal and metallic-roughness images always are). BC1 and BC3 keep the image in
@@ -346,9 +346,21 @@ files already in the project keep their own. `asset.importSettings.applyDefaults
 and the folders in it (the whole project when left out) and returns `{changed: [{path, note?}]}`; an
 image whose sides are not multiples of 4 stays without block compression and a sound that cannot
 stream stays loaded whole, each with a note. Then
-`scene.file.place` (`{path, parent?, index?, position?}`) puts a model or a sound in the scene as an
-object, and `scene.image.apply` (`{id, image}`) shows an image on a sprite, or on a mesh through a
+`scene.file.place` (`{path, parent?, index?, position?, asObjects?}`) puts a model or a sound in the
+scene as an object, and `scene.image.apply` (`{id, image}`) shows an image on a sprite, or on a mesh through a
 new material made beside the image. Dropping files on the editor runs the same commands.
+With `asObjects` (by default the model's import setting `objects`), a glTF model (`.glb`, `.gltf`)
+becomes one object for each node of the scene the file opens with, under a root named after the
+file: each with the node's name (unnamed nodes are "Node 3", repeated names get " 2"), its place in
+the hierarchy and its transform, and a node with triangles draws them through its Mesh (`mesh.node`
+names the node; scene format 41). The root is a copy linked to the model as to a prefab
+(`prefab.source` names the model), so `scene.prefab.revert` reads it again and the copy keeps its
+own changes, matched to the nodes by their names, so nodes added to or removed from the file do not
+move them; `scene.prefab.apply` and `prefab.open` refuse a model, which is changed where it was
+made. A model with animations or skins stays one object, as its parts move together.
+`scene.prefab.update` (`{sources?}`) reads every copy of the given prefab or model files (every
+copy when left out) again, keeping their own changes, and returns `{updated, problems}`; the editor
+runs it when a model placed as objects is exported again, as scenes do when they open.
 `scene.mesh.materialGraph` (`{id, part?}`) turns the own material of the model a mesh draws into a
 material graph beside the model, writes the images it reads as PNG files beside it (an image that
 holds plain numbers gets import settings saying so), and makes the mesh use it; it returns

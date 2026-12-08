@@ -89,6 +89,9 @@ impl bayleaf_render::AssetSource for Materials {
     fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
         None
     }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
 }
 
 fn link(graph: &mut Graph, from: u32, from_pin: &str, to: u32, to_pin: &str) {
@@ -781,6 +784,9 @@ impl bayleaf_render::AssetSource for OneLighting {
         None
     }
     fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
         None
     }
     fn lighting(&mut self, _: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {

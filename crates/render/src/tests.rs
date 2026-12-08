@@ -200,6 +200,9 @@ impl crate::AssetSource for Posts {
     fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
         None
     }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
     fn post(&mut self, path: &str) -> Option<std::sync::Arc<bayleaf_scene::post::PostProcessing>> {
         self.0.get(path).cloned()
     }

@@ -710,6 +710,36 @@ fn a_placed_prefab_is_marked_and_its_card_unlinks_it() {
 }
 
 #[test]
+fn a_model_placed_as_objects_offers_reading_its_file_again_and_follows_it_when_exported_again() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-model-objects-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    for name in ["gltf-hierarchy.gltf", "gltf-hierarchy.bin"] {
+        std::fs::copy(files.join(name), dir.join(name)).unwrap();
+    }
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    let placed = editor.dispatch("scene.file.place", &json!({ "path": "gltf-hierarchy.gltf", "asObjects": true }), None).unwrap();
+    editor.selected = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).ok();
+    harness.run();
+    assert!(harness.query_by_label("Update from File").is_some(), "a model copy reads its file again");
+    assert!(harness.query_by_label("Apply").is_none() && harness.query_by_label("Open").is_none(), "a model is changed where it was made");
+
+    // Exported again with a new node: the editor notices within a second and brings it in.
+    let file = dir.join("gltf-hierarchy.gltf");
+    let mut gltf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    gltf["nodes"].as_array_mut().unwrap().push(json!({ "name": "Shed", "mesh": 0 }));
+    let added = gltf["nodes"].as_array().unwrap().len() - 1;
+    gltf["scenes"][1]["nodes"].as_array_mut().unwrap().push(json!(added));
+    std::fs::write(&file, gltf.to_string()).unwrap();
+    harness.state_mut().model_copies.next = 0.0;
+    harness.run();
+    assert!(harness.query_by_label_contains("Shed").is_some(), "the new node is an object in the hierarchy");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn meshes_pick_a_model_and_sprites_pick_an_image_from_the_project() {
     let mut harness = harness();
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Thing", "components": { "mesh": null, "sprite": null } }), None);

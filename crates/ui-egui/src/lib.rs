@@ -118,6 +118,9 @@ pub struct Editor {
     thumbnails: thumbnails::Thumbnails,
     /// Play mode as last frame saw it: starting raises the Game view, stopping the scene view.
     was_playing: bool,
+    /// When the model files that objects were placed from last changed, and when they were last
+    /// looked at: a model exported again updates its objects.
+    model_copies: ModelCopies,
     /// Projects opened lately, newest first, for File > Open Recent.
     recent_projects: Vec<std::path::PathBuf>,
     /// The project folder as last frame saw it, to notice when another one opens.
@@ -219,6 +222,7 @@ impl Default for Editor {
             interface_preview_screen: 0,
             thumbnails: thumbnails::Thumbnails::default(),
             was_playing: false,
+            model_copies: ModelCopies::default(),
             recent_projects: Vec::new(),
             last_project: None,
             dock: Layout::Standard.build(),
@@ -291,6 +295,7 @@ impl Editor {
         self.handle_shortcuts(ui.ctx());
         file_drop::begin(ui.ctx());
         self.poll_builds(ui.ctx());
+        self.update_model_copies(ui.ctx());
         self.run_play_frame(ui.ctx());
         self.note_recent_project();
         if self.session.is_playing() != self.was_playing {
@@ -872,6 +877,40 @@ impl Editor {
         }
     }
 
+    /// Once a second, outside play mode: the objects placed from a model file that changed since
+    /// (exported again) read it again, keeping what was changed here.
+    fn update_model_copies(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if self.session.is_playing() || now < self.model_copies.next {
+            return;
+        }
+        self.model_copies.next = now + 1.0;
+        let scene = self.session.scene();
+        let mut sources: Vec<String> = scene
+            .world_matrices()
+            .into_iter()
+            .filter_map(|(id, _)| scene.get::<bayleaf_engine::scene::components::Prefab>(id).map(|l| l.source.clone()))
+            .filter(|s| {
+                std::path::Path::new(s).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
+            })
+            .collect();
+        sources.sort();
+        sources.dedup();
+        let base = self.session.script_dir();
+        let mut changed = Vec::new();
+        for source in sources {
+            let path = base.join(&source);
+            let stamp = (bayleaf_core::files::modified(&path), bayleaf_core::files::modified(bayleaf_render::assets::import::settings_path(&path)));
+            match self.model_copies.seen.insert(source.clone(), stamp) {
+                Some(before) if before != stamp && stamp.0.is_some() => changed.push(source),
+                _ => {}
+            }
+        }
+        if !changed.is_empty() {
+            self.dispatch("scene.prefab.update", &json!({ "sources": changed }), None);
+        }
+    }
+
     /// Reports finished script builds in the console and the status bar.
     fn poll_builds(&mut self, ctx: &egui::Context) {
         let mut finished = Vec::new();
@@ -1391,4 +1430,13 @@ mod tests {
             }
         }
     }
+}
+
+/// The model files objects were placed from, and when each last changed (with its import
+/// settings), so a file exported again updates its objects.
+#[derive(Default)]
+struct ModelCopies {
+    seen: std::collections::HashMap<String, (Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
+    /// When to look again (seconds of the editor's clock).
+    next: f64,
 }

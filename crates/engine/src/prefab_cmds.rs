@@ -56,6 +56,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{id}: replaces this copy's objects with the prefab file's, keeping its name and transform",
             prefab_revert,
         ),
+        spec(
+            "scene.prefab.update",
+            "Update from Files",
+            "{sources?: [path]}: every copy of these prefab or model files (of every file when left out) reads its file again, keeping its own changes, as opening the scene does; for a file changed outside the editor (a model exported again). Returns {updated, problems}",
+            prefab_update,
+        ),
         CommandSpec {
             id: "prefab.open",
             label: "Open Prefab",
@@ -111,6 +117,7 @@ struct OpenParams {
 fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: OpenParams = parse(params)?;
     let source = link_path(session, &session.script_dir().join(&p.path));
+    refuse_model(&source)?;
     if session.prefab_edits.iter().any(|e| e.source == source) {
         return Err(CommandError::Said(crate::msg!("{source} is already open", source = source)));
     }
@@ -200,6 +207,9 @@ pub(crate) fn link_path(session: &Session, path: &Path) -> String {
 }
 
 pub(crate) fn read_prefab(session: &Session, source: &str) -> Result<Vec<ObjectDoc>, CommandError> {
+    if crate::model_objects::is_model(source) {
+        return crate::model_objects::objects(session, source);
+    }
     let path = session.allowed(&session.script_dir().join(source), Access::Read)?;
     let text =
         bayleaf_core::files::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
@@ -288,6 +298,7 @@ fn source_of(session: &Session, id: StableId) -> Result<String, CommandError> {
 fn prefab_apply(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: IdParams = parse(params)?;
     let source = source_of(session, p.id)?;
+    refuse_model(&source)?;
     refuse_self_copy(session, p.id, &source)?;
     let path = session.script_dir().join(&source);
     write_prefab(session, &path, &session.scene, p.id)?;
@@ -315,6 +326,52 @@ fn prefab_revert(session: &mut Session, params: &Value) -> Result<Value, Command
     session.scene.set(p.id, Prefab::new(source))?;
     refresh(session, p.id, false, &mut Vec::new())?;
     Ok(json!({}))
+}
+
+/// A model placed as objects changes in the program it was made with, not here.
+fn refuse_model(source: &str) -> Result<(), CommandError> {
+    if crate::model_objects::is_model(source) {
+        return Err(CommandError::Said(crate::msg!(
+            "{source} is a model: change it in the program it was made with and export it again; its objects here update from it",
+            source = source
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateParams {
+    #[serde(default)]
+    sources: Option<Vec<String>>,
+}
+
+fn prefab_update(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: UpdateParams = parse(params)?;
+    let wanted: Option<Vec<String>> = p.sources.map(|s| s.iter().map(|s| link_path(session, &session.script_dir().join(s))).collect());
+    let copies: Vec<StableId> = session
+        .scene
+        .world_matrices()
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| {
+            session.scene.get::<Prefab>(*id).is_some_and(|l| wanted.as_ref().is_none_or(|w| w.contains(&l.source)))
+                && session.scene.parent(*id).is_none_or(|p| copy_of(&session.scene, p).is_none())
+        })
+        .collect();
+    let mut problems = Vec::new();
+    let mut updated = 0;
+    for id in copies {
+        // An earlier update may have rebuilt the copy this one sat in.
+        if !session.scene.contains(id) {
+            continue;
+        }
+        match refresh(session, id, true, &mut Vec::new()) {
+            Ok(()) => updated += 1,
+            Err(e) => problems.push(e.to_string()),
+        }
+    }
+    Ok(json!({ "updated": updated, "problems": problems }))
 }
 
 /// A prefab may not hold a copy of itself.
@@ -446,7 +503,9 @@ struct Kept {
     /// The copy's index inside the copy being updated (0 for that copy itself), and its file.
     at: usize,
     source: String,
-    values: Vec<(usize, String, Option<Value>)>,
+    /// Each override's object (by index, and for a model's objects by name path, which finds the
+    /// node again when the file gains or loses nodes), component and value.
+    values: Vec<(usize, Option<String>, String, Option<Value>)>,
 }
 
 /// Updates copy `root` from its file. With `keep`, the overrides of it and of the copies inside it
@@ -475,7 +534,14 @@ fn refresh(session: &mut Session, root: StableId, keep: bool, visited: &mut Vec<
         let Some(&target) = now.get(copy.at) else { continue };
         let Some(mut link) = scene.get::<Prefab>(target).cloned().filter(|l| l.source == copy.source) else { continue };
         let objects = order(scene, target);
-        for (index, component, value) in copy.values {
+        for (index, named, component, value) in copy.values {
+            let index = match named {
+                Some(named) => match objects.iter().position(|o| crate::model_objects::name_path(scene, target, *o) == named) {
+                    Some(found) => found,
+                    None => continue,
+                },
+                None => index,
+            };
             let Some(&object) = objects.get(index) else { continue };
             // Best effort: a change that no longer fits the file is dropped.
             let applied = match value {
@@ -508,9 +574,14 @@ fn capture(scene: &Scene, root: StableId) -> Vec<Kept> {
         .filter_map(|(at, id)| {
             let link = scene.get::<Prefab>(*id)?;
             let objects = order(scene, *id);
+            let by_name = crate::model_objects::is_model(&link.source);
             let values = link
                 .parsed_overrides()
-                .filter_map(|(index, component)| Some((index, component.to_owned(), scene.component(*objects.get(index)?, component).ok())))
+                .filter_map(|(index, component)| {
+                    let object = *objects.get(index)?;
+                    let named = by_name.then(|| crate::model_objects::name_path(scene, *id, object));
+                    Some((index, named, component.to_owned(), scene.component(object, component).ok()))
+                })
                 .collect();
             Some(Kept { at, source: link.source.clone(), values })
         })

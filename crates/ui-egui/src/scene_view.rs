@@ -1131,7 +1131,7 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
     // A Mesh or Convex collider shows the box around its model; without a model physics makes it a
     // box of its size, and that shows.
     let mut model_box = |c: &Collider, mesh: Option<&Mesh>| -> Option<(Vec3, Vec3)> {
-        let model = models.model(&base.join(c.model_path(mesh)?)).ok()?;
+        let model = models.model_node(&base.join(c.model_path(mesh)?), c.model_node(mesh)).ok()?;
         let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
         Some((hi - lo, (lo + hi) * 0.5))
     };

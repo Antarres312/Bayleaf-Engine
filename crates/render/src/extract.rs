@@ -22,6 +22,9 @@ pub trait AssetSource {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>>;
     fn image(&mut self, path: &str) -> Option<Arc<Image>>;
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>>;
+    /// Node `node`'s triangles of the model at `path`, in the node's own space (a model placed as
+    /// objects); the whole model when `node` is empty.
+    fn model_node(&mut self, path: &str, node: &str) -> Option<Arc<MeshData>>;
     /// `mesh` with its normals made again, smooth or flat. A source with a cache keeps what it
     /// made; this one makes it each time.
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
@@ -95,6 +98,9 @@ impl AssetSource for FileAssets<'_> {
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>> {
         self.load(path, |s, full| s.cache.model(full))
     }
+    fn model_node(&mut self, path: &str, node: &str) -> Option<Arc<MeshData>> {
+        self.load(path, |s, full| s.cache.model_node(full, node))
+    }
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
         self.cache.shaded(mesh, normals)
     }
@@ -120,6 +126,9 @@ impl AssetSource for NoAssets {
         None
     }
     fn model(&mut self, _: &str) -> Option<Arc<MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<MeshData>> {
         None
     }
 }
@@ -628,7 +637,7 @@ fn skeleton_of(scene: &Scene, id: StableId, assets: &mut dyn AssetSource) -> Opt
     if mesh.model.is_empty() {
         return None;
     }
-    assets.model(&mesh.model)?.skeleton.clone()
+    assets.model_node(&mesh.model, &mesh.node)?.skeleton.clone()
 }
 
 /// The matrix of the joint named `joint` of object `id`'s model in the object's own space (with the
@@ -841,7 +850,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         has_sun |= scene.get::<DirectionalLight>(id).is_some();
         if let Some(mesh) = scene.get::<Mesh>(id) {
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
-            let model = if mesh.model.is_empty() { None } else { assets.model(&mesh.model) };
+            let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
             // Smooth or flat: the model, or the shape as a mesh of its own, with its normals made again.
             let model = match mesh.shading {
                 Shading::AsMade => model,

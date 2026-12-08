@@ -1120,6 +1120,15 @@
     "enabled": true
   },
   {
+    "id": "scene.prefab.update",
+    "label": "Update from Files",
+    "menu": "",
+    "shortcut": "",
+    "params": "{sources?: [path]}: every copy of these prefab or model files (of every file when left out) reads its file again, keeping its own changes, as opening the scene does; for a file changed outside the editor (a model exported again). Returns {updated, problems}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "prefab.open",
     "label": "Open Prefab",
     "menu": "",
@@ -1225,7 +1234,7 @@
     "label": "Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
+    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
     "prompt": "none",
     "enabled": true
   },
@@ -1234,7 +1243,7 @@
     "label": "Set Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+    "params": "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
     "prompt": "none",
     "enabled": true
   },
@@ -1252,7 +1261,7 @@
     "label": "Place File",
     "menu": "",
     "shortcut": "",
-    "params": "{path, parent?, index?, position?: [x, y, z]}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). Returns {id}",
+    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again. Returns {id}",
     "prompt": "none",
     "enabled": true
   },

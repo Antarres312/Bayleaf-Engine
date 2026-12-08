@@ -521,7 +521,7 @@ fn import_settings(ui: &mut egui::Ui, settings: &mut ImportSettings) -> bool {
     done
 }
 
-/// A model's scale and up axis; true when a change is finished.
+/// A model's scale, up axis and whether it is placed as objects; true when a change is finished.
 pub(crate) fn model_import(ui: &mut egui::Ui, model: &mut ModelImport) -> bool {
     let t = theme::tokens(ui);
     let mut done = false;
@@ -543,6 +543,15 @@ pub(crate) fn model_import(ui: &mut egui::Ui, model: &mut ModelImport) -> bool {
             }
         }
     });
+    if ui
+        .checkbox(&mut model.objects, tl("Place as Objects"))
+        .on_hover_text(tl(
+            "Placing the model makes an object for each of its parts, with their names and places, linked to the file: exporting it again updates them and keeps your changes",
+        ))
+        .changed()
+    {
+        done = true;
+    }
     done
 }
 

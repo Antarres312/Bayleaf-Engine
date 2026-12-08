@@ -279,7 +279,7 @@ impl Particles {
             }
             return self.surfaces.get(&key).cloned();
         }
-        let model = self.models.model(&self.base.join(&mesh.model)).ok()?;
+        let model = self.models.model_node(&self.base.join(&mesh.model), &mesh.node).ok()?;
         if let std::collections::hash_map::Entry::Vacant(slot) = self.surfaces.entry(model.id) {
             slot.insert(Arc::new(Surface::of_model(&model)?));
         }

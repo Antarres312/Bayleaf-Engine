@@ -121,14 +121,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "asset.importSettings.get",
             "Import Settings",
-            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
+            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
             Mutates::No,
             import_settings_get,
         ),
         spec(
             "asset.importSettings.set",
             "Set Import Settings",
-            "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+            "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
             Mutates::No,
             import_settings_set,
         ),
@@ -142,7 +142,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "scene.file.place",
             "Place File",
-            "{path, parent?, index?, position?: [x, y, z]}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). Returns {id}",
+            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again. Returns {id}",
             Mutates::Scene,
             file_place,
         ),
@@ -521,6 +521,8 @@ struct PlaceParams {
     index: Option<usize>,
     #[serde(default)]
     position: Option<[f64; 3]>,
+    #[serde(default, rename = "asObjects")]
+    as_objects: Option<bool>,
 }
 
 fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -534,6 +536,20 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     }
     let name = file.file_stem().map_or_else(|| "Object".to_owned(), |s| s.to_string_lossy().into_owned());
     let named = relative(session, &file);
+    let as_objects = p
+        .as_objects
+        .unwrap_or_else(|| bayleaf_render::assets::import::ImportSettings::read_for(&file).ok().flatten().and_then(|s| s.model).is_some_and(|m| m.objects));
+    if as_objects && Kind::of(&file) == Some(Kind::Model) {
+        // One object for each node, linked to the file as a prefab copy is to its file.
+        let objects = crate::model_objects::objects(session, &named)?;
+        let id = *session.scene.import(&objects, p.parent, p.index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("the model has no nodes")))?;
+        let linked = session.scene.set(id, bayleaf_scene::components::Prefab::new(named.clone())).map_err(CommandError::from);
+        if let Err(problem) = linked.and_then(|()| crate::model_objects::place_root(session, id, p.position)) {
+            let _ = session.scene.delete_object(id);
+            return Err(problem);
+        }
+        return Ok(json!({ "id": id }));
+    }
     let (component, value) = match Kind::of(&file) {
         Some(Kind::Model) => ("mesh", json!({ "model": named })),
         Some(Kind::Sound) => ("audioSource", json!({ "clip": named })),
