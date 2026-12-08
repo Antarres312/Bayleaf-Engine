@@ -106,7 +106,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         ..RowState::default()
     };
     let scene_name = editor.session.scene_path().and_then(|p| p.file_stem()).map_or_else(|| tl("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
-    let mut moved: Option<Value> = None;
+    let mut moved: Option<(Vec<StableId>, Drop)> = None;
+    // A dragged row that is selected brings the rest of the selection (each object at the top of
+    // it, in the hierarchy's order).
+    let selection = {
+        let roots = editor.selection_roots();
+        let scene = editor.session.scene();
+        scene.world_matrices().into_iter().map(|(id, _)| id).filter(|id| roots.contains(id)).collect::<Vec<_>>()
+    };
     let mut script_dropped: Option<(StableId, String)> = None;
     let filter = editor.hierarchy_filter.trim().to_lowercase();
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -132,7 +139,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             theme::stripes(ui, stripe_slot, state.rows.iter().map(|(_, r)| *r), full_width);
             // The space below the tree, and the scene's row, take drops to the top.
             let root_zone = empty_space(ui, &mut state);
-            moved = handle_drop(ui, t, scene, &state.rows, root_zone, state.scene_row);
+            moved = handle_drop(ui, t, scene, &state.rows, (root_zone, state.scene_row), &selection);
         } else {
             // The object being renamed stays in the list, so a new object can be named.
             let renaming = state.renaming.as_ref().map(|r| r.id);
@@ -181,8 +188,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(files) = crate::file_drop::take(ui, area.inner_rect) {
         crate::file_drop::bring_in(editor, files, None, crate::file_drop::Place::Top);
     }
-    if let Some(params) = moved {
-        editor.dispatch("scene.object.reparent", &params, None);
+    if let Some((objects, mut drop)) = moved {
+        // One undo step; each lands after the one before, keeping their order.
+        let key = format!("hierarchy move {}", editor.gesture);
+        for id in objects {
+            if let Some(params) = drop_params(editor.session.scene(), id, drop) {
+                editor.dispatch("scene.object.reparent", &params, Some(&key));
+            }
+            if let Drop::After(_) = drop {
+                drop = Drop::After(id);
+            }
+        }
+        editor.gesture += 1;
     }
     if let Some((id, module)) = script_dropped {
         editor.dispatch("scene.script.add", &json!({ "id": id, "module": module }), None);
@@ -516,17 +533,18 @@ fn script_drop(ui: &egui::Ui, t: &Tokens, rows: &[(StableId, egui::Rect)]) -> Op
     Some((*id, module))
 }
 
-/// While an object is dragged: shows where it would land, and on release returns the
-/// `scene.object.reparent` params.
+/// While an object is dragged: shows where it would land, and on release returns the objects that
+/// move (the dragged one, or the whole `selection` when it is in it) and where.
 fn handle_drop(
     ui: &mut egui::Ui,
     t: &Tokens,
     scene: &Scene,
     rows: &[(StableId, egui::Rect)],
-    root_zone: egui::Rect,
-    scene_row: Option<egui::Rect>,
-) -> Option<Value> {
+    (root_zone, scene_row): (egui::Rect, Option<egui::Rect>),
+    selection: &[StableId],
+) -> Option<(Vec<StableId>, Drop)> {
     let dragged = egui::DragAndDrop::payload::<Dragged>(ui.ctx())?.0;
+    let objects = if selection.contains(&dragged) { selection.to_vec() } else { vec![dragged] };
     let pointer = ui.ctx().pointer_interact_pos()?;
     let full_width = |rect: egui::Rect| egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), rect.y_range());
     let target = rows
@@ -546,10 +564,12 @@ fn handle_drop(
         .or_else(|| scene_row.filter(|row| full_width(*row).contains(pointer)).map(|row| (Drop::Root, row)))
         .or_else(|| root_zone.contains(pointer).then_some((Drop::Root, root_zone)));
     let (drop, rect) = target?;
-    let params = drop_params(scene, dragged, drop);
+    // Refused when it would put an object inside itself, or move nothing.
+    let fits = objects.iter().all(|o| !drop_target(scene, drop).is_some_and(|p| p == *o || is_descendant(scene, p, *o)))
+        && objects.iter().any(|o| drop_params(scene, *o, drop).is_some());
 
     // Text colour: it contrasts with both plain rows and the accent-filled selected row.
-    let stroke = egui::Stroke::new(2.0, if params.is_some() { t.text } else { t.error });
+    let stroke = egui::Stroke::new(2.0, if fits { t.text } else { t.error });
     let painter = ui.painter();
     match drop {
         Drop::Before(_) => {
@@ -565,15 +585,24 @@ fn handle_drop(
             painter.hline(rect.x_range(), rect.top() + 2.0, stroke);
         }
     }
-    if params.is_none() {
+    if !fits {
         ui.ctx().set_cursor_icon(egui::CursorIcon::NoDrop);
     }
 
     if ui.input(|i| i.pointer.any_released()) {
         egui::DragAndDrop::clear_payload(ui.ctx());
-        return params;
+        return fits.then_some((objects, drop));
     }
     None
+}
+
+/// The parent an object dropped at `drop` would get (`None` at the top).
+fn drop_target(scene: &Scene, drop: Drop) -> Option<StableId> {
+    match drop {
+        Drop::Root => None,
+        Drop::Into(target) => Some(target),
+        Drop::Before(target) | Drop::After(target) => scene.parent(target),
+    }
 }
 
 /// `scene.object.reparent` params for dropping `dragged` at `drop`, or `None` when the drop would

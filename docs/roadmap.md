@@ -216,6 +216,10 @@ Items earlier milestones left open, and gaps found while building the sample gam
   (Done: a shape counts when its whole box on screen is inside the rectangle; the scene has no
   hidden objects or helper switches for icons yet, so everything drawn takes part. The hint above
   the view says how many were selected for a few seconds, as a live region.)
+- **Dragging several objects in the hierarchy.** Dragging a selected row moves every selected
+  object with it (into an object, before or after one, or to the top), in the hierarchy's order and
+  as one undo step; a row that is not selected moves alone. (Asked for during this supplement;
+  done.)
 - **Frame stats over the Game view.** A button on the Game view's toolbar shows or hides a small
   panel in a corner of the game's picture, remembered with the layout: frames per second and the
   frame's time in milliseconds, averaged over the last half second with the slowest frame beside it,

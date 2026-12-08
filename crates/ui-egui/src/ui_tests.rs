@@ -75,6 +75,50 @@ fn dragging_a_row_onto_another_makes_it_a_child() {
     assert_eq!(scene.children(roots.first().copied()).len(), 1);
 }
 
+/// Drags the hierarchy row `from` onto the middle of the row `to`.
+fn drag_row(harness: &mut Harness<'static, Editor>, from: &str, to: &str) {
+    let from = harness.get_by_label(from).rect().center();
+    let to = harness.get_by_label(to).rect().center();
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+}
+
+#[test]
+fn dragging_a_selected_row_moves_the_whole_selection_in_its_order_as_one_step() {
+    let mut harness = harness();
+    for name in ["Parent", "A", "B", "C"] {
+        create_named(&mut harness, name);
+    }
+    let id = |harness: &Harness<'static, Editor>, name: &str| {
+        let scene = harness.state().session.scene();
+        scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some(name)).unwrap()
+    };
+    let (parent, a, b, c) = (id(&harness, "Parent"), id(&harness, "A"), id(&harness, "B"), id(&harness, "C"));
+    harness.state_mut().select_only(Some(c));
+    harness.state_mut().toggle_selected(a);
+    harness.run();
+    drag_row(&mut harness, "C", "Parent");
+    let scene = harness.state().session.scene();
+    assert_eq!(scene.children(Some(parent)), [a, c], "both selected objects went in, in the hierarchy's order");
+    assert_eq!(scene.children(None), [parent, b], "the one not selected stayed");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(harness.state().session.scene().children(None), [parent, a, b, c], "one undo step puts both back");
+
+    // A row that is not selected moves on its own.
+    drag_row(&mut harness, "B", "Parent");
+    let scene = harness.state().session.scene();
+    assert_eq!(scene.children(Some(parent)), [b]);
+    assert_eq!(scene.children(None), [parent, a, c]);
+}
+
 #[test]
 fn delete_key_removes_the_selected_object() {
     let mut harness = harness();
