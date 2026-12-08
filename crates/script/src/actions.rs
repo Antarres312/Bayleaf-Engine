@@ -16,6 +16,11 @@ pub const MAX_ACTIONS: usize = 128;
 pub const MAX_BINDINGS: usize = 16;
 /// Most maps in an Input Map.
 pub const MAX_MAPS: usize = 32;
+/// How far the pointer moves in one step (in the pointer's units, 2 across the view) for a mouse
+/// movement binding to count fully as a value.
+pub const MOTION_FULL: f32 = 0.05;
+
+const BINDING_FORMS: &str = "write key:NAME, mouse:Left, mouse:MoveX+, pad:BUTTON or axis:AXIS+ / axis:AXIS-";
 
 /// One way to press an action.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,19 +33,26 @@ pub enum Binding {
     Pad(u8),
     /// A gamepad axis by index in [`PAD_AXES`], counting one direction: `true` positive.
     Axis(u8, bool),
+    /// The pointer moving over the game view along X (0) or Y (1), one direction: `true` right or up.
+    Motion(u8, bool),
 }
 
 impl Binding {
-    /// Reads `key:W`, `mouse:Left`, `pad:South` or `axis:LeftX+` / `axis:LeftY-`.
+    /// Reads `key:W`, `mouse:Left`, `mouse:MoveX+` (the pointer moving right; `MoveY-` down), `pad:South`
+    /// or `axis:LeftX+` / `axis:LeftY-`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let (kind, name) = text.split_once(':').ok_or_else(|| format!("{text:?}: write key:NAME, mouse:Left, pad:BUTTON or axis:AXIS+ / axis:AXIS-"))?;
+        let (kind, name) = text.split_once(':').ok_or_else(|| format!("{text:?}: {BINDING_FORMS}"))?;
         match kind {
             "key" if !name.is_empty() && name.len() <= 32 => Ok(Binding::Key(name.to_owned())),
             "mouse" => match name {
                 "Left" => Ok(Binding::Mouse(0)),
                 "Right" => Ok(Binding::Mouse(1)),
                 "Middle" => Ok(Binding::Mouse(2)),
-                _ => Err(format!("{text:?}: the mouse buttons are Left, Right and Middle")),
+                "MoveX+" => Ok(Binding::Motion(0, true)),
+                "MoveX-" => Ok(Binding::Motion(0, false)),
+                "MoveY+" => Ok(Binding::Motion(1, true)),
+                "MoveY-" => Ok(Binding::Motion(1, false)),
+                _ => Err(format!("{text:?}: the mouse buttons are Left, Right and Middle, and its movement MoveX+, MoveX-, MoveY+ and MoveY-")),
             },
             "pad" => PAD_BUTTONS
                 .iter()
@@ -58,7 +70,7 @@ impl Binding {
                     .map(|i| Binding::Axis(i as u8, positive))
                     .ok_or_else(|| format!("{text:?}: gamepad axes are {}", PAD_AXES.join(", ")))
             }
-            _ => Err(format!("{text:?}: write key:NAME, mouse:Left, pad:BUTTON or axis:AXIS+ / axis:AXIS-")),
+            _ => Err(format!("{text:?}: {BINDING_FORMS}")),
         }
     }
 
@@ -73,6 +85,20 @@ impl Binding {
                 let v = if *positive { v } else { -v };
                 if v < STICK_DEAD_ZONE { 0.0 } else { ((v - STICK_DEAD_ZONE) / (1.0 - STICK_DEAD_ZONE)).min(1.0) }
             }),
+            Binding::Motion(..) => (self.moved(input) / MOTION_FULL).min(1.0),
+        }
+    }
+
+    /// How far the pointer moved this step in the bound direction, in the pointer's units; 0 for
+    /// other bindings.
+    pub fn moved(&self, input: &Input) -> f32 {
+        match self {
+            Binding::Motion(axis, positive) => {
+                let v = input.motion.get(usize::from(*axis)).copied().unwrap_or(0.0);
+                let v = if *positive { v } else { -v };
+                if v.is_finite() { v.max(0.0) } else { 0.0 }
+            }
+            _ => 0.0,
         }
     }
 }
@@ -251,6 +277,16 @@ impl InputState {
         }
     }
 
+    /// What turns a view by the action: how far its sticks, keys and buttons press it (0 to 1, to
+    /// go on at a rate) and how far the pointer moved by its mouse movement bindings this step (to
+    /// go by at once). Zeros for an action of an inactive map or an unknown one.
+    pub fn turn(&self, name: &str, input: &Input) -> (f32, f32) {
+        let Some(action) = self.maps.find(&self.active, name) else { return (0.0, 0.0) };
+        let (moves, presses): (Vec<&Binding>, Vec<&Binding>) = action.bindings.iter().partition(|b| matches!(b, Binding::Motion(..)));
+        let pressed = presses.iter().map(|b| b.value(input)).fold(0.0, f32::max);
+        (pressed, moves.iter().map(|b| b.moved(input)).sum())
+    }
+
     /// True in the step the action went down, whatever its kind.
     pub fn pressed(&self, name: &str) -> bool {
         self.maps.find(&self.active, name).is_some_and(|a| {
@@ -336,6 +372,23 @@ mod tests {
         assert!(state.value("MoveRight", &lean(0.6)) > 0.4 && state.value("MoveRight", &lean(-0.6)) == 0.0, "only the bound direction");
         assert!(Binding::parse("pad:Jump").is_err());
         assert!(Binding::parse("axis:LeftX").is_err(), "a direction is needed");
+    }
+
+    #[test]
+    fn mouse_movement_turns_by_how_far_it_went_and_reads_as_a_value_too() {
+        let maps = InputMaps::new(
+            &[("Player".to_owned(), vec![("LookRight".to_owned(), ActionKind::Value, vec!["mouse:MoveX+".to_owned(), "axis:RightX+".to_owned()])])],
+            "",
+        )
+        .unwrap();
+        let mut state = InputState::new(Arc::new(maps));
+        let moved = |x: f32| Input { motion: [x, 0.0], ..Input::default() };
+        state.step(&moved(0.02));
+        let (pressed, went) = state.turn("LookRight", &moved(0.02));
+        assert!(pressed == 0.0 && (went - 0.02).abs() < 1e-6, "the movement goes apart from the stick: {pressed} {went}");
+        assert_eq!(state.turn("LookRight", &moved(-0.02)).1, 0.0, "only the bound direction");
+        assert!(state.value("LookRight", &moved(0.02)) > 0.0 && state.value("LookRight", &moved(1.0)) == 1.0, "as a value it reaches 1 at most");
+        assert!(Binding::parse("mouse:MoveZ+").is_err());
     }
 
     #[test]

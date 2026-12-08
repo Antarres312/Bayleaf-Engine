@@ -92,7 +92,7 @@ pub(crate) fn show(ui: &mut egui::Ui, draft: &mut Draft) -> Option<InputAsset> {
     ui.label(egui::RichText::new(tl("Maps")).small().color(t.text_muted));
     ui.add(
         egui::Label::new(
-            egui::RichText::new(tl("Each map holds its actions; one map is active at a time. Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map. Bindings: key:W, mouse:Left, pad:South, axis:LeftX+, separated by commas."))
+            egui::RichText::new(tl("Each map holds its actions; one map is active at a time. Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map. Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), pad:South, axis:LeftX+, separated by commas."))
                 .small()
                 .color(t.text_muted),
         )

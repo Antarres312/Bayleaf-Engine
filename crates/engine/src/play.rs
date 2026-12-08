@@ -61,6 +61,8 @@ pub(crate) struct Play {
     pub(crate) lighting_file: Option<bayleaf_scene::lighting::Lighting>,
     /// The lighting scripts (or `play.lighting`) gave the scene; `None` until one changes it.
     pub(crate) lighting: Option<std::sync::Arc<bayleaf_scene::lighting::Lighting>>,
+    /// Where the pointer was at the last step, for how far it moved since (mouse movement bindings).
+    pointer_before: Option<[f32; 2]>,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -394,6 +396,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         told_streaming: false,
         #[cfg(feature = "audio")]
         audio: Some(sound_open.0),
+        pointer_before: None,
     });
     #[cfg(feature = "audio")]
     if let Some(why) = sound_open.1 {
@@ -816,13 +819,28 @@ fn timed<T>(session: &mut Session, part: crate::profiler::Part, run: impl FnOnce
     out
 }
 
+/// The input for a step, with how far the pointer moved since the last one (none in the further
+/// steps of one frame, where it stays put).
+fn with_motion(session: &mut Session) -> std::sync::Arc<bayleaf_script::Input> {
+    let input = std::sync::Arc::clone(&session.input);
+    let Some(play) = session.play.as_mut() else { return input };
+    let motion = match (input.pointer, std::mem::replace(&mut play.pointer_before, input.pointer)) {
+        (Some(now), Some(before)) => [now[0] - before[0], now[1] - before[1]],
+        _ => [0.0; 2],
+    };
+    if motion == input.motion {
+        return input;
+    }
+    std::sync::Arc::new(bayleaf_script::Input { motion, ..(*input).clone() })
+}
+
 fn step_parts(session: &mut Session, dt: f32) {
     use crate::profiler::Part;
     let mut remaining = dt.max(0.0);
     while remaining > 0.0 {
         let dt = remaining.min(MAX_STEP);
         remaining -= dt;
-        let input = std::sync::Arc::clone(&session.input);
+        let input = with_motion(session);
         // Objects that came or went (spawned, destroyed) get or drop their own Input Map.
         let mut assets = match session.play.as_mut() {
             Some(play) => std::mem::take(&mut play.input_assets),

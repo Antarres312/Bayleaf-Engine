@@ -187,6 +187,9 @@ pub struct Input {
     pub over_interface: bool,
     /// The first connected gamepad, if any.
     pub pad: Option<Pad>,
+    /// How far the pointer moved over the game view since the last step, in the units of
+    /// `pointer` (+Y up); 0 while it is outside the view.
+    pub motion: [f32; 2],
 }
 
 /// A gamepad: sticks and triggers (by [`PAD_AXES`]) and the buttons held (bit i: [`PAD_BUTTONS`][i]).

@@ -1369,7 +1369,7 @@
     "label": "Read Input Map",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
+    "params": "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | mouse:MoveX+ | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
     "prompt": "none",
     "enabled": true
   },

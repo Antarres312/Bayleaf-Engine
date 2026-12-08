@@ -141,7 +141,7 @@
       "path": "$out/p/controls.binput"
     },
     {
-      "bytes": 2015,
+      "bytes": 2354,
       "kind": "Input Map",
       "path": "$out/p/controls.binput",
       "problems": [],
@@ -156,7 +156,7 @@
         ],
         [
           "Actions",
-          "10"
+          "12"
         ]
       ],
       "text": null

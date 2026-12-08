@@ -86,7 +86,8 @@ impl InputAsset {
         self.maps.iter().map(|m| m.actions.len()).sum()
     }
 
-    /// A game's usual controls: Player (walking, jumping, firing) and Menu (moving and choosing).
+    /// A game's usual controls: Player (walking, jumping, firing and looking around) and Menu (moving
+    /// and choosing).
     pub fn starter() -> Self {
         let map = |name: &str, actions| InputMapDef { name: name.to_owned(), actions };
         Self::new(
@@ -101,6 +102,8 @@ impl InputAsset {
                         InputAction::new("MoveRight", ActionKind::Value, &["key:D", "key:ArrowRight", "axis:LeftX+"]),
                         InputAction::new("Jump", ActionKind::Trigger, &["key:Space", "pad:South"]),
                         InputAction::new("Fire", ActionKind::Held, &["mouse:Left", "axis:RightTrigger+"]),
+                        InputAction::new("LookLeft", ActionKind::Value, &["mouse:MoveX-", "axis:RightX-"]),
+                        InputAction::new("LookRight", ActionKind::Value, &["mouse:MoveX+", "axis:RightX+"]),
                     ],
                 ),
                 map(
@@ -189,7 +192,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Read Input Map",
             menu: "",
             shortcut: "",
-            params: "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
+            params: "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | mouse:MoveX+ | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
