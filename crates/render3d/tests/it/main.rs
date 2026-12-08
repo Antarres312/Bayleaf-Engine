@@ -1469,3 +1469,21 @@ fn a_sprite_s_normal_map_turns_its_pixels_toward_or_away_from_2d_lights() {
     assert!(toward > away + 100, "a mirrored sprite's normals turn with it: {toward} {away}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_shape_far_out_of_view_leaves_the_sun_s_shadows_in_view_as_sharp() {
+    let Some(gpu) = gpu() else { return };
+    let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-70.0, 20.0, 0.0]);
+    let mut scene = floor_scene(&[sun]);
+    object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 0.5, 0.0], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 9.0), Vec3::ZERO, 50.0, 1.0);
+    let before = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
+    // A box fallen far below the level, nowhere near the view.
+    object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [40.0, -3000.0, 0.0], [0.0; 3]);
+    let after = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
+    let changed = (0..64)
+        .flat_map(|y| (0..64).map(move |x| (x, y)))
+        .filter(|(x, y)| brightness(before.pixel(*x, *y).unwrap()).abs_diff(brightness(after.pixel(*x, *y).unwrap())) > 30)
+        .count();
+    assert!(changed < 8, "{changed} pixels of the view changed with a box far out of it");
+}
