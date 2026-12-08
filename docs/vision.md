@@ -587,6 +587,8 @@ No crate below L6 may use egui, eframe, winit or rfd.
      Every node keeps its id and links where the types still fit; the node search finds the new
      node by the old names too.
 
+What comes after M11 (M12 onwards) is in `docs/roadmap.md`.
+
 ## Open questions
 
 - Physics: integrate an allowlisted crate or write our own?

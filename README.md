@@ -16,7 +16,7 @@
 <p align="center">
   <a href="#showcase">Showcase</a> ·
   <a href="#build-from-source">Build from source</a> ·
-  <a href="docs/vision.md">Roadmap</a> ·
+  <a href="docs/roadmap.md">Roadmap</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="docs/releasing.md">Versions</a>
 </p>
@@ -230,7 +230,8 @@ Setup for Claude Code and the editor bridge is in [docs/automation.md](docs/auto
 
 ## Documentation
 
-- [Vision and roadmap](docs/vision.md): decisions, layers and milestones
+- [Vision](docs/vision.md): decisions, layers and the milestones done so far
+- [Roadmap](docs/roadmap.md): what the engine still lacks, in the milestones that come next
 - [Automation](docs/automation.md): commands, the CLI, MCP and confinement
 - [Interfaces](docs/interface.md): layouts, styles, parts and interfaces in the world
 - [Graphs](docs/graphs.md): material graphs and visual scripts
