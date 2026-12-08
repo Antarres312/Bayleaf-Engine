@@ -614,3 +614,75 @@ fn a_body_moved_by_a_script_goes_on_from_its_new_place() {
         }
     }
 }
+
+#[test]
+fn bodies_move_smoothly_when_frames_come_more_often_than_steps() {
+    // A screen at 165 frames a second against 60 steps: shown only where each step leaves it, a
+    // body stands still for some frames and jumps in others.
+    let frame = 1.0 / 165.0;
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let box_3d = crate_box(&mut scene, "Crate", 2.0);
+        let box_2d = body_2d(&mut scene, "Crate 2D", json!({}), 2.0, 0.0);
+        let mut physics = Physics::build(&scene, [0.0; 3], precision);
+        for id in [box_3d, box_2d] {
+            assert!(physics.set_velocity(id, [3.0, 0.0, 0.0]));
+        }
+        let mut last = [x(&scene, box_3d), x(&scene, box_2d)];
+        for n in 0..90 {
+            physics.step(&mut scene, frame);
+            let now = [x(&scene, box_3d), x(&scene, box_2d)];
+            for (before, after) in last.iter().zip(now) {
+                let moved = (after - before) / (3.0 * f64::from(frame));
+                assert!((0.8..1.2).contains(&moved), "frame {n} moves it by its speed's share of the frame, not {moved:.2} of it");
+            }
+            last = now;
+        }
+    }
+}
+
+#[test]
+fn a_bridge_of_hinged_planks_hangs_still() {
+    // Thirteen planks hinged edge to edge, hanging in a shallow curve from the world at one end to
+    // a fixed post at the other, as a rope bridge between islands.
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let mut hinge = [0.0_f32, 0.0, 0.0];
+        let mut planks = Vec::new();
+        for k in 0..13 {
+            let slope = (0.03 * (k as f32 - 6.0)).atan();
+            let along = [0.0, slope.sin(), -slope.cos()];
+            let centre = [0.0, hinge[1] + 0.48 * along[1], hinge[2] + 0.48 * along[2]];
+            let connected = if k == 0 { String::new() } else { format!("Plank {k}") };
+            let body = json!({
+                "rigidBody": {"kind": "dynamic", "mass": 0.4, "gravityScale": 1, "lockRotation": false},
+                "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.9, "restitution": 0, "trigger": false},
+                "joint": joint("hinge", &connected, [0.0, 0.0, 0.5], [1.0, 0.0, 0.0]),
+            });
+            let id = object(&mut scene, &format!("Plank {}", k + 1), body, centre, [2.4, 0.16, 0.96]);
+            let mut placed = scene.get::<Transform>(id).unwrap().clone();
+            placed.rotation = [slope.to_degrees(), 0.0, 0.0];
+            scene.set(id, placed).unwrap();
+            planks.push(id);
+            hinge = [0.0, hinge[1] + along[1], hinge[2] + along[2]];
+        }
+        let post = json!({"rigidBody": {"kind": "static", "mass": 1, "gravityScale": 1, "lockRotation": false},
+            "joint": joint("hinge", "Plank 13", [0.0; 3], [1.0, 0.0, 0.0])});
+        object(&mut scene, "Post", post, hinge, [1.0; 3]);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        let (mut low, mut high, mut steepest) = (f64::MAX, f64::MIN, 0.0_f32);
+        for _ in 0..60 {
+            physics.step(&mut scene, STEP);
+            let middle = y(&scene, planks[6]);
+            (low, high) = (low.min(middle), high.max(middle));
+            for id in &planks {
+                steepest = steepest.max(scene.get::<Transform>(*id).unwrap().rotation[0].abs());
+            }
+        }
+        assert!(high - low < 0.15, "the middle stays nearly still, not bouncing from {low:.2} to {high:.2}");
+        assert!(steepest < 25.0, "no plank flips or kicks: one turned {steepest:.0} degrees");
+    }
+}

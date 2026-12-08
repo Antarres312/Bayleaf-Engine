@@ -36,6 +36,29 @@ use bayleaf_scene::components::{BodyKind, Transform};
 pub const STEP: f32 = 1.0 / 60.0;
 /// Most steps one frame may take; a slower frame makes the game run slower instead of stalling.
 pub const MAX_STEPS_PER_FRAME: u32 = 5;
+/// Passes the solver makes over contacts and joints each step, and inner passes in each. With
+/// Rapier's own four and one, a chain of joints (a rope bridge) stretches and bounces.
+const SOLVER_PASSES: usize = 8;
+const SOLVER_INNER_PASSES: usize = 2;
+
+/// Time too short to step: what is left over from adding up steps, not time the game has run.
+const STEP_SLACK: f32 = STEP * 1e-3;
+
+/// Where a moving body shows: between its place and turn a step before its last step (`before`;
+/// none when it has not stepped since it was made or moved) and those it has now, at the game's
+/// time, which is `ahead` seconds (up to one step) behind the world's. Frames come more often than
+/// steps, and a body shown where the last step left it would move in jerks.
+fn shown(before: Option<(DVec3, DQuat)>, now: (DVec3, DQuat), ahead: f32) -> (DVec3, DQuat) {
+    let along = f64::from(1.0 - ahead / STEP);
+    match before {
+        Some((place, turn)) if along < 1.0 => {
+            let along = along.max(0.0);
+            (place.lerp(now.0, along), turn.slerp(now.1, along))
+        }
+        _ => now,
+    }
+}
+
 /// Earth's gravity, in metres per second squared, pointing down.
 pub const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
 
@@ -141,7 +164,8 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 #[cfg(feature = "three")]
 mod single {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
+        STEP_SLACK, Scene, StableId, Transform, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
     use rapier3d::control as ctl;
@@ -165,7 +189,8 @@ mod single {
 #[cfg(feature = "three")]
 mod double {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, Transform, channel,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
+        STEP_SLACK, Scene, StableId, Transform, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
     use rapier3d_f64::control as ctl;
@@ -189,8 +214,8 @@ mod double {
 #[cfg(feature = "two")]
 mod single2 {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, TileSets, Transform,
-        channel,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
+        STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
     };
     use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
@@ -214,8 +239,8 @@ mod single2 {
 #[cfg(feature = "two")]
 mod double2 {
     use super::{
-        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, STEP, Scene, StableId, TileSets, Transform,
-        channel,
+        BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES, STEP,
+        STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
     };
     use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;

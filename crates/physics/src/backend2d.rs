@@ -14,6 +14,9 @@ struct Body {
     /// The transform the last step wrote for a dynamic body; a different one at the next step
     /// means a script or a command moved the object, and the body goes there.
     placed: Option<Transform>,
+    /// A dynamic body's place and turn before its last step, which frames between steps show it
+    /// coming from; none until it steps after being made or moved.
+    before: Option<(DVec3, DQuat)>,
 }
 
 pub(crate) struct World {
@@ -22,7 +25,8 @@ pub(crate) struct World {
     owners: HashMap<rp::ColliderHandle, StableId>,
     events: Receiver<rp::CollisionEvent>,
     collector: rp::ChannelEventCollector,
-    /// Time not yet stepped.
+    /// The game's time not yet stepped; below zero, how far the world is ahead of the game. The
+    /// world steps ahead, and frames show its moving bodies between their last two steps.
     pending: f32,
     /// Joints made, by the object whose Joint 2D asked for them, with the settings they were made with.
     joints: HashMap<StableId, (rp::ImpulseJointHandle, Joint2d)>,
@@ -42,6 +46,11 @@ fn vector(v: DVec3) -> rp::Vector {
 /// A vector of the plane, at Z 0.
 fn from_vector(v: rp::Vector) -> DVec3 {
     DVec3::new(wide(v.x), wide(v.y), 0.0)
+}
+
+/// A body's place (at the object's Z, `depth`) and its turn about Z.
+fn place_of(rb: &rp::RigidBody, depth: f64) -> (DVec3, DQuat) {
+    (from_vector(rb.translation()).with_z(depth), DQuat::from_rotation_z(wide(rb.rotation().angle())))
 }
 
 /// How far a turn `rotation` turns X about Z, in radians.
@@ -66,6 +75,8 @@ impl World {
         let mut world = rp::PhysicsWorld::new();
         world.gravity = vector(DVec3::from(gravity));
         world.integration_parameters.dt = real(f64::from(STEP));
+        world.integration_parameters.num_solver_iterations = SOLVER_PASSES;
+        world.integration_parameters.num_internal_pgs_iterations = SOLVER_INNER_PASSES;
         let mut physics = Self {
             world,
             bodies: HashMap::new(),
@@ -125,7 +136,7 @@ impl World {
             let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(mass))), Some(handle));
             self.owners.insert(collider_handle, id);
-            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None });
+            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None, before: None });
         }
         self.sync_tile_maps(scene);
         self.sync_joints(scene);
@@ -181,17 +192,22 @@ impl World {
             }
         }
         self.pending = (self.pending + dt.max(0.0)).min(STEP * MAX_STEPS_PER_FRAME as f32);
-        while self.pending >= STEP {
+        while self.pending > STEP_SLACK {
+            for body in self.bodies.values_mut() {
+                if body.kind == BodyKind::Dynamic {
+                    body.before = self.world.bodies.get(body.handle).map(|rb| place_of(rb, body.depth));
+                }
+            }
             self.world.step_with_events(&(), &self.collector);
             self.pending -= STEP;
         }
+        let ahead = (-self.pending).max(0.0);
         for (id, body) in &mut self.bodies {
             if body.kind != BodyKind::Dynamic {
                 continue;
             }
             let Some(rb) = self.world.bodies.get(body.handle) else { continue };
-            let rotation = DQuat::from_rotation_z(wide(rb.rotation().angle()));
-            let translation = from_vector(rb.translation()).with_z(body.depth);
+            let (translation, rotation) = shown(body.before, place_of(rb, body.depth), ahead);
             let world = DMat4::from_scale_rotation_translation(body.scale, rotation, translation);
             let local = match scene.parent(*id).and_then(|p| scene.world_matrix(p)) {
                 Some(parent) => parent.inverse() * world,
@@ -232,6 +248,7 @@ impl World {
                 continue;
             }
             body.placed = None;
+            body.before = None;
             let Some(world) = scene.world_matrix(*id) else { continue };
             let (pose, _, depth) = pose_of(world);
             body.depth = depth;
@@ -310,6 +327,7 @@ impl World {
         let Some(body) = self.bodies.get_mut(&id) else { return false };
         let (pose, _, depth) = pose_of(world);
         body.depth = depth;
+        body.before = None;
         let Some(rb) = self.world.bodies.get_mut(body.handle) else { return false };
         rb.set_position(pose, true);
         rb.set_next_kinematic_position(pose);
@@ -483,6 +501,9 @@ fn joint_data(settings: &Joint2d, world1: DMat4, world2: Option<DMat4>) -> rp::G
         }
     };
     drive(&mut data, settings);
+    // The two bodies pass through each other: touching where they are joined (planks side by
+    // side, a door in its frame), their contacts would fight the joint and shake them.
+    data.contacts_enabled = false;
     data
 }
 
