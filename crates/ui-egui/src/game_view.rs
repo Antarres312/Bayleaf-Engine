@@ -33,11 +33,13 @@ pub(crate) struct GameView {
     pub show_state: bool,
     /// Saved values as the project held them when last read, outside play mode.
     saved: Option<(std::time::Instant, SavedRead)>,
+    /// The picture's size in pixels when last drawn: the Scene view draws cameras' views to it.
+    pub size: Option<(u32, u32)>,
 }
 
 impl Default for GameView {
     fn default() -> Self {
-        Self { gpu: None, show_state: true, saved: None }
+        Self { gpu: None, show_state: true, saved: None, size: None }
     }
 }
 
@@ -90,6 +92,7 @@ pub fn picture_rect(ui: &egui::Ui) -> (egui::Rect, (u32, u32)) {
 
 fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
     let (rect, (width, height)) = picture_rect(ui);
+    view.size = Some((width, height));
     let size = rect.size();
     let samples = editor.view_samples();
     let paths = bayleaf_engine::draw_paths(&editor.session);

@@ -588,6 +588,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
+    let game =
+        editor.game_view.size.map_or(bayleaf_render::Viewport::new(width as f32, height as f32), |(w, h)| bayleaf_render::Viewport::new(w as f32, h as f32));
+    paint_camera_views(ui, editor, &projector, game, response.rect);
     let icons = scene_icons(editor, &projector);
     paint_icons(ui, &icons, editor.selected, response.rect);
     if let Some((_, world, _, _)) = target.as_ref().filter(|_| tiles.is_none() && handles_on) {
@@ -819,8 +822,10 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
             let world = projector.relative(world);
             let origin = world.w_axis.truncate();
             let center = projector.project(origin)?;
-            // A 2D spot shines along its own X; other 2D lights along no way in particular.
+            // A 2D spot shines along its own X; other 2D lights along no way in particular. A
+            // camera's view lines show where it looks.
             let forward = match scene.get::<Light2d>(id).map(|l| l.kind) {
+                _ if kind == IconKind::Camera => None,
                 Some(LightKind2d::Spot) => Some(world.transform_vector3(Vec3::X).normalize_or(Vec3::X)),
                 Some(_) => None,
                 None => Some(world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z)),
@@ -829,6 +834,64 @@ fn scene_icons(editor: &Editor, projector: &gizmo::Projector) -> Vec<Icon> {
             Some(Icon { id, kind, center, facing })
         })
         .collect()
+}
+
+/// What each camera sees, as thin lines: faint, and the selected camera's in the accent colour.
+/// `game` is the Game view's picture, whose proportions (and pixels, for pixel art) shape them.
+fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, game: bayleaf_render::Viewport, clip: egui::Rect) {
+    use bayleaf_engine::scene::components::Camera;
+    let t = crate::theme::tokens(ui);
+    let scene = editor.session.scene();
+    let painter = ui.painter().with_clip_rect(clip);
+    for (id, world) in scene.world_matrices() {
+        let Some(camera) = scene.get::<Camera>(id) else { continue };
+        // Out to a few times the handles' length, so the lines keep a size to read at any zoom.
+        let at = (world.w_axis.truncate() - projector.origin).as_vec3();
+        let reach = gizmo::handle_length(projector, at) * 3.0;
+        let selected = editor.selected == Some(id) || editor.also_selected.contains(&id);
+        let stroke = if selected { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.text_muted) };
+        for (a, b) in camera_view_lines(world, camera, game, reach, projector.origin) {
+            if let (Some(a), Some(b)) = (projector.project(a), projector.project(b)) {
+                painter.line_segment([a, b], stroke);
+            }
+        }
+    }
+}
+
+/// The edges of what a camera placed by `world` sees in a picture of `viewport`, measured from
+/// `origin`: its near plane's outline, its far plane's, and the four lines between their corners
+/// (a box for an orthographic camera). The far plane comes no further than `reach` from the
+/// camera, so one that sees thousands of units does not fill the view.
+fn camera_view_lines(
+    world: bayleaf_core::math::DMat4,
+    camera: &bayleaf_engine::scene::components::Camera,
+    viewport: bayleaf_render::Viewport,
+    reach: f32,
+    origin: DVec3,
+) -> Vec<(Vec3, Vec3)> {
+    use bayleaf_engine::scene::components::Projection;
+    let view = CameraView::from_camera(world, camera, viewport);
+    let inverse = view.view_proj().inverse();
+    let shift = (view.origin - origin).as_vec3();
+    let (near, far) = (camera.near, camera.far.max(camera.near + 1e-3));
+    let shown = far.min(reach.max(near * 2.0));
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let outline = |depth: f32| corners.map(|(x, y)| inverse.project_point3(Vec3::new(x, y, depth)));
+    let (near_corners, far_corners) = (outline(0.0), outline(1.0));
+    let cut = |n: Vec3, f: Vec3| match camera.projection {
+        // Along the line from the eye through the corner.
+        Projection::Perspective => view.position + (f - view.position) * (shown / far),
+        Projection::Orthographic => n + (f - n) * ((shown - near) / (far - near)),
+    };
+    let far_corners: [Vec3; 4] = std::array::from_fn(|i| cut(near_corners[i], far_corners[i]));
+    let mut lines = Vec::with_capacity(12);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        lines.push((near_corners[i], near_corners[j]));
+        lines.push((far_corners[i], far_corners[j]));
+        lines.push((near_corners[i], far_corners[i]));
+    }
+    lines.into_iter().map(|(a, b)| (a + shift, b + shift)).collect()
 }
 
 /// Cameras as a body with a lens, lights as a sun; the selected one in the accent colour with a
@@ -1147,8 +1210,40 @@ fn paint_skeletons(ui: &egui::Ui, projector: &gizmo::Projector, skeletons: &[(ba
 
 #[cfg(test)]
 mod tests {
-    use super::Orbit;
-    use bayleaf_core::math::{DVec3, Vec2};
+    use super::{Orbit, camera_view_lines};
+    use bayleaf_core::math::{DMat4, DVec3, Vec2};
+    use bayleaf_engine::scene::components::{Camera, Projection};
+    use bayleaf_render::Viewport;
+
+    /// The near and far outlines' widths and heights, and how far the far one is from the camera.
+    fn planes(camera: &Camera, viewport: Viewport, reach: f32) -> ([f32; 2], [f32; 2], f32) {
+        let lines = camera_view_lines(DMat4::from_translation(DVec3::new(100.0, 0.0, 0.0)), camera, viewport, reach, DVec3::new(100.0, 0.0, 0.0));
+        let size = |pick: usize| {
+            let corners: Vec<_> = (0..4).map(|i| lines[i * 3 + pick].0).collect();
+            let (lo, hi) = corners.iter().fold((corners[0], corners[0]), |(lo, hi), c| (lo.min(*c), hi.max(*c)));
+            [hi.x - lo.x, hi.y - lo.y]
+        };
+        (size(0), size(1), -lines[1].0.z)
+    }
+
+    #[test]
+    fn a_camera_s_view_lines_open_out_stop_short_of_a_far_plane_and_take_the_game_s_shape() {
+        let wide = Viewport::new(1600.0, 900.0);
+        let lens = Camera { far: 5000.0, ..Camera::default() };
+        let (near, far, distance) = planes(&lens, wide, 40.0);
+        assert!(far[0] > near[0] * 10.0, "a perspective camera's view opens out: {near:?} {far:?}");
+        assert!(distance <= 40.0 + 1e-3, "cut at the reach given, not at 5000: {distance}");
+        assert!((far[0] / far[1] - 16.0 / 9.0).abs() < 1e-3, "as wide as the Game view for its height");
+
+        let ortho = Camera { projection: Projection::Orthographic, size: 5.0, ..Camera::default() };
+        let (near, far, _) = planes(&ortho, wide, 40.0);
+        assert!((near[0] - far[0]).abs() < 1e-3 && (near[1] - 10.0).abs() < 1e-3, "an orthographic camera sees a box: {near:?} {far:?}");
+        let (tall, _, _) = planes(&ortho, Viewport::new(900.0, 1600.0), 40.0);
+        assert!(tall[0] < tall[1] && near[0] > near[1], "its shape follows the picture's");
+        let pixels = Camera { pixels_per_unit: 16.0, ..ortho };
+        let (whole, _, _) = planes(&pixels, Viewport::new(320.0, 180.0), 40.0);
+        assert!((whole[1] - 180.0 / 16.0).abs() < 1e-3, "pixel art shows what whole pixels give: {whole:?}");
+    }
 
     #[test]
     fn orbit_keeps_its_distance_and_never_flips_over_the_pole() {
