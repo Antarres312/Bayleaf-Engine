@@ -398,6 +398,20 @@ impl Editor {
         self.inspected_file = self.session.scene_path().map(|path| file_inspector::Inspected::new(path.to_path_buf()));
     }
 
+    /// Adds `id` to the selection, keeping the primary object (it becomes primary only when nothing
+    /// was selected); an object already selected leaves the selection as it is.
+    pub(crate) fn add_to_selection(&mut self, id: StableId) {
+        if self.is_selected(id) {
+            return;
+        }
+        self.scene_selected = false;
+        if self.selected.is_some() {
+            self.also_selected.push(id);
+        } else {
+            self.selected = Some(id);
+        }
+    }
+
     /// Adds `id` to the selection as the primary object, or takes it out if it is already in.
     pub(crate) fn toggle_selected(&mut self, id: StableId) {
         if self.is_selected(id) {

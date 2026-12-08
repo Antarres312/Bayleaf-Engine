@@ -205,6 +205,7 @@ Items earlier milestones left open, and gaps found while building the sample gam
   also takes a selected object out); Shift + click on an object adds it, as the hierarchy's Shift
   does, keeping the primary selection, and on an object already selected leaves the selection as it
   is. A click without keys still selects only what it hits, and Shift + drag still pans.
+  (Done: Shift + click on nothing leaves the selection too.)
 - **Selecting by a rectangle.** Ctrl + drag on the Scene view, starting off a handle, draws a
   rectangle and selects every object whose drawn shape (or camera and light icon) falls inside it
   when the button is released, the nearest becoming the primary selection; with Shift too it adds
@@ -212,6 +213,17 @@ Items earlier milestones left open, and gaps found while building the sample gam
   and children are selected with their own shapes, not through their parent. A rectangle drawn in a
   theme token colour while dragging; Escape cancels it. Screen readers hear how many objects were
   selected. Ctrl on a handle still snaps the drag.
+- **Frame stats over the Game view.** A button on the Game view's toolbar shows or hides a small
+  panel in a corner of the game's picture, remembered with the layout: frames per second and the
+  frame's time in milliseconds, averaged over the last half second with the slowest frame beside it,
+  so a hitch shows. Further rows come from what the profiler already measures, each switched on in
+  the button's menu: draw calls, triangles, the GPU's time where the device measures it, scripts,
+  physics and sound time, and memory held by meshes and images. The numbers are gathered while the
+  panel shows, also when the Profiler does not record, and cost nothing while it is hidden. The
+  editor draws it over the picture, so it never shows in `scene.render` output or the exported game.
+  Text and backing from theme tokens, readable over any picture; screen readers read the values when
+  asked, not every frame. A command switches it and gives agents the same numbers. Later the player
+  gets it too, behind a launch option.
 
 ## M13 Working with Blender
 

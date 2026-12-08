@@ -1,7 +1,7 @@
 //! Scene view: the scene rendered with wgpu from an orbiting editor camera.
 //!
 //! Mouse: drag or Alt+drag to orbit, Shift+drag or middle-drag to pan, scroll to zoom, click to
-//! select. Holding the right button flies: the mouse turns the view where it stands, W, A, S and D
+//! select (Shift+click adds, Ctrl+click adds or takes out). Holding the right button flies: the mouse turns the view where it stands, W, A, S and D
 //! move, Q and E move down and up, Shift moves faster and the wheel sets the speed.
 //! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection;
 //! the palette's tools: W Move, E Rotate, R Scale, T Bounds, C Edit Collider, B Paint Tiles, X Erase
@@ -646,17 +646,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if (response.clicked() || tiny_drag) && tiles.is_none() && !gripping {
         response.request_focus();
         if let Some(pos) = response.interact_pointer_pos() {
-            let local = (pos - response.rect.min) / response.rect.size();
-            let ndc = Vec2::new(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0);
-            // Camera and light icons sit in front of the shapes.
-            let icon = icons.iter().filter(|i| i.center.distance(pos) <= ICON_REACH).min_by(|a, b| a.center.distance(pos).total_cmp(&b.center.distance(pos)));
-            let picked = icon.map(|i| i.id).or_else(|| bayleaf_render::pick(&frame, ndc));
-            // Ctrl + click adds to the selection or takes out of it.
-            match (picked, ui.input(|i| i.modifiers.command)) {
-                (Some(id), true) => editor.toggle_selected(id),
-                (_, true) => {}
-                (picked, false) => editor.select_only(picked),
-            }
+            click_select(editor, ui, response.rect, pos, &frame, &icons);
         }
     }
 
@@ -695,6 +685,22 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     // The tool palette, over the view's left edge.
     crate::scene_tools::palette(ui, view, editor, response.rect);
+}
+
+/// Selects what a click at `pos` hits: Ctrl + click adds it or takes it out, Shift + click only adds.
+fn click_select(editor: &mut Editor, ui: &egui::Ui, rect: egui::Rect, pos: egui::Pos2, frame: &bayleaf_render::Frame, icons: &[Icon]) {
+    let local = (pos - rect.min) / rect.size();
+    let ndc = Vec2::new(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0);
+    // Camera and light icons sit in front of the shapes.
+    let icon = icons.iter().filter(|i| i.center.distance(pos) <= ICON_REACH).min_by(|a, b| a.center.distance(pos).total_cmp(&b.center.distance(pos)));
+    let picked = icon.map(|i| i.id).or_else(|| bayleaf_render::pick(frame, ndc));
+    let modifiers = ui.input(|i| i.modifiers);
+    match picked {
+        Some(id) if modifiers.command => editor.toggle_selected(id),
+        Some(id) if modifiers.shift => editor.add_to_selection(id),
+        _ if modifiers.command || modifiers.shift => {}
+        picked => editor.select_only(picked),
+    }
 }
 
 /// The selected tile map, its value and where it is, while the brush paints in the 2D view.

@@ -5027,3 +5027,72 @@ fn player_control_says_in_the_inspector_when_its_object_has_no_character() {
     harness.run_steps(2);
     assert!(harness.query_by_label_contains("no Character or Character 2D").is_none(), "and stops once it has one");
 }
+
+/// Three crates side by side in the 2D Scene view, with where each one shows on the screen.
+fn crates_in_a_row(harness: &mut Harness<'static, Editor>) -> Vec<(bayleaf_core::StableId, egui::Pos2)> {
+    let editor = harness.state_mut();
+    let ids: Vec<bayleaf_core::StableId> = [-2.0, 0.0, 2.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let made = editor
+                .dispatch(
+                    "scene.object.create",
+                    &json!({ "name": format!("Crate {i}"), "components": { "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [x, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } } }),
+                    None,
+                )
+                .unwrap();
+            bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap()
+        })
+        .collect();
+    editor.select_only(None);
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 4.0);
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+    ids.into_iter()
+        .zip([-2.0, 0.0, 2.0])
+        .map(|(id, x)| {
+            let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, 0.0, 0.0)).extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            (id, view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height()))
+        })
+        .collect()
+}
+
+/// A click at `pos` with `modifiers` held.
+fn click_with(harness: &mut Harness<'static, Editor>, pos: egui::Pos2, modifiers: egui::Modifiers) {
+    harness.hover_at(pos);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+        harness.run();
+    }
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+}
+
+#[test]
+fn with_a_gpu_shift_click_in_the_scene_view_adds_to_the_selection_and_keeps_the_primary() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let crates = crates_in_a_row(&mut harness);
+    let [(a, at_a), (b, at_b), (c, at_c)]: [_; 3] = crates.try_into().unwrap();
+    let shift = egui::Modifiers::SHIFT;
+    click_with(&mut harness, at_a, egui::Modifiers::NONE);
+    assert_eq!(harness.state().selection(), vec![a]);
+    click_with(&mut harness, at_b, shift);
+    click_with(&mut harness, at_c, shift);
+    assert_eq!(harness.state().selected, Some(a), "the first stays the primary object");
+    assert_eq!(harness.state().selection(), vec![a, b, c], "Shift added the others");
+    click_with(&mut harness, at_b, shift);
+    assert_eq!(harness.state().selection(), vec![a, b, c], "Shift on a selected object leaves it in");
+    let empty = at_a + (at_b - at_a) / 2.0;
+    click_with(&mut harness, empty, shift);
+    assert_eq!(harness.state().selection(), vec![a, b, c], "Shift on nothing leaves the selection");
+    click_with(&mut harness, at_b, egui::Modifiers::COMMAND);
+    assert_eq!(harness.state().selection(), vec![a, c], "Ctrl still takes one out");
+    click_with(&mut harness, at_c, egui::Modifiers::NONE);
+    assert_eq!(harness.state().selection(), vec![c], "a click without keys selects only what it hits");
+}
