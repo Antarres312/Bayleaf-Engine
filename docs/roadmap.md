@@ -271,6 +271,7 @@ the model loads again when the file is exported over. What is missing:
 - **Files that say why they do not load.** `.gltf` files with their buffers inside as text are read;
   meshes compressed with Draco or meshopt, which no library on the licence list decodes, are refused
   with a message naming the exporter option to turn off.
+  (Done: images inside the file as text are read too, within the same size limit as files.)
 - **2D art rendered in Blender.** Blender renders animation frames as numbered images
   (`walk_0001.png`…). Importing such a sequence, or a folder of them, makes one sprite sheet: the
   frames trimmed of empty borders and packed into one image, a tile set, and a Sprite Animation clip

@@ -86,10 +86,46 @@ fn hostile_models_are_refused_with_a_reason() {
     write_triangle(&dir, "../outside.bin", 2);
     assert!(load_model(&dir.join("tri.gltf")).unwrap_err().contains("next to the model"), "buffers outside the model's folder");
     write_triangle(&dir, "data:application/octet-stream;base64,AAAA", 2);
-    assert!(load_model(&dir.join("tri.gltf")).unwrap_err().contains(".glb"));
+    assert!(load_model(&dir.join("tri.gltf")).unwrap_err().contains("shorter"), "data inside the file that is too short");
     std::fs::write(dir.join("junk.glb"), b"glTF junk").unwrap();
     assert!(load_model(&dir.join("junk.glb")).is_err());
     assert!(load_model(&dir.join("missing.glb")).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Standard base64 with padding, for data inside test files.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
+        }
+    }
+    out
+}
+
+#[test]
+fn a_gltf_with_its_buffer_inside_as_text_loads_and_a_compressed_one_says_how_to_export_it() {
+    let dir = temp_dir("gltf-embedded");
+    write_triangle(&dir, "tri.bin", 2);
+    let inside = format!("data:application/octet-stream;base64,{}", base64(&std::fs::read(dir.join("tri.bin")).unwrap()));
+    write_triangle(&dir, &inside, 2);
+    std::fs::remove_file(dir.join("tri.bin")).unwrap();
+    let mesh = load_model(&dir.join("tri.gltf")).unwrap();
+    assert_eq!(mesh.indices.len(), 3, "the triangle, read from the text inside the file");
+    assert!(super::model_files(&dir.join("tri.gltf")).unwrap().is_empty(), "it names no files beside it");
+
+    for (extension, says) in [("KHR_draco_mesh_compression", "Compression"), ("EXT_meshopt_compression", "meshopt")] {
+        let mut gltf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("tri.gltf")).unwrap()).unwrap();
+        gltf["extensionsUsed"] = serde_json::json!([extension]);
+        gltf["extensionsRequired"] = serde_json::json!([extension]);
+        std::fs::write(dir.join("packed.gltf"), gltf.to_string()).unwrap();
+        let why = load_model(&dir.join("packed.gltf")).unwrap_err();
+        assert!(why.contains(says) && why.contains("export"), "{extension}: {why}");
+        assert!(super::model_files(&dir.join("packed.gltf")).is_err());
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

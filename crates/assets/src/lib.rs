@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 pub mod collision;
+mod data_uri;
 pub mod fixtures;
 pub mod import;
 mod neutral;
@@ -377,7 +378,7 @@ pub fn model_files(path: &Path) -> Result<Vec<PathBuf>, String> {
         return neutral::model_files(path);
     }
     let (bytes, _) = read_limited(path)?;
-    let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| format!("{}: not a glTF 2.0 model: {e}", path.display()))?;
+    let gltf = read_gltf(path, &bytes)?;
     let mut uris: Vec<&str> = Vec::new();
     for buffer in gltf.buffers() {
         if let gltf::buffer::Source::Uri(uri) = buffer.source() {
@@ -419,14 +420,14 @@ pub fn load_model(path: &Path) -> Result<MeshData, String> {
 fn load_gltf(path: &Path) -> Result<MeshData, String> {
     let settings = import::ImportSettings::read_for(path)?.and_then(|s| s.model).unwrap_or_default();
     let (bytes, modified) = read_limited(path)?;
-    let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| format!("{}: not a glTF 2.0 model: {e}", path.display()))?;
+    let gltf = read_gltf(path, &bytes)?;
     let folder = path.parent().unwrap_or(Path::new("."));
     let mut buffers: Vec<Vec<u8>> = Vec::new();
     for buffer in gltf.buffers() {
         let data = match buffer.source() {
             gltf::buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| format!("{}: the binary chunk is missing", path.display()))?,
             gltf::buffer::Source::Uri(uri) if uri.starts_with("data:") => {
-                return Err(format!("{}: buffers inside the file as text are not supported yet; save the model as .glb", path.display()));
+                data_uri::decode(uri).map_err(|e| format!("{}: buffer {}: {e}", path.display(), buffer.index()))?
             }
             gltf::buffer::Source::Uri(uri) => {
                 let file = buffer_path(folder, uri).ok_or_else(|| format!("{}: buffer {uri} must be a file next to the model", path.display()))?;
@@ -501,6 +502,31 @@ fn load_gltf(path: &Path) -> Result<MeshData, String> {
     Ok(mesh)
 }
 
+/// Extensions a glTF file may require that no reader on the licence list decodes, with how to
+/// export without them.
+const COMPRESSED: [(&str, &str); 2] = [
+    (
+        "KHR_draco_mesh_compression",
+        "its meshes are compressed with Draco, which Bayleaf does not read; export it again with Compression turned off (Blender's glTF exporter: Data > Compression)",
+    ),
+    (
+        "EXT_meshopt_compression",
+        "its meshes are compressed with meshopt, which Bayleaf does not read; export it again without meshopt compression (gltfpack and similar tools add it with their -c option)",
+    ),
+];
+
+/// A glTF file's document, read and checked. A file that needs a compression extension Bayleaf
+/// does not read says how to export it instead (the check alone would only name the extension).
+fn read_gltf(path: &Path, bytes: &[u8]) -> Result<gltf::Gltf, String> {
+    let unchecked = gltf::Gltf::from_slice_without_validation(bytes).map_err(|e| format!("{}: not a glTF 2.0 model: {e}", path.display()))?;
+    for required in unchecked.extensions_required() {
+        if let Some((_, why)) = COMPRESSED.iter().find(|(name, _)| *name == required) {
+            return Err(format!("{}: {why}", path.display()));
+        }
+    }
+    gltf::Gltf::from_slice(bytes).map_err(|e| format!("{}: not a glTF 2.0 model: {e}", path.display()))
+}
+
 /// A buffer file named by `uri`, only directly beside the model or below it.
 fn buffer_path(folder: &Path, uri: &str) -> Option<PathBuf> {
     let relative = Path::new(uri);
@@ -550,9 +576,7 @@ fn texture_image(texture: &gltf::Texture<'_>, buffers: &[Vec<u8>], folder: &Path
             let end = view.offset().checked_add(view.length()).ok_or("it lies outside its buffer")?;
             buffer.get(view.offset()..end).ok_or("it lies outside its buffer")?.to_vec()
         }
-        gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
-            return Err("images inside the file as text are not supported yet; save the model as .glb".to_owned());
-        }
+        gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => data_uri::decode(uri)?,
         gltf::image::Source::Uri { uri, .. } => {
             let file = buffer_path(folder, uri).ok_or_else(|| format!("{uri} must be a file next to the model"))?;
             read_limited(&file)?.0
