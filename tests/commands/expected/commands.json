@@ -363,7 +363,7 @@
     "label": "Cast Physics Ray",
     "menu": "",
     "shortcut": "",
-    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}",
+    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
     "prompt": "none",
     "enabled": true
   },
@@ -372,7 +372,16 @@
     "label": "Cast Physics Shape",
     "menu": "",
     "shortcut": "",
-    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "physics.overlap",
+    "label": "Find Colliders in an Area",
+    "menu": "",
+    "shortcut": "",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}",
     "prompt": "none",
     "enabled": true
   },

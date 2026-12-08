@@ -2315,6 +2315,61 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             write_guest(&mut caller, out, &bytes, "sweep")?;
             Ok(handle)
         })?;
+        linker.func_wrap("bayleaf", "overlap", |mut caller: Caller<'_, HostState>, kind: i32, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 36, 36).map_err(|m| fault(&mut caller, format!("overlap: {m}")))?;
+            let mut values = [0.0f32; 9];
+            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            let [cx, cy, cz, sx, sy, sz, rx, ry, rz] = values;
+            let area = match kind {
+                0 if sx > 0.0 => Some(crate::AreaKind::Ball(f64::from(sx))),
+                1 if sx > 0.0 && sy > 0.0 && sz > 0.0 => Some(crate::AreaKind::Box(DVec3::new(f64::from(sx), f64::from(sy), f64::from(sz)) * 0.5)),
+                2 if sx > 0.0 && sy > 0.0 => Some(crate::AreaKind::Capsule((f64::from(sy) * 0.5 - f64::from(sx)).max(0.0), f64::from(sx))),
+                _ => None,
+            };
+            let (Some(kind), true, Ok(cap)) = (area, values.iter().all(|v| v.is_finite()), usize::try_from(cap)) else {
+                return Err(fault(
+                    &mut caller,
+                    "overlap: give a kind of 0 (ball), 1 (box) or 2 (capsule), a finite centre, size and rotation, sizes above 0, and room for 0 or more objects".to_owned(),
+                ));
+            };
+            let place = bayleaf_scene::components::Transform { position: [cx, cy, cz].map(f64::from), rotation: [rx, ry, rz], scale: [1.0; 3] };
+            let area = crate::Area { kind, pose: place.matrix() };
+            let state = caller.data();
+            let found = state.world.overlap(&area, state.object);
+            let bytes: Vec<u8> = found.iter().take(cap).flat_map(|index| (*index as i32 + 1).to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "overlap")?;
+            Ok(i32::try_from(found.len()).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "raycast_all", |mut caller: Caller<'_, HostState>, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 32, 32).map_err(|m| fault(&mut caller, format!("raycast_all: {m}")))?;
+            let mut values = [0.0f32; 8];
+            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            let [ox, oy, oz, dx, dy, dz, radius, max] = values.map(f64::from);
+            let (origin, direction) = (DVec3::new(ox, oy, oz), DVec3::new(dx, dy, dz));
+            let fine = values.iter().all(|v| v.is_finite()) && direction.length_squared() >= 1e-12 && radius >= 0.0 && max >= 0.0;
+            let (true, Ok(cap)) = (fine, usize::try_from(cap)) else {
+                return Err(fault(
+                    &mut caller,
+                    "raycast_all: give a finite origin, a direction that is not zero, a radius and a distance of 0 or more, and room for 0 or more hits"
+                        .to_owned(),
+                ));
+            };
+            let state = caller.data();
+            let hits = state.world.hits(origin, direction.normalize(), radius, max, state.object);
+            let mut bytes = Vec::with_capacity(hits.len().min(cap) * 20);
+            for (index, distance, point) in hits.iter().take(cap) {
+                bytes.extend((*index as i32 + 1).to_le_bytes());
+                for v in [*distance as f32, point.x as f32, point.y as f32, point.z as f32] {
+                    bytes.extend(v.to_le_bytes());
+                }
+            }
+            write_guest(&mut caller, out, &bytes, "raycast_all")?;
+            Ok(i32::try_from(hits.len()).unwrap_or(i32::MAX))
+        })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {
             let pad = caller.data().input.pad.unwrap_or_default();

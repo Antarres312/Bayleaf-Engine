@@ -151,7 +151,12 @@ in the world too.
      world; on the plane a joint holds only what a 2D body can move, so it never fights the
      body's own locks. Shape casts: `physics.castShape` moves a ball, a box or a capsule through
      the worlds (2D colliders meet it turned only about Z, at any depth), and scripts' rays take a
-     radius (Cast Ray's Radius, `sweep`): a ball that 2D colliders meet as a circle.
+     radius (Cast Ray's Radius, `sweep`): a ball that 2D colliders meet as a circle. Areas:
+     `physics.overlap` gives every collider a ball, a box or a capsule touches where it stands, and
+     `all` on `physics.raycast` and `physics.castShape` every one met along the way, nearest first;
+     scripts ask the same of the colliders as the step began (`overlap`, `raycast_all`; the For
+     Each Object Within Radius, For Each Object in Box and For Each Ray Hit nodes), and these meet
+     colliders only, not meshes or sprites without one.
    - 3b (built). `lights2d` 2D Lights: the Light 2D (scene format 32) lights sprites in the world
      by their place on the XY plane: a point light over a circle of its radius, a spot over a cone
      along its object's X, of its angle and softness, a global light everywhere. Falloff sets how

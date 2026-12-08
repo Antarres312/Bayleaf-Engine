@@ -4369,6 +4369,240 @@
         "unique": false
       },
       {
+        "category": "Object",
+        "description": "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) is within Radius of Centre, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. At most 256 objects.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "Centre",
+            "name": "centre",
+            "type": "vec3"
+          },
+          {
+            "default": {
+              "float": 1.0
+            },
+            "label": "Radius",
+            "name": "radius",
+            "type": "float"
+          }
+        ],
+        "kind": "forEachNear",
+        "label": "For Each Object Within Radius",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Each",
+            "name": "each",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "object",
+            "type": "object"
+          },
+          {
+            "default": null,
+            "label": "Index",
+            "name": "index",
+            "type": "int"
+          },
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Object",
+        "description": "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) a box of Size at Centre, turned by Rotation (degrees), touches or holds, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. At most 256 objects.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "Centre",
+            "name": "centre",
+            "type": "vec3"
+          },
+          {
+            "default": {
+              "vec3": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "label": "Size",
+            "name": "size",
+            "type": "vec3"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "Rotation",
+            "name": "rotation",
+            "type": "vec3"
+          }
+        ],
+        "kind": "forEachInBox",
+        "label": "For Each Object in Box",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Each",
+            "name": "each",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "object",
+            "type": "object"
+          },
+          {
+            "default": null,
+            "label": "Index",
+            "name": "index",
+            "type": "int"
+          },
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Object",
+        "description": "Sends a ray from Origin along Direction, up to Distance, and runs Each once for every other object's collider (or character, or Tile Map's solid tiles) it meets, nearest first, with that object, how far and where; then runs Then. With a Radius above 0 a ball of that size moves along the ray. Triggers, and meshes or sprites without a collider, are left out. At most 256 hits.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "Origin",
+            "name": "origin",
+            "type": "vec3"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            },
+            "label": "Direction",
+            "name": "direction",
+            "type": "vec3"
+          },
+          {
+            "default": {
+              "float": 100.0
+            },
+            "label": "Distance",
+            "name": "distance",
+            "type": "float"
+          },
+          {
+            "default": {
+              "float": 0.0
+            },
+            "label": "Radius",
+            "name": "radius",
+            "type": "float"
+          }
+        ],
+        "kind": "forEachRayHit",
+        "label": "For Each Ray Hit",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Each",
+            "name": "each",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "object",
+            "type": "object"
+          },
+          {
+            "default": null,
+            "label": "Hit Distance",
+            "name": "distance",
+            "type": "float"
+          },
+          {
+            "default": null,
+            "label": "Hit Point",
+            "name": "point",
+            "type": "vec3"
+          },
+          {
+            "default": null,
+            "label": "Index",
+            "name": "index",
+            "type": "int"
+          },
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
         "category": "Inputs",
         "description": "Where a gamepad stick (Left or Right) points, from -1 to 1 (x right, y up); 0 without a gamepad.",
         "inputs": [],

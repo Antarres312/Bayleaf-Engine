@@ -793,6 +793,49 @@ pub fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Op
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
 }
 
+/// An area to look in with [`overlap`]: where it is turned, in degrees about X, Y and Z, as a
+/// transform's rotation is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Area {
+    Ball {
+        radius: f32,
+    },
+    /// Its whole size.
+    Box {
+        size: [f32; 3],
+        rotation: [f32; 3],
+    },
+    /// Upright before it is turned: its radius and whole height.
+    Capsule {
+        radius: f32,
+        height: f32,
+        rotation: [f32; 3],
+    },
+}
+
+/// The objects whose colliders an area around `centre` touches or holds, as the objects were when
+/// the step began: a character's capsule, a collider (not a trigger) or a Tile Map's solid tiles,
+/// not a mesh or sprite without one; this script's own object is left out. In hierarchy order.
+/// 2D colliders are met at any depth.
+pub fn overlap(centre: [f32; 3], area: Area) -> Vec<Object> {
+    let (kind, size, rotation) = match area {
+        Area::Ball { radius } => (0, [radius, 0.0, 0.0], [0.0; 3]),
+        Area::Box { size, rotation } => (1, size, rotation),
+        Area::Capsule { radius, height, rotation } => (2, [radius, height, 0.0], rotation),
+    };
+    abi::overlap(kind, centre, size, rotation).into_iter().map(Object).collect()
+}
+
+/// Every collider a ray from `origin` along `direction` meets within `max`, each once, nearest
+/// first, as [`overlap`] finds colliders. With a `radius` above 0 a ball of that size moves along
+/// the ray, as [`sweep`] moves it.
+pub fn raycast_all(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Vec<Hit> {
+    abi::raycast_all(origin, direction, radius, max)
+        .into_iter()
+        .map(|(handle, v)| Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
+        .collect()
+}
+
 /// A gamepad's sticks and triggers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadAxis {

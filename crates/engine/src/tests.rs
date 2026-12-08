@@ -1078,6 +1078,23 @@ fn a_2d_project_plays_2d_physics_without_the_3d_module() {
         params["direction"] = json!([0, -1, 0]);
         assert!(matches!(cast(&mut session, params), Err(CommandError::BadParams(_))), "{bad} is refused");
     }
+    // Every hit at once, nearest first, and what an area holds.
+    let all = registry.execute(&mut session, "physics.raycast", &json!({"origin": [3, 10, 0], "direction": [0, -1, 0], "all": true})).unwrap();
+    let names: Vec<&str> = all["hits"].as_array().unwrap().iter().filter_map(|h| h["name"].as_str()).collect();
+    assert_eq!(names, ["Crate", "Ground"], "{all}");
+    let swept = cast(&mut session, json!({"shape": "ball", "radius": 0.2, "origin": [3, 10, 0], "direction": [0, -1, 0], "all": true})).unwrap();
+    assert_eq!(swept["hits"].as_array().map(Vec::len), Some(2), "{swept}");
+    let overlap = |session: &mut Session, params: Value| registry.execute(session, "physics.overlap", &params);
+    let held = overlap(&mut session, json!({"shape": "ball", "radius": 1, "origin": [3, 5, -20]})).unwrap();
+    assert_eq!(held["objects"], json!([{"object": crate_box, "name": "Crate"}]), "{held}");
+    let empty = overlap(&mut session, json!({"shape": "box", "size": [1, 1, 1], "origin": [30, 5, 0]})).unwrap();
+    assert_eq!(empty["objects"], json!([]));
+    for bad in [
+        json!({"shape": "box", "origin": [0, 0, 0]}),
+        json!({"shape": "ball", "radius": 1, "origin": [0, f64::MAX, 0], "rotation": [0, 0, 0], "direction": [1, 0, 0]}),
+    ] {
+        assert!(matches!(overlap(&mut session, bad.clone()), Err(CommandError::BadParams(_))), "{bad} is refused");
+    }
 
     registry.execute(&mut session, "play.start", &Value::Null).unwrap();
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();

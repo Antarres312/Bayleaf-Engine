@@ -1063,6 +1063,49 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "forEachNear",
+            label: "For Each Object Within Radius",
+            category: "Object",
+            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) is within Radius of Centre, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. At most 256 objects.",
+            inputs: &[RUN, vector("centre", "Centre", [0.0; 3]), number("radius", "Radius", Float, 1.0)],
+            outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "forEachInBox",
+            label: "For Each Object in Box",
+            category: "Object",
+            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) a box of Size at Centre, turned by Rotation (degrees), touches or holds, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. At most 256 objects.",
+            inputs: &[RUN, vector("centre", "Centre", [0.0; 3]), vector("size", "Size", [1.0; 3]), vector("rotation", "Rotation", [0.0; 3])],
+            outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "forEachRayHit",
+            label: "For Each Ray Hit",
+            category: "Object",
+            description: "Sends a ray from Origin along Direction, up to Distance, and runs Each once for every other object's collider (or character, or Tile Map's solid tiles) it meets, nearest first, with that object, how far and where; then runs Then. With a Radius above 0 a ball of that size moves along the ray. Triggers, and meshes or sprites without a collider, are left out. At most 256 hits.",
+            inputs: &[
+                RUN,
+                vector("origin", "Origin", [0.0; 3]),
+                vector("direction", "Direction", [0.0, -1.0, 0.0]),
+                number("distance", "Distance", Float, 100.0),
+                number("radius", "Radius", Float, 0.0),
+            ],
+            outputs: &[
+                pin("each", "Each", Flow),
+                pin("object", "Object", PinType::Object),
+                pin("distance", "Hit Distance", Float),
+                pin("point", "Hit Point", Vec3),
+                pin("index", "Index", PinType::Int),
+                THEN,
+            ],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
             kind: "padStick",
             label: "Gamepad Stick",
             category: "Inputs",
@@ -2356,6 +2399,54 @@ impl Compiler<'_> {
     }
 
     /// The actions that follow the flow output `pin` of `node`.
+    /// A For Each Object Within Radius, in Box or Ray Hit node: asks once, then runs Each for
+    /// what it found. The query's numbers go first in a buffer, then what it found (from byte 48);
+    /// the buffer, the count and the index live in globals, so the nodes in Each can read them.
+    fn found_loop(&mut self, next: u32, kind: &str, depth: usize, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let vec3 = |c: &mut Self, name: &str| c.input(next, name).and_then(|v| as_vec(next, v));
+        let (buffer, count, index) = (format!("$found_{next}"), format!("$found_count_{next}"), format!("$each_index_{next}"));
+        for global in [&buffer, &count, &index] {
+            self.global(format!("(global {global} (mut i32) (i32.const 0))"));
+        }
+        let (numbers, call, size) = match kind {
+            "forEachNear" => {
+                let [x, y, z] = vec3(self, "centre")?;
+                let radius = self.input(next, "radius").and_then(|v| as_float(next, v))?;
+                (vec![x, y, z, radius, lit(0.0), lit(0.0), lit(0.0), lit(0.0), lit(0.0)], "(call $overlap (i32.const 0)", 4)
+            }
+            "forEachInBox" => {
+                let mut numbers = Vec::from(vec3(self, "centre")?);
+                numbers.extend(vec3(self, "size")?);
+                numbers.extend(vec3(self, "rotation")?);
+                (numbers, "(call $overlap (i32.const 1)", 4)
+            }
+            _ => {
+                let mut numbers = Vec::from(vec3(self, "origin")?);
+                numbers.extend(vec3(self, "direction")?);
+                // The ABI takes the radius before the distance.
+                numbers.push(self.input(next, "radius").and_then(|v| as_float(next, v))?);
+                numbers.push(self.input(next, "distance").and_then(|v| as_float(next, v))?);
+                (numbers, "(call $raycast_all", 20)
+            }
+        };
+        let body = self.chain(next, "each", depth + 2)?;
+        let _ = writeln!(code, "{indent}(global.set {buffer} (call $alloc (i32.const {})))", 48 + FOUND_MAX * size);
+        for (i, value) in numbers.iter().enumerate() {
+            let _ = writeln!(code, "{indent}(f32.store offset={} (global.get {buffer}) {value})", i * 4);
+        }
+        let _ = writeln!(
+            code,
+            "{indent}(global.set {count} {call} (global.get {buffer}) (i32.add (global.get {buffer}) (i32.const 48)) (i32.const {FOUND_MAX})))
+{indent}(if (i32.gt_s (global.get {count}) (i32.const {FOUND_MAX})) (then (global.set {count} (i32.const {FOUND_MAX}))))
+{indent}(global.set {index} (i32.const 0))
+{indent}(block $done_{next} (loop $next_{next}
+{indent}  (br_if $done_{next} (i32.ge_s (global.get {index}) (global.get {count})))
+{body}{indent}  (global.set {index} (i32.add (global.get {index}) (i32.const 1)))
+{indent}  (br $next_{next})))"
+        );
+        Ok(())
+    }
+
     fn chain(&mut self, node: u32, pin: &str, depth: usize) -> Result<String, Problem> {
         let graph = self.graph;
         let Some(link) = graph.links_from(node, pin).next() else { return Ok(String::new()) };
@@ -2456,6 +2547,7 @@ impl Compiler<'_> {
                     "{indent}(global.set {index} (i32.const 0))\n{indent}(block $done_{next} (loop $next_{next}\n{indent}  (global.set {object} (call $find_with (i32.const {at}) (i32.const {len}) (global.get {index})))\n{indent}  (br_if $done_{next} (i32.eqz (global.get {object})))\n{body}{indent}  (global.set {index} (i32.add (global.get {index}) (i32.const 1)))\n{indent}  (br $next_{next})))"
                 );
             }
+            "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
                 let (at, len) = self.file(next, "prefab", fits, "choose a .bprefab file to spawn, or link one into File", &mut code, &indent)?;
@@ -3119,6 +3211,7 @@ impl Compiler<'_> {
                 let (at, len) = self.kind(node)?;
                 Val::I(format!("(call $count_with (i32.const {at}) (i32.const {len}))"))
             }
+            "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
             "gameValue" => {
@@ -3589,6 +3682,26 @@ fn as_bool(node: u32, value: Val) -> Result<String, Problem> {
     }
 }
 
+/// What a For Each Object Within Radius, in Box or Ray Hit node gives Each: the object, its index,
+/// and for a ray how far and where it met it.
+fn found_value(node: u32, kind: &str, pin: &str) -> Val {
+    if pin == "index" {
+        return Val::I(format!("(global.get $each_index_{node})"));
+    }
+    let size = if kind == "forEachRayHit" { 20 } else { 4 };
+    let at = |offset: usize| {
+        format!("(i32.add (global.get $found_{node}) (i32.add (i32.const {}) (i32.mul (global.get $each_index_{node}) (i32.const {size}))))", 48 + offset)
+    };
+    match pin {
+        "object" => Val::O(format!("(i32.load {})", at(0))),
+        "distance" => Val::F(format!("(f32.load {})", at(4))),
+        _ => Val::V([8, 12, 16].map(|offset| format!("(f32.load {})", at(offset)))),
+    }
+}
+
+/// The most objects or hits a For Each Object Within Radius, in Box or Ray Hit node goes through.
+const FOUND_MAX: usize = 256;
+
 /// Imports, the transform helpers, sine and number formatting shared by every compiled script.
 const PRELUDE: &str = r#"(module
   (import "bayleaf" "log" (func $log (param i32 i32)))
@@ -3696,6 +3809,8 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
   (import "bayleaf" "sweep" (func $sweep (param i32 i32) (result i32)))
+  (import "bayleaf" "overlap" (func $overlap (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32) (result i32)))
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))

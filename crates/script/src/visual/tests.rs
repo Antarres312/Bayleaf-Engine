@@ -389,6 +389,28 @@ fn every_node_kind_compiles_and_runs() {
     b.link(lamp, "intensity", brighten, "intensity");
     b.link(read_transform, "scale", brighten, "color");
     b.link(lamp, "shadows", brighten, "shadows");
+    // Areas and every hit of a ray, behind the lamp check.
+    let near = b.node("forEachNear", json!({ "radius": 3.0 }));
+    b.link(lamp_gate, "false", near, "run");
+    b.link(position, "position", near, "centre");
+    let near_log = b.node("log", json!({ "message": "near" }));
+    b.link(near, "each", near_log, "run");
+    b.link(near, "index", near_log, "value");
+    let boxed = b.node("forEachInBox", json!({ "rotation": [0.0, 45.0, 0.0] }));
+    b.link(near, "then", boxed, "run");
+    let push_found = b.node("addImpulse", json!({}));
+    b.link(boxed, "each", push_found, "run");
+    b.link(boxed, "object", push_found, "target");
+    b.link(make, "vector", push_found, "impulse");
+    let hits = b.node("forEachRayHit", json!({ "radius": 0.25 }));
+    b.link(boxed, "then", hits, "run");
+    let hit_log = b.node("log", json!({ "message": "hit" }));
+    b.link(hits, "each", hit_log, "run");
+    b.link(hits, "distance", hit_log, "value");
+    let hit_move = b.node("setPositionOf", json!({}));
+    b.link(hit_log, "then", hit_move, "run");
+    b.link(hits, "object", hit_move, "target");
+    b.link(hits, "point", hit_move, "position");
     // On Init, and text: every text node feeding a log behind a branch that stays false.
     let init = b.node("init", json!({}));
     let text_gate = b.node("branch", json!({}));
@@ -1017,6 +1039,45 @@ fn a_raycast_meets_a_tile_maps_solid_tiles_and_passes_the_others() {
     let (ray, ball): (f32, f32) = (logs[0].text.parse().unwrap(), logs[1].text.parse().unwrap());
     assert!((ray - 4.0).abs() < 1e-3, "the ray passes the grass and meets the solid tile's top: {ray}");
     assert!((ball - 3.75).abs() < 1e-3, "a ball stops its radius above it: {ball}");
+}
+
+#[test]
+fn areas_and_every_ray_hit_find_colliders_only() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let near = b.node("forEachNear", json!({ "radius": 3.0 }));
+    let boxed = b.node("forEachInBox", json!({ "centre": [6.0, 0.0, 0.0], "size": [3.0, 0.2, 0.2], "rotation": [0.0, 0.0, 90.0] }));
+    let hits = b.node("forEachRayHit", json!({ "origin": [-10.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0], "distance": 50.0 }));
+    b.link(update, "then", near, "run");
+    b.link(near, "then", boxed, "run");
+    b.link(boxed, "then", hits, "run");
+    for (each, label) in [(near, "near"), (boxed, "box"), (hits, "ray")] {
+        let name = b.node("nameOf", json!({}));
+        b.link(each, "object", name, "target");
+        let log = b.node("log", json!({ "message": label }));
+        b.link(each, "each", log, "run");
+        b.link(name, "result", log, "text");
+    }
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    let mut place = |name: &str, component: &str, value: serde_json::Value, at: [f64; 3], size: f32| {
+        let id = scene.create_object(None, name).unwrap();
+        scene.add_component(id, component).unwrap();
+        scene.set_component(id, component, value).unwrap();
+        scene.set(id, Transform { position: at, rotation: [0.0; 3], scale: [size; 3] }).unwrap();
+    };
+    let solid = |trigger: bool| json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": trigger});
+    place("Crate", "collider", solid(false), [2.0, 0.0, 0.0], 1.0);
+    place("Far", "collider", solid(false), [4.6, 0.0, 0.0], 1.0);
+    place("Pole", "collider", solid(false), [6.0, 1.2, 0.0], 0.4);
+    place("Zone", "collider", solid(true), [-1.0, 0.0, 0.0], 1.0);
+    place("Decor", "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [1.0, 0.0, 0.0], 1.0);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        logs,
+        ["near Crate", "box Pole", "ray Crate", "ray Far"],
+        "triggers and meshes without a collider are left out, the box is turned, the ray's hits come nearest first"
+    );
 }
 
 #[test]

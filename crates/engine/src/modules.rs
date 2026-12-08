@@ -130,7 +130,7 @@ pub const MODULES: &[Module] = &[
         needs: &[],
         components: &["rigidBody", "collider", "characterBody", "joint"],
         nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
-        commands: &["physics.raycast", "physics.castShape"],
+        commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics"),
     },
     Module {
@@ -141,7 +141,7 @@ pub const MODULES: &[Module] = &[
         components: &["rigidBody2d", "collider2d", "joint2d"],
         // Contacts, pushes, velocities and rays work the same in 2D; walking and jumping are for 3D characters.
         nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast"],
-        commands: &["physics.raycast", "physics.castShape"],
+        commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics2d"),
     },
     Module {

@@ -496,6 +496,56 @@ fn cast_shapes_stop_where_they_first_touch_in_3d_and_on_the_plane() {
     }
 }
 
+#[test]
+fn areas_gather_every_collider_in_them_and_all_hits_come_nearest_first() {
+    use super::CastShape;
+    use bayleaf_core::math::{DQuat, DVec3};
+    let solid = |size: [f32; 3], trigger: bool| json!({"collider": {"shape": "box", "size": size, "friction": 0.5, "restitution": 0, "trigger": trigger}});
+    let flat = |trigger: bool| json!({"collider2d": collider_2d(json!({"trigger": trigger}))});
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let floor = floor(&mut scene);
+        let near = object(&mut scene, "Near", solid([1.0; 3], false), [0.0, 2.0, 0.0], [1.0; 3]);
+        let far = object(&mut scene, "Far", solid([1.0; 3], false), [0.0, 5.0, 0.0], [1.0; 3]);
+        object(&mut scene, "Zone", solid([3.0; 3], true), [0.0, 3.0, 0.0], [1.0; 3]);
+        let aside = object(&mut scene, "Aside", solid([1.0; 3], false), [8.0, 2.0, 0.0], [1.0; 3]);
+        let physics = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: true, two: false });
+
+        let around = physics.overlap(CastShape::Ball(3.5), DVec3::new(0.0, 3.0, 0.0), DQuat::IDENTITY, None, 100);
+        assert!(around.contains(&near) && around.contains(&far) && around.contains(&floor), "{around:?}");
+        assert!(!around.contains(&aside), "what is outside is left out, triggers too: {around:?}");
+        assert_eq!(around.len(), 3, "each object once: {around:?}");
+        let thin = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(0.0, 2.0, 0.0), DQuat::IDENTITY, Some(near), 100);
+        assert!(thin.is_empty(), "the caller's own body is left out: {thin:?}");
+        // Laid along X, a long box reaches the one aside.
+        let turned = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        let long = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(4.0, 2.0, 0.0), turned, None, 100);
+        assert!(long.contains(&aside) && long.contains(&near), "{long:?}");
+
+        let down = physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, None, 100);
+        let order: Vec<StableId> = down.iter().map(|h| h.object).collect();
+        assert_eq!(order, [far, near, floor], "nearest first, triggers left out");
+        assert!(down.windows(2).all(|w| w[0].distance < w[1].distance));
+        assert_eq!(physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, None, 2).len(), 2, "no more than asked for");
+        let swept: Vec<StableId> = physics
+            .shape_cast_all(CastShape::Ball(0.25), DVec3::new(0.0, 10.0, 0.0), DQuat::IDENTITY, DVec3::NEG_Y, 100.0, Some(far))
+            .map(|h| h.object)
+            .collect();
+        assert_eq!(swept, [near, floor], "a moving shape meets each in turn");
+        assert!(physics.overlap(CastShape::Ball(f64::NAN), DVec3::ZERO, DQuat::IDENTITY, None, 100).is_empty());
+
+        let mut plane = Scene::new();
+        let ground = floor_2d(&mut plane, -2.0);
+        let block = object(&mut plane, "Block", flat(false), [0.0, 2.0, 9.0], [1.0; 3]);
+        object(&mut plane, "Sensor", flat(true), [0.0, 4.0, 0.0], [1.0; 3]);
+        let two = Physics::build_worlds(&plane, GRAVITY, precision, super::Worlds { three: false, two: true });
+        let circle = two.overlap(CastShape::Ball(1.0), DVec3::new(0.0, 2.5, -30.0), DQuat::IDENTITY, None, 100);
+        assert_eq!(circle, [block], "2D bodies are met at any depth: {circle:?}");
+        let through: Vec<StableId> = two.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, None, 100).iter().map(|h| h.object).collect();
+        assert_eq!(through, [block, ground]);
+    }
+}
+
 fn joint_2d(kind: &str, anchor: [f32; 2], angle: f32) -> serde_json::Value {
     json!({"kind": kind, "connected": "", "anchor": anchor, "angle": angle, "limited": false, "lower": -45, "upper": 45, "motorSpeed": 0, "motorForce": 0})
 }

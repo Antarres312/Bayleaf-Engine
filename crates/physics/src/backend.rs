@@ -401,7 +401,8 @@ impl World {
     }
 
     /// The first collider a shape turned by `rotation` hits when it moves from `origin` along
-    /// `direction` (unit length) up to `max`, leaving out `skip`'s own body and triggers: the
+    /// `direction` (unit length) up to `max`, leaving out what `leave` names and
+    /// triggers: the
     /// object, the distance its centre went, where it touched and the collider's normal there.
     pub(crate) fn shape_cast(
         &self,
@@ -410,17 +411,16 @@ impl World {
         rotation: DQuat,
         direction: DVec3,
         max: f64,
-        skip: Option<StableId>,
+        leave: crate::Leave<'_>,
     ) -> Option<(StableId, f64, DVec3, DVec3)> {
+        let skip = leave.body;
+        let not_past = |c: rp::ColliderHandle, _: &rp::Collider| self.owners.get(&c).is_none_or(|id| !leave.objects.contains(id));
         let mut filter = rp::QueryFilter::default().exclude_sensors();
         if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
             filter = filter.exclude_rigid_body(body.handle);
         }
-        let cast = match shape {
-            CastShape::Ball(r) => rp::SharedShape::ball(real(r)),
-            CastShape::Box(half) => rp::SharedShape::cuboid(real(half.x), real(half.y), real(half.z)),
-            CastShape::Capsule(half, r) => rp::SharedShape::capsule_y(real(half), real(r)),
-        };
+        let filter = filter.predicate(&not_past);
+        let cast = shared_shape(shape);
         let turn = rp::Rotation::from_xyzw(real(rotation.x), real(rotation.y), real(rotation.z), real(rotation.w));
         let pose = rp::Pose::from_parts(vector(origin), turn);
         let options = ShapeCastOptions {
@@ -433,9 +433,49 @@ impl World {
         Some((*self.owners.get(&collider)?, wide(hit.time_of_impact), from_vector(hit.witness1), from_vector(hit.normal1)))
     }
 
+    /// The objects whose colliders a shape turned by `rotation` at `centre` touches or holds,
+    /// leaving out `skip`'s own body and triggers. An object with several colliders comes once.
+    pub(crate) fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, skip: Option<StableId>) -> Vec<StableId> {
+        let mut filter = rp::QueryFilter::default().exclude_sensors();
+        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
+            filter = filter.exclude_rigid_body(body.handle);
+        }
+        let shape = shared_shape(shape);
+        let turn = rp::Rotation::from_xyzw(real(rotation.x), real(rotation.y), real(rotation.z), real(rotation.w));
+        let mut found: Vec<StableId> =
+            self.world.intersect_shape(rp::Pose::from_parts(vector(centre), turn), &*shape, filter).filter_map(|(c, _)| self.owners.get(&c).copied()).collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// Every collider a ray from `origin` along `direction` (unit length) meets within `max`,
+    /// leaving out `skip`'s own body and triggers: the object, the distance and the surface normal
+    /// where it first meets each, in no order.
+    pub(crate) fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Vec<(StableId, f64, DVec3)> {
+        let mut filter = rp::QueryFilter::default().exclude_sensors();
+        if let Some(body) = skip.and_then(|id| self.bodies.get(&id)) {
+            filter = filter.exclude_rigid_body(body.handle);
+        }
+        let ray = rp::Ray::new(vector(origin), vector(direction));
+        self.world
+            .intersect_ray(ray, real(max), true, filter)
+            .filter_map(|(c, _, hit)| Some((*self.owners.get(&c)?, wide(hit.time_of_impact), from_vector(hit.normal))))
+            .collect()
+    }
+
     fn dynamic_body(&mut self, id: StableId) -> Option<&mut rp::RigidBody> {
         let body = self.bodies.get(&id).filter(|b| b.kind == BodyKind::Dynamic)?;
         self.world.bodies.get_mut(body.handle)
+    }
+}
+
+/// The Rapier shape a query asks with.
+fn shared_shape(shape: CastShape) -> rp::SharedShape {
+    match shape {
+        CastShape::Ball(r) => rp::SharedShape::ball(real(r)),
+        CastShape::Box(half) => rp::SharedShape::cuboid(real(half.x), real(half.y), real(half.z)),
+        CastShape::Capsule(half, r) => rp::SharedShape::capsule_y(real(half), real(r)),
     }
 }
 

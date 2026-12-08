@@ -80,6 +80,8 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("velocity_of", "i32 i32", "i32"),
     ("raycast", "f32 f32 f32 f32 f32 f32 f32 i32", "i32"),
     ("sweep", "i32 i32", "i32"),
+    ("overlap", "i32 i32 i32 i32", "i32"),
+    ("raycast_all", "i32 i32 i32", "i32"),
     ("pad_axis", "i32", "f32"),
     ("pad_button", "i32", "i32"),
     ("state_get", "i32 i32 i32 i32 i32", "i32"),

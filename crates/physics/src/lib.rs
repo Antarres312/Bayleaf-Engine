@@ -147,6 +147,24 @@ pub enum CastShape {
     Capsule(f64, f64),
 }
 
+impl CastShape {
+    /// True when its sizes are finite and it is larger than nothing.
+    fn sized(self) -> bool {
+        match self {
+            CastShape::Ball(r) => r.is_finite() && r > 0.0,
+            CastShape::Box(half) => half.is_finite() && half.min_element() > 0.0,
+            CastShape::Capsule(half, r) => half.is_finite() && half >= 0.0 && r.is_finite() && r > 0.0,
+        }
+    }
+}
+
+/// What a query leaves out: one object's own body, and the colliders of objects already met.
+#[derive(Clone, Copy)]
+pub(crate) struct Leave<'a> {
+    pub(crate) body: Option<StableId>,
+    pub(crate) objects: &'a [StableId],
+}
+
 /// How precisely physics counts positions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Precision {
@@ -472,19 +490,69 @@ impl Physics {
     /// then at the depth the shape's centre has when it touches. `None` for a shape that is not
     /// finite or not larger than nothing.
     pub fn shape_cast(&self, shape: CastShape, origin: DVec3, rotation: DQuat, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<RayHit> {
+        self.shape_cast_leaving(shape, origin, rotation, direction, max, Leave { body: skip, objects: &[] })
+    }
+
+    /// As [`shape_cast`](Self::shape_cast), leaving out what `leave` names.
+    fn shape_cast_leaving(&self, shape: CastShape, origin: DVec3, rotation: DQuat, direction: DVec3, max: f64, leave: Leave<'_>) -> Option<RayHit> {
         let direction = direction.try_normalize()?;
-        let sized = match shape {
-            CastShape::Ball(r) => r.is_finite() && r > 0.0,
-            CastShape::Box(half) => half.is_finite() && half.min_element() > 0.0,
-            CastShape::Capsule(half, r) => half.is_finite() && half >= 0.0 && r.is_finite() && r > 0.0,
-        };
-        if !sized || !rotation.is_finite() {
+        if !shape.sized() || !rotation.is_finite() {
             return None;
         }
         let rotation = rotation.normalize();
         let (object, distance, point, normal) =
-            self.backends().filter_map(|b| on!(b, w => w.shape_cast(shape, origin, rotation, direction, max, skip))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+            self.backends().filter_map(|b| on!(b, w => w.shape_cast(shape, origin, rotation, direction, max, leave))).min_by(|a, b| a.1.total_cmp(&b.1))?;
         Some(RayHit { object, distance, point, normal })
+    }
+
+    /// Every collider a ray meets within `max`, as [`raycast`](Self::raycast) finds the first: each
+    /// object once, where the ray first meets it, nearest first, at most `limit` of them.
+    pub fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>, limit: usize) -> Vec<RayHit> {
+        let Some(direction) = direction.try_normalize() else { return Vec::new() };
+        let mut hits: Vec<(StableId, f64, DVec3)> = self.backends().flat_map(|b| on!(b, w => w.raycast_all(origin, direction, max, skip))).collect();
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let mut seen = std::collections::HashSet::new();
+        hits.into_iter()
+            .filter(|h| seen.insert(h.0))
+            .take(limit)
+            .map(|(object, distance, normal)| RayHit { object, distance, point: origin + direction * distance, normal })
+            .collect()
+    }
+
+    /// Every collider a moving shape touches on its way, as [`shape_cast`](Self::shape_cast) finds
+    /// the first: each object once, where the shape first touches it, nearest first. Each next one
+    /// is another cast, so take only as many as are needed.
+    pub fn shape_cast_all(
+        &self,
+        shape: CastShape,
+        origin: DVec3,
+        rotation: DQuat,
+        direction: DVec3,
+        max: f64,
+        skip: Option<StableId>,
+    ) -> impl Iterator<Item = RayHit> + '_ {
+        let mut past: Vec<StableId> = Vec::new();
+        std::iter::from_fn(move || {
+            let hit = self.shape_cast_leaving(shape, origin, rotation, direction, max, Leave { body: skip, objects: &past })?;
+            past.push(hit.object);
+            Some(hit)
+        })
+    }
+
+    /// The objects whose colliders a shape at `centre`, turned by `rotation`, touches or holds,
+    /// leaving out `skip`'s body and triggers, in no set order; at most `limit` of them. In the 2D
+    /// world the shape meets 2D bodies at any Z, turned only about Z. Empty for a shape that is not
+    /// finite or not larger than nothing.
+    pub fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, skip: Option<StableId>, limit: usize) -> Vec<StableId> {
+        if !shape.sized() || !rotation.is_finite() || !centre.is_finite() {
+            return Vec::new();
+        }
+        let rotation = rotation.normalize();
+        let mut found: Vec<StableId> = self.backends().flat_map(|b| on!(b, w => w.overlap(shape, centre, rotation, skip))).collect();
+        found.sort_unstable();
+        found.dedup();
+        found.truncate(limit);
+        found
     }
 
     /// Every body's velocity, for scripts to read during a step.

@@ -707,6 +707,56 @@ impl WorldView {
         Some((index, t, pose.transform_point3(shape.closest(centre))))
     }
 
+    /// Each collider's shape (a character's capsule, a collider's, a Tile Map's solid tiles; not a
+    /// mesh's or sprite's box) in a pose that only moves and turns, other than `skip`'s: its index,
+    /// the pose's inverse, the pose and the shape.
+    fn colliders(&self, skip: StableId) -> impl Iterator<Item = (usize, DMat4, DMat4, RayShape)> + '_ {
+        let layout = self.layout();
+        let worlds = self.worlds();
+        layout.into_iter().flat_map(move |layout| {
+            layout.shapes.iter().enumerate().filter_map(move |(index, spec)| {
+                let spec = spec.as_ref().filter(|s| !matches!(s, ShapeSpec::Half(_)))?;
+                if layout.ids.get(index) == Some(&skip) {
+                    return None;
+                }
+                let (pose, shape) = spec.rigid(*worlds.get(index)?);
+                (pose.determinant().abs() >= 1e-12).then(|| (index, pose.inverse(), pose, shape))
+            })
+        })
+    }
+
+    /// The colliders (not meshes' or sprites' boxes, not triggers) that `area` touches or holds,
+    /// other than `skip`'s: their indices, in hierarchy order.
+    fn overlap(&self, area: &Area, skip: StableId) -> Vec<usize> {
+        self.colliders(skip)
+            .filter(|(_, inverse, _, shape)| {
+                let area = area.moved(*inverse);
+                match shape {
+                    RayShape::Boxes(boxes) => boxes.iter().any(|(lo, hi)| area.meets(&RayShape::Box(*lo, *hi))),
+                    shape => area.meets(shape),
+                }
+            })
+            .map(|(index, ..)| index)
+            .collect()
+    }
+
+    /// Every collider (not a mesh's or sprite's box, not a trigger) a ray, or a ball of `radius`
+    /// along it, meets within `max`, other than `skip`'s: its index, the distance and where it
+    /// first touched, nearest first.
+    fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId) -> Vec<(usize, f64, DVec3)> {
+        let mut hits: Vec<(usize, f64, DVec3)> = self
+            .colliders(skip)
+            .filter_map(|(index, inverse, pose, shape)| {
+                let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
+                let t = if radius > 0.0 { shape.swept_hit(o, d, radius) } else { shape.hit(o, d) }.filter(|t| *t <= max)?;
+                let point = if radius > 0.0 { pose.transform_point3(shape.closest(o + d * t)) } else { origin + direction * t };
+                Some((index, t, point))
+            })
+            .collect();
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        hits
+    }
+
     /// The handles of the objects that are `kind` (a component or a script, see `kind_key`), in
     /// hierarchy order.
     fn with_kind(&self, kind: &str) -> impl Iterator<Item = i32> + '_ {
@@ -1506,6 +1556,62 @@ impl RayShape {
                 best.1
             }
         }
+    }
+}
+
+/// An area scripts ask about: a ball, a box or an upright capsule, where it stands.
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    kind: AreaKind,
+    /// Where its centre is and how it is turned (only moves and turns).
+    pose: DMat4,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AreaKind {
+    Ball(f64),
+    /// Half its size.
+    Box(DVec3),
+    /// Half its straight part's height, and its radius.
+    Capsule(f64, f64),
+}
+
+impl Area {
+    /// The same area in the space `to` takes it into (a pose that only moves and turns).
+    fn moved(&self, to: DMat4) -> Area {
+        Area { kind: self.kind, pose: to * self.pose }
+    }
+
+    /// The point of the area nearest to `p`: `p` itself when it is inside.
+    fn closest(&self, p: DVec3) -> DVec3 {
+        let local = self.pose.inverse().transform_point3(p);
+        let near = match self.kind {
+            AreaKind::Ball(r) => RayShape::Sphere(r).closest(local),
+            AreaKind::Box(half) => local.clamp(-half, half),
+            AreaKind::Capsule(half, r) => RayShape::Capsule(half, r).closest(local),
+        };
+        self.pose.transform_point3(near)
+    }
+
+    /// True when the area and a convex shape (in the same space) touch or overlap. Steps back and
+    /// forth between the nearest points of each, which closes in on a point of both when they
+    /// meet, and stops still apart when they do not.
+    fn meets(&self, shape: &RayShape) -> bool {
+        const NEAR: f64 = 1e-4;
+        let mut p = self.pose.transform_point3(DVec3::ZERO);
+        for _ in 0..128 {
+            let on_shape = shape.closest(p);
+            let on_area = self.closest(on_shape);
+            let gap = on_shape.distance(on_area);
+            if gap <= NEAR {
+                return true;
+            }
+            if on_area.distance(p) < 1e-9 {
+                return false;
+            }
+            p = on_area;
+        }
+        false
     }
 }
 

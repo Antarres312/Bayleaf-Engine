@@ -179,7 +179,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Cast Physics Ray",
             menu: "",
             shortcut: "",
-            params: "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}",
+            params: "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -190,11 +190,22 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Cast Physics Shape",
             menu: "",
             shortcut: "",
-            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}",
+            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
             run: physics_cast_shape,
+        },
+        CommandSpec {
+            id: "physics.overlap",
+            label: "Find Colliders in an Area",
+            menu: "",
+            shortcut: "",
+            params: "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: physics_overlap,
         },
         CommandSpec {
             id: "play.scene.load",
@@ -1028,7 +1039,13 @@ struct RaycastParams {
     direction: [f64; 3],
     #[serde(default = "default_ray_distance")]
     distance: f64,
+    #[serde(default)]
+    all: bool,
 }
+
+/// The most hits or objects a physics query gives back.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+const MAX_FOUND: usize = 1000;
 
 fn default_ray_distance() -> f64 {
     1000.0
@@ -1047,8 +1064,30 @@ fn physics_raycast(session: &mut Session, params: &Value) -> Result<Value, Comma
 fn cast(session: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
     use bayleaf_core::math::DVec3;
     let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
+    if p.all {
+        let hits = query_physics(session, |physics| Some(physics.raycast_all(origin, direction, p.distance, None, MAX_FOUND)))?;
+        return Ok(hits_value(session, hits.unwrap_or_default()));
+    }
     let hit = query_physics(session, |physics| physics.raycast(origin, direction, p.distance, None))?;
     Ok(hit_value(session, hit))
+}
+
+/// Every hit of a ray or a cast shape, as a command gives them back.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn hits_value(session: &Session, hits: Vec<bayleaf_physics::RayHit>) -> Value {
+    let hits: Vec<Value> = hits
+        .into_iter()
+        .map(|hit| {
+            json!({
+                "object": hit.object,
+                "name": session.scene.name(hit.object),
+                "distance": hit.distance,
+                "point": hit.point.to_array(),
+                "normal": hit.normal.to_array(),
+            })
+        })
+        .collect();
+    json!({ "hits": hits })
 }
 
 /// Asks the playing physics, or outside play the scene as it is, and gives back the answer.
@@ -1083,7 +1122,7 @@ fn hit_value(session: &Session, hit: Option<bayleaf_physics::RayHit>) -> Value {
 
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn cast(_: &mut Session, p: RaycastParams) -> Result<Value, CommandError> {
-    let _ = p.distance;
+    let _ = (p.distance, p.all);
     Err(CommandError::Failed("this build has no physics".to_owned()))
 }
 
@@ -1100,6 +1139,8 @@ struct CastShapeParams {
     direction: [f64; 3],
     #[serde(default = "default_ray_distance")]
     distance: f64,
+    #[serde(default)]
+    all: bool,
 }
 
 /// The kind of shape a `physics.castShape` asks for. Its sizes go with it, as halves: a ball's
@@ -1117,37 +1158,64 @@ fn physics_cast_shape(session: &mut Session, params: &Value) -> Result<Value, Co
     if !finite || p.direction.iter().all(|v| *v == 0.0) {
         return Err(CommandError::BadParams("give a finite origin and rotation, a direction that is not zero, and a distance of 0 or more".to_owned()));
     }
+    let shape = shape_asked(&p.shape, p.radius, p.size, p.height)?;
+    cast_shape(session, shape, &p)
+}
+
+/// The shape a `physics.castShape` or `physics.overlap` asks for, with its sizes as halves.
+fn shape_asked(shape: &str, radius: Option<f64>, size: Option<[f64; 3]>, height: Option<f64>) -> Result<(CastShapeKind, [f64; 3]), CommandError> {
     let positive = |v: Option<f64>, what: &str| match v {
         Some(v) if v.is_finite() && v > 0.0 => Ok(v),
-        _ => Err(CommandError::BadParams(format!("a {} needs a {what} above 0", p.shape))),
+        _ => Err(CommandError::BadParams(format!("a {shape} needs a {what} above 0"))),
     };
-    let unused = |given: bool, what: &str| if given { Err(CommandError::BadParams(format!("a {} has no {what}", p.shape))) } else { Ok(()) };
-    let shape = match p.shape.as_str() {
+    let unused = |given: bool, what: &str| if given { Err(CommandError::BadParams(format!("a {shape} has no {what}"))) } else { Ok(()) };
+    Ok(match shape {
         "ball" => {
-            unused(p.size.is_some(), "size")?;
-            unused(p.height.is_some(), "height")?;
-            (CastShapeKind::Ball, [positive(p.radius, "radius")?, 0.0, 0.0])
+            unused(size.is_some(), "size")?;
+            unused(height.is_some(), "height")?;
+            (CastShapeKind::Ball, [positive(radius, "radius")?, 0.0, 0.0])
         }
         "box" => {
-            unused(p.radius.is_some(), "radius")?;
-            unused(p.height.is_some(), "height")?;
-            let size = p.size.filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0));
+            unused(radius.is_some(), "radius")?;
+            unused(height.is_some(), "height")?;
+            let size = size.filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0));
             let size = size.ok_or_else(|| CommandError::BadParams("a box needs a size of three numbers above 0".to_owned()))?;
             (CastShapeKind::Box, size.map(|v| v * 0.5))
         }
         "capsule" => {
-            unused(p.size.is_some(), "size")?;
-            let radius = positive(p.radius, "radius")?;
-            let height = positive(p.height, "height")?;
+            unused(size.is_some(), "size")?;
+            let radius = positive(radius, "radius")?;
+            let height = positive(height, "height")?;
             (CastShapeKind::Capsule, [(height * 0.5 - radius).max(0.0), radius, 0.0])
         }
         other => return Err(CommandError::BadParams(format!("there is no shape {other:?}; the shapes are ball, box and capsule"))),
-    };
-    cast_shape(session, shape, &p)
+    })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlapParams {
+    shape: String,
+    radius: Option<f64>,
+    size: Option<[f64; 3]>,
+    height: Option<f64>,
+    #[serde(default)]
+    rotation: [f64; 3],
+    origin: [f64; 3],
+}
+
+fn physics_overlap(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: OverlapParams = parse(params)?;
+    if !p.origin.iter().chain(&p.rotation).all(|v| v.is_finite()) {
+        return Err(CommandError::BadParams("give a finite origin and rotation".to_owned()));
+    }
+    let shape = shape_asked(&p.shape, p.radius, p.size, p.height)?;
+    overlap(session, shape, &p)
+}
+
+/// The physics shape of a shape asked for, and the turn its rotation in degrees gives.
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn cast_shape(session: &mut Session, (kind, size): (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
+fn physics_shape((kind, size): (CastShapeKind, [f64; 3]), rotation: [f64; 3]) -> (bayleaf_physics::CastShape, bayleaf_core::math::DQuat) {
     use bayleaf_core::math::DVec3;
     use bayleaf_physics::CastShape;
     let shape = match kind {
@@ -1155,18 +1223,45 @@ fn cast_shape(session: &mut Session, (kind, size): (CastShapeKind, [f64; 3]), p:
         CastShapeKind::Box => CastShape::Box(DVec3::from(size)),
         CastShapeKind::Capsule => CastShape::Capsule(size[0], size[1]),
     };
-    let rotation = bayleaf_scene::components::Transform { position: [0.0; 3], rotation: p.rotation.map(|v| v as f32), scale: [1.0; 3] }
+    let turn = bayleaf_scene::components::Transform { position: [0.0; 3], rotation: rotation.map(|v| v as f32), scale: [1.0; 3] }
         .matrix()
         .to_scale_rotation_translation()
         .1;
+    (shape, turn)
+}
+
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn overlap(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams) -> Result<Value, CommandError> {
+    let (shape, rotation) = physics_shape(shape, p.rotation);
+    let centre = bayleaf_core::math::DVec3::from(p.origin);
+    let found = query_physics(session, |physics| Some(physics.overlap(shape, centre, rotation, None, MAX_FOUND)))?.unwrap_or_default();
+    let objects: Vec<Value> = found.into_iter().map(|id| json!({"object": id, "name": session.scene.name(id)})).collect();
+    Ok(json!({ "objects": objects }))
+}
+
+#[cfg(not(any(feature = "physics", feature = "physics2d")))]
+fn overlap(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams) -> Result<Value, CommandError> {
+    let _ = (shape, p.rotation);
+    Err(CommandError::Failed("this build has no physics".to_owned()))
+}
+
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn cast_shape(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
+    use bayleaf_core::math::DVec3;
+    let (shape, rotation) = physics_shape(shape, p.rotation);
     let (origin, direction) = (DVec3::from(p.origin), DVec3::from(p.direction));
+    if p.all {
+        let hits =
+            query_physics(session, |physics| Some(physics.shape_cast_all(shape, origin, rotation, direction, p.distance, None).take(MAX_FOUND).collect()))?;
+        return Ok(hits_value(session, hits.unwrap_or_default()));
+    }
     let hit = query_physics(session, |physics| physics.shape_cast(shape, origin, rotation, direction, p.distance, None))?;
     Ok(hit_value(session, hit))
 }
 
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams) -> Result<Value, CommandError> {
-    let _ = (shape, p.distance);
+    let _ = (shape, p.distance, p.all);
     Err(CommandError::Failed("this build has no physics".to_owned()))
 }
 

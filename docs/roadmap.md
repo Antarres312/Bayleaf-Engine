@@ -39,6 +39,10 @@ Items earlier milestones left open, and gaps found while building the sample gam
   scripts (SDK calls and visual script nodes giving a list of objects) and agents (a
   `physics.*` command). With them: casts that give every hit along their way, and a query or a ray
   that takes only some layers (below).
+  (Done: `physics.overlap` and `all` on `physics.raycast` and `physics.castShape` for agents, in
+  both worlds; `overlap` and `raycast_all` in the script ABI and SDK, and the For Each Object
+  Within Radius, For Each Object in Box and For Each Ray Hit nodes, which meet colliders only.
+  Layers come with the next item.)
 - **Layers.** Named layers the project defines in Project Settings (up to 32, a few built in: the
   default one, the player's, triggers), and a layer for each object, chosen in the Inspector and
   kept by prefabs. Physics filters by them: a table in Project Settings says which layers meet

@@ -74,6 +74,8 @@ mod raw {
         pub fn velocity_of(handle: i32, out: *mut f32) -> i32;
         pub fn raycast(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max: f32, out: *mut f32) -> i32;
         pub fn sweep(args: *const f32, out: *mut f32) -> i32;
+        pub fn overlap(kind: i32, args: *const f32, out: *mut u8, cap: i32) -> i32;
+        pub fn raycast_all(args: *const f32, out: *mut u8, cap: i32) -> i32;
         pub fn pad_axis(index: i32) -> f32;
         pub fn pad_button(index: i32) -> i32;
         pub fn state_get(scope: i32, handle: i32, name_ptr: *const u8, name_len: usize, out: *mut f64) -> i32;
@@ -688,6 +690,36 @@ mod raw {
         // SAFETY: callers pass room for 4 f32.
         unsafe { numbers_out(out, &data) }
         handle
+    }
+    /// A query with `n` numbers in, writing up to `cap` items of `size` bytes: how many there are.
+    ///
+    /// # Safety
+    /// `args` points to `n` readable f32 and `out` to room for `cap` items of `size` bytes.
+    unsafe fn gather(name: &'static str, before: &[crate::native::Value], args: *const f32, n: usize, out: *mut u8, cap: i32, size: usize) -> i32 {
+        // SAFETY: the caller promises `n` readable f32.
+        let given = unsafe { numbers(args, n) };
+        let room_for = usize::try_from(cap).unwrap_or(0) * size;
+        let (total, data) = run(|x| {
+            let at = x.put(&given)?;
+            let room = x.room(room_for)?;
+            let mut all = before.to_vec();
+            all.extend([at, room, I32(cap)]);
+            let total = x.call(name, &all)?.i32()?;
+            let got = usize::try_from(total).unwrap_or(0).min(usize::try_from(cap).unwrap_or(0)) * size;
+            Some((total, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: the caller promises room for `cap` items of `size` bytes, and `data` is no more.
+        unsafe { bytes_out(out, room_for, &data) }
+        total
+    }
+    pub unsafe fn overlap(kind: i32, args: *const f32, out: *mut u8, cap: i32) -> i32 {
+        // SAFETY: callers pass 9 readable f32 and room for `cap` handles.
+        unsafe { gather("overlap", &[I32(kind)], args, 9, out, cap, 4) }
+    }
+    pub unsafe fn raycast_all(args: *const f32, out: *mut u8, cap: i32) -> i32 {
+        // SAFETY: callers pass 8 readable f32 and room for `cap` hits of 20 bytes.
+        unsafe { gather("raycast_all", &[], args, 8, out, cap, 20) }
     }
     pub unsafe fn pad_axis(index: i32) -> f32 {
         run(|x| x.call("pad_axis", &[I32(index)])?.f32()).unwrap_or(0.0)
@@ -1388,6 +1420,41 @@ pub(crate) fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32
     // SAFETY: `given` is 8 readable f32 and `out` 4 writable ones, exactly what the host reads and writes.
     let handle = unsafe { raw::sweep(given.as_ptr(), out.as_mut_ptr()) };
     (handle, out)
+}
+
+/// Asks again with room for every item when the first room was too small: the items' bytes.
+fn gathered(size: usize, mut ask: impl FnMut(*mut u8, i32) -> i32) -> Vec<u8> {
+    let mut room = vec![0u8; 64 * size];
+    let total = usize::try_from(ask(room.as_mut_ptr(), 64)).unwrap_or(0);
+    if total > 64 {
+        room = vec![0u8; total * size];
+        let again = usize::try_from(ask(room.as_mut_ptr(), i32::try_from(total).unwrap_or(i32::MAX))).unwrap_or(0);
+        room.truncate(again.min(total) * size);
+    } else {
+        room.truncate(total * size);
+    }
+    room
+}
+
+/// The handles of the colliders an area touches: `kind` 0 a ball (`size[0]` its radius), 1 a box
+/// (`size` its whole size), 2 an upright capsule (`size[0]` its radius, `size[1]` its whole height).
+pub(crate) fn overlap(kind: i32, centre: [f32; 3], size: [f32; 3], rotation: [f32; 3]) -> Vec<i32> {
+    crate::batch::sync();
+    let given = [centre[0], centre[1], centre[2], size[0], size[1], size[2], rotation[0], rotation[1], rotation[2]];
+    // SAFETY: `given` is 9 readable f32 and `out` has room for `cap` handles of 4 bytes.
+    let bytes = gathered(4, |out, cap| unsafe { raw::overlap(kind, given.as_ptr(), out, cap) });
+    bytes.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect()
+}
+
+/// Every collider a ray, or a ball along it, meets: the handle, the distance and the point of each,
+/// nearest first.
+pub(crate) fn raycast_all(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Vec<(i32, [f32; 4])> {
+    crate::batch::sync();
+    let given = [origin[0], origin[1], origin[2], direction[0], direction[1], direction[2], radius, max];
+    // SAFETY: `given` is 8 readable f32 and `out` has room for `cap` hits of 20 bytes.
+    let bytes = gathered(20, |out, cap| unsafe { raw::raycast_all(given.as_ptr(), out, cap) });
+    let word = |c: &[u8], at: usize| [c[at], c[at + 1], c[at + 2], c[at + 3]];
+    bytes.as_chunks::<20>().0.iter().map(|c| (i32::from_le_bytes(word(c, 0)), [4, 8, 12, 16].map(|at| f32::from_le_bytes(word(c, at))))).collect()
 }
 
 pub(crate) fn apply_impulse(handle: i32, v: [f32; 3]) -> bool {
