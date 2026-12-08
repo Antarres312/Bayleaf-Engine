@@ -9,6 +9,7 @@ use std::path::Path;
 
 use bayleaf_core::StableId;
 use bayleaf_core::math::{EulerRot, Quat};
+use bayleaf_render::assets::{ModelCamera, ModelLight, ModelLightKind};
 use bayleaf_scene::doc::ObjectDoc;
 use serde_json::{Value, json};
 
@@ -55,9 +56,44 @@ pub(crate) fn objects(session: &Session, source: &str) -> Result<Vec<ObjectDoc>,
             components
                 .insert("mesh".to_owned(), json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": source, "node": node.name}));
         }
+        if let Some(light) = &node.light {
+            let (name, value) = light_component(light);
+            components.insert(name.to_owned(), value);
+        }
+        if let Some(camera) = node.camera {
+            components.insert("camera".to_owned(), camera_component(camera));
+        }
         docs.push(ObjectDoc { id: id(index + 1), parent: Some(node.parent.map_or(id(0), |p| id(p + 1))), components });
     }
     Ok(docs)
+}
+
+/// A model's light as the engine's component: its name and value.
+fn light_component(light: &ModelLight) -> (&'static str, Value) {
+    let (color, intensity, range) = (light.color, light.intensity, light.range);
+    match light.kind {
+        // The first sun casts shadows, as a new Directional Light does.
+        ModelLightKind::Sun => ("directionalLight", json!({"color": color, "intensity": intensity, "shadows": true})),
+        ModelLightKind::Point => ("pointLight", json!({"color": color, "intensity": intensity, "range": range, "shadows": false})),
+        ModelLightKind::Spot { angle, softness } => (
+            "spotLight",
+            json!({"color": color, "intensity": intensity, "range": range, "angle": angle.clamp(1.0, 179.0), "softness": softness.clamp(0.0, 1.0), "shadows": false}),
+        ),
+    }
+}
+
+/// A model's camera as the engine's Camera component.
+fn camera_component(camera: ModelCamera) -> Value {
+    match camera {
+        ModelCamera::Perspective { fov, near, far } => {
+            let near = near.max(1e-4);
+            json!({"projection": "perspective", "fov": fov.clamp(1.0, 179.0), "size": 5.0, "near": near, "far": far.unwrap_or(1000.0_f32.max(near * 2.0))})
+        }
+        ModelCamera::Orthographic { size, near, far } => {
+            let near = near.max(1e-4);
+            json!({"projection": "orthographic", "fov": 60.0, "size": size, "near": near, "far": far.max(near * 2.0)})
+        }
+    }
 }
 
 /// Object `id`'s names from below copy `root` down to it ("Tower/Sails"), which finds the same

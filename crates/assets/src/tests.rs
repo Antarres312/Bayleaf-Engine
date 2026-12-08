@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{Image, decode_image, decode_png, load_image, load_model, load_model_node, mip_levels, model_nodes};
+use super::{Image, ModelCamera, ModelLightKind, decode_image, decode_png, load_image, load_model, load_model_node, mip_levels, model_nodes};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bayleaf-assets-{name}-{}", std::process::id()));
@@ -461,4 +461,24 @@ fn a_model_s_nodes_placed_by_their_transforms_stand_where_the_whole_model_does()
             whole.max
         );
     }
+}
+
+#[test]
+fn a_model_s_lights_and_cameras_come_in_the_engine_s_units() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let nodes = model_nodes(&files.join("gltf-lights.gltf")).unwrap();
+    let node = |name: &str| nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {nodes:?}"));
+    let light = |name: &str| node(name).light.clone().unwrap_or_else(|| panic!("{name} has no light"));
+    // Lux and candela become the engine's radiometric units: brighter in the file stays brighter.
+    let (sun, bulb, torch) = (light("Sun"), light("Lamp"), light("Torch"));
+    assert_eq!(sun.kind, ModelLightKind::Sun);
+    assert!(sun.intensity > bulb.intensity && torch.intensity > bulb.intensity && bulb.intensity > 0.0, "{sun:?} {bulb:?} {torch:?}");
+    assert!(bulb.range > 1.0, "a light without a range reaches as far as it is seen: {bulb:?}");
+    assert!((torch.range - 7.0).abs() < 1e-4, "the file's range stays");
+    let ModelLightKind::Spot { angle, softness } = torch.kind else { panic!("the torch is a spot light: {torch:?}") };
+    assert!(angle > 40.0 && angle < 50.0 && softness > 0.0 && softness < 1.0, "{angle} {softness}");
+    assert!(node("Broken").light.is_none(), "a light no light can be is left out");
+    assert!(node("Torch").parent.is_some(), "a light on a child node stays on it");
+    assert!(matches!(node("Eye").camera, Some(ModelCamera::Perspective { far: None, .. })), "{:?}", node("Eye").camera);
+    assert!(matches!(node("Map").camera, Some(ModelCamera::Orthographic { size, .. }) if (size - 4.5).abs() < 1e-4), "{:?}", node("Map").camera);
 }

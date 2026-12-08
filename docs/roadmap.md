@@ -278,6 +278,9 @@ the model loads again when the file is exported over. What is missing:
   coordinates. Left: shadows of a material cut out by alpha are still whole.)
 - **Lights and cameras from the file.** Point, spot and sun lights (with Blender's watts turned into
   the engine's units, documented) and cameras, when a model is placed as objects.
+  (Done: from glTF's candela and lux, divided by 683 lumens per watt, `docs/automation.md`. How the
+  values Blender's exporter writes compare with Blender's own look is checked with the guide's
+  export files.)
 - **Shape keys.** glTF morph targets (faces, correctives), weighted by animations and by scripts.
 - **Files that say why they do not load.** `.gltf` files with their buffers inside as text are read;
   meshes compressed with Draco or meshopt, which no library on the licence list decodes, are refused

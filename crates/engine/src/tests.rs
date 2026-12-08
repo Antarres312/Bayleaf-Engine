@@ -4392,3 +4392,23 @@ fn a_model_placed_as_objects_follows_its_file_and_keeps_changes_by_node_name() {
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&outside).ok();
 }
+
+#[test]
+fn a_model_s_lights_and_cameras_are_placed_as_the_engine_s_components() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-lights-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-lights.gltf"), dir.join("room.gltf")).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
+    registry.execute(&mut session, "scene.file.place", &json!({"path": "room.gltf", "asObjects": true})).unwrap();
+    let find = |name: &str| session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name)).unwrap();
+    // Each is a component the scene accepts, so it is lit and seen as the file says.
+    assert!(session.scene().component(find("Sun"), "directionalLight").is_ok());
+    assert!(session.scene().component(find("Lamp"), "pointLight").is_ok());
+    assert!(session.scene().component(find("Torch"), "spotLight").is_ok());
+    assert_eq!(session.scene().component(find("Eye"), "camera").unwrap()["projection"], json!("perspective"));
+    assert_eq!(session.scene().component(find("Map"), "camera").unwrap()["projection"], json!("orthographic"));
+    std::fs::remove_dir_all(&dir).ok();
+}

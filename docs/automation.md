@@ -358,6 +358,14 @@ names the node; scene format 41). The root is a copy linked to the model as to a
 own changes, matched to the nodes by their names, so nodes added to or removed from the file do not
 move them; `scene.prefab.apply` and `prefab.open` refuse a model, which is changed where it was
 made. A model with animations or skins stays one object, as its parts move together.
+A node's light (glTF `KHR_lights_punctual`) becomes a Directional Light (with shadows), a Point
+Light or a Spot Light, and its camera a Camera. glTF gives light in photometric units, candela for
+point and spot lights and lux for suns; the engine's intensity is radiometric, watts per steradian
+or per square metre, the units Blender's own strengths come from, so the file's value is divided by
+683 lumens per watt (`bayleaf_assets::LUMENS_PER_WATT`). A light without a range reaches where it has
+fallen to a hundredth of the light a unit away; ranges and camera distances are scaled as the model
+is. A spot light's cone is twice its outer angle, its softness the part of it outside the inner one.
+A light that cannot be (a negative intensity) or a camera without a usable view is left out.
 `scene.prefab.update` (`{sources?}`) reads every copy of the given prefab or model files (every
 copy when left out) again, keeping their own changes, and returns `{updated, problems}`; the editor
 runs it when a model placed as objects is exported again, as scenes do when they open.

@@ -503,6 +503,99 @@ pub struct ModelNode {
     pub scale: [f32; 3],
     /// It has triangles, which [`load_model_node`] reads.
     pub mesh: bool,
+    /// The light on it, shining along its −Z axis.
+    pub light: Option<ModelLight>,
+    /// The camera on it, looking along its −Z axis.
+    pub camera: Option<ModelCamera>,
+}
+
+/// Lumens per watt of light at the eye's most sensitive colour: a glTF light's photometric
+/// intensity divided by it gives the engine's, which is radiometric (watts per steradian for point
+/// and spot lights, watts per square metre for sun lights), as Blender's light strengths are.
+pub const LUMENS_PER_WATT: f32 = 683.0;
+
+/// A light of a model's node (glTF `KHR_lights_punctual`), in the engine's units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelLight {
+    pub kind: ModelLightKind,
+    /// Linear RGB, each 0 to 1.
+    pub color: [f32; 3],
+    /// The file's candela (point and spot) or lux (sun) divided by [`LUMENS_PER_WATT`].
+    pub intensity: f32,
+    /// Where it fades out: the file's range (scaled as the model is), or else where it has fallen
+    /// to a hundredth of a unit's light. Always positive and at most 100000; 0 for a sun.
+    pub range: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ModelLightKind {
+    /// Parallel light from far away.
+    Sun,
+    Point,
+    /// A cone: its full width in degrees, and how much of its edge fades (0 to 1).
+    Spot {
+        angle: f32,
+        softness: f32,
+    },
+}
+
+/// A camera of a model's node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ModelCamera {
+    /// Vertical field of view in degrees; far is `None` for no end.
+    Perspective { fov: f32, near: f32, far: Option<f32> },
+    /// Half the visible height.
+    Orthographic { size: f32, near: f32, far: f32 },
+}
+
+/// A node's light in the engine's units, its range scaled as the model is; `None` for a value no
+/// light can have.
+fn model_light(light: &gltf::khr_lights_punctual::Light<'_>, scale: f32) -> Option<ModelLight> {
+    use gltf::khr_lights_punctual::Kind;
+    let color = light.color().map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 });
+    let intensity = light.intensity() / LUMENS_PER_WATT;
+    if !intensity.is_finite() || intensity < 0.0 {
+        return None;
+    }
+    let kind = match light.kind() {
+        Kind::Directional => ModelLightKind::Sun,
+        Kind::Point => ModelLightKind::Point,
+        Kind::Spot { inner_cone_angle, outer_cone_angle } => {
+            let outer = outer_cone_angle.clamp(1e-3, std::f32::consts::FRAC_PI_2);
+            let inner = inner_cone_angle.clamp(0.0, outer);
+            ModelLightKind::Spot { angle: (outer * 2.0).to_degrees().min(179.0), softness: 1.0 - inner / outer }
+        }
+    };
+    // Brightest colour times intensity is the light a unit away; it reaches a hundredth of that
+    // unit's light at the square root of a hundred times it.
+    let peak = intensity * color.iter().copied().fold(0.0, f32::max);
+    let range = match kind {
+        ModelLightKind::Sun => 0.0,
+        _ => light.range().map(|r| r * scale).filter(|r| r.is_finite() && *r > 0.0).unwrap_or_else(|| (peak * 100.0).sqrt()).clamp(0.1, 100_000.0),
+    };
+    Some(ModelLight { kind, color, intensity, range })
+}
+
+/// A node's camera, its distances scaled as the model is; `None` for one with values no camera can
+/// have.
+fn model_camera(camera: &gltf::Camera<'_>, scale: f32) -> Option<ModelCamera> {
+    let fine = |v: f32| v.is_finite() && v > 0.0;
+    let camera = match camera.projection() {
+        gltf::camera::Projection::Perspective(p) => {
+            let fov = p.yfov().to_degrees();
+            (fine(fov) && fov < 180.0 && fine(p.znear())).then(|| ModelCamera::Perspective {
+                fov,
+                near: p.znear(),
+                far: p.zfar().filter(|f| fine(*f) && *f > p.znear()),
+            })
+        }
+        gltf::camera::Projection::Orthographic(o) => (fine(o.ymag()) && o.znear().is_finite() && o.znear() >= 0.0 && fine(o.zfar()) && o.zfar() > o.znear())
+            .then(|| ModelCamera::Orthographic { size: o.ymag(), near: o.znear(), far: o.zfar() }),
+    }?;
+    Some(match camera {
+        ModelCamera::Perspective { fov, near, far } => ModelCamera::Perspective { fov, near: near * scale, far: far.map(|f| f * scale) },
+        ModelCamera::Orthographic { size, near, far } => ModelCamera::Orthographic { size: size * scale, near: near * scale, far: far * scale },
+    })
 }
 
 /// Most objects one model is placed as.
@@ -554,6 +647,8 @@ pub fn model_nodes(path: &Path) -> Result<Vec<ModelNode>, String> {
             rotation: if finite { rotation.to_array() } else { [0.0, 0.0, 0.0, 1.0] },
             scale: if finite { scale.to_array() } else { [1.0; 3] },
             mesh: node.mesh().is_some_and(|m| m.primitives().any(|p| p.mode() == gltf::mesh::Mode::Triangles)),
+            light: node.light().as_ref().and_then(|l| model_light(l, settings.scale)),
+            camera: node.camera().as_ref().and_then(|c| model_camera(c, settings.scale)),
         });
         stack.extend(node.children().collect::<Vec<_>>().into_iter().rev().map(|c| (c, Some(at), depth + 1)));
     }
