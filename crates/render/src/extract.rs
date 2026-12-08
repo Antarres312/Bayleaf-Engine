@@ -148,7 +148,9 @@ impl AssetSource for NoAssets {
     }
 }
 
-/// Lights beyond this count are ignored.
+/// Lights that light every point (and may cast shadows): sun-like lights first, then those nearest
+/// the camera. Point and spot lights past them light only what they reach, sorted into clusters
+/// ([`crate::clusters`]), up to [`crate::clusters::MAX_EXTRA_LIGHTS`] more.
 pub const MAX_LIGHTS: usize = 8;
 /// Most point and spot 2D lights a frame lights sprites with: those nearest the camera.
 pub const MAX_LIGHTS_2D: usize = 32;
@@ -559,6 +561,8 @@ const ENVIRONMENT_AMBIENT: f32 = 0.5;
 pub struct Frame {
     pub camera: CameraView,
     pub items: Vec<DrawItem>,
+    /// Sun-like lights first, then the nearest the camera: the first [`MAX_LIGHTS`] light every
+    /// point, the rest only the clusters they reach.
     pub lights: Vec<LightItem>,
     /// The light sprites in the world get from Global 2D lights (linear RGB); `None` when the scene
     /// has no Light 2D, and sprites show their own colours.
@@ -1087,7 +1091,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         let rank = |l: &LightItem| if l.kind == LightKind::Directional { 0.0 } else { 1.0 + l.position.distance_squared(camera.position) };
         rank(a).total_cmp(&rank(b))
     });
-    lights.truncate(MAX_LIGHTS);
+    lights.truncate(MAX_LIGHTS + crate::clusters::MAX_EXTRA_LIGHTS);
     // The 2D lights nearest the camera on the plane.
     let on_plane = |l: &Light2dItem| (l.position.truncate() - camera.position.truncate()).length_squared();
     lights2d.sort_by(|a, b| on_plane(a).total_cmp(&on_plane(b)));

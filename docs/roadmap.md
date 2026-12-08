@@ -342,6 +342,11 @@ What a larger 3D scene needs to stay fast and look finished.
   Fading between levels, and levels for animated models, are still to come.)
 - **More lights.** Beyond 8 lights a frame: lights sorted into screen tiles or clusters, so a scene
   can have hundreds of small lights.
+  (Done with clusters: the first 8 lights (suns first, then the nearest) light every point and may
+  cast shadows; up to 1016 more point and spot lights are sorted on the CPU into 16 by 9 tiles and
+  24 depth slices, handed to the shaders in two textures (so the web player reads them too), and
+  each pixel works out only those that reach its cluster, at most 31 of them. The extra lights cast
+  no shadows.)
 - **Light from the surroundings.** A sky from an HDR image or a cube of images that lights and
   reflects; reflection volumes placed in the scene for reflections of other shapes (M2 left both
   open); screen-space reflections as a post-processing effect.

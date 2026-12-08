@@ -243,7 +243,12 @@ struct LightReach {
 };
 
 fn light_reach(index: u32, world_pos: vec3<f32>, geometric: vec3<f32>) -> LightReach {
-    let light = globals.lights[index];
+    return reach_of(globals.lights[index], i32(index), world_pos, geometric);
+}
+
+// How `light` reaches a point; `index` is its place in `globals.lights` (its shadow), or -1 for a
+// light of the clusters, which casts none.
+fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>) -> LightReach {
     var l = normalize(-light.direction.xyz);
     var falloff = 1.0;
     if (light.direction.w > 0.5) {
@@ -261,7 +266,7 @@ fn light_reach(index: u32, world_pos: vec3<f32>, geometric: vec3<f32>) -> LightR
         }
     }
     for (var slot = 0u; slot < u32(globals.shadow_count.x); slot = slot + 1u) {
-        if (f32(index) == globals.shadow_lights[slot].x) {
+        if (index >= 0 && f32(index) == globals.shadow_lights[slot].x) {
             falloff = falloff * shadow_factor(slot, world_pos, geometric);
         }
     }
@@ -437,6 +442,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var light_color = vec3<f32>(0.0);
     var light_shadow = 1.0;
     var other_light = vec3<f32>(0.0);
+    let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
+    let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    // The lights past the first that reach this point's cluster.
+    let cluster = bl_cluster(in.world_pos, screen);
+    let extra = bl_cluster_count(cluster);
     if (USES_LIGHTS) {
         if (count > 0u) {
             let main = light_reach(0u, in.world_pos, n);
@@ -448,9 +458,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             let reach = light_reach(index, in.world_pos, n);
             other_light = other_light + globals.lights[index].radiance.rgb * max(dot(n, reach.dir), 0.0) * reach.falloff;
         }
+        for (var i = 0u; i < extra; i = i + 1u) {
+            let light = bl_cluster_light(cluster, i);
+            let reach = reach_of(light, -1, in.world_pos, n);
+            other_light = other_light + light.radiance.rgb * max(dot(n, reach.dir), 0.0) * reach.falloff;
+        }
     }
-    let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
-    let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     // The surface is worked out before any branch that returns, so its images can pick their
     // smaller copies from how fast the texture coordinates change across the screen.
     let s = surface(SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, screen));
@@ -506,9 +519,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // Occlusion darkens only the light from all around.
     let occlusion = clamp(s.occlusion, 0.0, 1.0);
     var color = (ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base + env * ambient_f) * occlusion;
-    for (var index = 0u; index < count; index = index + 1u) {
-        let light = globals.lights[index];
-        let reach = light_reach(index, in.world_pos, geometric);
+    for (var index = 0u; index < count + extra; index = index + 1u) {
+        // The first lights light every point; then those of the point's cluster.
+        var light: Light;
+        var reach: LightReach;
+        if (index < count) {
+            light = globals.lights[index];
+            reach = light_reach(index, in.world_pos, geometric);
+        } else {
+            light = bl_cluster_light(cluster, index - count);
+            reach = reach_of(light, -1, in.world_pos, geometric);
+        }
         let l = reach.dir;
         let falloff = reach.falloff;
         let h = normalize(v + l);

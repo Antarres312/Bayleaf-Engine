@@ -422,7 +422,7 @@ struct ShadowView {
 fn shadow_views(frame: &Frame, settings: &bayleaf_render::ShadowSettings) -> Vec<ShadowView> {
     let size = settings.resolution.max(1) as f32;
     let mut views = Vec::new();
-    for (index, light) in frame.lights.iter().enumerate().filter(|(_, l)| l.shadows).take(settings.lights as usize) {
+    for (index, light) in frame.lights.iter().take(MAX_LIGHTS).enumerate().filter(|(_, l)| l.shadows).take(settings.lights as usize) {
         let view = match light.kind {
             LightKind::Directional => {
                 let Some((scene_center, scene_radius)) = bayleaf_render::path::item_bounds(frame.items.iter().filter(|i| !i.unlit)) else { continue };

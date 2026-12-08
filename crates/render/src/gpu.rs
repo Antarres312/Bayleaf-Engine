@@ -104,6 +104,11 @@ pub struct Globals {
     // x: point and spot 2D lights in `lights2d`.
     pub lights2d_count: [f32; 4],
     pub lights2d: [Light2dRaw; MAX_LIGHTS_2D],
+    // The many lights' clusters: x: lights past `lights`, y: the depth the slices start from, z:
+    // slices per unit of the depth's logarithm.
+    pub clusters: [f32; 4],
+    // A point's depth in view: this row's dot product with it (xyz) plus w.
+    pub depth_row: [f32; 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -336,6 +341,8 @@ pub struct Renderer {
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
     joint_rows: u32,
+    /// The lights past the first [`MAX_LIGHTS`] and their clusters (group 0, bindings 2 and 3).
+    cluster_textures: ClusterTextures,
     /// Moves skinned models' vertices on the CPU and uploads them per item, instead of on the GPU:
     /// for devices without the vertex inputs GPU skinning needs, and for tests.
     cpu_skinning: bool,
@@ -385,10 +392,31 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
-        let globals_group = globals_group(device, &globals_layout, &globals, &joints);
+        let cluster_textures = ClusterTextures::new(device);
+        let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures);
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf shadow layout"),
             entries: &[
@@ -504,6 +532,7 @@ impl Renderer {
             texture_groups: HashMap::new(),
             joints,
             joint_rows: 1,
+            cluster_textures,
             // Sixteen vertex inputs: the vertex's five (with its joints and weights) and the item's eleven.
             cpu_skinning: device.limits().max_vertex_attributes < 16,
             posed_version: 0,
@@ -549,6 +578,10 @@ impl Renderer {
         for path in &self.paths {
             path.globals(frame, &mut globals);
         }
+        let clusters = crate::clusters::build(&frame.lights, &frame.camera);
+        globals.clusters = clusters.params;
+        globals.depth_row = clusters.depth_row;
+        self.cluster_textures.write(queue, &clusters);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame);
 
@@ -834,7 +867,7 @@ impl Renderer {
         if rows > self.joint_rows {
             self.joint_rows = rows.next_power_of_two().min(MAX_JOINT_ROWS);
             self.joints = joint_texture(device, self.joint_rows);
-            self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints);
+            self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures);
         }
         data.resize(rows as usize * JOINTS_PER_ROW as usize * 4, [0.0; 4]);
         queue.write_texture(
@@ -1106,15 +1139,76 @@ fn joint_texture(device: &wgpu::Device, rows: u32) -> wgpu::Texture {
     })
 }
 
-/// The per-frame group: the globals and the joint texture.
-fn globals_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, joints: &wgpu::Texture) -> wgpu::BindGroup {
+/// The lights past the first [`MAX_LIGHTS`], four texels each, and the cluster table.
+struct ClusterTextures {
+    lights: wgpu::Texture,
+    table: wgpu::Texture,
+}
+
+impl ClusterTextures {
+    fn new(device: &wgpu::Device) -> Self {
+        let texture = |label, width, height, format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        Self {
+            lights: texture("bayleaf cluster lights", 4, crate::clusters::MAX_EXTRA_LIGHTS as u32, wgpu::TextureFormat::Rgba32Float),
+            table: texture("bayleaf cluster table", crate::clusters::TABLE_WIDTH, crate::clusters::TABLE_ROWS, wgpu::TextureFormat::R32Uint),
+        }
+    }
+
+    /// Uploads `clusters`; with no lights past the first, the shaders read neither texture.
+    fn write(&self, queue: &wgpu::Queue, clusters: &crate::clusters::Clusters) {
+        if clusters.lights.is_empty() {
+            return;
+        }
+        let rows = (clusters.lights.len() / 4) as u32;
+        let at = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+        queue.write_texture(
+            at(&self.lights),
+            bytemuck::cast_slice(&clusters.lights),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * 16), rows_per_image: Some(rows) },
+            wgpu::Extent3d { width: 4, height: rows, depth_or_array_layers: 1 },
+        );
+        let (width, height) = (crate::clusters::TABLE_WIDTH, crate::clusters::TABLE_ROWS);
+        let mut table = clusters.table.clone();
+        table.resize((width * height) as usize, 0);
+        queue.write_texture(
+            at(&self.table),
+            bytemuck::cast_slice(&table),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+    }
+}
+
+/// The per-frame group: the globals, the joint texture and the many lights' clusters.
+fn globals_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    globals: &wgpu::Buffer,
+    joints: &wgpu::Texture,
+    clusters: &ClusterTextures,
+) -> wgpu::BindGroup {
     let view = joints.create_view(&wgpu::TextureViewDescriptor::default());
+    let lights = clusters.lights.create_view(&wgpu::TextureViewDescriptor::default());
+    let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bayleaf globals group"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lights) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&table) },
         ],
     })
 }
