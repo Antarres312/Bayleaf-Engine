@@ -429,10 +429,10 @@ No crate below L6 may use egui, eframe, winit or rfd.
      `scene.image.apply`, and import settings for a model's scale and up axis and an image's
      mipmaps, in the Inspector. Windows gives no pointer position with a drop until the pointer
      moves, so a drop there waits a moment for one and otherwise goes into the open folder. OBJ
-     models with their MTL libraries and images (craft-mesh), OpenEXR images (craft-exr; kept at 8
-     bits, so light above 1 clips) and FLAC sounds (craft-audio) are read. Waiting: FBX, which
-     craft-mesh reads through craft-zip, whose `zip` brings `constant_time_eq` (CC0-1.0 OR MIT-0 OR
-     Apache-2.0; MIT-0 is not on the licence list); KTX2, which no craft-libs crate reads yet. Images
+     models with their MTL libraries and images (craft-mesh), OpenEXR images (craft-exr; light
+     above 1 kept in half-precision floats on the GPU, previews clipped), FBX models (craft-mesh,
+     turned to Y up and metres as the file says) and FLAC sounds (craft-audio) are read. Waiting:
+     KTX2, which no craft-libs crate reads yet. Images
      take a colour space (colours or plain numbers) and BC1 or BC3 block compression (craft-dds).
      Sounds may stream from their file (WAV, AIFF, MP3, Opus and AAC; Ogg Vorbis and FLAC load
      whole, as craft-audio has no streaming decoder for them). A glTF model's animations are kept

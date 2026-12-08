@@ -227,7 +227,23 @@ fn an_exr_picture_s_linear_light_becomes_srgb_and_broken_ones_are_refused() {
     let grey = image.rgba[0];
     assert!(grey > 170 && grey < 200, "linear half grey is stored as its sRGB number: {grey}");
     assert_eq!(&image.rgba[4..7], &[0, 0, 0]);
+    assert!(image.light.is_none(), "nothing brighter than 1: the 8-bit picture is all there is");
     assert!(decode_image(&exr[..exr.len() / 2]).is_err(), "a cut file is refused");
+
+    // 2 x 2: light four times as bright as white in one corner, kept as it is beside the clipped
+    // picture, and averaged as light into the smaller copies.
+    let bright: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0 * 4.0);
+    let rgba = [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+    let exr = craft_exr::rgba8::write_rgba8(&rgba, 2, 2, true, craft_exr::rgba8::Compression::None, &bright).unwrap();
+    let image = decode_image(&exr).unwrap();
+    assert_eq!(image.rgba[0], 255, "the preview clips at white");
+    let light = image.light.as_deref().expect("light above 1 is kept");
+    let first = half::f16::from_bits(light[0]).to_f32();
+    assert!((first - 4.0).abs() < 0.01, "{first}");
+    let levels = super::light_levels(&image);
+    assert_eq!(levels.len(), 1);
+    let average = half::f16::from_bits(levels[0].2[0]).to_f32();
+    assert!((average - 1.0).abs() < 0.01, "one corner of four, four times white: as bright as white: {average}");
 }
 
 #[test]
@@ -257,6 +273,21 @@ fn an_obj_model_reads_its_material_library_and_image_beside_it() {
     std::fs::write(dir.join("empty.obj"), "# nothing\n").unwrap();
     assert!(load_model(&dir.join("empty.obj")).is_err(), "a model with nothing to draw");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_fbx_model_stands_up_in_metres_as_its_file_says() {
+    // A spike 100 centimetres tall along the file's Z, which is up there.
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let model = load_model(&files.join("fbx-zup-cm.fbx")).unwrap();
+    let size: Vec<f32> = (0..3).map(|i| model.max[i] - model.min[i]).collect();
+    assert!((size[1] - 1.0).abs() < 1e-4 && (size[0] - 1.0).abs() < 1e-4, "a metre tall along Y and a metre wide: {size:?}");
+    let tip = model.positions.iter().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+    assert!(tip[0].abs() < 1e-4 && tip[2].abs() < 1e-4, "the tip is the top, over the middle of the base: {tip:?}");
+    assert_eq!(model.indices.len(), 18, "the square base is two triangles, the sides four");
+    let red = model.material.as_ref().unwrap();
+    assert!(red.base_color[0] > 0.9 && red.base_color[1] < 0.1, "{red:?}");
+    assert!(load_model(&files.join("bad-fbx-no-geometry.fbx")).is_err(), "a model with nothing to draw is refused");
 }
 
 #[test]

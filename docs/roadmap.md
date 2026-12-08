@@ -101,6 +101,10 @@ Items earlier milestones left open, and gaps found while building the sample gam
   console says so. FBX models come with the FBX reader below.)
 - **Images and models still waiting for libraries.** FBX (craft-zip's licence question), KTX2, and
   OpenEXR kept above 1 (today clipped to 8 bits).
+  (Done but KTX2: FBX 6 and 7 models, binary or text, through craft-mesh (MIT-0, which craft-zip's
+  `zip` brings, is on the licence list now), turned to Y up and metres as the file says; OpenEXR
+  light brighter than 1 is kept in half-precision floats and drawn as it is, the previews clipped.
+  KTX2 waits for a reader in craft-libs.)
 - **Languages.** Right-to-left languages once the layout mirrors; the engine's own messages
   (command errors, the console, the CLI) through the translation system (AA 16 departure).
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the

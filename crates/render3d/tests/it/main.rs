@@ -1037,6 +1037,28 @@ fn a_data_image_draws_its_numbers_and_a_compressed_one_keeps_its_colour() {
 }
 
 #[test]
+fn an_image_s_light_above_1_is_drawn_and_not_its_clipped_preview() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    mesh(&mut scene, "cube", [0.0, 0.0, 0.0]);
+    // A dim light, so a surface brighter than white still draws below white.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 0.3}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let with = |id: u64, light: f32| {
+        let bits = half::f16::from_f32(light).to_bits();
+        let one = half::f16::from_f32(1.0).to_bits();
+        let image =
+            bayleaf_assets::Image { light: Some([bits, bits, bits, one].repeat(16).into()), ..bayleaf_assets::Image::new(id, 4, 4, [255u8; 4].repeat(16)) };
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.items[0].textures = vec![Some(Arc::new(image))];
+        gpu.render(&frame, 64, 64).unwrap().pixel(32, 32).unwrap()
+    };
+    let (dark, white, bright) = (with(21, 0.05), with(23, 1.0), with(25, 3.0));
+    assert!(brightness(dark) + 30 < brightness(white), "the light is drawn, not the white preview: {dark:?} {white:?}");
+    assert!(brightness(bright) > brightness(white) + 20, "light above 1 is kept: {bright:?} {white:?}");
+}
+
+#[test]
 fn a_model_animation_moves_the_model_from_frame_to_frame() {
     let Some(gpu) = gpu() else { return };
     let dir = asset_folder("animated");

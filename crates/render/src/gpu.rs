@@ -1157,20 +1157,29 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 /// An image on the GPU, with its smaller copies so it does not shimmer far away (unless its import
-/// settings turn them off): its 4 x 4 blocks when it has them and the device reads them, else its
-/// pixels. Its colour view reads the stored numbers as sRGB colour, its raw view as they are.
+/// settings turn them off): its light in half-precision floats when it holds light brighter than
+/// 1, else its 4 x 4 blocks when it has them and the device reads them, else its pixels. Its colour
+/// view reads the stored numbers as sRGB colour (light is linear already), its raw view as they are.
 fn upload_image(device: &wgpu::Device, queue: &wgpu::Queue, image: &bayleaf_assets::Image) -> GpuImage {
     use bayleaf_assets::import::Compression;
     let blocks = image.blocks.as_deref().filter(|_| device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC));
-    let (formats, levels, data) = match blocks {
-        Some(blocks) => {
+    let (formats, levels, data) = match (image.light.as_deref(), blocks) {
+        (Some(light), _) => {
+            let levels = if image.mipmaps { bayleaf_assets::light_levels(image) } else { Vec::new() };
+            let mut data: Vec<u8> = bytemuck::cast_slice(light).to_vec();
+            for (_, _, values) in &levels {
+                data.extend_from_slice(bytemuck::cast_slice(values));
+            }
+            ((wgpu::TextureFormat::Rgba16Float, wgpu::TextureFormat::Rgba16Float), levels.len() as u32 + 1, data)
+        }
+        (None, Some(blocks)) => {
             let formats = match blocks.compression {
                 Compression::Bc1 | Compression::None => (wgpu::TextureFormat::Bc1RgbaUnorm, wgpu::TextureFormat::Bc1RgbaUnormSrgb),
                 Compression::Bc3 => (wgpu::TextureFormat::Bc3RgbaUnorm, wgpu::TextureFormat::Bc3RgbaUnormSrgb),
             };
             (formats, blocks.levels.len() as u32, blocks.levels.concat())
         }
-        None => {
+        (None, None) => {
             let levels = if image.mipmaps { bayleaf_assets::mip_levels(image) } else { Vec::new() };
             let mut data = image.rgba.clone();
             for (_, _, pixels) in &levels {
@@ -1190,7 +1199,7 @@ fn upload_image(device: &wgpu::Device, queue: &wgpu::Queue, image: &bayleaf_asse
             dimension: wgpu::TextureDimension::D2,
             format: raw_format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[color_format],
+            view_formats: if color_format == raw_format { &[] } else { std::slice::from_ref(&color_format) },
         },
         wgpu::util::TextureDataOrder::LayerMajor,
         &data,

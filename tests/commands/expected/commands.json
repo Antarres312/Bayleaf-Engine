@@ -1198,7 +1198,7 @@
     "label": "Import Files",
     "menu": "",
     "shortcut": "",
-    "params": "{files: [path], folder?}: copies models (.glb, .gltf with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+    "params": "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
     "prompt": "none",
     "enabled": true
   },

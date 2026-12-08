@@ -44,6 +44,10 @@ pub struct Image {
     /// The image in 4 x 4 blocks for the GPU, when its import settings ask for it: each level of
     /// [`mip_levels`] too when it has mipmaps.
     pub blocks: Option<Arc<Blocks>>,
+    /// Linear light as RGBA half-precision floats (their bits), when the picture holds light brighter than 1
+    /// (an OpenEXR picture): the GPU draws from these, so the light is kept, while `rgba` is the
+    /// picture clipped to 8 bits for previews. [`light_levels`] gives its smaller copies.
+    pub light: Option<Arc<[u16]>>,
 }
 
 /// An image block-compressed for the GPU.
@@ -57,7 +61,7 @@ pub struct Blocks {
 impl Image {
     /// An image of `rgba` pixels: colours, with mipmaps, kept as it is.
     pub fn new(id: u64, width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        Self { id, width, height, rgba, mipmaps: true, data: false, sharp: false, blocks: None }
+        Self { id, width, height, rgba, mipmaps: true, data: false, sharp: false, blocks: None, light: None }
     }
 }
 
@@ -176,7 +180,8 @@ pub fn load_image(path: &Path) -> Result<Image, String> {
     image.mipmaps = settings.mipmaps;
     image.data = settings.color_space == import::ColorSpace::Data;
     image.sharp = settings.sharp;
-    if settings.compression != import::Compression::None {
+    // Light brighter than 1 has no place in the compressed blocks, which hold 8 bits a channel.
+    if settings.compression != import::Compression::None && image.light.is_none() {
         // asset.importSettings.set refuses sides that cannot be compressed; a file changed since
         // keeps its pixels as they are (its asset info says so).
         image.blocks = compress(&image, settings.compression).ok().map(Arc::new);
@@ -186,6 +191,37 @@ pub fn load_image(path: &Path) -> Result<Image, String> {
 
 /// One size of an image: width, height and RGBA pixels.
 pub type MipLevel = (u32, u32, Vec<u8>);
+
+/// The smaller copies of an image's light ([`Image::light`]), as [`mip_levels`] makes them: each
+/// half the size of the one before, down to 1 x 1, averaged as light. Empty without light.
+pub fn light_levels(image: &Image) -> Vec<(u32, u32, Vec<u16>)> {
+    let Some(light) = image.light.as_deref() else { return Vec::new() };
+    let mut levels = Vec::new();
+    let (mut w, mut h) = (image.width.max(1), image.height.max(1));
+    let mut src: Vec<f32> = light.iter().map(|v| half::f16::from_bits(*v).to_f32()).collect();
+    if src.len() != (w * h * 4) as usize {
+        return Vec::new();
+    }
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0.0f32; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                let at = ((y * nw + x) * 4) as usize;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (sx, sy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                    let from = ((sy * w + sx) * 4) as usize;
+                    for c in 0..4 {
+                        out[at + c] += src[from + c] / 4.0;
+                    }
+                }
+            }
+        }
+        levels.push((nw, nh, out.iter().map(|v| half::f16::from_f32(*v).to_bits()).collect()));
+        (w, h, src) = (nw, nh, out);
+    }
+    levels
+}
 
 /// The smaller copies of an image, each half the size of the one before (rounded down, at least
 /// 1), down to 1 x 1, not counting the image itself. Colours are averaged as light (in linear
@@ -250,8 +286,8 @@ const EXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 const MAX_EXR_PIXELS: u64 = 1 << 26;
 
 /// An OpenEXR picture's colour: the part with the most colour channels, its R, G, B and A (or Y
-/// as grey). Its values are linear light; like every image here it is kept as 8-bit sRGB, so
-/// values above 1 are clipped to white.
+/// as grey). Its values are linear light, kept as 8-bit sRGB for previews (clipped at 1) and, when
+/// any is brighter than 1, also as they are in [`Image::light`].
 pub fn decode_exr(bytes: &[u8]) -> Result<Image, String> {
     use craft_exr::decode;
     let mut limits = decode::Limits::default();
@@ -273,13 +309,21 @@ pub fn decode_exr(bytes: &[u8]) -> Result<Image, String> {
     let (Some(r), Some(g), Some(b)) = (r, g, b) else { return Err("the picture has no R, G and B (or Y) channels".to_owned()) };
     let alpha = channel(&wanted[3]);
     let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // Light is kept up to the largest half-precision number; below 0 is no light.
+    let finite = |v: f32| if v.is_finite() { v.clamp(0.0, f32::from(half::f16::MAX)) } else { 0.0 };
     let mut rgba = Vec::with_capacity(pixels * 4);
     for i in 0..pixels {
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
         rgba.extend([r[i], g[i], b[i]].map(|v| to_byte(linear_to_srgb(finite(v).clamp(0.0, 1.0)))));
         rgba.push(alpha.map_or(255, |a| to_byte(finite(a[i]))));
     }
-    Ok(Image::new(0, width, height, rgba))
+    let bright = (0..pixels).any(|i| [r[i], g[i], b[i]].iter().any(|v| finite(*v) > 1.0));
+    let light = bright.then(|| {
+        (0..pixels)
+            .flat_map(|i| [finite(r[i]), finite(g[i]), finite(b[i]), alpha.map_or(1.0, |a| finite(a[i]).min(1.0))])
+            .map(|v| half::f16::from_f32(v).to_bits())
+            .collect()
+    });
+    Ok(Image { light, ..Image::new(0, width, height, rgba) })
 }
 
 /// Decodes JPEG bytes into RGBA (JPEG has no transparency, so alpha is 255). The id is left at 0.
@@ -356,7 +400,7 @@ pub fn model_files(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// File extensions of the models this crate reads.
-pub const MODEL_EXTENSIONS: &[&str] = &["glb", "gltf", "obj"];
+pub const MODEL_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "fbx"];
 
 fn extension_of(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()

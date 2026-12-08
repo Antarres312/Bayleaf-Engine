@@ -51,7 +51,7 @@ craft-flow = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a200
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
 craft-audio-dsp = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
-craft-mesh = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1", default-features = false, features = ["obj"] }
+craft-mesh = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1", default-features = false, features = ["obj", "fbx"] }
 craft-exr = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1", features = ["decode"] }
 craft-dds = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
 # Sound output on Windows, macOS and Linux (Apache-2.0).
@@ -77,6 +77,8 @@ wat = "1"
 wgpu = "30"
 egui-wgpu = { version = "0.37", default-features = false }
 bytemuck = { version = "1", features = ["derive"] }
+# Half-precision floats, for images that keep light brighter than 1 on the GPU.
+half = "2"
 pollster = "1"
 png = "0.18"
 # Rigid-body physics (Apache-2.0).

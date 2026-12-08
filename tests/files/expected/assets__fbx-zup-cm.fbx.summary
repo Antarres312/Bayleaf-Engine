@@ -1,0 +1,16 @@
+model
+files 0
+vertices 5
+indices 18 45564a3cf552de67
+min -0.5000 0.0000 -0.5000
+max 0.5000 1.0000 0.5000
+v 0 -0.5000 0.0000 -0.5000 -0.8944 0.4472 0.0000 0.0000 0.0000
+v 1 0.5000 0.0000 -0.5000 0.0000 0.4472 -0.8944 0.0000 0.0000
+v 2 0.5000 0.0000 0.5000 0.8944 0.4472 0.0000 0.0000 0.0000
+v 3 -0.5000 0.0000 0.5000 -0.8944 0.4472 0.0000 0.0000 0.0000
+v 4 0.0000 1.0000 0.0000 -0.8944 0.4472 0.0000 0.0000 0.0000
+parts 1
+part 0 18 base 1.0000 0.0000 0.0000 1.0000 metallic 0.0000 roughness 1.0000 image none metal-roughness none normal none
+material base 1.0000 0.0000 0.0000 1.0000 metallic 0.0000 roughness 1.0000 image none metal-roughness none normal none
+warnings 0
+skeleton none

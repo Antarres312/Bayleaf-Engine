@@ -13,6 +13,7 @@ use serde_json::Value;
 const ALLOWED: &[&str] = &[
     "ISC",
     "MIT",
+    "MIT-0",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Apache-2.0",

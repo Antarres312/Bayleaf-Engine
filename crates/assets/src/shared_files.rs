@@ -89,6 +89,11 @@ fn image_summary(path: &Path) -> String {
             let _ = writeln!(s, "rgba~{tolerance} {hex}");
         }
     }
+    // Light brighter than 1 kept beside the clipped picture: how bright it gets.
+    if let Some(light) = image.light.as_deref() {
+        let brightest = light.iter().map(|v| half::f16::from_bits(*v).to_f32()).fold(0.0f32, f32::max);
+        let _ = writeln!(s, "light max {brightest:.3}");
+    }
     match &image.blocks {
         None => s.push_str("blocks none\n"),
         Some(b) => {

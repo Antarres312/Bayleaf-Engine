@@ -1,4 +1,5 @@
-//! Models in formats craft-mesh reads (Wavefront OBJ with its MTL libraries), turned into the
+//! Models in formats craft-mesh reads (Wavefront OBJ with its MTL libraries, and FBX 6 and 7,
+//! binary or text, with its textures), turned into the
 //! engine's [`MeshData`] the way glTF models are: every placed mesh merged, node transforms
 //! applied, triangles grouped by material. Files the model names (material libraries, images) are
 //! read only beside it or below it; an image named by a full path elsewhere is looked for by its
@@ -10,9 +11,8 @@ use std::sync::Arc;
 
 use crate::{Image, MAX_VERTICES, MeshData, MeshPart, ModelMaterial, buffer_path, decode_image, file_id, import, read_limited};
 
-/// The formats read here, by file extension. FBX waits: craft-mesh reads it through craft-zip,
-/// whose `zip` brings a dependency with a licence not on the craft-contrib list.
-pub const EXTENSIONS: &[&str] = &["obj"];
+/// The formats read here, by file extension.
+pub const EXTENSIONS: &[&str] = &["obj", "fbx"];
 
 /// Whether `extension` (lower case) is read here.
 pub fn reads(extension: &str) -> bool {
@@ -34,24 +34,32 @@ fn named_file(folder: &Path, name: &str) -> Option<PathBuf> {
     Some(folder.join(file)).filter(|p| bayleaf_core::files::is_file(p))
 }
 
-/// Reads the model's own scene, asking for the files it names beside it.
-fn read_scene(path: &Path, bytes: &[u8]) -> Result<craft_mesh::Scene, String> {
+/// Reads the model's own scene, asking for the files it names beside it, and the turn and scale
+/// from the file's own axes and units to the engine's (Y up, metres): an FBX file says its axes
+/// and how many centimetres a unit is; an OBJ file says neither.
+fn read_scene(path: &Path, bytes: &[u8]) -> Result<(craft_mesh::Scene, glam::DMat4), String> {
     let folder = path.parent().unwrap_or(Path::new("."));
     let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let mut resolve = |name: &str| named_file(folder, name).and_then(|file| read_limited(&file).ok()).map(|(bytes, _)| bytes);
-    let scene = match extension.as_str() {
-        "obj" => craft_mesh::obj::read(bytes, &limits(), &mut resolve),
+    let (scene, file) = match extension.as_str() {
+        "obj" => (craft_mesh::obj::read(bytes, &limits(), &mut resolve), glam::DMat4::IDENTITY),
+        "fbx" => {
+            let document = craft_mesh::fbx::read_document(bytes, &limits()).map_err(|e| e.to_string())?;
+            let metres = document.unit_scale().map_or(1.0, |centimetres| centimetres / 100.0);
+            let file = glam::DMat4::from_scale(glam::DVec3::splat(metres)) * glam::DMat4::from_cols_array(&document.axes_to_y_up());
+            (document.scene(&limits(), &mut resolve), file)
+        }
         other => return Err(format!("{other} models are not read here")),
     };
     let scene = scene.map_err(|e| e.to_string())?;
     scene.validate().map_err(|e| e.to_string())?;
-    Ok(scene)
+    Ok((scene, file))
 }
 
 /// The files a model names beside it (material libraries and images that are there), each once.
 pub fn model_files(path: &Path) -> Result<Vec<PathBuf>, String> {
     let (bytes, _) = read_limited(path)?;
-    let scene = read_scene(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (scene, _) = read_scene(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let folder = path.parent().unwrap_or(Path::new("."));
     let mut files: Vec<PathBuf> = Vec::new();
     for name in &scene.external {
@@ -64,18 +72,19 @@ pub fn model_files(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-/// Reads an OBJ model. Its import settings apply: the scale, and turning a Z-up model to Y up.
+/// Reads an OBJ or FBX model. Its import settings apply: the scale, and turning a Z-up model to Y
+/// up (after an FBX file's own axes and units).
 pub fn load_model(path: &Path) -> Result<MeshData, String> {
     let settings = import::ImportSettings::read_for(path)?.and_then(|s| s.model).unwrap_or_default();
     let (bytes, modified) = read_limited(path)?;
     let at = |e: String| format!("{}: {e}", path.display());
-    let scene = read_scene(path, &bytes).map_err(at)?;
+    let (scene, file) = read_scene(path, &bytes).map_err(at)?;
     let id = file_id(path, modified);
     let up = match settings.up_axis {
         import::UpAxis::Y => glam::DMat4::IDENTITY,
         import::UpAxis::Z => glam::DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2),
     };
-    let root = glam::DMat4::from_scale(glam::DVec3::splat(f64::from(settings.scale))) * up;
+    let root = glam::DMat4::from_scale(glam::DVec3::splat(f64::from(settings.scale))) * up * file;
     let mut mesh = MeshData {
         id,
         positions: Vec::new(),

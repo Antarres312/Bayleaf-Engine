@@ -319,7 +319,7 @@ or two behind; `gpuMeasured` is false where the graphics device gives none (some
 them and write only zeros), and both are null before a view has drawn. `HeadlessGpu` and the
 windows take `WGPU_BACKEND` and `WGPU_POWER_PREF` to choose another adapter.
 
-Files come into a project with `asset.import` (`{files, folder?}`): models (`.glb`, or `.gltf` or `.obj` with
+Files come into a project with `asset.import` (`{files, folder?}`): models (`.glb`, or `.gltf`, `.obj` or `.fbx` with
 the files it names, which then get a folder of their own), images (`.png`, `.jpg`, `.exr`) and sounds
 (WAV, Ogg Vorbis, FLAC, MP3 and others). Each is
 read first, so a file that cannot be read says why and nothing is copied; a name already taken gets

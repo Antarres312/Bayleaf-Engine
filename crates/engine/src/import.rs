@@ -52,15 +52,15 @@ fn not_importable(path: &Path) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     match extension.as_str() {
-        "fbx" | "dae" | "blend" | "3ds" | "stl" | "ply" => {
-            format!("{name}: .{extension} models are not read yet; export the model as glTF (.glb) or OBJ and bring that in")
+        "dae" | "blend" | "3ds" | "stl" | "ply" => {
+            format!("{name}: .{extension} models are not read yet; export the model as glTF (.glb), OBJ or FBX and bring that in")
         }
         "ktx2" | "hdr" | "webp" | "tga" | "bmp" | "tif" | "tiff" | "gif" | "dds" | "psd" => {
             format!("{name}: .{extension} images are not read yet; save it as PNG, JPEG or OpenEXR")
         }
         "" => format!("{name}: a file without an extension cannot be brought in"),
         _ => format!(
-            "{name}: .{extension} files cannot be brought in; models are glTF (.glb, .gltf) or OBJ, images PNG, JPEG or OpenEXR, sounds {}",
+            "{name}: .{extension} files cannot be brought in; models are glTF (.glb, .gltf), OBJ or FBX, images PNG, JPEG or OpenEXR, sounds {}",
             SOUND_EXTENSIONS.iter().map(|e| e.to_ascii_uppercase()).collect::<Vec<_>>().join(", ")
         ),
     }
@@ -114,7 +114,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "asset.import",
             "Import Files",
-            "{files: [path], folder?}: copies models (.glb, .gltf with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+            "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
             Mutates::No,
             asset_import,
         ),

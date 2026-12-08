@@ -2892,6 +2892,7 @@ fn files_brought_in_are_checked_copied_with_their_settings_and_placed() {
     std::fs::write(outside.join("broken.png"), b"not an image").unwrap();
     std::fs::write(outside.join("crate.obj"), b"v 0 0 0").unwrap();
     std::fs::write(outside.join("crate.fbx"), b"Kaydara FBX Binary").unwrap();
+    std::fs::write(outside.join("crate.dae"), b"<COLLADA/>").unwrap();
     // A model with its material library and image beside it.
     std::fs::write(outside.join("box.obj"), "mtllib box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Lit\nf 1 2 3\n").unwrap();
     std::fs::write(outside.join("box.mtl"), "newmtl Lit\nKd 1 1 1\nmap_Kd logo.png\n").unwrap();
@@ -2905,7 +2906,9 @@ fn files_brought_in_are_checked_copied_with_their_settings_and_placed() {
     let obj = registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("crate.obj")], "folder": "assets"})).unwrap_err().to_string();
     assert!(obj.contains("crate.obj"), "an OBJ with nothing to draw is refused: {obj}");
     let fbx = registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("crate.fbx")], "folder": "assets"})).unwrap_err().to_string();
-    assert!(fbx.contains("glTF"), "says what to bring instead: {fbx}");
+    assert!(fbx.contains("crate.fbx"), "a cut FBX file is refused: {fbx}");
+    let dae = registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("crate.dae")], "folder": "assets"})).unwrap_err().to_string();
+    assert!(dae.contains("glTF"), "a model not read says what to bring instead: {dae}");
     assert_eq!(files_under(&project.join("assets")), before);
 
     let files = [outside.join("logo.png"), outside.join("tri.gltf"), outside.join("tone.wav"), outside.join("box.obj")];

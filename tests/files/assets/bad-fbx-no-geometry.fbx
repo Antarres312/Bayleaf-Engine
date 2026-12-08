@@ -1,0 +1,12 @@
+; FBX 7.4.0 project file
+; Written by hand for Bayleaf Engine's tests: a model with nothing to draw.
+FBXHeaderExtension:  {
+	FBXVersion: 7400
+}
+Objects:  {
+	Model: 20, "Model::Empty", "Null" {
+	}
+}
+Connections:  {
+	C: "OO",20,0
+}

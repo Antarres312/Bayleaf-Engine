@@ -233,7 +233,7 @@ impl SceneComponent for Mesh {
         unit_range("metallic", &[self.metallic])?;
         unit_range("roughness", &[self.roughness])?;
         file_field("material", &self.material, &["bmaterial"])?;
-        file_field("model", &self.model, &["glb", "gltf", "obj"])
+        file_field("model", &self.model, MODEL_FILES)
     }
 
     fn options(field: &str) -> &'static [&'static str] {
@@ -477,6 +477,9 @@ impl SceneComponent for SpotLight {
 }
 
 /// An optional file path field: empty, or at most 512 characters ending in one of `extensions`.
+/// The model files a Mesh or a Collider may name, by extension.
+pub const MODEL_FILES: &[&str] = &["glb", "gltf", "obj", "fbx"];
+
 pub(crate) fn file_field(name: &str, value: &str, extensions: &[&str]) -> Result<(), String> {
     if value.is_empty() || (value.len() <= 512 && extensions.iter().any(|e| value.to_ascii_lowercase().ends_with(&format!(".{e}")))) {
         Ok(())
@@ -1442,9 +1445,7 @@ impl SceneComponent for Collider {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
-        if self.model.len() > 512 {
-            return Err("model must be a path of at most 512 bytes".to_owned());
-        }
+        file_field("model", &self.model, MODEL_FILES)?;
         collider_values(&self.size, &self.offset, self.friction, self.restitution)
     }
 
