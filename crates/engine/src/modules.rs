@@ -136,11 +136,11 @@ pub const MODULES: &[Module] = &[
     Module {
         id: "physics2d",
         name: "2D Physics",
-        description: "Rigid bodies and colliders (boxes, circles, capsules and polygons) that move and collide on the XY plane in play mode",
+        description: "Rigid bodies, colliders (boxes, circles, capsules and polygons), characters and joints that move and collide on the XY plane in play mode",
         needs: &[],
-        components: &["rigidBody2d", "collider2d", "joint2d"],
-        // Contacts, pushes, velocities and rays work the same in 2D; walking and jumping are for 3D characters.
-        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast"],
+        components: &["rigidBody2d", "collider2d", "characterBody2d", "joint2d"],
+        // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D.
+        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
         commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics2d"),
     },

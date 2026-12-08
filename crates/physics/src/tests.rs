@@ -473,6 +473,39 @@ fn bodies_in_2d_meet_whatever_their_depth_keep_it_and_leave_3d_bodies_alone() {
 }
 
 #[test]
+fn a_character_2d_stands_walks_along_x_stops_at_a_wall_and_jumps_keeping_its_depth() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        floor_2d(&mut scene, 0.0);
+        object(&mut scene, "Wall 2D", json!({"collider2d": collider_2d(json!({}))}), [3.0, 2.0, 0.0], [1.0, 4.0, 1.0]);
+        let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+        let walker = object(&mut scene, "Walker 2D", body, [0.0, 1.5, 2.0], [1.0; 3]);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..60 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, walker) - 0.5).abs() < 0.1, "it stands on the floor: y = {}", y(&scene, walker));
+        assert!(physics.is_character(walker) && physics.grounded().contains(&walker));
+
+        assert!(physics.walk(walker, [2.0, 0.0, 9.0]));
+        for _ in 0..120 {
+            physics.step(&mut scene, STEP);
+        }
+        let stopped = x(&scene, walker);
+        assert!(stopped > 2.0 && stopped < 2.6, "it walked up to the wall and stopped there: x = {stopped}");
+        assert_eq!(z(&scene, walker), 2.0, "it keeps its depth");
+
+        assert!(physics.walk(walker, [0.0; 3]));
+        assert!(physics.jump(walker, 5.0));
+        for _ in 0..10 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!(y(&scene, walker) > 0.9, "the jump lifted it: y = {}", y(&scene, walker));
+        assert!(!physics.jump(walker, 5.0), "no second jump in the air");
+    }
+}
+
+#[test]
 fn polygons_and_offset_shapes_rest_where_their_outlines_touch_the_floor() {
     let mut scene = Scene::new();
     floor_2d(&mut scene, 0.0);

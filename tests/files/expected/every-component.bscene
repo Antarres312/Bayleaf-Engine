@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 39,
+  "version": 40,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -290,6 +290,12 @@
           "maxSlope": 45.0,
           "radius": 0.4000000059604645,
           "stepHeight": 0.30000001192092896
+        },
+        "characterBody2d": {
+          "height": 1.2000000476837158,
+          "maxSlope": 40.0,
+          "radius": 0.30000001192092896,
+          "stepHeight": 0.25
         },
         "collider": {
           "friction": 0.699999988079071,

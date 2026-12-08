@@ -299,8 +299,9 @@ mod single2 {
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
         STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
     };
-    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
+    use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
+    use rapier2d::control as ctl;
     use rapier2d::parry::query::ShapeCastOptions;
     use rapier2d::prelude as rp;
 
@@ -324,8 +325,9 @@ mod double2 {
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
         STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
     };
-    use bayleaf_scene::components::{Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
+    use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
+    use rapier2d_f64::control as ctl;
     use rapier2d_f64::parry::query::ShapeCastOptions;
     use rapier2d_f64::prelude as rp;
 

@@ -4,9 +4,9 @@ use bayleaf_ecs::{Entity, World};
 use serde_json::Value;
 
 use crate::components::{
-    AudioSource, Camera, CharacterBody, Collider, Collider2d, DirectionalLight, EffectsArea, Environment, FollowJoint, GameRules, InputMap, Interface, Joint,
-    Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, ParticleEmitter, PlayerControl, PlayerStart, PointLight, Prefab, RigidBody,
-    RigidBody2d, SceneComponent, Scripts, SpotLight, Sprite, SpriteAnimation, StreamedArea, Tags, TileMap, Transform,
+    AudioSource, Camera, CharacterBody, CharacterBody2d, Collider, Collider2d, DirectionalLight, EffectsArea, Environment, FollowJoint, GameRules, InputMap,
+    Interface, Joint, Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, ParticleEmitter, PlayerControl, PlayerStart, PointLight, Prefab,
+    RigidBody, RigidBody2d, SceneComponent, Scripts, SpotLight, Sprite, SpriteAnimation, StreamedArea, Tags, TileMap, Transform,
 };
 
 /// One component type known to the scene.
@@ -133,6 +133,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<Joint>(),
                 ComponentKind::of::<RigidBody2d>(),
                 ComponentKind::of::<Collider2d>(),
+                ComponentKind::of::<CharacterBody2d>(),
                 ComponentKind::of::<Joint2d>(),
                 ComponentKind::of::<ModelAnimation>(),
                 ComponentKind::of::<KeyframeAnimation>(),

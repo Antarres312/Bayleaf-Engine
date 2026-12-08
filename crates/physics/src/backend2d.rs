@@ -14,9 +14,22 @@ struct Body {
     /// The transform the last step wrote for a dynamic body; a different one at the next step
     /// means a script or a command moved the object, and the body goes there.
     placed: Option<Transform>,
-    /// A dynamic body's place and turn before its last step, which frames between steps show it
-    /// coming from; none until it steps after being made or moved.
+    /// A dynamic body's or character's place and turn before its last step, which frames between
+    /// steps show it coming from; none until it steps after being made or moved.
     before: Option<(DVec3, DQuat)>,
+    /// A walking character, moved by its controller rather than by forces.
+    character: Option<Walker>,
+}
+
+/// A character's controller and what scripts and Player Control asked of it.
+struct Walker {
+    controller: ctl::KinematicCharacterController,
+    shape: rp::SharedShape,
+    /// Walking velocity along X and Y, world units per second.
+    walk: DVec3,
+    /// Upward speed from jumping and falling.
+    vertical: f64,
+    grounded: bool,
 }
 
 pub(crate) struct World {
@@ -120,12 +133,16 @@ impl World {
             if self.bodies.contains_key(&id) {
                 continue;
             }
+            let (pose, scale, depth) = pose_of(world);
+            if let Some(character) = scene.get::<CharacterBody2d>(id) {
+                self.add_character(id, character, pose, scale, depth);
+                continue;
+            }
             let body = scene.get::<RigidBody2d>(id);
             let collider = scene.get::<Collider2d>(id);
             if body.is_none() && collider.is_none() {
                 continue;
             }
-            let (pose, scale, depth) = pose_of(world);
             let (kind, mass, gravity_scale, lock_rotation) = body.map_or((BodyKind::Static, 1.0, 1.0, false), |b| (b.kind, b.mass, b.gravity_scale, b.lock_rotation));
             let builder = match kind {
                 BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
@@ -140,7 +157,7 @@ impl World {
             let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(mass))), Some(handle));
             self.owners.insert(collider_handle, id);
-            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None, before: None });
+            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None, before: None, character: None });
         }
         self.sync_tile_maps(scene);
         self.sync_joints(scene);
@@ -190,6 +207,7 @@ impl World {
         self.follow_moves(scene);
         for (id, body) in &self.bodies {
             if body.kind == BodyKind::Kinematic
+                && body.character.is_none()
                 && let Some(world) = scene.world_matrix(*id)
                 && let Some(rb) = self.world.bodies.get_mut(body.handle)
             {
@@ -199,16 +217,17 @@ impl World {
         self.pending = (self.pending + dt.max(0.0)).min(STEP * MAX_STEPS_PER_FRAME as f32);
         while self.pending > STEP_SLACK {
             for body in self.bodies.values_mut() {
-                if body.kind == BodyKind::Dynamic {
+                if body.kind == BodyKind::Dynamic || body.character.is_some() {
                     body.before = self.world.bodies.get(body.handle).map(|rb| place_of(rb, body.depth));
                 }
             }
+            self.walk_characters();
             self.world.step_with_events(&(), &self.collector);
             self.pending -= STEP;
         }
         let ahead = (-self.pending).max(0.0);
         for (id, body) in &mut self.bodies {
-            if body.kind != BodyKind::Dynamic {
+            if body.kind != BodyKind::Dynamic && body.character.is_none() {
                 continue;
             }
             let Some(rb) = self.world.bodies.get(body.handle) else { continue };
@@ -218,7 +237,14 @@ impl World {
                 Some(parent) => parent.inverse() * world,
                 None => world,
             };
-            let transform = Transform::from_matrix(local);
+            let mut transform = Transform::from_matrix(local);
+            // A character only moves: its turn and size stay as the scene (and Player Control) set them.
+            if body.character.is_some()
+                && let Some(own) = scene.get::<Transform>(*id)
+            {
+                transform.rotation = own.rotation;
+                transform.scale = own.scale;
+            }
             if transform.is_finite() {
                 body.placed = Some(transform.clone());
                 let _ = scene.set(*id, transform);
@@ -309,27 +335,96 @@ impl World {
             .fold(0.0, f64::max)
     }
 
-    /// Characters walk only in the 3D world.
-    pub(crate) fn walk(&mut self, _: StableId, _: [f32; 3]) -> bool {
-        false
+    /// A Character 2D's capsule body, moved by a character controller on the plane.
+    fn add_character(&mut self, id: StableId, character: &CharacterBody2d, pose: rp::Pose, scale: DVec3, depth: f64) {
+        let radius = f64::from(character.radius);
+        let half = (f64::from(character.height) * 0.5 - radius).max(0.0);
+        let shape = rp::SharedShape::capsule_y(real(half), real(radius));
+        let handle = self.world.bodies.insert(rp::RigidBodyBuilder::kinematic_position_based().pose(pose));
+        let collider = rp::ColliderBuilder::new(shape.clone()).active_events(rp::ActiveEvents::COLLISION_EVENTS);
+        let collider_handle = self.world.insert_collider(collider, Some(handle));
+        self.owners.insert(collider_handle, id);
+        let slope = real(f64::from(character.max_slope).to_radians());
+        let controller = ctl::KinematicCharacterController {
+            up: rp::Vector::new(real(0.0), real(1.0)),
+            max_slope_climb_angle: slope,
+            min_slope_slide_angle: slope,
+            autostep: Some(ctl::CharacterAutostep {
+                max_height: ctl::CharacterLength::Absolute(real(f64::from(character.step_height))),
+                min_width: ctl::CharacterLength::Absolute(real(radius * 0.5)),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(ctl::CharacterLength::Absolute(real(0.05))),
+            ..ctl::KinematicCharacterController::default()
+        };
+        let walker = Walker { controller, shape, walk: DVec3::ZERO, vertical: 0.0, grounded: false };
+        self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, depth, placed: None, before: None, character: Some(walker) });
     }
 
-    /// Characters jump only in the 3D world.
-    pub(crate) fn jump(&mut self, _: StableId, _: f32) -> bool {
-        false
+    /// Moves every character by one step: its walking velocity, its jump and gravity, stopped and
+    /// slid by what it meets.
+    fn walk_characters(&mut self) {
+        let dt = f64::from(STEP);
+        let gravity = from_vector(self.world.gravity);
+        let mut moves = Vec::new();
+        for body in self.bodies.values_mut() {
+            let Some(walker) = body.character.as_mut() else { continue };
+            let Some(rb) = self.world.bodies.get(body.handle) else { continue };
+            walker.vertical += gravity.y * dt;
+            let desired = DVec3::new(walker.walk.x, walker.walk.y + walker.vertical, 0.0) * dt;
+            // The character meets only what its layer meets.
+            let groups = rb.colliders().first().and_then(|c| self.world.colliders.get(*c)).map(|c| c.collision_groups());
+            let filter = rp::QueryFilter { groups, ..rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors() };
+            let queries = self.world.query_pipeline_with_filter(filter);
+            let pose = *rb.position();
+            let moved = walker.controller.move_shape(real(dt), &queries, &*walker.shape, &pose, vector(desired), |_| {});
+            walker.grounded = moved.grounded;
+            if moved.grounded && walker.vertical < 0.0 {
+                walker.vertical = 0.0;
+            }
+            moves.push((body.handle, rb.translation() + moved.translation));
+        }
+        for (handle, target) in moves {
+            if let Some(rb) = self.world.bodies.get_mut(handle) {
+                rb.set_next_kinematic_translation(target);
+            }
+        }
     }
 
-    pub(crate) fn is_character(&self, _: StableId) -> bool {
-        false
+    /// Sets the walking velocity of a character (its X and Y). False when the object is not one.
+    pub(crate) fn walk(&mut self, id: StableId, velocity: [f32; 3]) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        walker.walk = DVec3::new(f64::from(velocity[0]), f64::from(velocity[1]), 0.0);
+        true
     }
 
+    /// Makes a character on the ground jump with an upward speed. False when it is not a character
+    /// or is in the air.
+    pub(crate) fn jump(&mut self, id: StableId, speed: f32) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        if !walker.grounded {
+            return false;
+        }
+        walker.vertical = f64::from(speed);
+        walker.grounded = false;
+        true
+    }
+
+    pub(crate) fn is_character(&self, id: StableId) -> bool {
+        self.bodies.get(&id).is_some_and(|b| b.character.is_some())
+    }
+
+    /// Characters standing on something.
     pub(crate) fn grounded(&self) -> Vec<StableId> {
-        Vec::new()
+        self.bodies.iter().filter(|(_, b)| b.character.as_ref().is_some_and(|w| w.grounded)).map(|(id, _)| *id).collect()
     }
 
     /// Moves a body to a world place at once (its X, Y and turn about Z; it keeps the new Z), stopping it.
     pub(crate) fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
         let Some(body) = self.bodies.get_mut(&id) else { return false };
+        if let Some(walker) = body.character.as_mut() {
+            walker.vertical = 0.0;
+        }
         let (pose, _, depth) = pose_of(world);
         body.depth = depth;
         body.before = None;

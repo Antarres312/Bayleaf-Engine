@@ -2292,17 +2292,54 @@ impl SceneComponent for CharacterBody {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
-        let ok = |v: f32| v.is_finite();
-        if !(ok(self.radius) && self.radius > 0.0 && self.radius <= 100.0 && ok(self.height) && self.height >= self.radius * 2.0 && self.height <= 1000.0) {
-            return Err("radius must be more than 0 (at most 100) and height at least twice the radius (at most 1000)".to_owned());
-        }
-        if !(ok(self.max_slope) && (0.0..=89.0).contains(&self.max_slope)) {
-            return Err("maxSlope must be between 0 and 89 degrees".to_owned());
-        }
-        if !(ok(self.step_height) && self.step_height >= 0.0 && self.step_height <= self.height) {
-            return Err("stepHeight must be between 0 and the height".to_owned());
-        }
-        Ok(())
+        check_character(self.height, self.radius, self.max_slope, self.step_height)
+    }
+}
+
+/// A character's capsule and limits: a radius, a height at least twice it, a slope and a step.
+fn check_character(height: f32, radius: f32, max_slope: f32, step_height: f32) -> Result<(), String> {
+    let ok = |v: f32| v.is_finite();
+    if !(ok(radius) && radius > 0.0 && radius <= 100.0 && ok(height) && height >= radius * 2.0 && height <= 1000.0) {
+        return Err("radius must be more than 0 (at most 100) and height at least twice the radius (at most 1000)".to_owned());
+    }
+    if !(ok(max_slope) && (0.0..=89.0).contains(&max_slope)) {
+        return Err("maxSlope must be between 0 and 89 degrees".to_owned());
+    }
+    if !(ok(step_height) && step_height >= 0.0 && step_height <= height) {
+        return Err("stepHeight must be between 0 and the height".to_owned());
+    }
+    Ok(())
+}
+
+/// A walking character in the 2D world: an upright capsule on the XY plane that Player Control and
+/// scripts walk along X and jump, which climbs steps and gentle slopes, stops at walls and falls
+/// under gravity. It needs no Rigid Body 2D or Collider 2D.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CharacterBody2d {
+    /// Whole height of the capsule, feet to head.
+    pub height: f32,
+    pub radius: f32,
+    /// Steepest slope it walks up, in degrees.
+    pub max_slope: f32,
+    /// Highest step it climbs without jumping.
+    pub step_height: f32,
+}
+
+impl Default for CharacterBody2d {
+    fn default() -> Self {
+        Self { height: 1.0, radius: 0.25, max_slope: 45.0, step_height: 0.2 }
+    }
+}
+
+impl SceneComponent for CharacterBody2d {
+    const NAME: &'static str = "characterBody2d";
+    const LABEL: &'static str = "Character 2D";
+    const MENU: &'static str = "Physics 2D/Character 2D";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        check_character(self.height, self.radius, self.max_slope, self.step_height)
     }
 }
 

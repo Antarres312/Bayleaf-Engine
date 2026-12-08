@@ -1081,7 +1081,7 @@ fn paint_lights_2d(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector,
 }
 
 fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::assets::AssetCache, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, convex_outline};
+    use bayleaf_engine::scene::components::{CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, convex_outline};
     let base = editor.session.script_dir();
     // A Mesh or Convex collider shows the box around its model; without a model physics makes it a
     // box of its size, and that shows.
@@ -1142,6 +1142,16 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
             };
             for (i, a) in corners.iter().enumerate() {
                 lines.push((*a, corners[(i + 1) % corners.len()]));
+            }
+        }
+        // A Character 2D's upright capsule, at its own size as physics makes it.
+        if let Some(c) = scene.get::<CharacterBody2d>(id) {
+            let half = (c.height * 0.5 - c.radius).max(0.0);
+            let (top, bottom) = (Vec3::Y * half, -Vec3::Y * half);
+            ring(top, Vec3::X * c.radius, Vec3::Y * c.radius, 0.0, pi, &mut lines);
+            ring(bottom, -Vec3::X * c.radius, -Vec3::Y * c.radius, 0.0, pi, &mut lines);
+            for s in [-1.0, 1.0] {
+                lines.push((top + Vec3::X * c.radius * s, bottom + Vec3::X * c.radius * s));
             }
         }
         let shape = match (scene.get::<Collider>(id), scene.get::<CharacterBody>(id)) {

@@ -1749,7 +1749,7 @@
     "label": "Change Project Modules",
     "menu": "",
     "shortcut": "",
-    "params": "{modules: [id]}: the modules the project uses, written to the project file. Refuses unknown ids and a module whose needs are off. Data that uses a module turned off is kept as written and reported by project.modules",
+    "params": "{modules: [id]}: the modules the project uses, written to the project file. A module comes with the modules it needs, listed as added. Refuses unknown ids. Data that uses a module turned off is kept as written and reported by project.modules",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; scenes outside a project use every module"

@@ -63,6 +63,7 @@
         "rigidBody2d": {"kind": "dynamic", "mass": 3, "gravityScale": 0.5, "lockRotation": false},
         "collider2d": {"shape": "polygon", "size": [1, 1], "offset": [0.25, 0], "points": [[0, 0], [1, 0], [1, 1], [0, 1]], "friction": 0.2, "restitution": 0.5, "trigger": true},
         "characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3},
+        "characterBody2d": {"height": 1.2, "radius": 0.3, "maxSlope": 40, "stepHeight": 0.25},
         "joint": {"kind": "slider", "connected": "Lights", "anchor": [0, 1, 0], "axis": [1, 0, 0], "limited": true, "lower": -2, "upper": 2, "motorSpeed": 0.5, "motorForce": 10},
         "joint2d": {"kind": "slider", "connected": "Lights", "anchor": [0.5, 1], "angle": 30, "limited": true, "lower": -2, "upper": 2, "motorSpeed": 0.5, "motorForce": 10},
         "playerControl": {"speed": 5, "jumpSpeed": 6, "turnToMove": false, "camera": "none", "cameraDistance": 6, "cameraHeight": -3},

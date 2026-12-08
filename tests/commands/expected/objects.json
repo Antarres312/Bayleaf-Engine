@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 39
+      "version": 40
     },
     {
       "ids": [
@@ -327,6 +327,11 @@
       {
         "label": "Collider 2D",
         "name": "collider2d",
+        "removable": true
+      },
+      {
+        "label": "Character 2D",
+        "name": "characterBody2d",
         "removable": true
       },
       {
@@ -496,7 +501,7 @@
             "parent": null
           }
         ],
-        "version": 39
+        "version": 40
       }
     }
   ]
