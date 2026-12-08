@@ -213,6 +213,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   and children are selected with their own shapes, not through their parent. A rectangle drawn in a
   theme token colour while dragging; Escape cancels it. Screen readers hear how many objects were
   selected. Ctrl on a handle still snaps the drag.
+  (Done: a shape counts when its whole box on screen is inside the rectangle; the scene has no
+  hidden objects or helper switches for icons yet, so everything drawn takes part. The hint above
+  the view says how many were selected for a few seconds, as a live region.)
 - **Frame stats over the Game view.** A button on the Game view's toolbar shows or hides a small
   panel in a corner of the game's picture, remembered with the layout: frames per second and the
   frame's time in milliseconds, averaged over the last half second with the slowest frame beside it,

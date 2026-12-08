@@ -1,7 +1,8 @@
 //! Scene view: the scene rendered with wgpu from an orbiting editor camera.
 //!
 //! Mouse: drag or Alt+drag to orbit, Shift+drag or middle-drag to pan, scroll to zoom, click to
-//! select (Shift+click adds, Ctrl+click adds or takes out). Holding the right button flies: the mouse turns the view where it stands, W, A, S and D
+//! select (Shift+click adds, Ctrl+click adds or takes out), Ctrl+drag to select an area (with Shift
+//! too, adding to the selection; Escape drops it). Holding the right button flies: the mouse turns the view where it stands, W, A, S and D
 //! move, Q and E move down and up, Shift moves faster and the wheel sets the speed.
 //! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection;
 //! the palette's tools: W Move, E Rotate, R Scale, T Bounds, C Edit Collider, B Paint Tiles, X Erase
@@ -173,7 +174,15 @@ pub(crate) struct SceneView {
     pub(crate) flying: bool,
     /// How fast flying goes, as a share of [`FLY_SPEED`]; 0 until the wheel first changes it.
     fly_speed: f32,
+    /// A selection rectangle being drawn (Ctrl + drag).
+    area_drag: Option<crate::area_select::AreaDrag>,
+    /// What the last selection rectangle selected, and when (the hint says it for a while, and
+    /// screen readers hear it).
+    said: Option<(String, f64)>,
 }
+
+/// Seconds the hint says what a selection rectangle selected.
+const SAID_FOR: f64 = 3.0;
 
 /// Units a second the view flies at, before the wheel changes it.
 const FLY_SPEED: f32 = 5.0;
@@ -385,9 +394,18 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&
         } else if view.flying {
             "W A S D: move · Q E: down, up · Shift: faster · Scroll: speed"
         } else {
-            "Drag: orbit · Shift+drag: pan · Right-drag: fly · Scroll: zoom · Click: select"
+            "Drag: orbit · Shift+drag: pan · Right-drag: fly · Scroll: zoom · Click: select · Ctrl+drag: select an area"
         };
-        ui.add(egui::Label::new(egui::RichText::new(tl(hint)).weak()).truncate());
+        // What a selection rectangle selected shows for a few seconds, and screen readers hear it.
+        let now = ui.input(|i| i.time);
+        view.said = view.said.take().filter(|(_, when)| now - when < SAID_FOR);
+        if let Some((said, when)) = &view.said {
+            let label = ui.add(egui::Label::new(egui::RichText::new(said.as_str()).weak()).truncate());
+            ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((SAID_FOR - (now - when)).max(0.0)));
+        } else {
+            ui.add(egui::Label::new(egui::RichText::new(tl(hint)).weak()).truncate());
+        }
     });
     command
 }
@@ -636,8 +654,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
 
     // Mouse. The view stays the editor's in play mode too: the game's pointer comes from the Game
     // view, so here the mouse still orbits, pans and selects to look around the running game.
-    // While a handle is dragged, the view stays put.
-    if view.gizmo_drag.is_none() && view.collider_drag.is_none() && view.bounds_drag.is_none() {
+    // While a handle is dragged or a selection rectangle drawn, the view stays put.
+    let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some();
+    let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || tiles.is_some());
+    if !handled && !selecting {
         move_view(view, ui, &response, size, tiles.is_some() || gripping, !editor.session.is_playing());
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.
@@ -685,6 +705,25 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     // The tool palette, over the view's left edge.
     crate::scene_tools::palette(ui, view, editor, response.rect);
+}
+
+/// Ctrl + drag draws a selection rectangle (see [`crate::area_select`]); true while it is drawn.
+fn area_selection(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    (projector, frame): (&gizmo::Projector, &bayleaf_render::Frame),
+    icons: &[Icon],
+    blocked: bool,
+) -> bool {
+    let was = view.area_drag.is_some();
+    let spots: Vec<(bayleaf_core::StableId, egui::Pos2)> = icons.iter().map(|i| (i.id, i.center)).collect();
+    if let Some(count) = crate::area_select::update(&mut view.area_drag, editor, ui, response, (projector, frame), &spots, blocked) {
+        let said = crate::i18n::tn(count as u64, "1 object selected", "{n} objects selected");
+        view.said = Some((said, ui.input(|i| i.time)));
+    }
+    was || view.area_drag.is_some()
 }
 
 /// Selects what a click at `pos` hits: Ctrl + click adds it or takes it out, Shift + click only adds.

@@ -5096,3 +5096,59 @@ fn with_a_gpu_shift_click_in_the_scene_view_adds_to_the_selection_and_keeps_the_
     click_with(&mut harness, at_c, egui::Modifiers::NONE);
     assert_eq!(harness.state().selection(), vec![c], "a click without keys selects only what it hits");
 }
+
+/// A drag from `from` to `to` with `modifiers` held; `escape` presses Escape halfway.
+fn drag_with(harness: &mut Harness<'static, Editor>, (from, to): (egui::Pos2, egui::Pos2), modifiers: egui::Modifiers, escape: bool) {
+    harness.hover_at(from);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+        if escape && step == 3 {
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+        }
+    }
+    harness.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+}
+
+#[test]
+fn with_a_gpu_ctrl_drag_in_the_scene_view_selects_what_lies_inside_the_rectangle() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let crates = crates_in_a_row(&mut harness);
+    let [(a, at_a), (b, at_b), (c, at_c)]: [_; 3] = crates.try_into().unwrap();
+    let unit = (at_b.x - at_a.x) / 2.0;
+    let around = |left: egui::Pos2, right: egui::Pos2| (left + egui::vec2(-unit, -unit), right + egui::vec2(unit, unit));
+    let looks = |harness: &Harness<'static, Editor>| harness.state().scene_view.orbit.view(1.0).view_proj();
+    let view_before = looks(&harness);
+
+    // Around the first two, not the third.
+    drag_with(&mut harness, around(at_a, at_b), egui::Modifiers::COMMAND, false);
+    let mut selection = harness.state().selection();
+    selection.sort_by_key(|id| id.to_hex());
+    let mut expected = vec![a, b];
+    expected.sort_by_key(|id| id.to_hex());
+    assert_eq!(selection, expected, "the crates inside are selected, the one outside is not");
+    assert_eq!(harness.state().selected, Some(b), "the nearest to the camera, straight under it, is the primary object");
+    assert_eq!(looks(&harness), view_before, "drawing the rectangle does not move the view");
+    assert!(harness.query_by_label("2 objects selected").is_some(), "screen readers hear how many");
+
+    // Shift too adds; a crate only half inside is left out.
+    drag_with(&mut harness, (at_c + egui::vec2(-unit, -unit), at_c + egui::vec2(0.0, unit)), egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, false);
+    assert_eq!(harness.state().selection().len(), 2, "half of the third crate is not enough: {:?}", harness.state().selection());
+    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, false);
+    assert_eq!(harness.state().selection().len(), 3, "with Shift it adds");
+    assert_eq!(harness.state().selected, Some(b), "and keeps the primary object");
+
+    // Without Shift it replaces; Escape drops the rectangle.
+    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::COMMAND, false);
+    assert_eq!(harness.state().selection(), vec![c]);
+    drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::COMMAND, true);
+    assert_eq!(harness.state().selection(), vec![c], "Escape left the selection as it was");
+}
