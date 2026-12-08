@@ -132,7 +132,7 @@ Every feature below works both in the editor and through commands.
 | **Docked panels**<br>Hierarchy, Scene, Game, Inspector, Project, Console, Graph, Interface, Profiler | Panels you can resize, rearrange and maximise; layouts are saved between runs. Graphs open in tabs of their own, side by side. |
 | **New Project window**<br>presets and modules | A new project starts as a 3D game, a 2D game, a large world or empty, with the modules it needs and, if asked, a small sample game. |
 | **Projects and prefabs**<br>`.bproject`, `.bscene`, `.bprefab` | Projects in plain folders, scenes as readable JSON, and prefabs whose copies keep their own changes. |
-| **Tool palette**<br>Scene view | Move, turn and resize tools on a palette dragged to any edge of the Scene view, with the tools for what the selection has: collider editing and tile painting. |
+| **Tool palette**<br>Scene view | Move, turn and resize tools, and grips on an object's bounds that size it from the other side, on a palette dragged to any edge of the Scene view, with the tools for what the selection has: collider editing and tile painting. |
 | **Data files and enums**<br>`.bdata`, `.benum` | Shapes of game data with their files, and enums (one name or several flags) shared by the whole project, in the Inspector and in scripts. |
 | **Keyframes panel**<br>`.btimeline` | Keyframe animations on a time ruler, recorded from the scene and played as clips. |
 | **Bringing files in**<br>drag and drop | Files dropped on the editor are copied in and placed: glTF and OBJ models, PNG, JPEG and OpenEXR images, WAV, Ogg Vorbis, FLAC, MP3 and other sounds. Each keeps import settings beside it (scale and axes; mipmaps, colour or data, BC1 or BC3 compression; streaming). |

@@ -4700,6 +4700,83 @@ fn with_a_gpu_the_scene_palette_offers_the_selections_tools_and_edit_collider_mo
 }
 
 #[test]
+fn with_a_gpu_the_bounds_tool_sizes_an_object_from_its_other_side_and_moves_it_from_inside() {
+    use bayleaf_engine::scene::components::Transform;
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    let made = editor
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Plank", "components": { "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2, 1, 1] } } }),
+            None,
+        )
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_label("Bounds Tool").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "scene-bounds-tool");
+
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64, y: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, y, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let drag = |harness: &mut Harness<'static, Editor>, from: egui::Pos2, to: egui::Pos2| {
+        harness.hover_at(from);
+        harness.run();
+        harness.drag_at(from);
+        harness.run();
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run();
+        }
+        harness.drop_at(to);
+        harness.run();
+    };
+    let transform = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Transform>(id).unwrap().clone();
+
+    // The right edge, dragged one unit right: wider, with the left edge where it was.
+    let (from, to) = (on_screen(&harness, 1.0, 0.0), on_screen(&harness, 2.0, 0.0));
+    drag(&mut harness, from, to);
+    let wider = transform(&harness);
+    let left = wider.position[0] - f64::from(wider.scale[0]) / 2.0;
+    assert!(wider.scale[0] > 2.5 && (left + 1.0).abs() < 0.05, "the left edge stayed and the right one followed: {wider:?}");
+    assert_eq!(wider.scale[1], 1.0, "the height is untouched");
+    assert_eq!(harness.state().selected, Some(id), "dragging a grip keeps the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(transform(&harness).scale, [2.0, 1.0, 1.0], "the drag is one undo step");
+
+    // Inside, it moves.
+    let (from, to) = (on_screen(&harness, 0.2, 0.1), on_screen(&harness, 0.7, 0.6));
+    drag(&mut harness, from, to);
+    let moved = transform(&harness);
+    assert!((moved.position[0] - 0.5).abs() < 0.05 && (moved.position[1] - 0.5).abs() < 0.05, "{moved:?}");
+    assert_eq!(moved.scale, [2.0, 1.0, 1.0], "moving keeps the size");
+
+    // With the view focused, W, E, R and T pick Move, Rotate, Scale and Bounds.
+    harness.get_by_label("Scene view").click();
+    harness.run();
+    let now = |harness: &Harness<'static, Editor>| crate::scene_tools::current(&harness.state().scene_view, harness.state());
+    for (key, tool) in [
+        (egui::Key::W, crate::scene_tools::Tool::Handles(crate::gizmo::Tool::Move)),
+        (egui::Key::E, crate::scene_tools::Tool::Handles(crate::gizmo::Tool::Rotate)),
+        (egui::Key::R, crate::scene_tools::Tool::Handles(crate::gizmo::Tool::Scale)),
+        (egui::Key::T, crate::scene_tools::Tool::Bounds),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        assert_eq!(now(&harness), tool, "{key:?}");
+    }
+}
+
+#[test]
 fn with_a_gpu_the_scene_palette_is_dragged_to_the_top_edge_and_lays_its_tools_in_a_row() {
     use crate::personalization::Edge;
     let Some((_turn, mut harness)) = gpu_harness() else { return };

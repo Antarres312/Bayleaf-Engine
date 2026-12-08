@@ -1,7 +1,7 @@
 //! The Scene view's tool palette: tool buttons on an edge of the view, a column on the sides and
 //! a row on the top and bottom, dragged by its grip to any place on any edge.
 //!
-//! Move, Rotate and Scale are always there; tools for what the selected object has join them:
+//! Move, Rotate, Scale and Bounds are always there; tools for what the selected object has join them:
 //! Edit Collider for a Collider or Collider 2D, and Paint, Erase and Pick Tile for a Tile Map.
 //! Each tool also has a key while the view has focus, and the Inspector edits the same values by
 //! keyboard. Edit Collider puts grips on the collider's sides (and a polygon's corners); dragging
@@ -24,6 +24,8 @@ use crate::theme;
 pub(crate) enum Tool {
     /// Dragging the selected object's handles moves, turns or resizes it.
     Handles(gizmo::Tool),
+    /// Grips on the selected object's bounds size it from the other side; its inside moves it.
+    Bounds,
     /// Grips on the selected object's collider resize it and move its sides.
     Collider,
     /// Dragging over the selected Tile Map in the 2D view paints the brush's tile.
@@ -40,6 +42,7 @@ impl Tool {
             Tool::Handles(gizmo::Tool::Move) => "Move Tool",
             Tool::Handles(gizmo::Tool::Rotate) => "Rotate Tool",
             Tool::Handles(gizmo::Tool::Scale) => "Scale Tool",
+            Tool::Bounds => "Bounds Tool",
             Tool::Collider => "Edit Collider",
             Tool::Paint => "Paint Tiles",
             Tool::Erase => "Erase Tiles",
@@ -52,6 +55,9 @@ impl Tool {
             Tool::Handles(gizmo::Tool::Move) => "Drag the handles on the selected object to move it",
             Tool::Handles(gizmo::Tool::Rotate) => "Drag the rings on the selected object to turn it",
             Tool::Handles(gizmo::Tool::Scale) => "Drag the handles on the selected object to resize it",
+            Tool::Bounds => {
+                "Drag an edge or corner of the selected object to size it from the other side (Shift keeps proportions, Alt sizes from the centre); drag inside to move it"
+            }
             Tool::Collider => "Drag the grips on the collider's sides to resize it; Ctrl goes in tenths",
             Tool::Paint => "In the 2D view, drag over the tile map to paint the chosen tile; right-drag erases",
             Tool::Erase => "In the 2D view, drag over the tile map to empty its cells",
@@ -63,9 +69,10 @@ impl Tool {
     pub fn key(self) -> egui::Key {
         match self {
             Tool::Handles(tool) => tool.key(),
+            Tool::Bounds => egui::Key::T,
             Tool::Collider => egui::Key::C,
             Tool::Paint => egui::Key::B,
-            Tool::Erase => egui::Key::E,
+            Tool::Erase => egui::Key::X,
             Tool::PickTile => egui::Key::I,
         }
     }
@@ -215,6 +222,7 @@ const GRIP_REACH: f32 = 9.0;
 /// The tools the palette offers now: the handles always, and what the selection has.
 pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
     let mut tools: Vec<Tool> = gizmo::Tool::ALL.iter().map(|t| Tool::Handles(*t)).collect();
+    tools.push(Tool::Bounds);
     if editor.session.is_playing() {
         return tools;
     }
@@ -236,6 +244,8 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
     let brush = &editor.tiles.brush;
     let chosen = if view.collider_edit {
         Tool::Collider
+    } else if view.bounds_tool {
+        Tool::Bounds
     } else if brush.painting && view.picking_tile {
         Tool::PickTile
     } else if brush.painting && brush.erase {
@@ -252,13 +262,14 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
 pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
     let brush = &mut editor.tiles.brush;
     view.collider_edit = tool == Tool::Collider;
+    view.bounds_tool = tool == Tool::Bounds;
     view.picking_tile = tool == Tool::PickTile;
     brush.painting = matches!(tool, Tool::Paint | Tool::Erase | Tool::PickTile);
     match tool {
         Tool::Handles(t) => view.tool = t,
         Tool::Paint => brush.erase = false,
         Tool::Erase => brush.erase = true,
-        Tool::Collider | Tool::PickTile => {}
+        Tool::Bounds | Tool::Collider | Tool::PickTile => {}
     }
     if brush.painting {
         view.orbit.flat = true;
@@ -354,10 +365,11 @@ pub(crate) fn nudged(place: PalettePlace, key: egui::Key) -> PalettePlace {
     }
 }
 
-/// Whether a gap separates `a` from the next tool `b`: between the handles, the collider's tool
-/// and the tile tools.
+/// Whether a gap separates `a` from the next tool `b`: between the tools every object has, the
+/// collider's tool and the tile tools.
 fn gap_between(a: Tool, b: Tool) -> bool {
-    matches!(a, Tool::Handles(_)) != matches!(b, Tool::Handles(_)) || is_tile(a) != is_tile(b)
+    let always = |t: Tool| matches!(t, Tool::Handles(_) | Tool::Bounds);
+    always(a) != always(b) || is_tile(a) != is_tile(b)
 }
 
 /// The palette at its place on an edge of `view_rect` (a row on the top or bottom edge, a column
@@ -515,6 +527,14 @@ fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
             painter.rect_stroke(r, 1.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.6)), egui::StrokeKind::Middle);
             painter.line_segment([small.right_top(), r.right_top()], stroke);
             arrow_head(r.right_top(), vec2(1.0, -1.0).normalized());
+        }
+        Tool::Bounds => {
+            let shape = r.shrink(2.0);
+            painter.rect_stroke(shape, 0.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.8)), egui::StrokeKind::Middle);
+            for at in [shape.left_top(), shape.right_top(), shape.left_bottom(), shape.right_bottom()] {
+                painter.rect_stroke(Rect::from_center_size(at, vec2(4.5, 4.5)), 0.0, stroke, egui::StrokeKind::Middle);
+            }
+            painter.circle_filled(shape.center(), 1.6, stroke.color);
         }
         Tool::Collider => {
             let shape = r.shrink(2.0);

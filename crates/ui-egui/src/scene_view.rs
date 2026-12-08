@@ -1,7 +1,9 @@
 //! Scene view: the scene rendered with wgpu from an orbiting editor camera.
 //!
 //! Mouse: drag to orbit, Shift+drag or middle-drag to pan, scroll to zoom, click to select.
-//! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection.
+//! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection;
+//! the palette's tools: W Move, E Rotate, R Scale, T Bounds, C Edit Collider, B Paint Tiles, X Erase
+//! Tiles, I Pick Tile.
 //! In 2D the view looks straight at the XY plane without perspective: dragging and arrows pan.
 
 use crate::i18n::tl;
@@ -137,6 +139,10 @@ pub(crate) struct SceneView {
     pub(crate) picking_tile: bool,
     /// A collider grip being dragged.
     pub(crate) collider_drag: Option<crate::scene_tools::ColliderDrag>,
+    /// The palette's Bounds tool is chosen.
+    pub(crate) bounds_tool: bool,
+    /// A Bounds tool grip, or the inside of its face, being dragged.
+    pub(crate) bounds_drag: Option<crate::bounds_tool::BoundsDrag>,
 }
 
 impl SceneView {
@@ -585,6 +591,15 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             false
         }
     };
+    // So do the Bounds tool's grips and the inside of its face.
+    let gripping = gripping
+        || match crate::bounds_tool::target(view, editor, &frame, &projector) {
+            Some(face) => crate::bounds_tool::edit(view, editor, ui, &response, &projector, face),
+            None => {
+                view.bounds_drag = None;
+                false
+            }
+        };
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
@@ -601,7 +616,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Mouse. The view stays the editor's in play mode too: the game's pointer comes from the Game
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged, the view stays put.
-    if view.gizmo_drag.is_none() && view.collider_drag.is_none() {
+    if view.gizmo_drag.is_none() && view.collider_drag.is_none() && view.bounds_drag.is_none() {
         move_view(view, ui, &response, size, tiles.is_some() || gripping);
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.

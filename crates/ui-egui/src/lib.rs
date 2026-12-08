@@ -20,6 +20,7 @@ mod fonts;
 pub mod game_interface;
 mod game_view;
 pub use game_view::picture_rect;
+mod bounds_tool;
 pub mod gamepad;
 mod gizmo;
 mod graph_view;

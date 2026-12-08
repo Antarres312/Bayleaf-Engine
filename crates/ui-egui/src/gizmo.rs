@@ -26,9 +26,9 @@ impl Tool {
     /// Key that picks the tool while the scene view has focus.
     pub fn key(self) -> egui::Key {
         match self {
-            Tool::Move => egui::Key::M,
-            Tool::Rotate => egui::Key::R,
-            Tool::Scale => egui::Key::S,
+            Tool::Move => egui::Key::W,
+            Tool::Rotate => egui::Key::E,
+            Tool::Scale => egui::Key::R,
         }
     }
 }

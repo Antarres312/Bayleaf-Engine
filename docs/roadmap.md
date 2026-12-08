@@ -166,8 +166,11 @@ Items earlier milestones left open, and gaps found while building the sample gam
   object's bounds with grips on its edges and corners: dragging an edge or corner sizes the object
   from the opposite side (Shift keeps proportions, Alt sizes from the centre), dragging inside
   moves it. In 2D on the XY plane; in 3D on the face toward the view. One undo step per drag.
+  (Done as the Bounds Tool, since "Rect tool" is another engine's name for its own: the grips sit on
+  the box around the object's drawn shapes, and a drag sets its Transform.)
 - **Scene view keys.** W Move, E Rotate, R Scale, T the Rect tool above; the other tools' keys move
-  so none clash, and the palette's tooltips and the key list say the new ones.
+  so none clash, and the palette's tooltips and the key list say the new ones. (Done: Erase Tiles
+  moved from E to X; the rest kept C, B and I.)
 - **Flying the Scene view camera.** While the right mouse button is held, the mouse turns the view
   where it stands (first person, not around a target), W, A, S and D move it forward, left, back and
   right, Q and E move it down and up, Shift moves faster and the wheel changes the speed. Releasing
@@ -186,6 +189,20 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Character says so in the console and the Inspector instead of standing still silently; the same
   when the active Input Map lacks the movement actions. 2D projects get it too: walking on X,
   jumping on Y, with a 2D Character. Turning to face the walk is smoothed.
+
+### M12 supplement 2
+
+- **Shift + click adds to the selection in the Scene view.** Today only Ctrl + click does (and it
+  also takes a selected object out); Shift + click on an object adds it, as the hierarchy's Shift
+  does, keeping the primary selection, and on an object already selected leaves the selection as it
+  is. A click without keys still selects only what it hits, and Shift + drag still pans.
+- **Selecting by a rectangle.** Ctrl + drag on the Scene view, starting off a handle, draws a
+  rectangle and selects every object whose drawn shape (or camera and light icon) falls inside it
+  when the button is released, the nearest becoming the primary selection; with Shift too it adds
+  to the selection instead of replacing it. Hidden objects and those of hidden helpers are left out,
+  and children are selected with their own shapes, not through their parent. A rectangle drawn in a
+  theme token colour while dragging; Escape cancels it. Screen readers hear how many objects were
+  selected. Ctrl on a handle still snaps the drag.
 
 ## M13 Working with Blender
 
