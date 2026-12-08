@@ -183,8 +183,7 @@ What a larger 3D scene needs to stay fast and look finished.
     Set and Trigger nodes and Animation State; a keyframe animation Play Keyframe Animation; an
     input map Set Input Map and its actions' nodes; a material, image, model or tile set Set
     Component with the field that takes it (a mesh's material or model, a sprite's image, a sheet).
-  - *Material graphs*: an image gives an Image node with it; a lookup image the colour adjustment
-    that reads it.
+  - *Material graphs*: an image gives an Image node with it.
   - *Animation states*: a keyframe animation or a model's clip gives a state that plays it.
   - *Objects from the hierarchy*: Find Object Named with the object's name, or an object property
     set to it.
