@@ -14,6 +14,8 @@ bayleaf-render = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# Drawing particles as sprites, on the GPU.
+bayleaf-render2d = { workspace = true }
 
 [lints]
 workspace = true

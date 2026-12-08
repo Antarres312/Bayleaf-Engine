@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 35,
+  "version": 36,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -505,6 +505,7 @@
           "flipbookRows": 2,
           "gravity": 9.999999974752427e-7,
           "image": "",
+          "layer": 3,
           "lifetime": [
             1.5,
             2.5
@@ -520,6 +521,7 @@
             0.800000011920929
           ],
           "middleSize": 0.25,
+          "order": -2,
           "playing": true,
           "radius": 0.20000000298023224,
           "rate": 10.0,

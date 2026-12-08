@@ -23,6 +23,8 @@ Items earlier milestones left open, and gaps found while building the sample gam
   a cross-compiling linker and the AppImage runtime on this computer.)
 - **Particles in 2D games.** Particle Emitters draw only with 3D Drawing; a 2D game without it gets
   none.
+  (Done: without 3D Drawing, particles draw with the sprites, at their emitter's Layer and Order
+  (scene version 36), those that add their light added to what is behind.)
 - **Import defaults in Project Settings.** An Import tab holds what each new file brought in starts
   with: for images Sharp Pixels, mipmaps, compression and colour or data; for models the scale and
   up axis; for sounds whether they stream. Images stay smooth by default, 2D projects too (art

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec3, Mat4, Vec3, Vec4};
 use bayleaf_render::assets::Image;
-use bayleaf_render::{AssetSource, CameraView, DrawItem};
+use bayleaf_render::{AssetSource, CameraView, DrawItem, SpriteOrder};
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{ColorKey, Mesh, ParticleEmitter, Shape, SizeKey};
 
@@ -367,8 +367,9 @@ impl Particles {
     }
 
     /// The particles as draw items for `camera` (measured from its eye, as frames are). Images and
-    /// materials come from `assets`.
-    pub fn draw_items(&self, scene: &Scene, camera: &CameraView, assets: &mut dyn AssetSource) -> Vec<DrawItem> {
+    /// materials come from `assets`. `as_sprites` (a game without 3D Drawing) draws them with the
+    /// sprites, at each emitter's layer and order, instead of as 3D shapes.
+    pub fn draw_items(&self, scene: &Scene, camera: &CameraView, assets: &mut dyn AssetSource, as_sprites: bool) -> Vec<DrawItem> {
         let mut items = Vec::new();
         let view = camera.view;
         // The camera's own axes in the world: particles facing it lie in its right-up plane.
@@ -380,6 +381,7 @@ impl Particles {
             let image = if e.image.is_empty() { Some(soft_dot()) } else { assets.image(&e.image) };
             let material = Some(e.material.as_str()).filter(|m| !m.is_empty()).and_then(|m| assets.material(m));
             let frames = (e.flipbook_columns.max(1), e.flipbook_rows.max(1));
+            let sprite = as_sprites.then_some(SpriteOrder { layer: e.layer, order: e.order, overlay: false });
             for p in &emitter.particles {
                 let t = (p.age / p.life).clamp(0.0, 1.0);
                 let size = size_at(e, t);
@@ -430,7 +432,7 @@ impl Particles {
                     additive: e.blend == "additive",
                     uv_rect,
                     skin: None,
-                    sprite: None,
+                    sprite,
                 });
             }
         }

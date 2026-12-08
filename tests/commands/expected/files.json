@@ -13,7 +13,7 @@
       "scene": {
         "format": "bayleaf.scene",
         "objects": [],
-        "version": 35
+        "version": 36
       }
     },
     {
@@ -516,6 +516,7 @@
                 "flipbookRows": 1,
                 "gravity": 0.30000001192092896,
                 "image": "",
+                "layer": 0,
                 "lifetime": [
                   1.2000000476837158,
                   2.200000047683716
@@ -531,6 +532,7 @@
                   0.800000011920929
                 ],
                 "middleSize": 0.10000000149011612,
+                "order": 0,
                 "playing": true,
                 "radius": 0.5,
                 "rate": 140.0,
@@ -665,7 +667,7 @@
           "lighting": "scenes/daylight.blight",
           "postProcessing": "post/showcase.bpost"
         },
-        "version": 35
+        "version": 36
       }
     }
   ]

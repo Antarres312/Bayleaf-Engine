@@ -36,7 +36,7 @@ fn a_cone_emits_at_its_rate_upwards_and_particles_live_out_their_lives() {
     run(&mut particles, &scene, 1.0);
     let count = particles.count(Some(id));
     assert!((15..=25).contains(&count), "about 20 in a second: {count}");
-    let items = particles.draw_items(&scene, &camera(), &mut NoAssets);
+    let items = particles.draw_items(&scene, &camera(), &mut NoAssets, false);
     assert_eq!(items.len(), count, "one item a particle");
     let mean_y: f32 = items.iter().map(|i| i.model.w_axis.y).sum::<f32>() / count as f32;
     assert!(mean_y > -0.5, "they rise from the emitter: {mean_y}");
@@ -81,9 +81,9 @@ fn local_particles_move_with_their_object_and_world_ones_stay() {
         let mut particles = Particles::new();
         particles.step(&scene, 0.0);
         particles.burst(&scene, id, 1);
-        let before = particles.draw_items(&scene, &camera(), &mut NoAssets)[0].model.w_axis;
+        let before = particles.draw_items(&scene, &camera(), &mut NoAssets, false)[0].model.w_axis;
         scene.set(id, Transform { position: [3.0, 0.0, 0.0], ..Transform::default() }).unwrap();
-        let after = particles.draw_items(&scene, &camera(), &mut NoAssets)[0].model.w_axis;
+        let after = particles.draw_items(&scene, &camera(), &mut NoAssets, false)[0].model.w_axis;
         after.x - before.x
     };
     assert!((moved("local") - 3.0).abs() < 1e-3, "a local particle follows its object");
@@ -98,7 +98,7 @@ fn sprites_face_the_camera_and_flipbooks_move_through_their_frames() {
     particles.step(&scene, 0.0);
     particles.burst(&scene, id, 1);
     let cam = camera();
-    let first = particles.draw_items(&scene, &cam, &mut NoAssets).remove(0);
+    let first = particles.draw_items(&scene, &cam, &mut NoAssets, false).remove(0);
     // The quad's +Z (its facing) points back towards the camera.
     let facing = first.model.z_axis.truncate().normalize();
     let to_camera = Vec3::new(cam.view.x_axis.z, cam.view.y_axis.z, cam.view.z_axis.z);
@@ -108,7 +108,7 @@ fn sprites_face_the_camera_and_flipbooks_move_through_their_frames() {
     for _ in 0..48 {
         particles.step(&scene, 1.0 / 60.0);
     }
-    let later = particles.draw_items(&scene, &cam, &mut NoAssets).remove(0);
+    let later = particles.draw_items(&scene, &cam, &mut NoAssets, false).remove(0);
     assert_ne!(later.uv_rect, first.uv_rect, "a later frame later in its life");
 }
 
@@ -143,4 +143,52 @@ fn a_surface_emitter_starts_its_particles_on_its_mesh_and_curves_set_size_and_co
     // Without points, start, middle and end.
     let plain = ParticleEmitter::default();
     assert!((size_at(&plain, 0.0) - plain.start_size).abs() < 1e-6);
+}
+
+/// Without the 3D path a game's particles draw with its sprites: over a sprite of a lower layer and
+/// under one of a higher. Skips without a GPU, unless `BAYLEAF_GPU_REQUIRED=1`.
+#[test]
+fn without_3d_drawing_particles_draw_among_sprites_by_their_layer() {
+    use bayleaf_core::math::DVec3;
+    use bayleaf_render::{Effects, FrameOptions, HeadlessGpu, RenderError, ShadowSettings, extract};
+
+    let gpu = match HeadlessGpu::new().map(|gpu| gpu.with_paths(&[bayleaf_render2d::path])) {
+        Ok(gpu) => gpu,
+        Err(RenderError::NoGpu(reason)) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => {
+            eprintln!("skipped: no graphics adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("graphics adapter required: {error}"),
+    };
+    let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    // A red sprite filling the view, and white particles held at its middle.
+    let white = json!([1.0, 1.0, 1.0, 1.0]);
+    let (mut scene, id) = scene_with(json!({
+        "rate": 0.0, "burst": 20, "speed": [0.0, 0.0], "lifetime": [60.0, 60.0], "looping": false, "duration": 60.0,
+        "startSize": 3.0, "middleSize": 3.0, "endSize": 3.0, "startColor": white, "middleColor": white, "endColor": white,
+    }));
+    let sprite = scene.create_object(None, "Ground").unwrap();
+    scene.add_component(sprite, "sprite").unwrap();
+    scene.set_component(sprite, "sprite", json!({"color": [1, 0, 0, 1], "size": [20, 20]})).unwrap();
+    let middle = |scene: &Scene, particles: &Particles| {
+        let mut frame = extract(scene, camera, options);
+        frame.items.extend(particles.draw_items(scene, &frame.camera, &mut NoAssets, true));
+        gpu.render(&frame, 32, 32).unwrap().pixel(16, 16).unwrap()
+    };
+    let mut particles = Particles::new();
+    run(&mut particles, &scene, 0.1);
+    assert!(particles.count(Some(id)) > 0);
+
+    let layer = |scene: &mut Scene, layer: i32| {
+        let mut value = serde_json::to_value(scene.get::<ParticleEmitter>(id).unwrap()).unwrap();
+        value["layer"] = json!(layer);
+        scene.set_component(id, "particleEmitter", value).unwrap();
+    };
+    layer(&mut scene, 1);
+    let over = middle(&scene, &particles);
+    assert!(over[1] > 200 && over[2] > 200, "particles of a higher layer cover the sprite: {over:?}");
+    layer(&mut scene, -1);
+    let under = middle(&scene, &particles);
+    assert!(under[0] > 200 && under[1] < 60, "the sprite covers particles of a lower layer: {under:?}");
 }

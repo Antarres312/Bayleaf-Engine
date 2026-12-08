@@ -159,7 +159,7 @@ Every feature below works both in the editor and through commands.
 | **Post-processing**<br>`.bpost`, Effects Area | Tone mapping, bloom, colour adjustment with a lookup image, vignette, depth fog, ambient occlusion and antialiasing, per scene or per camera, and areas that blend their own in by place. |
 | **Model animation**<br>glTF nodes and skins | Skinned on the GPU; clips fade, mix and layer, driven by animation states (`.banim`) with events and root motion. |
 | **Sprite animation** (`animation2d`)<br>Sprite Animation | Clips of frames cut from a sprite sheet, played on their own or by the same animation states as models, with events on frames. |
-| **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves. |
+| **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves; in a 2D game they draw among the sprites by layer. |
 | **Game interfaces**<br>`.bui`, `.bstyle` | Layouts of panels, text, buttons, toggles, sliders, fields and lists, with style files and reusable parts; on the screen or standing in the world, driven by gamepad, keyboard or pointer. See [interfaces](docs/interface.md). |
 | **Physics** (`physics`, `physics2d`)<br>Rapier | Rigid bodies, colliders, characters, joints with motors, ray and shape casts, in 3D and in 2D. Precision can be single or double. On desktops each step spreads over the processor's cores with the same results as on one. |
 | **Sound** (`audio`)<br>craft-audio, cpal | Audio Sources heard from the camera, sounds that scripts play at a position, and long music read from its file as it plays. |

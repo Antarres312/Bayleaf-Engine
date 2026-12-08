@@ -2365,6 +2365,12 @@ pub struct ParticleEmitter {
     pub blend: String,
     /// `world`: particles stay where they started as the object moves; `local`: they move with it.
     pub space: String,
+    /// Where the particles draw among sprites, as a Sprite's layer and order do, in a game that
+    /// draws them as sprites (one without 3D Drawing).
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default)]
+    pub order: i32,
 }
 
 impl Default for ParticleEmitter {
@@ -2401,6 +2407,8 @@ impl Default for ParticleEmitter {
             material: String::new(),
             blend: "alpha".to_owned(),
             space: "world".to_owned(),
+            layer: 0,
+            order: 0,
         }
     }
 }
@@ -2485,6 +2493,9 @@ impl SceneComponent for ParticleEmitter {
         }
         if !(1..=64).contains(&self.flipbook_columns) || !(1..=64).contains(&self.flipbook_rows) {
             return Err("flipbookColumns and flipbookRows are 1 to 64".to_owned());
+        }
+        if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
+            return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
         for (field, value) in [("shape", &self.shape), ("render", &self.render), ("blend", &self.blend), ("space", &self.space)] {
             if !Self::options(field).contains(&value.as_str()) {

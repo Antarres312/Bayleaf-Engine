@@ -93,6 +93,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     let size = rect.size();
     let samples = editor.view_samples();
     let paths = bayleaf_engine::draw_paths(&editor.session);
+    let particles_as_sprites = paths.particles_as_sprites();
     let target = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
         let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
@@ -129,7 +130,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     if let Some(particles) = editor.session.particles() {
-        frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets));
+        frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets, particles_as_sprites));
     }
     let extract = gathering.elapsed();
     // Interfaces standing in the world: drawn into their pictures, then on their panels. Where the

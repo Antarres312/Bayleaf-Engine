@@ -3,6 +3,8 @@
 //! whole 3D scene. Either way sprites draw by layer, then by order in the layer, then farthest first,
 //! so a 2D game sets what covers what instead of leaving it to distances. Once the scene has a
 //! Light 2D, sprites in the world take the light of its 2D lights; overlays keep their own colours.
+//! In a game without 3D Drawing, particles draw here too, at their emitters' layers; those that add
+//! their light (fire, sparks) are light themselves and take none.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -11,9 +13,9 @@ use std::cmp::Ordering;
 use bayleaf_core::math::Vec3;
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, Light2dRaw, Shared, Stage, VERTEX_ATTRIBUTES, Vertex,
-    indices, texture_key, with_common,
+    indices, mesh_key, texture_key, with_common,
 };
-use bayleaf_render::{DrawItem, Frame, MAX_LIGHTS_2D, SpriteOrder};
+use bayleaf_render::{DrawItem, Frame, MAX_LIGHTS_2D};
 
 /// Makes the 2D path for a renderer: a [`bayleaf_render::path::PathMaker`].
 pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
@@ -25,6 +27,8 @@ pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
 struct Path2d {
     world: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
+    /// Particles in the world that add their light.
+    glow: wgpu::RenderPipeline,
 }
 
 impl Path2d {
@@ -35,11 +39,40 @@ impl Path2d {
             source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/sprite.wgsl")).into()),
         });
         let (layout, samples) = (layouts.scene, layouts.samples);
-        Self { world: pipeline(device, layout, &shader, false, samples), overlay: pipeline(device, layout, &shader, true, samples) }
+        Self {
+            world: pipeline(device, layout, &shader, Blend::World, samples),
+            overlay: pipeline(device, layout, &shader, Blend::Overlay, samples),
+            glow: pipeline(device, layout, &shader, Blend::Glow, samples),
+        }
     }
 
-    fn of(&self, order: SpriteOrder) -> &wgpu::RenderPipeline {
-        if order.overlay { &self.overlay } else { &self.world }
+    fn of(&self, item: &DrawItem) -> &wgpu::RenderPipeline {
+        match blend_of(item) {
+            Blend::Overlay => &self.overlay,
+            Blend::Glow => &self.glow,
+            Blend::World => &self.world,
+        }
+    }
+}
+
+/// How a sprite's colour meets what is behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blend {
+    /// Over it, lit by the scene's 2D lights.
+    World,
+    /// Over the whole 3D scene, in its own colours.
+    Overlay,
+    /// Added to it (particles of fire and sparks).
+    Glow,
+}
+
+fn blend_of(item: &DrawItem) -> Blend {
+    if item.sprite.unwrap_or_default().overlay {
+        Blend::Overlay
+    } else if item.additive {
+        Blend::Glow
+    } else {
+        Blend::World
     }
 }
 
@@ -67,23 +100,28 @@ impl DrawPath for Path2d {
         sorted(items, frame.camera.position)
     }
 
-    /// Runs of the same image and pipeline are one instanced call.
+    /// Runs of the same image, shape and pipeline are one instanced call. Sprites are squares;
+    /// particles may be other shapes.
     fn draw(&self, _stage: Stage, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, sprites: &[&DrawItem], first: u32, drawn: &mut Drawn) {
-        let Some(quad) = sprites.first().and_then(|s| shared.mesh(s)) else { return };
-        pass.set_vertex_buffer(0, quad.vertices.slice(..));
-        pass.set_index_buffer(quad.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let key = |item: &DrawItem| (texture_key(item), mesh_key(item), blend_of(item));
+        let mut bound = None;
         let mut start = 0usize;
         while start < sprites.len() {
             let head = sprites[start];
-            let key = (texture_key(head), head.sprite.unwrap_or_default().overlay);
-            let run = sprites[start..].iter().take_while(|i| (texture_key(i), i.sprite.unwrap_or_default().overlay) == key).count();
-            if let Some(group) = shared.images.get(&key.0) {
-                pass.set_pipeline(self.of(head.sprite.unwrap_or_default()));
+            let head_key = key(head);
+            let run = sprites[start..].iter().take_while(|i| key(i) == head_key).count();
+            if let (Some(group), Some(mesh)) = (shared.images.get(&head_key.0), shared.mesh(head)) {
+                if bound != Some(head_key.1) {
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    bound = Some(head_key.1);
+                }
+                pass.set_pipeline(self.of(head));
                 pass.set_bind_group(2, group, &[]);
                 let at = first + start as u32;
-                pass.draw_indexed(indices(head, quad), 0, at..at + run as u32);
+                pass.draw_indexed(indices(head, mesh), 0, at..at + run as u32);
                 drawn.0 += 1;
-                drawn.1 += u64::from(indices(head, quad).len() as u32 / 3) * run as u64;
+                drawn.1 += u64::from(indices(head, mesh).len() as u32 / 3) * run as u64;
             }
             start += run;
         }
@@ -104,9 +142,20 @@ fn draw_order(a: &DrawItem, b: &DrawItem, eye: Vec3) -> Ordering {
     (x.overlay, x.layer, x.order).cmp(&(y.overlay, y.layer, y.order)).then_with(|| far(b).total_cmp(&far(a)))
 }
 
-fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, overlay: bool, samples: u32) -> wgpu::RenderPipeline {
+/// Light added to what is behind, weighted by the item's opacity.
+const ADDED: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+};
+
+fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, blend: Blend, samples: u32) -> wgpu::RenderPipeline {
+    let overlay = blend == Blend::Overlay;
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if overlay { "bayleaf sprite overlay" } else { "bayleaf sprite" }),
+        label: Some(match blend {
+            Blend::World => "bayleaf sprite",
+            Blend::Overlay => "bayleaf sprite overlay",
+            Blend::Glow => "bayleaf sprite glow",
+        }),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -139,9 +188,13 @@ fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu:
         multisample: wgpu::MultisampleState { count: samples, ..wgpu::MultisampleState::default() },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(if overlay { "fs_main" } else { "fs_lit" }),
+            entry_point: Some(if blend == Blend::World { "fs_lit" } else { "fs_main" }),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: Some(if blend == Blend::Glow { ADDED } else { wgpu::BlendState::ALPHA_BLENDING }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
         }),
         multiview_mask: None,
         cache: None,

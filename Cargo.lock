@@ -666,6 +666,7 @@ version = "0.4.0"
 dependencies = [
  "bayleaf-core",
  "bayleaf-render",
+ "bayleaf-render2d",
  "bayleaf-scene",
  "serde_json",
 ]

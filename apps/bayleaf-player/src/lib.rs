@@ -151,7 +151,8 @@ impl Player {
             render::extract_with(scene, camera, options, &mut posed)
         };
         if let Some(particles) = self.session.particles() {
-            frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets));
+            let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
+            frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets, as_sprites));
         }
         let extract = gathering.elapsed();
         // Interfaces standing in the world, answering the pointer where it meets them.

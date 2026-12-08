@@ -78,6 +78,12 @@ impl DrawPaths {
     pub fn makers(&self) -> Vec<render::path::PathMaker> {
         DRAW_PATHS.iter().filter(|p| self.modules.contains(&p.module)).map(|p| p.make).collect()
     }
+
+    /// Whether particles draw with the sprites, at their emitters' layers: without the 3D path,
+    /// nothing else draws them.
+    pub fn particles_as_sprites(&self) -> bool {
+        !self.modules.contains(&"render3d")
+    }
 }
 
 /// The drawing paths of the open project's modules that are on (every one this build has outside a

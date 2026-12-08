@@ -88,7 +88,7 @@
           "boxSize": [1, 1, 1], "lifetime": [1.5, 2.5], "speed": [1, 2], "gravity": 0.000001, "drag": 0, "startSize": 0.2, "middleSize": 0.25, "endSize": 0.1,
           "startColor": [1, 1, 1, 1], "middleColor": [1, 1, 1, 0.8], "endColor": [1, 1, 1, 0],
           "sizeKeys": [{"at": 0, "size": 0.1}, {"at": 1, "size": 0.3}], "colorKeys": [{"at": 0.5, "color": [1, 0.5, 0, 1]}],
-          "spin": [-90, 90], "render": "mesh", "image": "", "flipbookColumns": 2, "flipbookRows": 2, "meshShape": "quad", "material": "", "blend": "additive", "space": "local"
+          "spin": [-90, 90], "render": "mesh", "image": "", "flipbookColumns": 2, "flipbookRows": 2, "meshShape": "quad", "material": "", "blend": "additive", "space": "local", "layer": 3, "order": -2
         }
       }
     },
