@@ -37,6 +37,22 @@ released as a patch version the same way, and then merged into `develop`.
 
 ## History
 
+- `v0.4.0`: 2D games: sprites drawn by layer and order, a 2D camera in whole pixels with sharp images,
+  Tile Maps painted in the Scene view from tile sets cut from images, Light 2D (point, spot and global),
+  Sprite Animation clips from sprite sheets, and 2D physics on its own Rapier 2D build with Rigid Body 2D,
+  Collider 2D and Joint 2D; a project chooses its modules (3D and 2D drawing, physics, sound, gameplay,
+  world streaming, tile maps and more), and the New Project window starts from a preset with an optional
+  sample game; animation: skinned models on the GPU, clips faded, mixed and layered, animation states
+  (`.banim` graphs), keyframe animations edited in the Keyframes panel, clip events and root motion;
+  data shapes and data files, and enums (with flags) shared by the whole project; visual scripts gain
+  events, lists and maps, contact events, Enum Value and Normalize; Effects Areas blend post-processing in
+  by place; the ECS, the scripts and the physics step can run on several cores; Cast Physics Shape and
+  Cast Ray with a radius; export for the web and native players with the game's files in one pack; a
+  Scene view tool palette on any edge with tools for what the selection has; a Mesh's Shading (As Made,
+  Smooth, Flat); the editor's Theme (Auto, Light, Dark) and Personalization; component reset; noise
+  without seams between its cells. Formats: scene 35, graph 12, project 14, interface layout 2,
+  post-processing 3, import settings 2, data file 1, data shape 3, enum 2, lighting 1, tile set 1,
+  keyframe animation 1; older files still open.
 - `v0.3.0`: game interfaces: `.bui` layouts and `.bstyle` style files drawn over the game or standing in
   the world, edited in the Interface panel, with parts, keyboard and gamepad focus, elements that block
   the pointer, and script and visual-script nodes; particle systems (the Particle Emitter, from a mesh's
