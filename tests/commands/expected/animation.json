@@ -696,6 +696,7 @@
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
                 "roughness": 0.8999999761581421,
+                "shading": "asMade",
                 "shape": "plane"
               },
               "name": "Ground",
@@ -731,6 +732,7 @@
                 ],
                 "metallic": 0.0,
                 "roughness": 0.44999998807907104,
+                "shading": "asMade",
                 "shape": "cube"
               },
               "name": "Cube",
@@ -772,6 +774,7 @@
                 "metallic": 0.0,
                 "model": "gltf-skinned/gltf-skinned.gltf",
                 "roughness": 0.5,
+                "shading": "asMade",
                 "shape": "cube"
               },
               "modelAnimation": {

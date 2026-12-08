@@ -25,6 +25,7 @@
           ],
           "metallic": 0.0,
           "roughness": 0.30000001192092896,
+          "shading": "asMade",
           "shape": "sphere"
         },
         "name": "Lamp",
@@ -138,6 +139,7 @@
               ],
               "metallic": 0.0,
               "roughness": 0.5,
+              "shading": "asMade",
               "shape": "cube"
             },
             "name": "Lamp",

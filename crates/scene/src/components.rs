@@ -150,10 +150,6 @@ pub enum Shading {
 
 impl Shading {
     const NAMES: &'static [&'static str] = &["asMade", "smooth", "flat"];
-
-    pub fn is_as_made(&self) -> bool {
-        *self == Shading::AsMade
-    }
 }
 
 /// A lit shape with a simple physically based material.
@@ -176,7 +172,7 @@ pub struct Mesh {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     /// Smooth or flat light across the triangles, or the model's own normals.
-    #[serde(default, skip_serializing_if = "Shading::is_as_made")]
+    #[serde(default)]
     pub shading: Shading,
 }
 

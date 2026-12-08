@@ -16,6 +16,7 @@
           "material": "materials/checker_floor.bmaterial",
           "metallic": 0.0,
           "roughness": 0.949999988079071,
+          "shading": "asMade",
           "shape": "plane"
         },
         "name": "Ground",
@@ -52,6 +53,7 @@
           "material": "materials/glow.bmaterial",
           "metallic": 0.0,
           "roughness": 0.4000000059604645,
+          "shading": "asMade",
           "shape": "cube"
         },
         "name": "Spinning Cube",
@@ -95,6 +97,7 @@
           ],
           "metallic": 1.0,
           "roughness": 0.30000001192092896,
+          "shading": "asMade",
           "shape": "sphere"
         },
         "name": "Player",
@@ -205,6 +208,7 @@
           "material": "materials/glow.bmaterial",
           "metallic": 0.10000000149011612,
           "roughness": 0.3499999940395355,
+          "shading": "asMade",
           "shape": "sphere"
         },
         "name": "Floating Orb",

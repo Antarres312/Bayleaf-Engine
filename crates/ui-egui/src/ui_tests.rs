@@ -1179,7 +1179,7 @@ fn inspector_lists_sit_beside_their_labels_not_over_them() {
     };
     harness.state_mut().select_only(Some(cube));
     harness.run();
-    for label in ["Shape", "Material", "Model"] {
+    for label in ["Shape", "Shading", "Material", "Model"] {
         let at = harness
             .query_all(egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(label)))
             .next()
