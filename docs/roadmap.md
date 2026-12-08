@@ -63,7 +63,11 @@ Items earlier milestones left open, and gaps found while building the sample gam
   come from a lighting asset that scripts cannot touch; only lights are reachable today.
 - **Set Component says when it does nothing.** Setting a component an object does not have is
   silently ignored; it should warn in the console, as other refused calls do.
-- **Rays against a model's exact shape** (M3): today they meet colliders only.
+- **Rays and casts against model colliders** (M3). Rays meet colliders only, on purpose; what is
+  missing is colliders shaped by a model (a mesh from a glTF or FBX file, as it is or as its convex
+  hull), so a ray meets a custom collider as well as a box, sphere or capsule. Scripts' rays still
+  also meet meshes and sprites without a collider, by their box; they are to meet colliders only,
+  as physics rays do.
 - **Images and models still waiting for libraries.** FBX (craft-zip's licence question), KTX2, and
   OpenEXR kept above 1 (today clipped to 8 bits).
 - **Languages.** Right-to-left languages once the layout mirrors; the engine's own messages
