@@ -658,7 +658,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some();
     let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || tiles.is_some());
     if !handled && !selecting {
-        move_view(view, ui, &response, size, tiles.is_some() || gripping, !editor.session.is_playing());
+        move_view(view, ui, &response, size, (tiles.is_some(), gripping), !editor.session.is_playing());
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.
     let tiny_drag = response.drag_stopped_by(egui::PointerButton::Primary)
@@ -864,8 +864,9 @@ fn tool_grips(
 
 /// The mouse moves the view: the left button orbits (or pans with Shift, and in 2D), the middle one
 /// pans, the wheel zooms, and holding the right one flies (with the keys when `keys`). While
-/// `paints`, the left and right buttons are the brush's.
-fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2, paints: bool, keys: bool) {
+/// `paints`, the left and right buttons are the brush's; while a tool's grip is under the pointer
+/// (`grips`), the left button is the grip's, and flying goes on over it.
+fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, size: egui::Vec2, (paints, grips): (bool, bool), keys: bool) {
     let shift = ui.input(|i| i.modifiers.shift);
     if !paints && response.hovered() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
         view.flying = true;
@@ -881,7 +882,7 @@ fn move_view(view: &mut SceneView, ui: &egui::Ui, response: &egui::Response, siz
     let delta = response.drag_delta() / size.y;
     // In 2D every drag moves the view.
     let pans = shift || view.orbit.flat;
-    let side = !paints && response.dragged_by(egui::PointerButton::Primary);
+    let side = !paints && !grips && response.dragged_by(egui::PointerButton::Primary);
     if response.dragged_by(egui::PointerButton::Middle) || (side && pans) {
         view.orbit.pan(Vec2::new(delta.x, delta.y));
     } else if side {

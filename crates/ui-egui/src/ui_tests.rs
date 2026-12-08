@@ -4937,6 +4937,25 @@ fn with_a_gpu_the_bounds_tool_sizes_an_object_from_its_other_side_and_moves_it_f
     assert!((moved.position[0] - 0.5).abs() < 0.05 && (moved.position[1] - 0.5).abs() < 0.05, "{moved:?}");
     assert_eq!(moved.scale, [2.0, 1.0, 1.0], "moving keeps the size");
 
+    // Flying with the right button goes on when the pointer passes over the grips.
+    let outside = on_screen(&harness, -2.5, 1.2);
+    let right = |harness: &Harness<'static, Editor>, pressed: bool| {
+        harness.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    };
+    harness.hover_at(outside);
+    harness.run();
+    right(&harness, true);
+    harness.run();
+    assert!(harness.state().scene_view.flying, "the right button flies");
+    for (x, y) in [(0.5, 0.5), (1.5, 0.5), (0.6, 0.4)] {
+        harness.hover_at(on_screen(&harness, x, y));
+        harness.run();
+        assert!(harness.state().scene_view.flying, "still flying over the plank's grips at {x}, {y}");
+    }
+    right(&harness, false);
+    harness.run();
+    assert_eq!(transform(&harness), moved, "flying over the grips leaves the object alone");
+
     // With the view focused, W, E, R and T pick Move, Rotate, Scale and Bounds.
     harness.get_by_label("Scene view").click();
     harness.run();
