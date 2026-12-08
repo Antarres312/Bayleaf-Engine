@@ -688,8 +688,8 @@ fn edit_script(editor: &mut Editor, module: &std::path::Path) {
 }
 
 /// A collapsible card with a title, an optional muted subtitle, and a menu (its title right-clicked,
-/// or the … button) with Edit Script on a script's card, Reset and Remove. Returns what
-/// was chosen.
+/// or the … button) with Edit Script on a script's card, Reset and Remove. Its arrow, a double
+/// click on its title or Enter on the focused title folds and unfolds it. Returns what was chosen.
 fn card(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
@@ -708,11 +708,16 @@ fn card(
         let state_id = ui.make_persistent_id(salt);
         // A card with nothing to choose (the prefab link's) has no menu.
         let has_menu = menu.removable || menu.script.is_some() || menu.reset.is_some();
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true)
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+        let open = state.is_open();
+        // Double-clicking the title (or the space beside it), or Enter on it, folds or unfolds the card.
+        let mut fold = false;
+        state
             .show_header(ui, |ui| {
                 // Right-clicking the title, or the free space beside it, opens the card's menu.
-                let label =
-                    ui.add(egui::Label::new(egui::RichText::new(tl(title)).strong()).sense(if has_menu { egui::Sense::click() } else { egui::Sense::hover() }));
+                let label = ui.add(egui::Label::new(egui::RichText::new(tl(title)).strong()).sense(egui::Sense::click()));
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_expanded(open));
+                fold |= label.double_clicked() || (label.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if has_menu {
                     label.context_menu(|ui| card_menu(ui, menu, &mut chosen));
                 }
@@ -730,7 +735,9 @@ fn card(
                     more.on_hover_text(named);
                     // The free space between the title and the buttons opens the menu as well.
                     let rest = ui.available_rect_before_wrap();
-                    ui.interact(rest, state_id.with("header space"), egui::Sense::click()).context_menu(|ui| card_menu(ui, menu, &mut chosen));
+                    let space = ui.interact(rest, state_id.with("header space"), egui::Sense::click());
+                    fold |= space.double_clicked();
+                    space.context_menu(|ui| card_menu(ui, menu, &mut chosen));
                 });
             })
             .body(|ui| {
@@ -738,6 +745,12 @@ fn card(
                 body(ui);
                 ui.add_space(2.0);
             });
+        if fold {
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+            state.toggle(ui);
+            state.store(ui.ctx());
+            ui.ctx().request_repaint();
+        }
     });
     ui.add_space(theme::SECTION_GAP);
     chosen

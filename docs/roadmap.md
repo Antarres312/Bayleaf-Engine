@@ -185,7 +185,8 @@ Items earlier milestones left open, and gaps found while building the sample gam
 
 - **Folding components by double-click.** Double-clicking a component's header in the Inspector
   folds or unfolds it, as its arrow does; Enter on the focused header does the same, and the
-  header tells screen readers whether it is open.
+  header tells screen readers whether it is open. (Done: the space beside the title folds on a
+  double click too.)
 - **Player Control that steers as expected.** Left and right walk sideways, not in a circle around
   a following camera: the follow camera keeps its own heading, turned with look actions (mouse or
   right stick), and directions come from that heading. An object with Player Control but no

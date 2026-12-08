@@ -1699,6 +1699,38 @@ fn dragging_a_script_property_from_its_default_keeps_going_and_reset_turns_on_an
 }
 
 #[test]
+fn a_component_folds_on_a_double_click_of_its_title_and_on_enter_and_says_whether_it_is_open() {
+    // Frames as close as a real display's, so two clicks can be a double click.
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(64)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    harness.run();
+    add_empty_object(&mut harness);
+    let expanded = |harness: &Harness<'static, Editor>| egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Transform")).data().is_expanded();
+    assert_eq!(expanded(&harness), Some(true), "open, and screen readers hear so");
+    assert!(harness.query_by_label("Position").is_some());
+    harness.get_by_label("Transform").click();
+    harness.run();
+    assert!(harness.query_by_label("Position").is_some(), "one click leaves it open");
+    // Past the double-click time, so the next two clicks are a pair of their own.
+    harness.run_steps(40);
+    harness.get_by_label("Transform").click();
+    harness.step();
+    harness.get_by_label("Transform").click();
+    harness.run();
+    assert!(harness.query_by_label("Position").is_none(), "a double click folds it");
+    assert_eq!(expanded(&harness), Some(false));
+    harness.get_by_label("Transform").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Position").is_some(), "Enter on the title unfolds it");
+    assert_eq!(expanded(&harness), Some(true));
+}
+
+#[test]
 fn the_scale_link_keeps_proportions_is_a_toggle_by_keyboard_and_is_remembered() {
     use egui::accesskit::Toggled;
     let mut harness = harness();
