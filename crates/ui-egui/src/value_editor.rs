@@ -34,13 +34,15 @@ const AXIS_LABEL_WIDTH: f32 = 14.0;
 /// Edits the fields of a component: one row per field, label column on the left.
 /// Text fields with a fixed set of allowed values (`options`) get a choice list. With `keyed`,
 /// each field a keyframe animation can key gets a button that adds its track (while recording),
-/// and the field whose button was pressed is put there.
+/// and the field whose button was pressed is put there. With `link_scale` (a Transform), the
+/// `scale` field gets a toggle that keeps its proportions.
 pub(crate) fn edit_fields(
     ui: &mut egui::Ui,
     value: &mut Value,
     salt: &str,
     options: &dyn Fn(&str) -> &'static [&'static str],
     mut keyed: Option<&mut Option<String>>,
+    mut link_scale: Option<&mut bool>,
 ) -> Outcome {
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
@@ -50,6 +52,7 @@ pub(crate) fn edit_fields(
                 let title = title_case(key);
                 outcome.merge(row(ui, t, &title, |ui, label, width| {
                     let mut width = width;
+                    let start = ui.cursor().min;
                     if let Some(keyed) = keyed.as_deref_mut().filter(|_| crate::timeline_view::keyable(field)) {
                         if key_button(ui, &title) {
                             *keyed = Some(key.clone());
@@ -57,6 +60,28 @@ pub(crate) fn edit_fields(
                         width = (width - 20.0).max(16.0);
                     }
                     let choices = options(key);
+                    if key == "scale"
+                        && let Some(link) = link_scale.as_deref_mut()
+                    {
+                        let before = field.clone();
+                        // In the label column's room after "Scale", before any key button, so the
+                        // axes line up with the rows above; after the label when it has a line of
+                        // its own.
+                        let size = egui::vec2(LINK_WIDTH, ROW_HEIGHT - 4.0);
+                        let place = if start.x - ui.max_rect().min.x >= LABEL_WIDTH {
+                            Some(egui::Rect::from_min_size(egui::pos2(start.x - GAP / 2.0 - LINK_WIDTH, start.y + 2.0), size))
+                        } else {
+                            ui.ctx()
+                                .read_response(label)
+                                .map(|l| egui::Rect::from_min_size(egui::pos2(l.rect.right() + GAP / 2.0, l.rect.center().y - size.y / 2.0), size))
+                        };
+                        link_button(ui, link, place);
+                        let outcome = edit(ui, field, key.as_str(), label, width);
+                        if outcome.changed && *link {
+                            keep_proportions(&before, field);
+                        }
+                        return outcome;
+                    }
                     match field {
                         Value::String(current) if !choices.is_empty() => choose(ui, current, choices, key, label, width),
                         _ if is_color(key, field) => edit_color(ui, field, label, width),
@@ -71,6 +96,64 @@ pub(crate) fn edit_fields(
         }
     });
     outcome
+}
+
+/// Width of the toggle that keeps Scale's proportions.
+const LINK_WIDTH: f32 = 18.0;
+
+/// The toggle beside Transform's Scale that keeps its proportions, at `place` or next in the row: two chain links, joined while on.
+/// Drawn, so it needs no glyph of the font; read as a toggle button with its state.
+fn link_button(ui: &mut egui::Ui, on: &mut bool, place: Option<egui::Rect>) {
+    let t = theme::tokens(ui);
+    let (rect, response) = match place {
+        Some(rect) => (rect, ui.interact(rect, ui.scope_id().with("keep proportions"), egui::Sense::click())),
+        None => ui.allocate_exact_size(egui::vec2(LINK_WIDTH, ROW_HEIGHT - 4.0), egui::Sense::click()),
+    };
+    let label = crate::i18n::tl("Keep Proportions");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *on, label));
+    if response.clicked() {
+        *on = !*on;
+    }
+    let color = if *on {
+        t.accent
+    } else if response.hovered() || response.has_focus() {
+        t.text
+    } else {
+        t.text_muted
+    };
+    let stroke = egui::Stroke::new(1.5, color);
+    let c = rect.center();
+    // Two rounded links, one above the other; apart (with a gap) while off.
+    let apart = if *on { 0.0 } else { 2.0 };
+    for dy in [-1.0, 1.0] {
+        let link = egui::Rect::from_center_size(egui::pos2(c.x, c.y + dy * (3.5 + apart)), egui::vec2(6.0, 8.0));
+        ui.painter().rect_stroke(link, 3.0, stroke, egui::StrokeKind::Middle);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    }
+    let hint = if *on {
+        "Scale keeps its proportions: changing one axis changes the others by as much"
+    } else {
+        "Each axis of Scale is its own; turn on to keep the proportions"
+    };
+    response.on_hover_text(crate::i18n::tl(hint));
+}
+
+/// `after` (a list of numbers that was `before`, with one changed) with the others changed by the
+/// same factor. From zero, the others take the changed one's value.
+fn keep_proportions(before: &Value, after: &mut Value) {
+    let (Some(old), Some(new)) = (before.as_array(), after.as_array_mut()) else { return };
+    let numbers = |v: &[Value]| v.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>();
+    let (Some(old), Some(now)) = (numbers(old), numbers(new)) else { return };
+    let Some(changed) = (0..now.len().min(old.len())).find(|i| (now[*i] - old[*i]).abs() > f64::EPSILON) else { return };
+    let factor = if old[changed].abs() > f64::EPSILON { now[changed] / old[changed] } else { f64::NAN };
+    for (i, item) in new.iter_mut().enumerate().filter(|(i, _)| *i != changed) {
+        let value = if factor.is_finite() { old[i] * factor } else { now[changed] };
+        if let Some(n) = serde_json::Number::from_f64(value) {
+            *item = Value::Number(n);
+        }
+    }
 }
 
 /// A small diamond button: add this field's track to the keyframe animation being recorded and

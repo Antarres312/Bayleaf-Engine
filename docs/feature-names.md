@@ -155,6 +155,7 @@ Finding nothing does not mean a name is free.
 | Mesh, Convex (Collider shapes), Model (the Collider's field), Layers (Cast Ray's setting) | 2026-12-08 | Pass: plain geometry words and the Model and Layers words already checked; other engines' class and option names for model colliders were not used | Inspector, `collider` in scene files, the visual script catalog |
 | Plane (Collider shape), Plane with XZ, XY, YZ (the Collider's field) | 2026-12-08 | Pass: the plain geometry word and axis names | Inspector, `collider` in scene files |
 | Bounds Tool (the Scene view's tool that sizes and moves an object by grips on its bounds) | 2026-12-08 | Pass: the plain word for the box around an object; the roadmap's working name "Rect tool" was not used, as another engine names its own scene tool so | Scene view's tool palette, key T |
+| Keep Proportions (the toggle beside Transform's Scale) | 2026-12-08 | Pass: plain words for what it does, used by many programs and owned by none | Inspector |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

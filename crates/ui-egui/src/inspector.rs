@@ -108,6 +108,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let script_menus: Vec<(String, Option<String>)> =
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
+    // Whether Transform's Scale keeps its proportions; the editor remembers it.
+    let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
     // A Sprite Animation's clips, and its sheet's tiles.
     let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
@@ -242,7 +244,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     None
                 };
                 let mut keyed = None;
-                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed));
+                let link = (kind.name == "transform").then_some(&mut link_scale);
+                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed), link);
                 if let (Some(part), Some(field)) = (recorded_part, keyed) {
                     pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
                 }
@@ -406,6 +409,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
     }
     editor.sprite_clips = clip_editing;
+    editor.personalization.link_scale = link_scale;
     if let Some(card) = tile_card {
         editor.tiles.brush = card.brush;
         editor.tiles.said = card.said;

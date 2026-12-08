@@ -79,11 +79,14 @@ pub struct Personalization {
     pub compact: bool,
     /// Where the Scene view's tool palette sits, as last dragged there.
     pub palette: PalettePlace,
+    /// Transform's Scale keeps its proportions in the Inspector: one axis changed changes the others
+    /// by the same factor.
+    pub link_scale: bool,
 }
 
 impl Default for Personalization {
     fn default() -> Self {
-        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false, palette: PalettePlace::default() }
+        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false, palette: PalettePlace::default(), link_scale: false }
     }
 }
 

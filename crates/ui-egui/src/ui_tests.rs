@@ -1699,6 +1699,49 @@ fn dragging_a_script_property_from_its_default_keeps_going_and_reset_turns_on_an
 }
 
 #[test]
+fn the_scale_link_keeps_proportions_is_a_toggle_by_keyboard_and_is_remembered() {
+    use egui::accesskit::Toggled;
+    let mut harness = harness();
+    add_empty_object(&mut harness);
+    let id = harness.state().selected.unwrap();
+    harness
+        .state_mut()
+        .dispatch(
+            "scene.component.set",
+            &json!({ "id": id.to_hex(), "component": "transform", "value": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 2, 4] } }),
+            None,
+        )
+        .unwrap();
+    harness.run();
+    let toggled = |harness: &Harness<'static, Editor>| egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Keep Proportions")).toggled();
+    assert_eq!(toggled(&harness), Some(Toggled::False), "a toggle, off at first");
+    harness.get_by_label("Keep Proportions").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(toggled(&harness), Some(Toggled::True), "Space turns it on, and screen readers hear it");
+    assert!(harness.state().personalization.link_scale, "the editor keeps the choice");
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert!(again.personalization.link_scale, "remembered with the editor's settings");
+
+    // Dragging Scale's X changes Y and Z by the same factor.
+    let field = harness.get_all_by_role_and_label(egui::accesskit::Role::SpinButton, "X").nth(2).unwrap().rect().center();
+    harness.hover_at(field);
+    harness.drag_at(field);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(field + egui::vec2(10.0 * step as f32, 0.0));
+        harness.run();
+    }
+    harness.drop_at(field + egui::vec2(40.0, 0.0));
+    harness.run();
+    let scale = harness.state().session.scene().get::<bayleaf_engine::scene::components::Transform>(id).unwrap().scale;
+    assert!(scale[0] > 1.0, "the drag grew X: {scale:?}");
+    assert!((scale[1] / scale[0] - 2.0).abs() < 1e-3 && (scale[2] / scale[0] - 4.0).abs() < 1e-3, "the proportions held: {scale:?}");
+}
+
+#[test]
 fn dragging_a_number_field_to_the_window_edge_wraps_the_pointer_and_keeps_going() {
     let mut harness = harness();
     add_empty_object(&mut harness);

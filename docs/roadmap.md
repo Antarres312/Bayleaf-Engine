@@ -181,6 +181,7 @@ Items earlier milestones left open, and gaps found while building the sample gam
 - **Scale with proportions kept.** A link toggle beside Transform's Scale in the Inspector: on,
   changing one axis changes the others by the same factor; off, each axis is its own. The choice is
   remembered per editor, read by screen readers as a toggle with its state, and works by keyboard.
+  (Done: Keep Proportions, two chain links in the label column after "Scale".)
 
 - **Folding components by double-click.** Double-clicking a component's header in the Inspector
   folds or unfolds it, as its arrow does; Enter on the focused header does the same, and the
