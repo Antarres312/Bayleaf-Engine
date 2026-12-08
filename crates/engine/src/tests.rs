@@ -47,6 +47,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"skyColor": "blue", "ambient": 1e9}),
         json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
+        json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -4535,5 +4536,74 @@ fn a_tile_set_takes_the_normal_map_beside_its_image_and_only_one_of_its_size() {
     assert!(registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": outside})).is_err());
     assert_eq!(read(&mut session), "assets/walk_normal.png");
     std::fs::remove_file(&outside).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn numbered_frames_become_a_sprite_sheet_made_again_when_they_change_and_placed_as_an_animated_sprite() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-sequence-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let hero = dir.join("assets").join("hero");
+    std::fs::create_dir_all(&hero).unwrap();
+    // 32 by 32 frames drawing a 4 by 8 figure standing on the frame's bottom edge, moving right.
+    let frame = |x0: u32| {
+        let mut pixels = vec![0u8; 32 * 32 * 4];
+        for y in 24..32 {
+            for x in x0..x0 + 4 {
+                pixels[((y * 32 + x) * 4) as usize..][..4].copy_from_slice(&[200, 50, 50, 255]);
+            }
+        }
+        bayleaf_render::Image { width: 32, height: 32, pixels }
+    };
+    for (name, x0) in [("walk_0001.png", 10), ("walk_0002.png", 12), ("walk_0003.png", 14), ("jump_01.png", 12), ("jump_02.png", 12)] {
+        frame(x0).write_png(&hero.join(name)).unwrap();
+    }
+    frame(10).write_png(&hero.join("walk_normal_0001.png")).unwrap();
+    std::fs::write(hero.join("notes.txt"), "not a frame").unwrap();
+
+    let made =
+        registry.execute(&mut session, "asset.sequence.import", &json!({"from": "assets/hero", "rate": 12, "pivot": [0.5, 0.0], "viewWidth": 2.0})).unwrap();
+    assert_eq!(made["relative"], "assets/hero/hero.btileset", "named after the folder, inside it");
+    assert_eq!(made["clips"], json!(["jump", "walk"]), "a clip per sequence");
+    assert_eq!(made["frames"], 5);
+    assert!(dir.join("assets/hero/hero.png").exists() && dir.join("assets/hero/hero_normal.png").exists(), "the sheet and its normal map");
+    let tile = made["tileSize"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect::<Vec<_>>();
+    assert!(tile[0] < 32 && tile[1] < 32, "the clear border every frame shares is trimmed: {tile:?}");
+    let path = "assets/hero/hero.btileset";
+    let set = |session: &mut Session| registry.execute(session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    let first = set(&mut session);
+    assert_eq!(first["clips"][1]["rate"], 12.0);
+    assert!(first["pivot"][1].as_f64().unwrap().abs() < 1e-6, "the feet stay the pivot after trimming: {}", first["pivot"]);
+    assert!(first["pixelsPerUnit"].as_f64().unwrap() > 15.9, "32 pixels over 2 units: {}", first["pixelsPerUnit"]);
+
+    // Placed, it plays the sheet's clips at the size the render's camera gave.
+    let placed = registry.execute(&mut session, "scene.file.place", &json!({"path": path})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+    assert_eq!(session.scene().component(id, "spriteAnimation").unwrap()["sheet"], path);
+    let size = session.scene().component(id, "sprite").unwrap()["size"].clone();
+    assert!(size[1].as_f64().unwrap() < 1.0, "a frame of fewer than 16 pixels is less than a unit: {size}");
+
+    // Rendered again with a frame more: made again from the same place, keeping its settings.
+    frame(16).write_png(&hero.join("walk_0004.png")).unwrap();
+    let again = registry.execute(&mut session, "asset.sequence.import", &json!({"path": path})).unwrap();
+    assert_eq!(again["frames"], 6);
+    let second = set(&mut session);
+    assert_eq!(second["clips"][1]["frames"].as_array().unwrap().len(), 4, "the new frame joins its clip");
+    assert_eq!(second["clips"][1]["rate"], 12.0, "the rate given before stays");
+
+    // Not over a file that was not made from frames, nor from folders agents may not read.
+    std::fs::write(dir.join("assets/other.btileset"), "{}").unwrap();
+    assert!(registry.execute(&mut session, "asset.sequence.import", &json!({"from": "assets/hero", "path": "assets/other.btileset"})).is_err());
+    assert!(registry.execute(&mut session, "asset.sequence.import", &json!({"from": "assets/hero/notes.txt"})).is_err(), "not a numbered image");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    let outside = std::env::temp_dir().join(format!("bayleaf-outside-frames-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    frame(10).write_png(&outside.join("run_0001.png")).unwrap();
+    assert!(registry.execute(&mut session, "asset.sequence.import", &json!({"from": outside, "path": "assets/run.btileset"})).is_err());
+    assert!(!dir.join("assets/run.btileset").exists(), "nothing written");
+    std::fs::remove_dir_all(&outside).ok();
     std::fs::remove_dir_all(&dir).ok();
 }

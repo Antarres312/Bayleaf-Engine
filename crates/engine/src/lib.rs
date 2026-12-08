@@ -33,6 +33,7 @@ pub mod profiler;
 pub mod project_cmds;
 pub mod saved;
 mod scene_cmds;
+pub mod sequence_cmds;
 mod sound;
 mod stream;
 mod tile_cmds;
@@ -719,6 +720,7 @@ impl CommandRegistry {
         commands.extend(timeline_cmds::commands());
         commands.extend(timeline_play::commands());
         commands.extend(tile_cmds::commands());
+        commands.extend(sequence_cmds::commands());
         commands.extend(animation::commands());
         commands.extend(modules::commands());
         commands.extend(layers::commands());

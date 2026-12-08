@@ -34,6 +34,9 @@ pub(crate) fn clip_card(
     let t = theme::tokens(ui);
     let mut edited = animation.clone();
     let (mut changed, mut ended) = (false, false);
+    // A sheet made from frames names its clips; the animation plays them while it has none of its own.
+    let sheet_clips: &[SpriteClip] = shown.and_then(|s| s.as_ref().ok()).map_or(&[], |s| s.set.clips.as_slice());
+    let playable = animation.clips_with(sheet_clips);
 
     // Which clip plays on its own.
     crate::value_editor::row(ui, t, "Plays", |ui, label, width| {
@@ -48,7 +51,7 @@ pub(crate) fn clip_card(
                     edited.clip.clear();
                     (changed, ended) = (true, true);
                 }
-                for clip in &animation.clips {
+                for clip in playable {
                     if ui.selectable_label(edited.clip == clip.name, &clip.name).clicked() && edited.clip != clip.name {
                         edited.clip = clip.name.clone();
                         (changed, ended) = (true, true);
@@ -59,6 +62,20 @@ pub(crate) fn clip_card(
             .labelled_by(label)
             .on_hover_text(tl("The clip the sprite plays when no animation states run"));
     });
+    if animation.clips.is_empty() && !sheet_clips.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            let names = sheet_clips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
+            ui.add(egui::Label::new(egui::RichText::new(tf("Plays the sheet's clips: {names}", &[("names", &names)])).color(t.text_muted)).wrap());
+            if ui
+                .button(tl("Edit Here"))
+                .on_hover_text(tl("Copy the sheet's clips into this animation, to change them; they then stay as they are when the sheet is made again"))
+                .clicked()
+            {
+                edited.clips = sheet_clips.to_vec();
+                (changed, ended) = (true, true);
+            }
+        });
+    }
 
     // The clip being edited.
     editing.clip = editing.clip.min(edited.clips.len().saturating_sub(1));

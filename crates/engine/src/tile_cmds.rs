@@ -294,6 +294,12 @@ fn tilemap_cells(session: &mut Session, params: &Value) -> Result<Value, Command
     Ok(json!({ "cells": cells, "tileSet": map.tile_set, "cellSize": map.cell_size }))
 }
 
+/// The tile set at `path` (relative to the project folder), read through the confinement.
+pub(crate) fn load_tile_set(session: &Session, path: &str) -> Result<TileSet, CommandError> {
+    let full = tileset_path(session, Path::new(path), Access::Read)?;
+    Ok(TileSet::load(&full)?)
+}
+
 /// The tile sets the scene's Tile Maps name that load, for 2D physics and scripts' rays; those that
 /// do not are left out, and their maps do not collide.
 pub(crate) fn tile_sets(session: &Session) -> std::collections::HashMap<String, std::sync::Arc<TileSet>> {

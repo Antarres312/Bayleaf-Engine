@@ -301,6 +301,11 @@ the model loads again when the file is exported over. What is missing:
   frames trimmed of empty borders and packed into one image, a tile set, and a Sprite Animation clip
   per sequence named after it at its frame rate; rendering again updates the sheet. A pivot per
   sheet (a character's feet) keeps trimmed frames in place.
+  (Done: `asset.sequence.import`, and Make Sprite Sheet on a numbered image in the Inspector, for its
+  sequence or its whole folder; a sheet made from frames remembers them and Update from Frames packs
+  them again, keeping its rate, pivot and the events marked on clips. The clips live in the tile set:
+  a Sprite Animation without clips of its own plays them, and Edit Here copies them in to change.
+  Placing the sheet makes a sprite that plays it; `docs/automation.md`.)
 - **Normal maps for sprites.** Blender renders a normal pass beside the colours; a sprite with a
   normal image is lit by Light 2D by its shape, and the sequence import pairs `_normal` images with
   their frames.
@@ -308,6 +313,8 @@ the model loads again when the file is exported over. What is missing:
   when the tile set is made, and `tileset.normal.set`; `docs/automation.md`.)
 - **Pixels per unit from the camera.** The guide shows how an orthographic camera's scale and the
   render size give a sprite's pixels per unit, and the sequence import can take it as a setting.
+  (Done in the import: `pixelsPerUnit`, or `viewWidth`, the scene units the camera saw across; the
+  sheet keeps it and a placed sprite takes its size from it. The guide is still to come.)
 - **Open question: a Blender add-on.** One-click export into a project's folder would be a Python
   add-on against Blender's API, which makes the add-on GPL. Whether to write one, and where it
   would live, is the operator's decision (and a craft-contrib question); until then glTF and the

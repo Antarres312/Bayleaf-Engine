@@ -322,6 +322,11 @@ impl crate::AssetSource for Sheets {
         let normal = if path == "lit.btileset" { "sheet_normal.png" } else { "" };
         let mut set = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 16, [16, 16]).ok()?;
         set.normal = normal.to_owned();
+        // A sheet made from rendered frames: its own clip, and the feet as its pivot.
+        if path == "feet.btileset" {
+            set.clips = vec![bayleaf_scene::components::SpriteClip { name: "Idle".to_owned(), frames: vec![1], rate: 1.0, events: Vec::new() }];
+            set.pivot = [0.5, 0.0];
+        }
         Some(std::sync::Arc::new(set))
     }
 }
@@ -365,4 +370,25 @@ fn a_sprite_s_normal_map_is_drawn_from_its_own_field_its_sheet_or_its_tile_set()
     assert_eq!(slots(sheet), vec![id("sheet.png"), None, id("sheet_normal.png")], "the sheet's own wins over the sprite's");
     assert_eq!(slots(flat_sheet), vec![id("sheet.png"), None, id("a_normal.png")], "a sheet without one keeps the sprite's");
     assert_eq!(slots(map), vec![id("sheet.png"), None, id("sheet_normal.png")], "a tile map's tiles take their tile set's");
+}
+
+#[test]
+fn a_sheet_s_pivot_stands_on_the_object_and_its_own_clips_play_when_the_sprite_has_none() {
+    let mut scene = Scene::new();
+    let animated = |scene: &mut Scene, sheet: &str, at: [f32; 3]| {
+        let id = object(scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [2, 4]}), at, [0.0; 3]);
+        scene.add_component(id, "spriteAnimation").unwrap();
+        scene.set_component(id, "spriteAnimation", json!({"sheet": sheet, "clips": [], "clip": "", "playing": true, "looping": true, "speed": 1})).unwrap();
+        id
+    };
+    let feet = animated(&mut scene, "feet.btileset", [0.0; 3]);
+    let centred = animated(&mut scene, "lit.btileset", [5.0, 0.0, 0.0]);
+    let frame = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut Sheets);
+    let item = |id: StableId| frame.items.iter().find(|i| i.object == id).unwrap();
+    let bottom = item(feet).model.transform_point3(Vec3::new(0.0, -0.5, 0.0));
+    let middle = item(centred).model.transform_point3(Vec3::ZERO);
+    assert!(bottom.y.abs() < 1e-4 && bottom.x.abs() < 1e-4, "the feet are where the object is: {bottom}");
+    assert!((middle.truncate() - Vec2::new(5.0, 0.0)).length() < 1e-4, "a sheet without a pivot stays centred: {middle}");
+    let sheet = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 16, [16, 16]).unwrap();
+    assert_eq!(Some(item(feet).uv_rect), sheet.uv_rect(1), "the sheet's own clip is the one played");
 }

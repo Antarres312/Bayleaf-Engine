@@ -4753,6 +4753,60 @@ fn an_image_is_cut_into_a_tile_set_whose_tiles_are_chosen_by_keyboard_and_marked
 }
 
 #[test]
+fn a_numbered_frame_makes_a_sprite_sheet_that_updates_from_its_frames_and_plays_its_clips() {
+    let (mut harness, dir) = project_harness("sequence");
+    let frame = |x0: usize| {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 8..16 {
+            for x in x0..x0 + 4 {
+                pixels[(y * 16 + x) * 4..][..4].copy_from_slice(&[40, 160, 220, 255]);
+            }
+        }
+        bayleaf_render::Image { width: 16, height: 16, pixels }
+    };
+    frame(4).write_png(&dir.join("walk_0001.png")).unwrap();
+    frame(6).write_png(&dir.join("walk_0002.png")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("walk_0001, Image").click();
+    harness.run();
+    assert!(harness.query_by_label("Frame 1 of the sequence walk").is_some(), "the card knows the frame's sequence");
+    harness.get_by_label("Stands on the frame's bottom edge").click();
+    harness.run();
+    harness.get_by_label("Make Sprite Sheet").click();
+    harness.run_steps(2);
+    let path = dir.join("walk.btileset");
+    let set = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert_eq!(set.clips.len(), 1, "a clip for the sequence");
+    assert_eq!(set.clips[0].frames.len(), 2);
+    assert!(set.pivot[1].abs() < 1e-6, "standing on the bottom edge: {:?}", set.pivot);
+    assert!(harness.state().inspected_file.as_ref().is_some_and(|f| f.path == path), "the sheet takes the Inspector");
+
+    // Rendered again with a frame more.
+    frame(8).write_png(&dir.join("walk_0003.png")).unwrap();
+    harness.get_by_label("Update from Frames").click();
+    harness.run_steps(2);
+    assert_eq!(bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap().clips[0].frames.len(), 3, "made again with the new frame");
+    assert!(harness.state().inspected_file.as_ref().is_some_and(|f| f.path == path), "still shown");
+
+    // Placed, its Sprite Animation plays the sheet's clips until they are copied in to change.
+    let placed = harness.state_mut().dispatch("scene.file.place", &json!({ "path": "walk.btileset" }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().inspected_file = None;
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Plays the sheet's clips: walk").is_some(), "the card says whose clips play");
+    harness.get_by_label("Edit Here").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let animation = harness.state().session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().unwrap();
+    assert_eq!(animation.clips.len(), 1, "copied in, to change");
+    assert!(harness.query_by_label("Plays the sheet's clips: walk").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tile_map_card_counts_its_cells_and_fills_a_rectangle_without_a_mouse() {
     let (mut harness, dir) = project_harness("tile-map");
     bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();

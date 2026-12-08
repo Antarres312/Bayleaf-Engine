@@ -119,6 +119,7 @@ pub const MODULES: &[Module] = &[
             "animation.state.set",
             "animation.stop",
             "animation.trigger",
+            "asset.sequence.import",
         ],
         // Frames draw in the 2D drawing path.
         built: cfg!(feature = "render2d"),

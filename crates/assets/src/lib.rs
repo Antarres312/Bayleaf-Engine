@@ -19,6 +19,7 @@ pub mod fixtures;
 pub mod import;
 pub mod morph;
 mod neutral;
+pub mod sequence;
 pub mod shading;
 pub mod skeleton;
 

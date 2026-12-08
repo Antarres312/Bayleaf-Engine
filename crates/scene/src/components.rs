@@ -780,6 +780,11 @@ pub struct FrameEvent {
     pub event: String,
 }
 
+/// The clip of `clips` called `name`, or the first for an empty name.
+fn clip_in<'a>(clips: &'a [SpriteClip], name: &str) -> Option<&'a SpriteClip> {
+    if name.is_empty() { clips.first() } else { clips.iter().find(|c| c.name == name) }
+}
+
 /// Most clips a Sprite Animation holds.
 pub const MAX_SPRITE_CLIPS: usize = 256;
 /// Most frames a clip holds.
@@ -814,13 +819,28 @@ impl SpriteClip {
 impl SpriteAnimation {
     /// The clip called `name`, or the first for an empty name.
     pub fn clip_named(&self, name: &str) -> Option<&SpriteClip> {
-        if name.is_empty() { self.clips.first() } else { self.clips.iter().find(|c| c.name == name) }
+        clip_in(&self.clips, name)
+    }
+
+    /// The clips it plays: its own, or its sheet's (`sheet_clips`) when it has none.
+    pub fn clips_with<'a>(&'a self, sheet_clips: &'a [SpriteClip]) -> &'a [SpriteClip] {
+        if self.clips.is_empty() { sheet_clips } else { &self.clips }
     }
 
     /// The tile it shows `time` seconds after its clip started, on its own (no player): its clip,
     /// at its speed, looping or holding the last frame; the first frame while it is not playing.
     pub fn frame_at(&self, time: f32) -> Option<u32> {
-        let clip = self.clip_named(&self.clip)?;
+        self.frame_in(&self.clips, time)
+    }
+
+    /// Its clip among the clips it plays (see [`Self::clips_with`]).
+    pub fn frame_clip<'a>(&'a self, sheet_clips: &'a [SpriteClip]) -> Option<&'a SpriteClip> {
+        clip_in(self.clips_with(sheet_clips), &self.clip)
+    }
+
+    /// [`Self::frame_at`] playing `clips` (see [`Self::clips_with`]).
+    pub fn frame_in(&self, clips: &[SpriteClip], time: f32) -> Option<u32> {
+        let clip = clip_in(clips, &self.clip)?;
         if !self.playing {
             return clip.frames.first().copied();
         }

@@ -403,7 +403,8 @@ map, occlusion, cutting out by alpha, hidden back faces, unlit, the second textu
 the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
-version 2: `{format, version, image, normal?, tileSize, columns, rows, solid}`) cuts its image, relative to
+version 3: `{format, version, image, normal?, tileSize, columns, rows, solid, clips?, pivot?, pixelsPerUnit?,
+sequence?}`) cuts its image, relative to
 the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
 out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
 unless given; the path is the image's with `.btileset` unless given) writes one and does not write
@@ -412,6 +413,23 @@ over a file; an image of the same size beside it named like it with `_normal` (`
 `tileset.get` (`{path}`) reads one, `tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid
 or not, refusing a tile past the last, and `tileset.normal.set` (`{path, normal}`, `""` for none)
 gives it a normal map, refusing one of another size than its image.
+
+A sprite sheet can be made from the numbered images an art tool renders (`walk_0001.png`,
+`walk_0002.png`, …; `walk_normal_0001.png` or `walk_0001_normal.png` are their normal images).
+`asset.sequence.import` (`{from?, path?, rate?, pivot?, pixelsPerUnit?, viewWidth?}`) takes `from`, a
+folder (every sequence in it) or one frame (its sequence), trims the clear border all the frames
+share, packs them into a PNG with a `_normal` PNG when there are normal images, and writes a tile set
+(the folder's or sequence's name, beside the frames, unless `path` is given) with a clip per sequence
+(`clips`, at `rate` frames a second, 24 unless given), the `pivot` the object stands at (shares of
+the rendered frame, x from the left and y up from the bottom; the centre unless given, kept as a
+share of the trimmed tile), and `pixelsPerUnit` (or `viewWidth`, the scene units the render's
+orthographic camera saw across, which gives it). The tile set records where its frames came from
+(`sequence: {from, rate, pivot}`), so the same call with only `path` packs them again, keeping the
+settings and the events marked on the clips' frames; it writes over no other file. It returns
+`{path, relative, image, normal, clips, frames, tileSize, columns, rows}`. A Sprite Animation whose
+own `clips` are empty plays its sheet's, and `scene.file.place` with a tile set that has clips makes
+a Sprite with a Sprite Animation playing it, sized by its pixels per unit (a tile set without clips
+makes a Tile Map).
 
 A normal map says which way each pixel of a sprite faces (red to the right, green up the image,
 blue out of it, as an art tool's normal pass renders it; read as plain numbers whatever the image's

@@ -314,7 +314,13 @@ fn new_sprite(session: &mut Session, id: StableId, autoplay: bool) -> Animated {
     let skeleton = Arc::new(Skeleton::empty());
     let mut clips = Clips::default();
     let mut frames = HashMap::new();
-    for clip in &settings.clips {
+    // Its own clips, or its sheet's when it has none (a sheet made from rendered frames).
+    let sheet_clips = if settings.clips.is_empty() && !settings.sheet.is_empty() {
+        crate::tile_cmds::load_tile_set(session, &settings.sheet).map(|set| set.clips).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for clip in settings.clips_with(&sheet_clips) {
         let events = clip.events.iter().map(|e| ClipEvent { time: e.frame as f32 / clip.rate, name: e.event.clone() }).collect();
         let made = Arc::new(FrameClip { frames: clip.frames.clone(), rate: clip.rate, events });
         clips.insert(&clip.name, made.clone());
@@ -336,7 +342,7 @@ fn new_sprite(session: &mut Session, id: StableId, autoplay: bool) -> Animated {
         }
     } else if autoplay
         && settings.playing
-        && let Some(clip) = settings.clip_named(&settings.clip)
+        && let Some(clip) = settings.frame_clip(&sheet_clips)
     {
         let _ = player.play("", Motion::Clip { clip: clip.name.clone(), speed: settings.speed, looping: settings.looping }, 0.0);
     }

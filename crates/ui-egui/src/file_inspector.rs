@@ -52,6 +52,10 @@ pub(crate) struct Inspected {
     tile: u32,
     /// The tile size Make Tile Set cuts an image into, in pixels.
     tile_size: [u32; 2],
+    /// What Make Sprite Sheet gives a numbered image's sequence: frames a second, and whether the
+    /// object stands at the frames' bottom middle (their centre if not).
+    sequence_rate: f32,
+    sequence_feet: bool,
 }
 
 impl Inspected {
@@ -75,6 +79,8 @@ impl Inspected {
             enum_list: None,
             tile: 0,
             tile_size: [16, 16],
+            sequence_rate: bayleaf_engine::sequence_cmds::DEFAULT_RATE,
+            sequence_feet: false,
         }
     }
 
@@ -144,6 +150,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut make_tiles = None;
     let mut solid_tile = None;
     let mut tile_normal = None;
+    let mut make_sheet = None;
     let images = if file.info.kind == "Tile Set" { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
@@ -176,6 +183,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     });
                 });
                 ui.add_space(theme::SECTION_GAP);
+                // A frame of a rendered sequence (walk_0001.png): its frames packed into a sheet.
+                let numbered = bayleaf_render::assets::sequence::numbered(&name).filter(|(_, _, normal)| !normal);
+                if let Some((sequence, number, _)) = numbered {
+                    let from = relative.to_string_lossy().replace('\\', "/");
+                    make_sheet = sequence_section(ui, t, &mut file, &sequence, number, &from);
+                    ui.add_space(theme::SECTION_GAP);
+                }
             }
         }
         // A tile set's tiles; right-click or Solid makes a tile solid for 2D Physics.
@@ -203,6 +217,16 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     editable: false,
                 };
                 tile_normal = crate::inspector::file_row(ui, t, &field, &shown.set.normal, &base, &mut None);
+                // A sheet made from rendered frames is made again from them.
+                if let Some(source) = &shown.set.sequence {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(crate::i18n::tf("Made from {frames}", &[("frames", &source.from)])).color(t.text_muted));
+                        if ui.button(tl("Update from Frames")).on_hover_text(tl("Pack the frames again, as they are rendered now")).clicked() {
+                            make_sheet = Some(serde_json::json!({ "path": shown_relative(&file.path, &base) }));
+                        }
+                    });
+                }
                 ui.add_space(theme::SECTION_GAP);
             }
             Some(Err(problem)) => {
@@ -465,6 +489,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     {
         made_tiles = made["path"].as_str().map(PathBuf::from);
     }
+    if let Some(params) = make_sheet
+        && let Some(made) = editor.dispatch("asset.sequence.import", &params, None)
+    {
+        // Shown in place of the frame; a sheet made again stays shown, and reads again as it changed.
+        made_tiles = made["path"].as_str().map(PathBuf::from).filter(|p| *p != file.path);
+    }
     let path = file.path.clone();
     // Something on the card (Edit on the scene's lighting) may have chosen another file to show.
     if editor.inspected_file.is_none() {
@@ -481,6 +511,47 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         Some(Action::BuildScript) => editor.build_script(&path),
         None => {}
     }
+}
+
+/// `path` relative to the project folder, with forward slashes.
+fn shown_relative(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Make Sprite Sheet for a frame of a rendered sequence: the frames a second and the pivot, then
+/// a button for this sequence and one for every sequence in its folder. Returns the import to run.
+fn sequence_section(ui: &mut egui::Ui, t: &theme::Tokens, file: &mut Inspected, sequence: &str, number: u64, from: &str) -> Option<serde_json::Value> {
+    let mut chosen = None;
+    theme::headed(t, "Image Sequence").show(ui, |ui| {
+        let said = if sequence.is_empty() {
+            crate::i18n::tf("Frame {number} of a numbered sequence", &[("number", &number.to_string())])
+        } else {
+            crate::i18n::tf("Frame {number} of the sequence {name}", &[("number", &number.to_string()), ("name", sequence)])
+        };
+        ui.add(egui::Label::new(egui::RichText::new(said).color(t.text_muted)).wrap());
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(tl("Frame rate"));
+            ui.add(egui::DragValue::new(&mut file.sequence_rate).range(1.0..=bayleaf_engine::scene::components::MAX_FRAME_RATE).suffix(tl(" fps")))
+                .labelled_by(label.id);
+        });
+        ui.checkbox(&mut file.sequence_feet, tl("Stands on the frame's bottom edge"))
+            .on_hover_text(tl("The object's position is the frames' bottom middle, where feet are, instead of their centre"));
+        let params = |from: &str| {
+            let pivot = if file.sequence_feet { [0.5, 0.0] } else { [0.5, 0.5] };
+            serde_json::json!({ "from": from, "rate": file.sequence_rate, "pivot": pivot })
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tl("Make Sprite Sheet")).on_hover_text(tl("Pack this sequence's frames, trimmed, into one image with a tile set and a clip")).clicked()
+            {
+                chosen = Some(params(from));
+            }
+            let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
+            if ui.button(tl("From the Whole Folder")).on_hover_text(tl("One sheet with a clip for each sequence in this folder")).clicked() {
+                chosen = Some(params(folder));
+            }
+        });
+    });
+    chosen
 }
 
 /// An interface layout as a game shows it, at a screen size chosen above it.

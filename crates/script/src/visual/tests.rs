@@ -1112,8 +1112,7 @@ fn a_raycast_meets_a_tile_maps_solid_tiles_and_passes_the_others() {
     let cells = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": [[0, 1, 1], [0, 3, 0]]});
     scene.set_component(map, "tileMap", cells).unwrap();
     scene.set(map, Transform { position: [0.0, 0.0, -2.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
-    let tiles =
-        bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), normal: String::new(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![1] };
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![1], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
     host.set_tile_sets([("tiles.btileset".to_owned(), Arc::new(tiles))].into());
     let input = Arc::new(Input::default());
     host.update(&mut scene, 0.1, 0.0, &input);

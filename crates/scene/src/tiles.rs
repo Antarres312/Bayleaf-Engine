@@ -1,20 +1,23 @@
 //! Tile sets (`.btileset`): an image cut into a grid of equal tiles, numbered left to right and top
 //! to bottom from 0, and which of them are solid (2D Physics gives a Tile Map's solid tiles
 //! colliders). A Tile Map component names one and lays its tiles on a grid of cells. Its normal map,
-//! cut the same way, says which way each pixel faces for 2D lights.
+//! cut the same way, says which way each pixel faces for 2D lights. A sprite sheet is a tile set
+//! with clips of its tiles, a pivot and a size in pixels per unit, which a Sprite Animation without
+//! clips of its own plays; one made from an art tool's numbered frames remembers where they are.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::SceneError;
+use crate::components::SpriteClip;
 
 /// File extension of tile sets.
 pub const EXTENSION: &str = "btileset";
 /// `format` of tile set files.
 pub const FORMAT: &str = "bayleaf.tileset";
 /// Current tile set file version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Most tiles across or down a tile set.
 pub const MAX_TILES_ACROSS: u32 = 1024;
 
@@ -34,6 +37,43 @@ pub struct TileSet {
     /// The tiles 2D Physics gives a collider, by number, in increasing order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solid: Vec<u32>,
+    /// A sprite sheet's clips of its tiles, which a Sprite Animation without clips of its own plays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<SpriteClip>,
+    /// Where a sheet's frame stands on its object: shares of the tile, x from its left, y up from
+    /// its bottom (0.5, 0 is the middle of its bottom edge).
+    #[serde(default = "centre", skip_serializing_if = "is_centre")]
+    pub pivot: [f32; 2],
+    /// How many of a tile's pixels make one scene unit, for a sprite placed from it; 0 when not set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pixels_per_unit: f32,
+    /// The numbered frames it was made from, to make it again when they are rendered again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<SequenceSource>,
+}
+
+/// Where a sheet's frames are and how it was made from them (`asset.sequence.import`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SequenceSource {
+    /// A folder of sequences or one frame of a sequence, relative to the project folder.
+    pub from: String,
+    /// Frames a second its clips play at.
+    pub rate: f32,
+    /// The pivot as given, in a frame as rendered (before trimming).
+    pub pivot: [f32; 2],
+}
+
+fn centre() -> [f32; 2] {
+    [0.5, 0.5]
+}
+
+fn is_centre(pivot: &[f32; 2]) -> bool {
+    *pivot == centre()
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +99,10 @@ impl TileSet {
         let tiles = Self {
             image: image.to_owned(),
             normal: String::new(),
+            clips: Vec::new(),
+            pivot: centre(),
+            pixels_per_unit: 0.0,
+            sequence: None,
             tile_size,
             columns: columns.min(MAX_TILES_ACROSS),
             rows: rows.min(MAX_TILES_ACROSS),
@@ -104,6 +148,30 @@ impl TileSet {
         }
         if !self.solid.windows(2).all(|w| w[0] < w[1]) {
             return Err("solid must list each tile once, in increasing order".to_owned());
+        }
+        // Its clips follow a Sprite Animation's rules, and name its own tiles.
+        let as_animation = crate::components::SpriteAnimation { clips: self.clips.clone(), ..Default::default() };
+        crate::components::SceneComponent::validate(&as_animation)?;
+        if self.clips.iter().flat_map(|c| &c.frames).any(|f| *f >= self.count()) {
+            return Err(format!("a clip names a tile past the last ({})", self.count() - 1));
+        }
+        if !self.pivot.iter().all(|c| c.is_finite() && (-100.0..=100.0).contains(c)) {
+            return Err("pivot must be two finite shares of a tile, -100 to 100".to_owned());
+        }
+        let most = crate::components::MAX_PIXELS_PER_UNIT;
+        if !(self.pixels_per_unit.is_finite() && (0.0..=most).contains(&self.pixels_per_unit)) {
+            return Err(format!("pixelsPerUnit must be 0 (not set) to {most}"));
+        }
+        if let Some(source) = &self.sequence {
+            if source.from.is_empty() || source.from.len() > 1024 || source.from.chars().any(char::is_control) {
+                return Err("sequence.from must be a path of 1 to 1024 bytes".to_owned());
+            }
+            if !(source.rate.is_finite() && source.rate > 0.0 && source.rate <= crate::components::MAX_FRAME_RATE) {
+                return Err("sequence.rate must be more than 0 frames a second".to_owned());
+            }
+            if !source.pivot.iter().all(|c| c.is_finite() && (-10.0..=10.0).contains(c)) {
+                return Err("sequence.pivot must be two finite shares of a frame".to_owned());
+            }
         }
         Ok(())
     }

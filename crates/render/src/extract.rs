@@ -963,21 +963,25 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             // A Sprite Animation shows a frame of its sheet in place of the sprite's image.
             let frame = scene.get::<SpriteAnimation>(id).filter(|a| !a.sheet.is_empty()).and_then(|animation| {
                 let sheet = assets.tile_set(&animation.sheet)?;
-                let tile = assets.sprite_frame(id).or_else(|| animation.frame_at(options.time))?;
+                let clips = animation.clips_with(&sheet.clips);
+                let tile = assets.sprite_frame(id).or_else(|| animation.frame_in(clips, options.time))?;
                 let image = assets.image(&sheet.image)?;
                 let uv = sheet.uv_rect(tile)?;
                 // The sheet's own normal map, else the sprite's.
                 let normal = if sheet.normal.is_empty() { None } else { assets.image(&sheet.normal) };
-                Some((image, normal, uv))
+                Some((image, normal, uv, sheet.pivot))
             });
             let own_normal = |assets: &mut dyn AssetSource| if sprite.normal.is_empty() { None } else { assets.image(&sprite.normal) };
-            let (textures, uv_rect) = match frame {
-                Some((image, normal, uv)) => (sprite_textures(Some(image), normal.or_else(|| own_normal(assets))), uv),
+            let (textures, uv_rect, pivot) = match frame {
+                Some((image, normal, uv, pivot)) => (sprite_textures(Some(image), normal.or_else(|| own_normal(assets))), uv, pivot),
                 None => {
                     let image = if sprite.image.is_empty() { None } else { assets.image(&sprite.image) };
-                    (sprite_textures(image, own_normal(assets)), WHOLE_IMAGE)
+                    (sprite_textures(image, own_normal(assets)), WHOLE_IMAGE, [0.5, 0.5])
                 }
             };
+            // A sheet's pivot stands on the object: the quad moves so that point of it is there.
+            let shift = Vec3::new(0.5 - pivot[0], 0.5 - pivot[1], 0.0);
+            let model = model * Mat4::from_translation(shift);
             items.push(DrawItem {
                 object: id,
                 shape: Shape::Quad,

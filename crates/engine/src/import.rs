@@ -142,7 +142,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "scene.file.place",
             "Place File",
-            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
+            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
             Mutates::Scene,
             file_place,
         ),
@@ -557,21 +557,31 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         }
         return Ok(json!({ "id": id, "notes": notes }));
     }
-    let (component, value) = match Kind::of(&file) {
-        Some(Kind::Model) => ("mesh", json!({ "model": named })),
-        Some(Kind::Sound) => ("audioSource", json!({ "clip": named })),
+    let parts: Vec<(&str, Value)> = match Kind::of(&file) {
+        Some(Kind::Model) => vec![("mesh", json!({ "model": named }))],
+        Some(Kind::Sound) => vec![("audioSource", json!({ "clip": named }))],
         Some(Kind::Image) => return Err(CommandError::BadParams("an image is not placed on its own: apply it to an object with scene.image.apply".to_owned())),
-        None => return Err(CommandError::BadParams(format!("{} is not a model or a sound", file.display()))),
+        None if file.extension().is_some_and(|e| e.eq_ignore_ascii_case(bayleaf_scene::tiles::EXTENSION)) => {
+            let set = bayleaf_scene::tiles::TileSet::load(&file)?;
+            if set.clips.is_empty() {
+                vec![("tileMap", json!({ "tileSet": named }))]
+            } else {
+                vec![("sprite", json!({ "size": placed_size(&set) })), ("spriteAnimation", json!({ "sheet": named }))]
+            }
+        }
+        None => return Err(CommandError::BadParams(format!("{} is not a model, a sound or a tile set", file.display()))),
     };
     let id = session.scene.create_object(p.parent, &name)?;
     let made = (|| -> Result<(), CommandError> {
         if p.index.is_some() {
             session.scene.reparent(id, p.parent, p.index)?;
         }
-        session.scene.add_component(id, component)?;
-        let mut current = session.scene.component(id, component)?;
-        merge(&mut current, &value)?;
-        session.scene.set_component(id, component, current)?;
+        for (component, value) in &parts {
+            session.scene.add_component(id, component)?;
+            let mut current = session.scene.component(id, component)?;
+            merge(&mut current, value)?;
+            session.scene.set_component(id, component, current)?;
+        }
         if let Some(position) = p.position {
             let mut transform = session.scene.component(id, "transform")?;
             transform["position"] = json!(position);
@@ -584,6 +594,14 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return Err(problem);
     }
     Ok(json!({ "id": id }))
+}
+
+/// A sprite sheet's frame in scene units: its pixels over its pixels per unit, or its longer side
+/// one unit when that is not set.
+fn placed_size(set: &bayleaf_scene::tiles::TileSet) -> [f32; 2] {
+    let [w, h] = set.tile_size.map(|s| s as f32);
+    let per_unit = if set.pixels_per_unit > 0.0 { set.pixels_per_unit } else { w.max(h) };
+    [w / per_unit, h / per_unit]
 }
 
 #[derive(Deserialize)]
