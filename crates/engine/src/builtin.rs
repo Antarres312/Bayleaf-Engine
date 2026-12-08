@@ -27,7 +27,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             mutates: Mutates::No,
             enabled: |s| {
                 crate::not_playing(s)?;
-                if s.can_undo() { Ok(()) } else { Err("nothing to undo".to_owned()) }
+                if s.can_undo() { Ok(()) } else { Err(crate::msg!("nothing to undo")) }
             },
             run: undo,
         },
@@ -41,7 +41,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             mutates: Mutates::No,
             enabled: |s| {
                 crate::not_playing(s)?;
-                if s.can_redo() { Ok(()) } else { Err("nothing to redo".to_owned()) }
+                if s.can_redo() { Ok(()) } else { Err(crate::msg!("nothing to redo")) }
             },
             run: redo,
         },
@@ -53,7 +53,7 @@ fn app_version(_: &mut Session, _: &Value) -> Result<Value, CommandError> {
 }
 
 fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    let step = session.undo.pop().ok_or_else(|| CommandError::Failed("nothing to undo".to_owned()))?;
+    let step = session.undo.pop().ok_or_else(|| CommandError::Said(crate::msg!("nothing to undo")))?;
     let command = step.command.clone();
     let current = restore(session, step.before)?;
     session.redo.push(HistoryStep { command: step.command, before: current, merge_key: None });
@@ -61,7 +61,7 @@ fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
 }
 
 fn redo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    let step = session.redo.pop().ok_or_else(|| CommandError::Failed("nothing to redo".to_owned()))?;
+    let step = session.redo.pop().ok_or_else(|| CommandError::Said(crate::msg!("nothing to redo")))?;
     let command = step.command.clone();
     let current = restore(session, step.before)?;
     session.undo.push(HistoryStep { command: step.command, before: current, merge_key: None });
@@ -80,8 +80,8 @@ fn restore(session: &mut Session, snapshot: Snapshot) -> Result<Snapshot, Comman
         Snapshot::Graph(id, _) => {
             let graph = snapshot.to_graph()?;
             // The step's own graph, wherever its tab is: it becomes the one in use.
-            session.activate_graph(id).map_err(|_| CommandError::Failed("the graph of this step is closed".to_owned()))?;
-            let open = session.graph.as_mut().ok_or_else(|| CommandError::Failed("the graph of this step is closed".to_owned()))?;
+            session.activate_graph(id).map_err(|_| CommandError::Said(crate::msg!("the graph of this step is closed")))?;
+            let open = session.graph.as_mut().ok_or_else(|| CommandError::Said(crate::msg!("the graph of this step is closed")))?;
             let current = Snapshot::graph(id, &open.graph);
             open.graph = graph;
             open.dirty = true;

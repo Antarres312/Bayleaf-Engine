@@ -176,9 +176,9 @@ pub fn write_asset(session: &Session, path: &Path, asset: &InputAsset) -> Result
     asset.maps().map_err(CommandError::BadParams)?;
     let path = session.allowed(&session.script_dir().join(path), Access::Write)?;
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", folder.display())))?;
+        std::fs::create_dir_all(folder).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = folder.display(), e = e)))?;
     }
-    std::fs::write(&path, asset.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, asset.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(path)
 }
 
@@ -279,7 +279,7 @@ struct MapParams {
 
 fn input_map_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: MapParams = parse(params)?;
-    let play = session.play.as_mut().ok_or_else(|| CommandError::Failed("maps switch only in play mode".to_owned()))?;
+    let play = session.play.as_mut().ok_or_else(|| CommandError::Said(crate::msg!("maps switch only in play mode")))?;
     let result = play.host.with_input(|set| match set.get_mut(p.object) {
         None => Err(match p.object {
             Some(id) => format!("{id} has no Input Map of its own"),

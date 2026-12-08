@@ -2179,6 +2179,17 @@ fn the_pseudo_language_marks_menus_tabs_cards_and_command_labels() {
     assert!(harness.query_by_role_and_label(egui::accesskit::Role::TextInput, "⟦Cell Size⟧").is_some(), "form fields");
     assert!(crate::i18n::looked_up().contains("Inspector"));
 
+    // The engine's own words go through translation as well, with what they hold kept; agents and
+    // the command line still read the English.
+    harness.state_mut().dispatch("play.start", &serde_json::Value::Null, None);
+    harness.step();
+    let started = harness.state().session.console().iter().find(|l| l.text.starts_with("Play mode started")).cloned().expect("play says it started");
+    let shown = crate::i18n::said(started.message.as_ref().expect("worded by the engine"));
+    assert!(shown.starts_with("⟦Play mode started") && shown.contains("0 of 0"), "{shown}");
+    harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None);
+    assert!(harness.state().status.contains("⟦the scene has no file yet; use Save Scene As⟧"), "a worded failure: {}", harness.state().status);
+
     // Back in English, and an unknown language is English too.
     harness.key_press(egui::Key::Escape);
     harness.state_mut().set_language("xx-unknown");

@@ -64,7 +64,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: "{path}: edits the prefab on its own: the scene and its undo history wait underneath, and prefab.close goes back; returns {source, depth}",
             prompt: Prompt::None,
             mutates: Mutates::No,
-            enabled: |s| if s.is_playing() { Err("stop play mode first".to_owned()) } else { Ok(()) },
+            enabled: |s| if s.is_playing() { Err(crate::msg!("stop play mode first")) } else { Ok(()) },
             run: prefab_open,
         },
         CommandSpec {
@@ -75,7 +75,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: "none: writes the open prefab to its file; returns {path}",
             prompt: Prompt::None,
             mutates: Mutates::No,
-            enabled: |s| if s.prefab_edits.is_empty() { Err("no prefab is open".to_owned()) } else { Ok(()) },
+            enabled: |s| if s.prefab_edits.is_empty() { Err(crate::msg!("no prefab is open")) } else { Ok(()) },
             run: prefab_save,
         },
         CommandSpec {
@@ -86,7 +86,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: "{discard?}: goes back to the scene (or the prefab) underneath, whose copies update from the file; refuses unsaved changes unless discard",
             prompt: Prompt::None,
             mutates: Mutates::No,
-            enabled: |s| if s.prefab_edits.is_empty() { Err("no prefab is open".to_owned()) } else { Ok(()) },
+            enabled: |s| if s.prefab_edits.is_empty() { Err(crate::msg!("no prefab is open")) } else { Ok(()) },
             run: prefab_close,
         },
     ]
@@ -112,15 +112,15 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let p: OpenParams = parse(params)?;
     let source = link_path(session, &session.script_dir().join(&p.path));
     if session.prefab_edits.iter().any(|e| e.source == source) {
-        return Err(CommandError::Failed(format!("{source} is already open")));
+        return Err(CommandError::Said(crate::msg!("{source} is already open", source = source)));
     }
     if session.prefab_edits.len() >= MAX_NESTING {
-        return Err(CommandError::Failed(format!("prefabs open inside one another at most {MAX_NESTING} deep")));
+        return Err(CommandError::Said(crate::msg!("prefabs open inside one another at most {max_nesting} deep", max_nesting = MAX_NESTING)));
     }
     let objects = read_prefab(session, &source)?;
     // The objects keep their ids from the file, so saving keeps them too and what names them
     // (a keyframe animation's parts) stays valid.
-    let root = objects.first().map(|o| o.id).ok_or_else(|| CommandError::Failed("the prefab is empty".to_owned()))?;
+    let root = objects.first().map(|o| o.id).ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
     let doc = bayleaf_scene::doc::SceneDoc {
         format: bayleaf_scene::doc::FORMAT.to_owned(),
         version: bayleaf_scene::doc::VERSION,
@@ -153,10 +153,10 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
 
 fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let _: serde_json::Map<String, Value> = parse(params)?;
-    let source = session.prefab_edits.last().map(|e| e.source.clone()).ok_or_else(|| CommandError::Failed("no prefab is open".to_owned()))?;
+    let source = session.prefab_edits.last().map(|e| e.source.clone()).ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open")))?;
     let roots = session.scene.children(None).to_vec();
     let [root] = roots.as_slice() else {
-        return Err(CommandError::Failed(format!("a prefab has one root object, and this one has {}: put the others under one", roots.len())));
+        return Err(CommandError::Said(crate::msg!("a prefab has one root object, and this one has {roots}: put the others under one", roots = roots.len())));
     };
     let path = write_prefab(session, &session.script_dir().join(&source), &session.scene, *root)?;
     session.dirty = false;
@@ -173,9 +173,9 @@ struct CloseParams {
 fn prefab_close(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: CloseParams = parse(params)?;
     if session.dirty && !p.discard {
-        return Err(CommandError::Failed("the prefab has unsaved changes: save it (prefab.save), or go back with discard".to_owned()));
+        return Err(CommandError::Said(crate::msg!("the prefab has unsaved changes: save it (prefab.save), or go back with discard")));
     }
-    let edit = session.prefab_edits.pop().ok_or_else(|| CommandError::Failed("no prefab is open".to_owned()))?;
+    let edit = session.prefab_edits.pop().ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open")))?;
     session.scene = edit.scene;
     session.dirty = edit.dirty;
     session.undo = edit.undo;
@@ -201,14 +201,16 @@ pub(crate) fn link_path(session: &Session, path: &Path) -> String {
 
 pub(crate) fn read_prefab(session: &Session, source: &str) -> Result<Vec<ObjectDoc>, CommandError> {
     let path = session.allowed(&session.script_dir().join(source), Access::Read)?;
-    let text = bayleaf_core::files::read_to_string(&path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
-    let file: PrefabFile = serde_json::from_str(&text).map_err(|e| CommandError::Failed(format!("{} is not a prefab: {e}", path.display())))?;
+    let text =
+        bayleaf_core::files::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let file: PrefabFile =
+        serde_json::from_str(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a prefab: {e}", path = path.display(), e = e)))?;
     if file.format != PREFAB_FORMAT || !(1..=bayleaf_scene::doc::VERSION).contains(&file.version) {
-        return Err(CommandError::Failed(format!("{} is not a prefab this engine can read", path.display())));
+        return Err(CommandError::Said(crate::msg!("{path} is not a prefab this engine can read", path = path.display())));
     }
     match file.objects.first() {
         Some(root) if root.parent.is_none() => Ok(file.objects),
-        _ => Err(CommandError::Failed(format!("{} has no root object", path.display()))),
+        _ => Err(CommandError::Said(crate::msg!("{path} has no root object", path = path.display()))),
     }
 }
 
@@ -221,10 +223,10 @@ fn write_prefab(session: &Session, path: &Path, scene: &Scene, id: StableId) -> 
     }
     let file = PrefabFile { format: PREFAB_FORMAT.to_owned(), version: bayleaf_scene::doc::VERSION, objects };
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
     }
     let text = serde_json::to_string_pretty(&file).map_err(|e| CommandError::Failed(e.to_string()))?;
-    std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(path)
 }
 
@@ -264,7 +266,7 @@ fn prefab_place(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let full = session.script_dir().join(&p.path);
     let source = link_path(session, &full);
     let objects = read_prefab(session, &source)?;
-    let id = *session.scene.import(&objects[..], p.parent, p.index)?.first().ok_or_else(|| CommandError::Failed("the prefab is empty".to_owned()))?;
+    let id = *session.scene.import(&objects[..], p.parent, p.index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
     session.scene.set(id, Prefab::new(source.clone()))?;
     // Copies of other prefabs inside it come from their own files.
     for nested in nested_copies(&session.scene, id) {
@@ -280,7 +282,7 @@ struct IdParams {
 }
 
 fn source_of(session: &Session, id: StableId) -> Result<String, CommandError> {
-    session.scene.get::<Prefab>(id).map(|p| p.source.clone()).ok_or_else(|| CommandError::Failed("this object is not a placed prefab".to_owned()))
+    session.scene.get::<Prefab>(id).map(|p| p.source.clone()).ok_or_else(|| CommandError::Said(crate::msg!("this object is not a placed prefab")))
 }
 
 fn prefab_apply(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -318,7 +320,7 @@ fn prefab_revert(session: &mut Session, params: &Value) -> Result<Value, Command
 /// A prefab may not hold a copy of itself.
 fn refuse_self_copy(session: &Session, id: StableId, source: &str) -> Result<(), CommandError> {
     if order(&session.scene, id).iter().skip(1).any(|o| session.scene.get::<Prefab>(*o).is_some_and(|l| l.source == source)) {
-        return Err(CommandError::Failed(format!("{source} would hold a copy of itself")));
+        return Err(CommandError::Said(crate::msg!("{source} would hold a copy of itself", source = source)));
     }
     Ok(())
 }
@@ -453,7 +455,11 @@ struct Kept {
 fn refresh(session: &mut Session, root: StableId, keep: bool, visited: &mut Vec<String>) -> Result<(), CommandError> {
     let source = source_of(session, root)?;
     if visited.contains(&source) || visited.len() > MAX_NESTING {
-        return Err(CommandError::Failed(format!("{source} holds a copy of itself, or prefabs nest more than {MAX_NESTING} deep")));
+        return Err(CommandError::Said(crate::msg!(
+            "{source} holds a copy of itself, or prefabs nest more than {max_nesting} deep",
+            source = source,
+            max_nesting = MAX_NESTING
+        )));
     }
     let objects = read_prefab(session, &source)?;
     let kept: Vec<Kept> = if keep { capture(&session.scene, root) } else { Vec::new() };

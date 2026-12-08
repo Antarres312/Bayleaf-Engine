@@ -209,14 +209,14 @@ impl bayleaf_render::AssetSource for Posed<'_> {
 
 /// The skeleton of object `id`'s model, read through the session's confinement.
 fn load_skeleton(session: &mut Session, id: StableId) -> Result<(String, Arc<Skeleton>), CommandError> {
-    let mesh = session.scene.get::<Mesh>(id).ok_or_else(|| CommandError::Failed(format!("object {id} has no Mesh, so no model to animate")))?;
+    let mesh = session.scene.get::<Mesh>(id).ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no Mesh, so no model to animate", id = id)))?;
     if mesh.model.is_empty() {
-        return Err(CommandError::Failed(format!("object {id}'s Mesh has no model to animate")));
+        return Err(CommandError::Said(crate::msg!("object {id}'s Mesh has no model to animate", id = id)));
     }
     let model = mesh.model.clone();
     let path = session.allowed(&session.script_dir().join(&model), Access::Read)?;
-    let data = session.animation.cache.model(&path).map_err(|e| CommandError::Failed(format!("{model}: {e}")))?;
-    let skeleton = data.skeleton.clone().ok_or_else(|| CommandError::Failed(format!("{model} has no skeleton or animations")))?;
+    let data = session.animation.cache.model(&path).map_err(|e| CommandError::Said(crate::msg!("{model}: {e}", model = model, e = e)))?;
+    let skeleton = data.skeleton.clone().ok_or_else(|| CommandError::Said(crate::msg!("{model} has no skeleton or animations", model = model)))?;
     Ok((model, skeleton))
 }
 
@@ -232,7 +232,7 @@ fn new_animated(session: &mut Session, id: StableId, model: String, skeleton: Ar
     if let Some(s) = settings.as_ref().filter(|s| autoplay && s.root_motion) {
         player.root = if s.root_joint.is_empty() { bayleaf_animation::default_root(&skeleton) } else { skeleton.node_named(&s.root_joint) };
         if player.root.is_none() {
-            session.log(Level::Error, format!("Root motion: the model has no joint named \"{}\"", s.root_joint));
+            session.say(Level::Error, crate::msg!("Root motion: the model has no joint named \"{root_joint}\"", root_joint = s.root_joint));
         }
     }
     match settings.filter(|_| autoplay) {
@@ -247,16 +247,21 @@ fn new_animated(session: &mut Session, id: StableId, model: String, skeleton: Ar
                 for path in named.iter().filter(|n| n.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_scene::timeline::EXTENSION))) {
                     match timeline_clip(session, path) {
                         Ok(clip) => clips.insert(path, Arc::new(clip)),
-                        Err(problem) => session.log(Level::Error, format!("{}: the clip {path} does not read: {problem}", settings.states)),
+                        Err(problem) => session.say(
+                            Level::Error,
+                            crate::msg!("{states}: the clip {path} does not read: {problem}", states = settings.states, path = path, problem = problem),
+                        ),
                     }
                 }
                 let problems: Vec<String> = machine.states.iter().flat_map(|s| s.motion.problems(&skeleton, &clips)).collect();
                 for problem in problems {
-                    session.log(Level::Error, format!("{}: {problem}", settings.states));
+                    session.say(Level::Error, crate::msg!("{states}: {problem}", states = settings.states, problem = problem));
                 }
                 player.run_states(machine);
             }
-            Err(problem) => session.log(Level::Error, format!("{}: {problem}; the object plays no animation states", settings.states)),
+            Err(problem) => {
+                session.say(Level::Error, crate::msg!("{states}: {problem}; the object plays no animation states", states = settings.states, problem = problem))
+            }
         },
         Some(settings) if settings.playing => {
             let index = skeleton.animation(&settings.animation);
@@ -289,11 +294,13 @@ fn new_sprite(session: &mut Session, id: StableId, autoplay: bool) -> Animated {
             Ok(machine) => {
                 let problems: Vec<String> = machine.states.iter().flat_map(|s| s.motion.problems(&skeleton, &clips)).collect();
                 for problem in problems {
-                    session.log(Level::Error, format!("{}: {problem}", settings.states));
+                    session.say(Level::Error, crate::msg!("{states}: {problem}", states = settings.states, problem = problem));
                 }
                 player.run_states(machine);
             }
-            Err(problem) => session.log(Level::Error, format!("{}: {problem}; the object plays no animation states", settings.states)),
+            Err(problem) => {
+                session.say(Level::Error, crate::msg!("{states}: {problem}; the object plays no animation states", states = settings.states, problem = problem))
+            }
         }
     } else if autoplay
         && settings.playing
@@ -382,7 +389,7 @@ fn load_states(session: &Session, path: &str) -> Result<Arc<Machine>, String> {
 /// Object `id`'s player, made when it has none (or its model changed).
 fn animated(session: &mut Session, id: StableId) -> Result<&mut Animated, CommandError> {
     if !session.scene.contains(id) {
-        return Err(CommandError::Failed(format!("there is no object {id}")));
+        return Err(CommandError::Said(crate::msg!("there is no object {id}", id = id)));
     }
     // A Sprite Animation animates its sprite; else the Mesh's model is animated.
     let sprite = session.scene.get::<SpriteAnimation>(id).map(|s| format!("{SPRITE}{}", s.sheet));
@@ -397,7 +404,7 @@ fn animated(session: &mut Session, id: StableId) -> Result<&mut Animated, Comman
         };
         session.animation.objects.insert(id, made);
     }
-    session.animation.objects.get_mut(&id).ok_or_else(|| CommandError::Failed(format!("object {id} has no animation")))
+    session.animation.objects.get_mut(&id).ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no animation", id = id)))
 }
 
 /// Play mode started: every object with a Model Animation gets a player.
@@ -513,7 +520,7 @@ pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId
     if let Err(error) = result {
         let who = session.scene.name(by).unwrap_or("Object").to_owned();
         let target = session.scene.name(object).unwrap_or("Object").to_owned();
-        session.log(Level::Error, format!("[{who}] cannot change the animation of {target}: {error}"));
+        session.say(Level::Error, crate::msg!("[{who}] cannot change the animation of {target}: {error}", who = who, target = target, error = error));
     }
 }
 
@@ -756,7 +763,11 @@ fn play(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let a = animated(session, p.id)?;
     let problems = motion.problems(&a.skeleton, &a.clips);
     if !p.layer.is_empty() && a.skeleton.mask(&p.layer).is_none() {
-        return Err(CommandError::Failed(format!("there is no joint named \"{}\"; the model has {}", p.layer, a.skeleton.names.join(", "))));
+        return Err(CommandError::Said(crate::msg!(
+            "there is no joint named \"{layer}\"; the model has {names}",
+            layer = p.layer,
+            names = a.skeleton.names.join(", ")
+        )));
     }
     if let Some(problem) = problems.first() {
         return Err(CommandError::Failed(problem.clone()));
@@ -784,7 +795,7 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     check_fade(p.fade)?;
     let a = animated(session, p.id)?;
     if !p.layer.is_empty() && a.player.layer(&p.layer).is_none() {
-        return Err(CommandError::Failed(format!("no layer plays on \"{}\"", p.layer)));
+        return Err(CommandError::Said(crate::msg!("no layer plays on \"{layer}\"", layer = p.layer)));
     }
     a.player.stop(&p.layer, p.fade);
     let out = describe(a);
@@ -852,7 +863,7 @@ struct JointParams {
 /// Where joint `joint` of object `id`'s model is in the world now: by its player when it has one,
 /// else at rest.
 pub(crate) fn joint_world(session: &mut Session, id: StableId, joint: &str) -> Result<bayleaf_core::math::DMat4, CommandError> {
-    let world = session.scene.world_matrix(id).ok_or_else(|| CommandError::Failed(format!("there is no object {id}")))?;
+    let world = session.scene.world_matrix(id).ok_or_else(|| CommandError::Said(crate::msg!("there is no object {id}", id = id)))?;
     let (skeleton, nodes) = match session.animation.objects.get(&id).filter(|a| session.scene.get::<Mesh>(id).is_some_and(|m| m.model == a.model)) {
         Some(a) => (Arc::clone(&a.skeleton), a.world()),
         None => {
@@ -861,9 +872,9 @@ pub(crate) fn joint_world(session: &mut Session, id: StableId, joint: &str) -> R
             (skeleton, nodes)
         }
     };
-    let node = skeleton
-        .node_named(joint)
-        .ok_or_else(|| CommandError::Failed(format!("there is no joint named \"{joint}\"; the model has {}", skeleton.names.join(", "))))?;
+    let node = skeleton.node_named(joint).ok_or_else(|| {
+        CommandError::Said(crate::msg!("there is no joint named \"{joint}\"; the model has {names}", joint = joint, names = skeleton.names.join(", ")))
+    })?;
     let in_model = skeleton.root * nodes.get(node).copied().unwrap_or(Mat4::IDENTITY);
     Ok(world * in_model.as_dmat4())
 }
@@ -896,8 +907,8 @@ fn state_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     Ok(out)
 }
 
-fn outside_play(session: &Session) -> Result<(), String> {
-    if session.is_playing() { Err("previews are for outside play mode".to_owned()) } else { Ok(()) }
+fn outside_play(session: &Session) -> Result<(), crate::Message> {
+    if session.is_playing() { Err(crate::msg!("previews are for outside play mode")) } else { Ok(()) }
 }
 
 #[derive(Deserialize)]

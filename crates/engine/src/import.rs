@@ -183,7 +183,7 @@ fn free_path(folder: &Path, stem: &str, extension: Option<&str>) -> Result<PathB
     (1..1000)
         .map(|n| folder.join(name(n)))
         .find(|p| !p.exists() && !settings_path(p).exists())
-        .ok_or_else(|| CommandError::Failed(format!("{} has too many files named {stem}", folder.display())))
+        .ok_or_else(|| CommandError::Said(crate::msg!("{folder} has too many files named {stem}", folder = folder.display(), stem = stem)))
 }
 
 #[derive(Deserialize)]
@@ -247,7 +247,7 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
                 && !settings_path(&path).exists()
             {
                 let at = session.allowed(&settings_path(&path), Access::Write)?;
-                std::fs::write(&at, settings.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", at.display())))?;
+                std::fs::write(&at, settings.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {at}: {e}", at = at.display(), e = e)))?;
                 created.push(at);
                 if let Some(note) = note {
                     entry["note"] = json!(note);
@@ -274,7 +274,7 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
 /// Copies one checked file (and what it names beside it) into `folder`; a model with files beside
 /// it gets a folder of its own, so their names cannot clash with others.
 fn copy_in(session: &Session, plan: &Planned, folder: &Path, created: &mut Vec<PathBuf>) -> Result<PathBuf, CommandError> {
-    let failed = |what: &Path, e: std::io::Error| CommandError::Failed(format!("cannot copy {}: {e}", what.display()));
+    let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot copy {what}: {e}", what = what.display(), e = e));
     let stem = plan.source.file_stem().map_or_else(|| "Imported".to_owned(), |s| s.to_string_lossy().into_owned());
     let file_name = plan.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let extension = plan.source.extension().map(|e| e.to_string_lossy().into_owned());
@@ -343,7 +343,7 @@ struct SetParams {
 fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
     let file = settings_target(session, &p.path, Access::Write)?;
-    let mut settings = ImportSettings::defaults_for(&file).ok_or_else(|| CommandError::Failed("no import settings for this file".to_owned()))?;
+    let mut settings = ImportSettings::defaults_for(&file).ok_or_else(|| CommandError::Said(crate::msg!("no import settings for this file")))?;
     let given = p.settings.as_object().ok_or_else(|| CommandError::BadParams("settings must be an object".to_owned()))?;
     // Only the section for the file's kind; it may leave out values, which keep the defaults.
     for (key, value) in given {
@@ -370,8 +370,8 @@ fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, C
     if let Some(image) = &settings.image
         && image.compression != bayleaf_render::assets::import::Compression::None
     {
-        let bytes = std::fs::read(&file).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", file.display())))?;
-        let pixels = bayleaf_render::assets::decode_image(&bytes).map_err(|e| CommandError::Failed(format!("{}: {e}", file.display())))?;
+        let bytes = std::fs::read(&file).map_err(|e| CommandError::Said(crate::msg!("cannot read {file}: {e}", file = file.display(), e = e)))?;
+        let pixels = bayleaf_render::assets::decode_image(&bytes).map_err(|e| CommandError::Said(crate::msg!("{file}: {e}", file = file.display(), e = e)))?;
         if !pixels.width.is_multiple_of(4) || !pixels.height.is_multiple_of(4) {
             return Err(CommandError::BadParams(format!(
                 "block compression needs sides that are multiples of 4; {} is {} x {}",
@@ -385,7 +385,7 @@ fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, C
         streamable(&file).map_err(CommandError::BadParams)?;
     }
     let path = settings_path(&file);
-    std::fs::write(&path, settings.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, settings.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(json!({ "path": path }))
 }
 
@@ -429,7 +429,7 @@ struct ApplyDefaultsParams {
 fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ApplyDefaultsParams = parse(params)?;
     if session.project_dir().is_none() {
-        return Err(CommandError::Failed("open a project first: the defaults are the project's".to_owned()));
+        return Err(CommandError::Said(crate::msg!("open a project first: the defaults are the project's")));
     }
     let kinds: Vec<Kind> = match &p.kinds {
         None => vec![Kind::Image, Kind::Model, Kind::Sound],
@@ -451,7 +451,7 @@ fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, Comman
     let mut files = Vec::new();
     let mut waiting = vec![folder];
     while let Some(dir) = waiting.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", dir.display())))?;
+        let entries = std::fs::read_dir(&dir).map_err(|e| CommandError::Said(crate::msg!("cannot read {dir}: {e}", dir = dir.display(), e = e)))?;
         for entry in entries.flatten() {
             let path = entry.path();
             if entry.file_name().to_string_lossy().starts_with('.') {
@@ -483,7 +483,7 @@ fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, Comman
             continue;
         }
         let at = session.allowed(&path, Access::Write)?;
-        std::fs::write(&at, wanted.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", at.display())))?;
+        std::fs::write(&at, wanted.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {at}: {e}", at = at.display(), e = e)))?;
         let mut entry = json!({ "path": relative(session, &file) });
         if let Some(note) = note {
             entry["note"] = json!(note);
@@ -583,7 +583,8 @@ fn image_apply(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let stem = image.file_stem().map_or_else(|| "Image".to_owned(), |s| s.to_string_lossy().into_owned());
     let folder = image.parent().unwrap_or(Path::new("."));
     let material = session.allowed(&free_path(folder, &stem, Some(bayleaf_render::material::CATALOG.extension))?, Access::Write)?;
-    std::fs::write(&material, image_material(&named)?).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", material.display())))?;
+    std::fs::write(&material, image_material(&named)?)
+        .map_err(|e| CommandError::Said(crate::msg!("cannot write {material}: {e}", material = material.display(), e = e)))?;
     let material_named = relative(session, &material);
     mesh["material"] = json!(material_named);
     if let Err(problem) = session.scene.set_component(p.id, "mesh", mesh) {
@@ -597,9 +598,9 @@ fn image_apply(session: &mut Session, params: &Value) -> Result<Value, CommandEr
 fn image_material(image: &str) -> Result<String, CommandError> {
     use bayleaf_graph::{Graph, Link, PinRef};
     let catalog = &bayleaf_render::material::CATALOG;
-    let broken = |e: bayleaf_graph::GraphError| CommandError::Failed(format!("cannot make the material: {e}"));
+    let broken = |e: bayleaf_graph::GraphError| CommandError::Said(crate::msg!("cannot make the material: {e}", e = e));
     let mut graph = Graph::new(catalog);
-    let output = graph.nodes.iter().find(|n| n.kind == "output").map(|n| n.id).ok_or_else(|| CommandError::Failed("the material has no output".to_owned()))?;
+    let output = graph.nodes.iter().find(|n| n.kind == "output").map(|n| n.id).ok_or_else(|| CommandError::Said(crate::msg!("the material has no output")))?;
     let texture = graph.add_node(catalog, "texture", [80.0, 40.0]).map_err(broken)?;
     graph.set_value(catalog, texture, "image", json!(image)).map_err(broken)?;
     graph.connect(catalog, Link { from: PinRef::new(texture, "color"), to: PinRef::new(output, "baseColor") }).map_err(broken)?;

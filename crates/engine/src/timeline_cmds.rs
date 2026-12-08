@@ -59,8 +59,8 @@ impl Snapshot {
     }
 
     pub(crate) fn to_timeline(&self) -> Result<Timeline, CommandError> {
-        let Self::Timeline(bytes) = self else { return Err(CommandError::Failed("this undo step is not a timeline".to_owned())) };
-        serde_json::from_slice(bytes).map_err(|e| CommandError::Failed(format!("the undo step cannot be read: {e}")))
+        let Self::Timeline(bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a timeline"))) };
+        serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))
     }
 }
 
@@ -95,8 +95,8 @@ impl Session {
     }
 }
 
-fn has_timeline(session: &Session) -> Result<(), String> {
-    if session.timeline.is_some() { Ok(()) } else { Err(NO_TIMELINE.to_owned()) }
+fn has_timeline(session: &Session) -> Result<(), crate::Message> {
+    if session.timeline.is_some() { Ok(()) } else { Err(crate::msg!("open or create a timeline first (timeline.open, timeline.new)")) }
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {

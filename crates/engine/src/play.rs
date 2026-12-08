@@ -73,7 +73,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: "{scripts?: \"interpreted\" | \"compiled\"} (default interpreted); returns {scripts, running, runtime}",
             prompt: Prompt::None,
             mutates: Mutates::No,
-            enabled: |s| if s.is_playing() { Err("play mode is already running".to_owned()) } else { Ok(()) },
+            enabled: |s| if s.is_playing() { Err(crate::msg!("play mode is already running")) } else { Ok(()) },
             run: start,
         },
         CommandSpec {
@@ -264,7 +264,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: "{name, value?, id?}: sends the scripts of object id (or of every object) the message now, as a script's send does",
             prompt: Prompt::None,
             mutates: Mutates::No,
-            enabled: |s| if s.is_playing() { Ok(()) } else { Err("messages go to scripts while the game plays".to_owned()) },
+            enabled: |s| if s.is_playing() { Ok(()) } else { Err(crate::msg!("messages go to scripts while the game plays")) },
             run: message,
         },
     ]
@@ -296,7 +296,7 @@ fn message(session: &mut Session, params: &Value) -> Result<Value, CommandError>
         return Err(CommandError::BadParams(format!("there is no object {id}")));
     }
     let input = std::sync::Arc::clone(&session.input);
-    let Some(play) = session.play.as_mut() else { return Err(CommandError::Failed("play mode is not running".to_owned())) };
+    let Some(play) = session.play.as_mut() else { return Err(CommandError::Said(crate::msg!("play mode is not running"))) };
     match p.id {
         Some(id) => play.host.send(&mut session.scene, id, &p.name, p.value, play.time, &input),
         None => play.host.broadcast(&mut session.scene, &p.name, p.value, play.time, &input),
@@ -306,8 +306,8 @@ fn message(session: &mut Session, params: &Value) -> Result<Value, CommandError>
     Ok(json!({ "sent": p.name }))
 }
 
-pub(crate) fn playing(session: &Session) -> Result<(), String> {
-    if session.is_playing() { Ok(()) } else { Err("play mode is not running".to_owned()) }
+pub(crate) fn playing(session: &Session) -> Result<(), crate::Message> {
+    if session.is_playing() { Ok(()) } else { Err(crate::msg!("play mode is not running")) }
 }
 
 #[derive(Deserialize)]
@@ -397,24 +397,25 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     });
     #[cfg(feature = "audio")]
     if let Some(why) = sound_open.1 {
-        session.log(Level::Info, why);
+        session.say(Level::Info, why);
     }
     for problem in crate::sound::start_sources(session, None) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
-    session.log(Level::Info, format!("Play mode started: {running} of {scripts} scripts running."));
+    session.say(Level::Info, crate::msg!("Play mode started: {running} of {scripts} scripts running.", running = running, scripts = scripts));
     for problem in crate::modules::problems(session) {
-        session.log(Level::Info, problem);
+        session.say(Level::Info, problem);
     }
     crate::stream::update(session);
     for problem in input_problems {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     if let Some(problem) = saved_problem {
-        session.log(Level::Error, format!("Saved values could not be read, so play starts without them and they are not saved: {problem}"));
+        session
+            .say(Level::Error, crate::msg!("Saved values could not be read, so play starts without them and they are not saved: {problem}", problem = problem));
     }
     crate::animation::start(session);
     #[cfg(feature = "gameplay")]
@@ -437,12 +438,12 @@ fn readable_modules(session: &Session, scene: &Scene) -> Result<(), CommandError
 
 /// A script host with the project's Input Map and objects' own, and its data files, before any
 /// script starts, and what could not be read.
-fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec<String>)) -> (ScriptHost, InputAssets, Vec<String>) {
+fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec<crate::Message>)) -> (ScriptHost, InputAssets, Vec<crate::Message>) {
     let mut problems = Vec::new();
     // Scripts that cannot run as asked are interpreted, and the console says so.
     let mut host = ScriptHost::with_runtime(runtime)
         .unwrap_or_else(|why| {
-            problems.push(format!("Scripts are interpreted: {why}."));
+            problems.push(crate::msg!("Scripts are interpreted: {why}.", why = why));
             ScriptHost::new()
         })
         .with_natives(session.native_scripts.clone());
@@ -454,7 +455,7 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     host.set_layer_names(project.layers.all_names());
     match project_input(session) {
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
-        Err(problem) => problems.push(format!("The project's Input Map: {problem}")),
+        Err(problem) => problems.push(crate::msg!("The project's Input Map: {problem}", problem = problem)),
     }
     let mut assets = InputAssets::new();
     problems.extend(sync_object_input(session, &host, &mut assets));
@@ -474,7 +475,7 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
 
 /// The shapes Mesh and Convex Colliders take from model files, each file read once, and what
 /// went wrong: a collider whose model cannot be read or shaped is a box of its size, and says so.
-fn collider_models(session: &Session) -> (ColliderModels, Vec<String>) {
+fn collider_models(session: &Session) -> (ColliderModels, Vec<crate::Message>) {
     use bayleaf_render::assets::collision::ColliderMesh;
     use bayleaf_scene::components::{Collider, ColliderShape, Mesh};
     let scene = session.scene();
@@ -486,7 +487,7 @@ fn collider_models(session: &Session) -> (ColliderModels, Vec<String>) {
         let (Some(key), Some(path)) = (collider.model_key(mesh), collider.model_path(mesh)) else {
             if collider.shape.from_model() {
                 let name = scene.name(id).unwrap_or_default();
-                problems.push(format!("{name}: its Collider takes its shape from a model, but there is none; it is a box of its size."));
+                problems.push(crate::msg!("{name}: its Collider takes its shape from a model, but there is none; it is a box of its size.", name = name));
             }
             continue;
         };
@@ -505,7 +506,7 @@ fn collider_models(session: &Session) -> (ColliderModels, Vec<String>) {
             Ok(shape) => {
                 models.insert(key, shape);
             }
-            Err(why) => problems.push(format!("Collider model {path}: {why}; its colliders are boxes of their size.")),
+            Err(why) => problems.push(crate::msg!("Collider model {path}: {why}; its colliders are boxes of their size.", path = path, why = why)),
         }
     }
     (models, problems)
@@ -555,10 +556,10 @@ pub(crate) fn add_scene(session: &mut Session, loaded: &Scene, parent: Option<ba
     let roots = session.scene.import(&objects, parent, None).map_err(|e| e.to_string())?;
     start_scripts_of(session, &roots)?;
     for problem in crate::sound::start_sources(session, Some(&roots)) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, Some(&roots)) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     drain(session);
     Ok(roots)
@@ -578,7 +579,7 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         if let Some(play) = session.play.as_mut() {
             play.loaded.push((relative.to_owned(), roots.clone()));
         }
-        session.log(Level::Info, format!("Added the scene {relative}."));
+        session.say(Level::Info, crate::msg!("Added the scene {relative}.", relative = relative));
         return Ok(roots);
     }
     // What the scripts said so far reaches the console before their host goes.
@@ -608,14 +609,14 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         }
     }
     for problem in problems {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
-    session.log(Level::Info, format!("Loaded the scene {relative}."));
+    session.say(Level::Info, crate::msg!("Loaded the scene {relative}.", relative = relative));
     for problem in crate::sound::start_sources(session, None) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     #[cfg(feature = "gameplay")]
     spawn_player(session);
@@ -637,7 +638,7 @@ pub(crate) fn unload_scene(session: &mut Session, relative: &str) -> Result<usiz
             removed += session.scene.delete_object(root).unwrap_or(0);
         }
     }
-    session.log(Level::Info, format!("Removed the scene {relative}."));
+    session.say(Level::Info, crate::msg!("Removed the scene {relative}.", relative = relative));
     Ok(removed)
 }
 
@@ -698,16 +699,16 @@ fn console_read(session: &mut Session, params: &Value) -> Result<Value, CommandE
 fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
     keep_saved(session);
-    let play = session.play.take().ok_or_else(|| CommandError::Failed("play mode is not running".to_owned()))?;
+    let play = session.play.take().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
     session.scene = Scene::from_doc(&play.snapshot)?;
     session.animation.clear();
-    session.log(Level::Info, format!("Play mode stopped after {:.2} s; the scene is back as it was.", play.time));
+    session.say(Level::Info, crate::msg!("Play mode stopped after {time} s; the scene is back as it was.", time = format!("{:.2}", play.time)));
     Ok(json!({ "time": play.time }))
 }
 
 fn pause(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
-    let play = session.play.as_mut().ok_or_else(|| CommandError::Failed("play mode is not running".to_owned()))?;
+    let play = session.play.as_mut().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
     play.paused = !play.paused;
     Ok(json!({ "paused": play.paused }))
 }
@@ -832,7 +833,7 @@ fn step_parts(session: &mut Session, dt: f32) {
             play.input_assets = assets;
         }
         for problem in problems {
-            session.log(Level::Error, problem);
+            session.say(Level::Error, problem);
         }
         #[cfg(all(feature = "physics", feature = "gameplay"))]
         let gameplay = crate::modules::is_on(session, "gameplay");
@@ -902,7 +903,7 @@ fn step_parts(session: &mut Session, dt: f32) {
             play.since_reload_check = 0.0;
             let reloaded = play.host.reload_changed(&mut session.scene, play.time, &input);
             for name in reloaded {
-                session.log(Level::Info, format!("Reloaded {name}; its scripts restarted."));
+                session.say(Level::Info, crate::msg!("Reloaded {name}; its scripts restarted.", name = name));
             }
         }
         drain(session);
@@ -917,11 +918,11 @@ fn drain(session: &mut Session) {
     let name = |session: &Session, id| session.scene.name(id).unwrap_or("Object").to_owned();
     for line in logs {
         let who = name(session, line.object);
-        session.log(Level::Info, format!("[{who} · {}] {}", line.script, line.text));
+        session.say(Level::Info, crate::msg!("[{who} · {script}] {text}", who = who, script = line.script, text = line.text));
     }
     for fault in faults {
         let who = name(session, fault.object);
-        session.log(Level::Error, format!("[{who} · {}] script stopped: {}", fault.script, fault.error));
+        session.say(Level::Error, crate::msg!("[{who} · {script}] script stopped: {error}", who = who, script = fault.script, error = fault.error));
     }
 }
 
@@ -1008,38 +1009,50 @@ fn apply_requests(session: &mut Session) {
                 if let Err(error) = crate::timeline_play::set_playing(session, object, play) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
                     let target = session.scene.name(object).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] cannot {} the Keyframe Animation of {target}: {error}", if play { "play" } else { "stop" }));
+                    session.say(
+                        Level::Error,
+                        crate::msg!(
+                            "[{who}] cannot {value} the Keyframe Animation of {target}: {error}",
+                            who = who,
+                            value = if play { "play" } else { "stop" },
+                            target = target,
+                            error = error
+                        ),
+                    );
                 }
             }
             Request::PlaySoundAt { by, path, position, volume } => {
                 if let Err(error) = crate::sound::play_at(session, &path, position, volume) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] cannot play {path}: {error}"));
+                    session.say(Level::Error, crate::msg!("[{who}] cannot play {path}: {error}", who = who, path = path, error = error));
                 }
             }
             Request::LoadScene { by, path, additive } => {
                 if let Err(error) = load_scene(session, &path, additive) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] could not load the scene {path}: {error}"));
+                    session.say(Level::Error, crate::msg!("[{who}] could not load the scene {path}: {error}", who = who, path = path, error = error));
                 }
             }
             Request::UnloadScene { by, path } => {
                 if let Err(error) = unload_scene(session, &path) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] could not unload the scene {path}: {error}"));
+                    session.say(Level::Error, crate::msg!("[{who}] could not unload the scene {path}: {error}", who = who, path = path, error = error));
                 }
             }
             Request::Spawn { by, prefab, position } => {
                 if let Err(error) = spawn(session, &prefab, position) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] could not spawn {prefab}: {error}"));
+                    session.say(Level::Error, crate::msg!("[{who}] could not spawn {prefab}: {error}", who = who, prefab = prefab, error = error));
                 }
             }
             Request::SetLayer { by, object, layer } => {
                 if let Err(error) = crate::layers::put_on(&mut session.scene, object, layer) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
                     let target = session.scene.name(object).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] could not put {target} on layer {layer}: {error}"));
+                    session.say(
+                        Level::Error,
+                        crate::msg!("[{who}] could not put {target} on layer {layer}: {error}", who = who, target = target, layer = layer, error = error),
+                    );
                 }
             }
             Request::SetLighting { by, field, value } => crate::play_lighting::apply(session, by, &field, value),
@@ -1057,7 +1070,17 @@ fn apply_requests(session: &mut Session) {
                 if let Err(error) = result {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
                     let target = session.scene.name(object).unwrap_or("Object").to_owned();
-                    session.log(Level::Error, format!("[{who}] could not set {field} of {target}'s {component}: {error}"));
+                    session.say(
+                        Level::Error,
+                        crate::msg!(
+                            "[{who}] could not set {field} of {target}'s {component}: {error}",
+                            who = who,
+                            field = field,
+                            target = target,
+                            component = component,
+                            error = error
+                        ),
+                    );
                 }
             }
         }
@@ -1068,7 +1091,7 @@ fn apply_requests(session: &mut Session) {
 fn sound_problem(session: &mut Session, by: bayleaf_core::StableId, object: bayleaf_core::StableId, error: &str) {
     let who = session.scene.name(by).unwrap_or("Object").to_owned();
     let target = session.scene.name(object).unwrap_or("Object").to_owned();
-    session.log(Level::Error, format!("[{who}] cannot play the sound of {target}: {error}"));
+    session.say(Level::Error, crate::msg!("[{who}] cannot play the sound of {target}: {error}", who = who, target = target, error = error));
 }
 
 /// Applies a script's push or velocity change: `apply` gives `None` without physics (a build
@@ -1087,7 +1110,7 @@ fn physics_request(
         Some(true) => {}
         Some(false) => {
             let target = session.scene.name(object).unwrap_or("Object").to_owned();
-            session.log(Level::Error, format!("[{who}] {target} {missing}"));
+            session.say(Level::Error, crate::msg!("[{who}] {target} {missing}", who = who, target = target, missing = missing));
         }
         None => {
             if std::mem::replace(&mut play.told_no_physics, true) {
@@ -1095,7 +1118,7 @@ fn physics_request(
             }
             let why =
                 if cfg!(any(feature = "physics", feature = "physics2d")) { "physics is off in the project settings" } else { "this build has no physics" };
-            session.log(Level::Error, format!("[{who}] {why}; impulses and velocities do nothing"));
+            session.say(Level::Error, crate::msg!("[{who}] {why}; impulses and velocities do nothing", who = who, why = why));
         }
     }
 }
@@ -1172,7 +1195,7 @@ fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physic
         Some(physics) => ask(physics),
         None => {
             if !crate::project_cmds::settings_of(session).physics.enabled {
-                return Err(CommandError::Failed("physics is off in the project settings".to_owned()));
+                return Err(CommandError::Said(crate::msg!("physics is off in the project settings")));
             }
             build_physics(session, collider_models(session).0).and_then(|physics| ask(&physics))
         }
@@ -1198,7 +1221,7 @@ fn hit_value(session: &Session, hit: Option<bayleaf_physics::RayHit>) -> Value {
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn cast(_: &mut Session, p: RaycastParams, layers: u32) -> Result<Value, CommandError> {
     let _ = (p.distance, p.all, layers);
-    Err(CommandError::Failed("this build has no physics".to_owned()))
+    Err(CommandError::Said(crate::msg!("this build has no physics")))
 }
 
 #[derive(Deserialize)]
@@ -1321,7 +1344,7 @@ fn overlap(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapP
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn overlap(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &OverlapParams, layers: u32) -> Result<Value, CommandError> {
     let _ = (shape, p.rotation, layers);
-    Err(CommandError::Failed("this build has no physics".to_owned()))
+    Err(CommandError::Said(crate::msg!("this build has no physics")))
 }
 
 #[cfg(any(feature = "physics", feature = "physics2d"))]
@@ -1342,7 +1365,7 @@ fn cast_shape(session: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastS
 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
 fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapeParams, layers: u32) -> Result<Value, CommandError> {
     let _ = (shape, p.distance, p.all, layers);
-    Err(CommandError::Failed("this build has no physics".to_owned()))
+    Err(CommandError::Said(crate::msg!("this build has no physics")))
 }
 
 /// Input Map assets read in a play session, by path: their maps, or why they could not be read.
@@ -1367,7 +1390,7 @@ fn project_input(session: &Session) -> Result<Option<std::sync::Arc<bayleaf_scri
 /// Gives each object with an Input Map component its own map state (starting with the
 /// component's map when it names one), and drops those of objects that are gone. Returns what
 /// went wrong with assets read for the first time and with starting maps.
-fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAssets) -> Vec<String> {
+fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAssets) -> Vec<crate::Message> {
     let mut problems = Vec::new();
     let wanted: Vec<(bayleaf_core::StableId, bayleaf_scene::components::InputMap)> = session
         .scene
@@ -1384,7 +1407,7 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
             let maps = assets.entry(component.asset.clone()).or_insert_with(|| {
                 let loaded = crate::input_cmds::load_maps(session, std::path::Path::new(&component.asset));
                 if let Err(problem) = &loaded {
-                    problems.push(format!("Input Map {}: {problem}", component.asset));
+                    problems.push(crate::msg!("Input Map {asset}: {problem}", asset = component.asset, problem = problem));
                 }
                 loaded
             });
@@ -1392,7 +1415,13 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
             let mut state = bayleaf_script::actions::InputState::new(std::sync::Arc::clone(maps));
             if !component.start.is_empty() && !state.set_active(&component.start) {
                 let name = session.scene.name(id).unwrap_or("Object");
-                problems.push(format!("[{name}] Input Map {} has no map {}; it starts with {}", component.asset, component.start, state.active()));
+                problems.push(crate::msg!(
+                    "[{name}] Input Map {asset} has no map {start}; it starts with {state}",
+                    name = name,
+                    asset = component.asset,
+                    start = component.start,
+                    state = state.active()
+                ));
             }
             set.objects.insert(id, state);
         }
@@ -1441,7 +1470,10 @@ fn spawn_player(session: &mut Session) {
         transform.scale = scale;
     });
     if let Err(error) = placed {
-        session.log(Level::Error, format!("Game Rules could not place the player {}: {error}", rules.player_prefab));
+        session.say(
+            Level::Error,
+            crate::msg!("Game Rules could not place the player {player_prefab}: {error}", player_prefab = rules.player_prefab, error = error),
+        );
     }
 }
 
@@ -1465,7 +1497,7 @@ fn apply_rules(session: &mut Session) {
         restarted.push(session.scene.name(id).unwrap_or("Player").to_owned());
     }
     for name in restarted {
-        session.log(Level::Info, format!("[{name}] fell and starts over at the Player Start"));
+        session.say(Level::Info, crate::msg!("[{name}] fell and starts over at the Player Start", name = name));
     }
     let Some(play) = session.play.as_mut() else { return };
     if bayleaf_gameplay::rules::time_up(&rules, play.time) {
@@ -1482,7 +1514,7 @@ fn report_outcome(session: &mut Session, input: &std::sync::Arc<bayleaf_script::
         return;
     }
     play.host.broadcast(&mut session.scene, if won { "gameWon" } else { "gameLost" }, 0.0, play.time, input);
-    session.log(Level::Info, if won { "Game won." } else { "Game lost." }.to_owned());
+    session.say(Level::Info, if won { crate::msg!("Game won.") } else { crate::msg!("Game lost.") });
     apply_requests(session);
     keep_saved(session);
 }
@@ -1523,11 +1555,11 @@ fn keep_saved(session: &mut Session) {
     }
     *on_disk = saved.clone();
     if session.project_dir().is_none() {
-        session.log(Level::Info, "Saved values are kept only in a project; open or make one to keep them between plays.".to_owned());
+        session.say(Level::Info, crate::msg!("Saved values are kept only in a project; open or make one to keep them between plays."));
         return;
     }
     if let Err(error) = crate::saved::write_saved(session, &saved) {
-        session.log(Level::Error, format!("Saved values could not be written: {error}"));
+        session.say(Level::Error, crate::msg!("Saved values could not be written: {error}", error = error));
     }
 }
 
@@ -1584,7 +1616,7 @@ fn game_state_set(session: &mut Session, params: &Value) -> Result<Value, Comman
         (None, true) => bayleaf_script::Scope::Saved,
         (None, false) => bayleaf_script::Scope::Game,
     };
-    let play = session.play.as_mut().ok_or_else(|| CommandError::Failed("the game state exists only in play mode".to_owned()))?;
+    let play = session.play.as_mut().ok_or_else(|| CommandError::Said(crate::msg!("the game state exists only in play mode")))?;
     if !play.host.with_state(|state| state.set(scope, &p.name, p.value)) {
         return Err(CommandError::BadParams(format!(
             "give a name of 1 to 64 bytes and a finite number; a state holds at most {} values",
@@ -1602,7 +1634,7 @@ fn game_saved_clear(session: &mut Session, params: &Value) -> Result<Value, Comm
         play.host.with_state(|state| state.saved.clear());
         play.saved_on_disk = Some(std::collections::BTreeMap::new());
     }
-    session.log(Level::Info, "Saved values cleared.".to_owned());
+    session.say(Level::Info, crate::msg!("Saved values cleared."));
     Ok(json!({ "removed": removed }))
 }
 
@@ -1635,10 +1667,10 @@ fn spawn_with(session: &mut Session, prefab: &str, place: impl FnOnce(&mut bayle
     session.scene.set(id, bayleaf_scene::components::Prefab::new(prefab)).map_err(|e| e.to_string())?;
     start_scripts_of(session, &[id])?;
     for problem in crate::sound::start_sources(session, Some(&[id])) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, Some(&[id])) {
-        session.log(Level::Error, problem);
+        session.say(Level::Error, problem);
     }
     Ok(id)
 }
@@ -1663,7 +1695,7 @@ fn start_scripts_of(session: &mut Session, roots: &[bayleaf_core::StableId]) -> 
     for (object, index, error) in play.host.load_files(&scripts, &mut session.scene, play.time, &input) {
         let who = session.scene.name(object).unwrap_or("Object").to_owned();
         let script = scripts.iter().find(|(o, i, _, _)| (*o, *i) == (object, index)).map(|(_, _, _, s)| s.display_name()).unwrap_or_default();
-        session.log(Level::Error, format!("[{who} · {script}] {error}"));
+        session.say(Level::Error, crate::msg!("[{who} · {script}] {error}", who = who, script = script, error = error));
     }
     Ok(())
 }

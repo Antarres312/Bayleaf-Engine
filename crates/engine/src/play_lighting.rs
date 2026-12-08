@@ -28,7 +28,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 fn play_lighting(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let Value::Object(changes) = params else { return Err(CommandError::ParamsNotObject) };
     if !session.is_playing() {
-        return Err(CommandError::Failed("the game is not playing".to_owned()));
+        return Err(CommandError::Said(crate::msg!("the game is not playing")));
     }
     let mut lighting = current(session);
     for (field, value) in changes {
@@ -127,7 +127,7 @@ pub(crate) fn apply(session: &mut Session, by: bayleaf_core::StableId, field: &s
         }
         Err(error) => {
             let who = session.scene.name(by).unwrap_or("Object").to_owned();
-            session.log(Level::Error, format!("[{who}] could not set the lighting's {field}: {error}"));
+            session.say(Level::Error, crate::msg!("[{who}] could not set the lighting's {field}: {error}", who = who, field = field, error = error));
         }
     }
 }

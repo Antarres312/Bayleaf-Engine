@@ -50,6 +50,25 @@ pub fn tf(template: &str, args: &[(&str, &str)]) -> String {
     craft_i18n::fmt(tl(template), args)
 }
 
+/// A message the engine worded, in the editor's language: its English template translated (a
+/// count's in the form the language gives it), then filled in with its values (which stay as they
+/// are: names, numbers, files, others' messages).
+pub fn said(message: &bayleaf_engine::Message) -> String {
+    match message.count {
+        Some((n, other)) => craft_i18n::fmt(&tn(n, message.template, other), &message.pairs()),
+        None => tf(message.template, &message.pairs()),
+    }
+}
+
+/// What a command's failure says, in the editor's language where the engine worded it.
+pub fn failure(error: &bayleaf_engine::CommandError) -> String {
+    match error {
+        // The command's label comes before it where it is shown, so the reason is enough.
+        bayleaf_engine::CommandError::Said(message) | bayleaf_engine::CommandError::Disabled { reason: message, .. } => said(message),
+        other => other.to_string(),
+    }
+}
+
 /// A count's wording in the editor's language: `one` and `other` are the English forms, with
 /// `{n}` for the number.
 pub fn tn(n: u64, one: &str, other: &str) -> String {

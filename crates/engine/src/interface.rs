@@ -154,7 +154,7 @@ impl Session {
     /// The player did something to `element` of `object`'s interface: the change is kept, and the
     /// object's scripts get `pressed:<name>` or `changed:<name>` with the new value.
     pub fn interface_input(&mut self, object: StableId, element: &str, input: Input) -> Result<(), String> {
-        crate::play::playing(self)?;
+        crate::play::playing(self).map_err(|m| m.to_string())?;
         if let Input::Clicked(message) = input {
             if message.is_empty() || message.len() > bayleaf_script::MAX_MESSAGE_NAME {
                 return Err("an On Click message has 1 to 64 bytes".to_owned());
@@ -242,7 +242,10 @@ pub(crate) fn apply(session: &mut Session, by: StableId, object: StableId, eleme
             Ok(made) => Some(made),
             Err(problem) => {
                 let who = session.scene.name(by).unwrap_or("Object").to_owned();
-                session.log(crate::Level::Error, format!("[{who}] cannot add {element:?} to the interface: {problem}"));
+                session.say(
+                    crate::Level::Error,
+                    crate::msg!("[{who}] cannot add {element} to the interface: {problem}", who = who, element = format!("{:?}", element), problem = problem),
+                );
                 return;
             }
         },
@@ -405,7 +408,7 @@ fn layout_set(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let p: LayoutSetParams = parse(params)?;
     p.layout.validate().map_err(CommandError::BadParams)?;
     let path = checked(session, &p.path, bayleaf_interface::LAYOUT_EXTENSION, Access::Write)?;
-    std::fs::write(&path, p.layout.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, p.layout.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(json!({ "path": path }))
 }
 
@@ -416,7 +419,7 @@ fn edit_layout<T>(session: &Session, path: &Path, change: impl FnOnce(&mut Layou
     let mut layout = Layout::load(&path).map_err(CommandError::Failed)?;
     let out = change(&mut layout).map_err(CommandError::BadParams)?;
     layout.validate().map_err(CommandError::BadParams)?;
-    std::fs::write(&path, layout.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, layout.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(out)
 }
 
@@ -570,7 +573,7 @@ fn element_save_as_part(session: &mut Session, params: &Value) -> Result<Value, 
     }
     let to = checked(session, Path::new(&p.to), bayleaf_interface::LAYOUT_EXTENSION, Access::Write)?;
     if to.exists() {
-        return Err(CommandError::Failed(format!("{} already exists; pick another name", to.display())));
+        return Err(CommandError::Said(crate::msg!("{to} already exists; pick another name", to = to.display())));
     }
     let source = checked(session, &p.path, bayleaf_interface::LAYOUT_EXTENSION, Access::Read)?;
     let host = Layout::load(&source).map_err(CommandError::Failed)?;
@@ -591,9 +594,9 @@ fn element_save_as_part(session: &mut Session, params: &Value) -> Result<Value, 
         Ok(())
     })?;
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
     }
-    std::fs::write(&to, part.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", to.display())))?;
+    std::fs::write(&to, part.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {to}: {e}", to = to.display(), e = e)))?;
     Ok(json!({ "path": to }))
 }
 
@@ -615,17 +618,17 @@ fn style_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let p: StyleSetParams = parse(params)?;
     p.style.validate().map_err(CommandError::BadParams)?;
     let path = checked(session, &p.path, bayleaf_interface::STYLE_EXTENSION, Access::Write)?;
-    std::fs::write(&path, p.style.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, p.style.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(json!({ "path": path }))
 }
 
 /// The playing object's interface, read, as it shows now: its elements, whether it shows at all,
 /// and its style files.
 fn playing_interface(session: &Session, id: StableId) -> Result<(Element, bool, Vec<StyleSheet>), CommandError> {
-    crate::play::playing(session).map_err(CommandError::Failed)?;
+    crate::play::playing(session).map_err(CommandError::Said)?;
     let component = session.scene.get::<bayleaf_scene::components::Interface>(id).ok_or_else(|| CommandError::BadParams(format!("{id} has no Interface")))?;
     if component.layout.is_empty() {
-        return Err(CommandError::Failed("the Interface names no layout file".to_owned()));
+        return Err(CommandError::Said(crate::msg!("the Interface names no layout file")));
     }
     let allow = |p: &Path| session.allowed(p, Access::Read).map_err(|e| e.to_string());
     let loaded = load_with(&session.script_dir(), &component.layout, &allow).map_err(CommandError::Failed)?;

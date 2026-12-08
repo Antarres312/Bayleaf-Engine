@@ -57,8 +57,8 @@ pub fn problems(graph: &Graph) -> Vec<Problem> {
     result.err().unwrap_or_default()
 }
 
-fn has_graph(session: &Session) -> Result<(), String> {
-    if session.graph.is_some() { Ok(()) } else { Err(NO_GRAPH.to_owned()) }
+fn has_graph(session: &Session) -> Result<(), crate::Message> {
+    if session.graph.is_some() { Ok(()) } else { Err(crate::msg!("open or create a graph first")) }
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
@@ -203,7 +203,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 fn open_script(session: &mut Session) -> Result<&mut Graph, CommandError> {
     let (graph, catalog) = open(session)?;
     if catalog.domain != bayleaf_script::visual::CATALOG.domain {
-        return Err(CommandError::Failed("only visual scripts have variables, functions and a menu path".to_owned()));
+        return Err(CommandError::Said(crate::msg!("only visual scripts have variables, functions and a menu path")));
     }
     Ok(graph)
 }
@@ -576,8 +576,8 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         session.activate_graph(id)?;
         return graph_get(session, &Value::Null);
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
-    let graph = Graph::from_json(&text, catalog).map_err(|e| CommandError::Failed(format!("{}: {e}", path.display())))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let graph = Graph::from_json(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
     session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty: false });
     graph_get(session, &Value::Null)
 }
@@ -592,13 +592,13 @@ struct SaveParams {
 fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SaveParams = parse(params)?;
     let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(NO_GRAPH.to_owned()))?;
-    let catalog = doc.catalog().ok_or_else(|| CommandError::Failed("unknown graph domain".to_owned()))?;
+    let catalog = doc.catalog().ok_or_else(|| CommandError::Said(crate::msg!("unknown graph domain")))?;
     let path = p.path.or_else(|| doc.path.clone()).ok_or_else(|| CommandError::BadParams("this graph has no file yet; give a path".to_owned()))?;
     if path.extension().is_none_or(|e| e != catalog.extension) {
         return Err(CommandError::BadParams(format!("{} files end in .{}", catalog.label, catalog.extension)));
     }
     let path = session.allowed(&path, Access::Write)?;
-    std::fs::write(&path, doc.graph.to_json()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, doc.graph.to_json()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     if let Some(doc) = session.graph.as_mut() {
         doc.path = Some(path.clone());
         doc.dirty = false;
@@ -697,7 +697,7 @@ fn output_types(graph: &Graph) -> Vec<Value> {
 /// The open graph and its catalog, for an edit.
 fn open(session: &mut Session) -> Result<(&mut Graph, &'static Catalog), CommandError> {
     let doc = session.graph.as_mut().ok_or_else(|| CommandError::Failed(NO_GRAPH.to_owned()))?;
-    let catalog = catalog_for_domain(&doc.graph.domain).ok_or_else(|| CommandError::Failed("unknown graph domain".to_owned()))?;
+    let catalog = catalog_for_domain(&doc.graph.domain).ok_or_else(|| CommandError::Said(crate::msg!("unknown graph domain")))?;
     Ok((&mut doc.graph, catalog))
 }
 
@@ -819,7 +819,7 @@ fn link_remove(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let p: PinRef = parse(params)?;
     let (graph, _) = open(session)?;
     match graph.disconnect(&p) {
-        0 => Err(CommandError::Failed(format!("node {} pin \"{}\" has no links", p.node, p.pin))),
+        0 => Err(CommandError::Said(crate::msg!("node {node} pin \"{pin}\" has no links", node = p.node, pin = p.pin))),
         removed => Ok(json!({ "removed": removed })),
     }
 }
@@ -836,7 +836,7 @@ struct NodesParams {
 /// The ids in `ids` that are not nodes of `graph`, refused so a typo does not copy nothing quietly.
 fn known(graph: &Graph, ids: &[u32]) -> Result<(), CommandError> {
     match ids.iter().find(|id| graph.node(**id).is_none()) {
-        Some(id) => Err(CommandError::Failed(format!("there is no node {id}"))),
+        Some(id) => Err(CommandError::Said(crate::msg!("there is no node {id}", id = id))),
         None if ids.is_empty() => Err(CommandError::BadParams("name at least one node".to_owned())),
         None => Ok(()),
     }
@@ -864,7 +864,7 @@ fn node_paste(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let (graph, catalog) = open(session)?;
     let pasted = graph.paste(catalog, &fragment, p.offset.unwrap_or(DUPLICATE_OFFSET)).map_err(failed)?;
     if pasted.ids.is_empty() {
-        return Err(CommandError::Failed(format!("nothing to paste: a graph has only one {}", pasted.skipped.join(", "))));
+        return Err(CommandError::Said(crate::msg!("nothing to paste: a graph has only one {skipped}", skipped = pasted.skipped.join(", "))));
     }
     Ok(json!({ "nodes": pasted.ids, "skipped": pasted.skipped }))
 }
@@ -876,7 +876,7 @@ fn node_duplicate(session: &mut Session, params: &Value) -> Result<Value, Comman
     let fragment = graph.copy(&p.nodes);
     let pasted = graph.paste(catalog, &fragment, DUPLICATE_OFFSET).map_err(failed)?;
     if pasted.ids.is_empty() {
-        return Err(CommandError::Failed(format!("nothing to duplicate: a graph has only one {}", pasted.skipped.join(", "))));
+        return Err(CommandError::Said(crate::msg!("nothing to duplicate: a graph has only one {skipped}", skipped = pasted.skipped.join(", "))));
     }
     Ok(json!({ "nodes": pasted.ids, "skipped": pasted.skipped }))
 }

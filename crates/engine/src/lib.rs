@@ -94,6 +94,8 @@ impl DrawPaths {
 pub fn draw_paths(session: &Session) -> DrawPaths {
     DrawPaths { modules: DRAW_PATHS.iter().map(|p| p.module).filter(|m| modules::is_on(session, m)).collect() }
 }
+pub use bayleaf_core::message::Message;
+pub(crate) use bayleaf_core::msg;
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;
@@ -114,13 +116,16 @@ pub enum CommandError {
     #[error("unknown command: {0}")]
     Unknown(String),
     #[error("command {id} is disabled: {reason}")]
-    Disabled { id: String, reason: String },
+    Disabled { id: String, reason: Message },
     #[error("params must be a JSON object, null or omitted")]
     ParamsNotObject,
     #[error("invalid params: {0}")]
     BadParams(String),
     #[error("{0}")]
     Failed(String),
+    /// A failure the engine words itself, which a front end can show in its own language.
+    #[error("{0}")]
+    Said(bayleaf_core::message::Message),
 }
 
 impl From<bayleaf_scene::SceneError> for CommandError {
@@ -170,14 +175,14 @@ impl Snapshot {
     }
 
     fn to_scene(&self) -> Result<Scene, CommandError> {
-        let Self::Scene(bytes) = self else { return Err(CommandError::Failed("this undo step is not a scene".to_owned())) };
-        let doc: SceneDoc = serde_json::from_slice(bytes).map_err(|e| CommandError::Failed(format!("the undo step cannot be read: {e}")))?;
+        let Self::Scene(bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a scene"))) };
+        let doc: SceneDoc = serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))?;
         Ok(Scene::from_doc(&doc)?)
     }
 
     fn to_graph(&self) -> Result<bayleaf_graph::Graph, CommandError> {
-        let Self::Graph(_, bytes) = self else { return Err(CommandError::Failed("this undo step is not a graph".to_owned())) };
-        serde_json::from_slice(bytes).map_err(|e| CommandError::Failed(format!("the undo step cannot be read: {e}")))
+        let Self::Graph(_, bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a graph"))) };
+        serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))
     }
 }
 
@@ -264,7 +269,12 @@ pub enum Level {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ConsoleLine {
     pub level: Level,
+    /// The line in English, as agents and the command line read it.
     pub text: String,
+    /// The line as the engine worded it, for a front end to show in its own language; `None` for
+    /// what others wrote (scripts, the physics library).
+    #[serde(skip)]
+    pub message: Option<bayleaf_core::message::Message>,
 }
 
 /// Console lines kept; older ones are dropped.
@@ -370,7 +380,16 @@ impl Session {
     }
 
     fn log(&mut self, level: Level, text: String) {
-        self.console.push(ConsoleLine { level, text });
+        self.push_line(ConsoleLine { level, text, message: None });
+    }
+
+    /// Writes a line the engine words itself to the console (see [`ConsoleLine::message`]).
+    pub(crate) fn say(&mut self, level: Level, message: bayleaf_core::message::Message) {
+        self.push_line(ConsoleLine { level, text: message.to_string(), message: Some(message) });
+    }
+
+    fn push_line(&mut self, line: ConsoleLine) {
+        self.console.push(line);
         if self.console.len() > CONSOLE_LIMIT {
             let excess = self.console.len() - CONSOLE_LIMIT;
             self.console.drain(..excess);
@@ -449,7 +468,11 @@ impl Session {
     /// Refuses a command that needs the scene itself while a prefab is open.
     fn no_prefab_open(&self, what: &str) -> Result<(), CommandError> {
         match self.prefab_edits.last() {
-            Some(edit) => Err(CommandError::Failed(format!("{what}: the prefab {} is open; save it and go back first (prefab.close)", edit.source))),
+            Some(edit) => Err(CommandError::Said(crate::msg!(
+                "{what}: the prefab {source} is open; save it and go back first (prefab.close)",
+                what = what,
+                source = edit.source
+            ))),
             None => Ok(()),
         }
     }
@@ -580,7 +603,7 @@ impl Session {
 }
 
 pub(crate) type RunFn = fn(&mut Session, &Value) -> Result<Value, CommandError>;
-pub(crate) type EnabledFn = fn(&Session) -> Result<(), String>;
+pub(crate) type EnabledFn = fn(&Session) -> Result<(), Message>;
 
 /// What a front end has to ask the user for before running a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -652,6 +675,9 @@ pub struct CommandInfo {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<String>,
+    /// Why it is disabled, as the engine worded it, for a front end to show in its own language.
+    #[serde(skip)]
+    pub disabled_message: Option<Message>,
 }
 
 /// Registry of every command the engine knows.
@@ -708,7 +734,8 @@ impl CommandRegistry {
                     params: c.params,
                     prompt: c.prompt,
                     enabled: state.is_ok(),
-                    disabled_reason: state.err(),
+                    disabled_reason: state.as_ref().err().map(ToString::to_string),
+                    disabled_message: state.err(),
                 }
             })
             .collect()
@@ -792,13 +819,13 @@ fn parse<T: DeserializeOwned>(params: &Value) -> Result<T, CommandError> {
     serde_json::from_value(value).map_err(|e| CommandError::BadParams(e.to_string()))
 }
 
-fn always(_: &Session) -> Result<(), String> {
+fn always(_: &Session) -> Result<(), crate::Message> {
     Ok(())
 }
 
 /// For commands that would lose or save play-mode state: scene files, undo and redo.
-fn not_playing(session: &Session) -> Result<(), String> {
-    if session.is_playing() { Err("stop play mode first".to_owned()) } else { Ok(()) }
+fn not_playing(session: &Session) -> Result<(), crate::Message> {
+    if session.is_playing() { Err(crate::msg!("stop play mode first")) } else { Ok(()) }
 }
 
 #[cfg(test)]

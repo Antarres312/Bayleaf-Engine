@@ -87,12 +87,12 @@ mod imp {
 
     /// Sound for a new play session: heard when the session turns sound on, the project uses the
     /// Sound module and there is a device.
-    pub(crate) fn open(session: &Session) -> (Audio, Option<String>) {
+    pub(crate) fn open(session: &Session) -> (Audio, Option<crate::Message>) {
         if !session.sound || !crate::modules::is_on(session, "audio") {
             return (Audio::silent(bayleaf_audio::SILENT_RATE), None);
         }
         let audio = Audio::open();
-        let why = audio.silent_because.clone().map(|why| format!("Sounds play silently: {why}."));
+        let why = audio.silent_because.clone().map(|why| crate::msg!("Sounds play silently: {why}.", why = why));
         (audio, why)
     }
 
@@ -137,7 +137,7 @@ mod imp {
 
     /// Starts the Audio Sources that play on start: the whole scene's (`roots` `None`), or those of
     /// objects under `roots`. Returns what could not play.
-    pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<String> {
+    pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
         if !crate::modules::is_on(session, "audio") {
             return Vec::new();
         }
@@ -153,7 +153,7 @@ mod imp {
         for id in starting {
             if let Err(why) = play_object(session, id) {
                 let who = session.scene.name(id).unwrap_or("Object").to_owned();
-                problems.push(format!("[{who}] cannot play its sound: {why}"));
+                problems.push(crate::msg!("[{who}] cannot play its sound: {why}", who = who, why = why));
             }
         }
         problems
@@ -211,7 +211,7 @@ mod imp {
         Err(NO_SOUND.to_owned())
     }
 
-    pub(crate) fn start_sources(_: &mut Session, _: Option<&[StableId]>) -> Vec<String> {
+    pub(crate) fn start_sources(_: &mut Session, _: Option<&[StableId]>) -> Vec<crate::Message> {
         Vec::new()
     }
 

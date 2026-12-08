@@ -87,7 +87,7 @@ fn refresh(editor: &mut Editor, window: &mut ExportWindow) {
         return;
     }
     let params = check_params(window);
-    let result = editor.registry.execute(&mut editor.session, "project.export.check", &params).map_err(|e| e.to_string());
+    let result = editor.registry.execute(&mut editor.session, "project.export.check", &params).map_err(|e| crate::i18n::failure(&e));
     window.report = Some((wanted, result));
 }
 

@@ -388,7 +388,8 @@ pub fn settings_of(session: &Session) -> ProjectSettings {
 
 impl ProjectFile {
     pub(crate) fn read(path: &Path) -> Result<Self, CommandError> {
-        let text = bayleaf_core::files::read_to_string(path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
+        let text =
+            bayleaf_core::files::read_to_string(path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
         // A newer project may hold what this program cannot read: say so before reading the rest.
         #[derive(Deserialize)]
         struct Head {
@@ -399,15 +400,21 @@ impl ProjectFile {
             && head.format == PROJECT_FORMAT
             && head.version > PROJECT_VERSION
         {
-            return Err(CommandError::Failed(format!(
-                "{} is a version {} Bayleaf project, newer than this program reads (up to version {PROJECT_VERSION}); open it with a newer Bayleaf, or export the game again with a player built from the same engine as the editor",
-                path.display(),
-                head.version
+            return Err(CommandError::Said(crate::msg!(
+                "{path} is a version {version} Bayleaf project, newer than this program reads (up to version {project_version}); open it with a newer Bayleaf, or export the game again with a player built from the same engine as the editor",
+                path = path.display(),
+                version = head.version,
+                project_version = PROJECT_VERSION
             )));
         }
-        let file: ProjectFile = serde_json::from_str(&text).map_err(|e| CommandError::Failed(format!("{} is not a project file: {e}", path.display())))?;
+        let file: ProjectFile =
+            serde_json::from_str(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a project file: {e}", path = path.display(), e = e)))?;
         if file.format != PROJECT_FORMAT || !(1..=PROJECT_VERSION).contains(&file.version) {
-            return Err(CommandError::Failed(format!("{} is not a version {PROJECT_VERSION} Bayleaf project", path.display())));
+            return Err(CommandError::Said(crate::msg!(
+                "{path} is not a version {project_version} Bayleaf project",
+                path = path.display(),
+                project_version = PROJECT_VERSION
+            )));
         }
         let mut file = file;
         if let Some(modules) = file.modules.as_mut() {
@@ -424,7 +431,7 @@ impl ProjectFile {
 
     pub(crate) fn write(&self, path: &Path) -> Result<(), CommandError> {
         let text = serde_json::to_string_pretty(self).map_err(|e| CommandError::Failed(e.to_string()))?;
-        std::fs::write(path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     }
 }
 
@@ -498,7 +505,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| {
-                if s.project_dir().is_some() { Ok(()) } else { Err("open a project first; scenes outside a project use the default settings".to_owned()) }
+                if s.project_dir().is_some() { Ok(()) } else { Err(crate::msg!("open a project first; scenes outside a project use the default settings")) }
             },
             run: project_settings_set,
         },
@@ -519,8 +526,8 @@ struct SettingsParams {
 fn project_settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SettingsParams = crate::parse(params)?;
     p.settings.check()?;
-    let dir = session.project_dir().ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
-    let file = project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
+    let file = project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
     let mut project = ProjectFile::read(&path)?;
     project.settings = p.settings;
@@ -551,7 +558,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let p: NewParams = parse(params)?;
     let dir = session.allowed(&p.path, Access::Write)?;
     if dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
-        return Err(CommandError::Failed(format!("{} already exists and is not empty; pick a new folder", dir.display())));
+        return Err(CommandError::Said(crate::msg!("{dir} already exists and is not empty; pick a new folder", dir = dir.display())));
     }
     let name = p.name.unwrap_or_else(|| dir.file_name().map_or_else(|| "New Game".to_owned(), |n| n.to_string_lossy().into_owned()));
     let name = name.trim();
@@ -581,9 +588,9 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let write = |relative: &str, text: &str| -> Result<(), CommandError> {
         let path = dir.join(relative);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", parent.display())))?;
+            std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
         }
-        std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     };
     let project = ProjectFile {
         format: PROJECT_FORMAT.to_owned(),
@@ -636,7 +643,9 @@ fn project_open(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let p: PathParams = parse(params)?;
     let path = session.allowed(&p.path, Access::Read)?;
     let file = if bayleaf_core::files::is_dir(&path) {
-        project_file_in(&path).ok_or_else(|| CommandError::Failed(format!("{} has no .{PROJECT_EXTENSION} file", path.display())))?
+        project_file_in(&path).ok_or_else(|| {
+            CommandError::Said(crate::msg!("{path} has no .{project_extension} file", path = path.display(), project_extension = PROJECT_EXTENSION))
+        })?
     } else {
         path
     };
@@ -699,11 +708,14 @@ fn move_inline_actions(session: &mut Session, file: &Path, dir: &Path, project: 
         updated.settings.input = InputSettings { map: relative.clone(), actions: None };
         updated.version = PROJECT_VERSION;
         let text = serde_json::to_string_pretty(&updated).map_err(|e| CommandError::Failed(e.to_string()))?;
-        std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     })();
     match moved {
-        Ok(()) => session.log(crate::Level::Info, format!("The project's input actions moved into {relative} (map Default), chosen in Project Settings.")),
-        Err(error) => session.log(crate::Level::Info, format!("The project's input actions stay in the project file for now: {error}")),
+        Ok(()) => session.say(
+            crate::Level::Info,
+            crate::msg!("The project's input actions moved into {relative} (map Default), chosen in Project Settings.", relative = relative),
+        ),
+        Err(error) => session.say(crate::Level::Info, crate::msg!("The project's input actions stay in the project file for now: {error}", error = error)),
     }
 }
 
@@ -720,7 +732,7 @@ fn project_info(session: &mut Session, params: &Value) -> Result<Value, CommandE
         return Err(CommandError::BadParams("project.info takes no params".to_owned()));
     }
     let Some(dir) = session.project_dir() else { return Ok(Value::Null) };
-    let file = project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    let file = project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let project = ProjectFile::read(&file)?;
     Ok(json!({ "path": dir, "name": project.name, "mainScene": project.main_scene }))
 }

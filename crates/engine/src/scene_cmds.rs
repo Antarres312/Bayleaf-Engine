@@ -44,7 +44,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             mutates: Mutates::No,
             enabled: |s| {
                 crate::not_playing(s)?;
-                if s.scene_path.is_some() { Ok(()) } else { Err("the scene has no file yet; use Save Scene As".to_owned()) }
+                if s.scene_path.is_some() { Ok(()) } else { Err(crate::msg!("the scene has no file yet; use Save Scene As")) }
             },
             run: scene_save,
         },
@@ -382,7 +382,7 @@ fn scene_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
 
 fn scene_save(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     session.no_prefab_open("saving the scene")?;
-    let path = session.scene_path.clone().ok_or_else(|| CommandError::Failed("the scene has no file yet; use Save Scene As".to_owned()))?;
+    let path = session.scene_path.clone().ok_or_else(|| CommandError::Said(crate::msg!("the scene has no file yet; use Save Scene As")))?;
     let path = session.allowed(&path, crate::confine::Access::Write)?;
     session.scene.save(&path)?;
     session.dirty = false;
@@ -458,9 +458,11 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let aspect = p.width as f32 / p.height as f32;
     let viewport = bayleaf_render::Viewport::new(p.width as f32, p.height as f32);
     let (camera, source) = match p.camera {
-        Some(id) => {
-            (bayleaf_render::object_camera(scene, id, viewport).ok_or_else(|| CommandError::Failed(format!("object {id} has no camera component")))?, "object")
-        }
+        Some(id) => (
+            bayleaf_render::object_camera(scene, id, viewport)
+                .ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no camera component", id = id)))?,
+            "object",
+        ),
         None => match bayleaf_render::scene_camera(scene, viewport) {
             Some(view) => (view, "scene"),
             None => {
@@ -624,7 +626,7 @@ fn object_duplicate(session: &mut Session, params: &Value) -> Result<Value, Comm
     let objects = scene.export(&[p.id])?;
     let parent = scene.parent(p.id);
     let index = scene.children(parent).iter().position(|c| *c == p.id).map(|i| i + 1);
-    let copy = *scene.import(&objects, parent, index)?.first().ok_or_else(|| CommandError::Failed("nothing was copied".to_owned()))?;
+    let copy = *scene.import(&objects, parent, index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("nothing was copied")))?;
     let name = next_name(scene, parent, scene.name(p.id).unwrap_or("Object"));
     scene.set_component(copy, "name", Value::String(name))?;
     Ok(json!({ "id": copy }))
@@ -695,25 +697,25 @@ fn object_step(session: &mut Session, params: &Value, step: Step) -> Result<Valu
     let p: IdParams = parse(params)?;
     let scene = &session.scene;
     if !scene.contains(p.id) {
-        return Err(CommandError::Failed(format!("no object with id {}", p.id)));
+        return Err(CommandError::Said(crate::msg!("no object with id {id}", id = p.id)));
     }
     let parent = scene.parent(p.id);
     let siblings = scene.children(parent);
     let index = siblings.iter().position(|s| *s == p.id).unwrap_or(0);
     let (new_parent, new_index) = match step {
-        Step::Up => (parent, Some(index.checked_sub(1).ok_or_else(|| CommandError::Failed("the object is already first".to_owned()))?)),
+        Step::Up => (parent, Some(index.checked_sub(1).ok_or_else(|| CommandError::Said(crate::msg!("the object is already first")))?)),
         Step::Down => {
             if index + 1 >= siblings.len() {
-                return Err(CommandError::Failed("the object is already last".to_owned()));
+                return Err(CommandError::Said(crate::msg!("the object is already last")));
             }
             (parent, Some(index + 1))
         }
         Step::Indent => {
             let previous = index.checked_sub(1).and_then(|i| siblings.get(i)).copied();
-            (Some(previous.ok_or_else(|| CommandError::Failed("there is no previous object to move into".to_owned()))?), None)
+            (Some(previous.ok_or_else(|| CommandError::Said(crate::msg!("there is no previous object to move into")))?), None)
         }
         Step::Outdent => {
-            let old_parent = parent.ok_or_else(|| CommandError::Failed("the object is already at the root".to_owned()))?;
+            let old_parent = parent.ok_or_else(|| CommandError::Said(crate::msg!("the object is already at the root")))?;
             let grandparent = scene.parent(old_parent);
             let at = scene.children(grandparent).iter().position(|s| *s == old_parent).map_or(0, |i| i + 1);
             (grandparent, Some(at))
@@ -751,7 +753,7 @@ struct ScriptPropertyParams {
 
 fn scripts_of(session: &Session, id: StableId) -> Result<Scripts, CommandError> {
     if !session.scene.contains(id) {
-        return Err(CommandError::Failed(format!("no object with id {id}")));
+        return Err(CommandError::Said(crate::msg!("no object with id {id}", id = id)));
     }
     Ok(session.scene.get::<Scripts>(id).cloned().unwrap_or_default())
 }

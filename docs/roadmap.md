@@ -107,6 +107,11 @@ Items earlier milestones left open, and gaps found while building the sample gam
   KTX2 waits for a reader in craft-libs.)
 - **Languages.** Right-to-left languages once the layout mirrors; the engine's own messages
   (command errors, the console, the CLI) through the translation system (AA 16 departure).
+  (Done but right-to-left: what the engine says to people (command errors, why a command is
+  unavailable, console lines, play's problems) is an English template with its values, which the
+  editor shows in its language, counts in the language's own forms; agents, the CLI and log files
+  read the English. Left: mirroring the editor for right-to-left languages, which are not offered
+  until then: the docked panels, toolbars, inspector rows and status bar each name a side today.)
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
   layout of wrapped text inside fixed-size boxes.
 

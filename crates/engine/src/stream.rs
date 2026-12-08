@@ -174,7 +174,7 @@ fn split_command(session: &mut Session, params: &Value) -> Result<Value, Command
         let relative = format!("{folder}/cell_{x}_{z}.bscene");
         let path = session.allowed(&base.join(&relative), Access::Write)?;
         if path.exists() {
-            return Err(CommandError::Failed(format!("{relative} is already there; choose another folder")));
+            return Err(CommandError::Said(crate::msg!("{relative} is already there; choose another folder", relative = relative)));
         }
         let mut probe = area.clone();
         probe.scene = relative.clone();
@@ -191,9 +191,9 @@ fn split_command(session: &mut Session, params: &Value) -> Result<Value, Command
             cell.set(root, transform)?;
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", parent.display())))?;
+            std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
         }
-        cell.save(path).map_err(|e| CommandError::Failed(format!("{relative}: {e}")))?;
+        cell.save(path).map_err(|e| CommandError::Said(crate::msg!("{relative}: {e}", relative = relative, e = e)))?;
     }
     let world = session.scene.create_object(None, "Streamed World")?;
     let mut listed = Vec::new();
@@ -208,7 +208,10 @@ fn split_command(session: &mut Session, params: &Value) -> Result<Value, Command
         session.scene.set(id, StreamedArea { scene: relative.clone(), ..area.clone() })?;
         listed.push(json!({ "id": id, "scene": relative, "objects": objects.len() }));
     }
-    session.log(Level::Info, format!("Split {moved} objects into {} Streamed Areas in {folder}.", listed.len()));
+    session.say(
+        Level::Info,
+        crate::msg!("Split {moved} objects into {listed} Streamed Areas in {folder}.", moved = moved, listed = listed.len(), folder = folder),
+    );
     Ok(json!({ "world": world, "areas": listed, "moved": moved }))
 }
 
@@ -249,7 +252,7 @@ mod imp {
             && let Some(play) = session.play.as_mut()
             && !std::mem::replace(&mut play.told_streaming, true)
         {
-            session.log(Level::Info, "Streamed Areas wait for a camera: the scene has none.".to_owned());
+            session.say(Level::Info, crate::msg!("Streamed Areas wait for a camera: the scene has none."));
         }
         let areas: Vec<Area> = found
             .into_iter()
@@ -298,7 +301,7 @@ mod imp {
 
     fn log_failure(session: &mut Session, id: StableId, scene: &str, why: &str) {
         let who = session.scene.name(id).unwrap_or("Object").to_owned();
-        session.log(Level::Error, format!("[{who} · Streamed Area] {scene} could not be added: {why}"));
+        session.say(Level::Error, crate::msg!("[{who} · Streamed Area] {scene} could not be added: {why}", who = who, scene = scene, why = why));
     }
 
     pub(super) fn states(session: &Session) -> Result<Known, String> {
@@ -355,7 +358,7 @@ mod imp {
             && let Some(play) = session.play.as_mut()
             && !std::mem::replace(&mut play.told_streaming, true)
         {
-            session.log(Level::Info, "This build has no world streaming, so Streamed Areas stay empty.".to_owned());
+            session.say(Level::Info, crate::msg!("This build has no world streaming, so Streamed Areas stay empty."));
         }
     }
 

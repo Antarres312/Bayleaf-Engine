@@ -2065,7 +2065,7 @@ fn a_project_exports_as_a_game_folder_that_runs_without_the_editor() {
     let out = base.join("out");
 
     let missing = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": base.join("nothing")}));
-    assert!(matches!(missing, Err(CommandError::Failed(m)) if m.contains("player program")), "a missing player says so");
+    assert!(matches!(&missing, Err(CommandError::Said(m)) if m.to_string().contains("player program")), "a missing player says so: {missing:?}");
     assert!(registry.execute(&mut session, "project.export", &json!({"folder": project, "player": player})).is_err(), "not into the project itself");
 
     let result = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player})).unwrap();
@@ -2197,7 +2197,7 @@ fn the_export_check_says_what_stops_an_export_for_each_platform_and_script_mode(
     // The export refuses what the check refuses, and writes nothing.
     let out = base.join("out");
     let refused = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player}));
-    assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("cannot be exported yet")), "{refused:?}");
+    assert!(matches!(&refused, Err(CommandError::Said(m)) if m.to_string().contains("cannot be exported yet")), "{refused:?}");
     assert!(!out.exists());
     std::fs::remove_dir_all(&base).ok();
 }
@@ -3835,7 +3835,7 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
 
     // Its commands refuse, naming the module, and show as unavailable.
     let refused = registry.execute(&mut session, "physics.raycast", &json!({"from": [0, 0, 0], "direction": [0, -1, 0]}));
-    assert!(matches!(&refused, Err(CommandError::Disabled { reason, .. }) if reason.contains("Physics")), "{refused:?}");
+    assert!(matches!(&refused, Err(CommandError::Disabled { reason, .. }) if reason.to_string().contains("Physics")), "{refused:?}");
     assert!(registry.list(&session).iter().any(|c| c.id == "physics.raycast" && !c.enabled));
     let object = create(&registry, &mut session, json!({"name": "Crate"}));
     let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": object, "component": component}));

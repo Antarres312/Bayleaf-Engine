@@ -343,7 +343,7 @@ pub fn names(ids: &[&str]) -> String {
 
 /// What a scene or prefab file's objects keep of modules the project has turned off, one line each,
 /// as [`problems`] says it for the open scene.
-pub fn problems_in(session: &Session, doc: &Value) -> Vec<String> {
+pub fn problems_in(session: &Session, doc: &Value) -> Vec<crate::Message> {
     let registry = bayleaf_scene::registry::ComponentRegistry::builtin();
     let label_of = |name: &str| registry.kinds().iter().find(|k| k.name == name).map(|k| k.label);
     let mut counts: Vec<(&'static Module, usize, Vec<&'static str>)> = Vec::new();
@@ -370,11 +370,11 @@ pub fn problems_in(session: &Session, doc: &Value) -> Vec<String> {
     counts
         .into_iter()
         .map(|(module, count, labels)| {
-            let objects = if count == 1 { "1 object uses".to_owned() } else { format!("{count} objects use") };
-            format!(
-                "{objects} {} of the {} module, which this project has turned off: the game will not have them (turn it on in Project Settings > Modules).",
-                labels.join(", "),
-                module.name
+            crate::msg!(count = count;
+                "1 object uses {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Project Settings > Modules).",
+                "{n} objects use {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Project Settings > Modules).",
+                components = labels.join(", "),
+                module = module.name
             )
         })
         .collect()
@@ -434,9 +434,12 @@ pub fn off_message(what: &str, module: &Module) -> String {
 }
 
 /// Refuses a command whose module the project has turned off.
-pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), String> {
+pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), crate::Message> {
     match all_off(session, |m| m.commands.contains(&id)) {
-        Some(module) => Err(off_message("This command", module)),
+        Some(module) => Err(crate::msg!(
+            "This command needs the {module} module, which this project has turned off; turn it on in Project Settings > Modules",
+            module = module.name
+        )),
         None => Ok(()),
     }
 }
@@ -504,17 +507,17 @@ pub fn objects_using_module(session: &Session, id: &str) -> usize {
 }
 
 /// What the open scene keeps of modules the project has turned off, one line each; empty when nothing.
-pub fn problems(session: &Session) -> Vec<String> {
+pub fn problems(session: &Session) -> Vec<crate::Message> {
     objects_using(session)
         .into_iter()
         .filter(|(id, count, _)| *count > 0 && !is_on(session, id))
         .filter_map(|(id, count, labels)| {
             let module = module(id)?;
-            let objects = if count == 1 { "1 object uses".to_owned() } else { format!("{count} objects use") };
-            Some(format!(
-                "{objects} {} of the {} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
-                labels.join(", "),
-                module.name
+            Some(crate::msg!(count = count;
+                "1 object uses {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
+                "{n} objects use {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
+                components = labels.join(", "),
+                module = module.name
             ))
         })
         .collect()
@@ -543,9 +546,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             mutates: Mutates::No,
             enabled: |s| {
                 if s.is_playing() {
-                    Err("stop play mode first".to_owned())
+                    Err(crate::msg!("stop play mode first"))
                 } else if s.project_dir().is_none() {
-                    Err("open a project first; scenes outside a project use every module".to_owned())
+                    Err(crate::msg!("open a project first; scenes outside a project use every module"))
                 } else {
                     Ok(())
                 }
@@ -582,7 +585,9 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         .iter()
         .map(|s| json!({ "id": s.id, "name": s.name, "description": s.description, "modules": s.modules, "sample": s.sample.is_some() }))
         .collect();
-    Ok(json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session), "starts": starts }))
+    Ok(
+        json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>(), "starts": starts }),
+    )
 }
 
 #[derive(Deserialize)]
@@ -594,8 +599,8 @@ struct SetParams {
 fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = crate::parse(params)?;
     check_list(&p.modules).map_err(CommandError::BadParams)?;
-    let dir = session.project_dir().ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
-    let file = project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
+    let file = project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
     let mut project = ProjectFile::read(&path)?;
     // In the manifest's order, so the file does not change with the order they were given in.
@@ -604,7 +609,7 @@ fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     project.version = PROJECT_VERSION;
     project.write(&path)?;
     session.modules = Some(on.clone());
-    Ok(json!({ "modules": on, "problems": problems(session) }))
+    Ok(json!({ "modules": on, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>() }))
 }
 
 #[cfg(test)]

@@ -444,7 +444,7 @@ impl Editor {
         confinement: &bayleaf_engine::confine::Confinement,
     ) -> Result<serde_json::Value, String> {
         self.session.set_confinement(Some(confinement.clone()));
-        let result = self.registry.execute(&mut self.session, command, params).map_err(|e| e.to_string());
+        let result = self.registry.execute(&mut self.session, command, params).map_err(|e| crate::i18n::failure(&e));
         self.session.set_confinement(None);
         let label = self.registry.get(command).map_or(command, |c| c.label).trim_end_matches(['…', '.']);
         self.status = match &result {
@@ -724,8 +724,8 @@ impl Editor {
                     let enabled = entry.enabled && (entry.prompt != Prompt::SelectedObject || self.selected.is_some());
                     let button = egui::Button::new(label).shortcut_text(entry.shortcut);
                     let response = ui.add_enabled(enabled, button);
-                    let response = match &entry.disabled_reason {
-                        Some(reason) => response.on_disabled_hover_text(reason),
+                    let response = match &entry.disabled_message {
+                        Some(reason) => response.on_disabled_hover_text(crate::i18n::said(reason)),
                         None => response,
                     };
                     if response.clicked() {
@@ -1266,7 +1266,7 @@ impl Editor {
                 Some(result)
             }
             Err(error) => {
-                self.status = crate::i18n::tf("{command}: {error}", &[("command", label), ("error", &error.to_string())]);
+                self.status = crate::i18n::tf("{command}: {error}", &[("command", label), ("error", &crate::i18n::failure(&error))]);
                 None
             }
         }

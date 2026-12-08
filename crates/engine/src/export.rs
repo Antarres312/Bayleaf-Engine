@@ -54,9 +54,9 @@ const SKIPPED_FOLDERS: &[&str] = &["target", "saves", "node_modules"];
 const MAX_FILES: usize = 100_000;
 
 /// Export needs an open project, outside play mode.
-fn exportable(session: &Session) -> Result<(), String> {
+fn exportable(session: &Session) -> Result<(), crate::Message> {
     not_playing(session)?;
-    if session.project_dir().is_some() { Ok(()) } else { Err("open a project first".to_owned()) }
+    if session.project_dir().is_some() { Ok(()) } else { Err(crate::msg!("open a project first")) }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -133,7 +133,7 @@ fn gather(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CommandError> {
     let (mut used, mut left) = (Vec::new(), Vec::new());
     let mut pending = vec![dir.to_path_buf()];
     while let Some(folder) = pending.pop() {
-        let entries = std::fs::read_dir(&folder).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", folder.display())))?;
+        let entries = std::fs::read_dir(&folder).map_err(|e| CommandError::Said(crate::msg!("cannot read {folder}: {e}", folder = folder.display(), e = e)))?;
         let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
         for path in entries {
@@ -150,7 +150,7 @@ fn gather(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CommandError> {
                 left.push(relative);
             }
             if used.len() > MAX_FILES {
-                return Err(CommandError::Failed(format!("the project has more than {MAX_FILES} files to export")));
+                return Err(CommandError::Said(crate::msg!("the project has more than {max_files} files to export", max_files = MAX_FILES)));
             }
         }
     }
@@ -161,7 +161,7 @@ fn gather(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CommandError> {
 
 fn export_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ExportParams = parse(params)?;
-    let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
+    let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let project = session.allowed(&project, Access::Read)?;
     let name = crate::project_cmds::project_file_in(&project)
         .and_then(|file| std::fs::read_to_string(file).ok())
@@ -176,24 +176,24 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     let report = check(session, platform, mode, p.player.as_deref())?;
     if !report.ready {
         let errors: Vec<&str> = report.findings.iter().filter(|f| f.severity == Severity::Error).map(|f| f.message.as_str()).collect();
-        return Err(CommandError::Failed(format!("the game cannot be exported yet: {}", errors.join(" "))));
+        return Err(CommandError::Said(crate::msg!("the game cannot be exported yet: {errors}", errors = errors.join(" "))));
     }
     let player = if mode == ScriptMode::Native || platform == Platform::Web { None } else { Some(player_program(session, p.player.as_deref())?) };
 
     let out = session.allowed(&p.folder.join(&name), Access::Write)?;
     if out.starts_with(&project) {
-        return Err(CommandError::Failed("export the game outside its project folder".to_owned()));
+        return Err(CommandError::Said(crate::msg!("export the game outside its project folder")));
     }
     if out.exists() && std::fs::read_dir(&out).map(|mut d| d.next().is_some()).unwrap_or(true) {
-        return Err(CommandError::Failed(format!("{} already exists and is not empty; pick another folder", out.display())));
+        return Err(CommandError::Said(crate::msg!("{out} already exists and is not empty; pick another folder", out = out.display())));
     }
 
     let (files, left) = gather(&project)?;
     // Compile every visual script first, so a broken one stops the export before anything is written.
     let mut compiled = Vec::new();
     for relative in files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_script::VISUAL_EXTENSION)) {
-        let bytes =
-            bayleaf_script::module_bytes(&project.join(relative)).map_err(|e| CommandError::Failed(format!("{} does not compile: {e}", relative.display())))?;
+        let bytes = bayleaf_script::module_bytes(&project.join(relative))
+            .map_err(|e| CommandError::Said(crate::msg!("{relative} does not compile: {e}", relative = relative.display(), e = e)))?;
         compiled.push((relative.clone(), bytes));
     }
 
@@ -208,21 +208,21 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     let natives = crate::native_export::sources(&project, &files);
     let left_out: Vec<PathBuf> = if mode == ScriptMode::Native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
     let game = crate::pack::pack(&packed_files(&project, &files, &compiled, platform, mode, &left_out)?);
-    std::fs::create_dir_all(&out).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", out.display())))?;
+    std::fs::create_dir_all(&out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
     let program = out.join(format!("{name}{}", if platform == Platform::Windows { ".exe" } else { "" }));
     // The plain player, or (native mode) one built with the game's Rust scripts in it.
     let mut pending = None;
     match &player {
         Some(player) => {
-            std::fs::copy(player, &program).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", program.display())))?;
+            std::fs::copy(player, &program).map_err(|e| CommandError::Said(crate::msg!("cannot write {program}: {e}", program = program.display(), e = e)))?;
             if platform == Platform::Windows {
                 give_icon(session, &project, &program)?;
             }
             let pack = out.join(crate::pack::PACK_FILE);
-            std::fs::write(&pack, &game).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", pack.display())))?;
+            std::fs::write(&pack, &game).map_err(|e| CommandError::Said(crate::msg!("cannot write {pack}: {e}", pack = pack.display(), e = e)))?;
         }
         None => {
-            let engine = crate::native_export::engine_source().ok_or_else(|| CommandError::Failed("the engine's source is not found".to_owned()))?;
+            let engine = crate::native_export::engine_source().ok_or_else(|| CommandError::Said(crate::msg!("the engine's source is not found")))?;
             let folder = session.allowed(&project.join(".build").join("native").join(platform.code()), Access::Write)?;
             // The program's icon: the game's, else the engine's logo.
             let icon = game_icon_data(session, &project).or_else(|| image_icon_data(&engine.join("assets").join("brand").join("bayleaf-logo.png")));
@@ -242,7 +242,16 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     }
 
     let shown = |list: &[PathBuf]| list.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
-    session.log(crate::Level::Info, format!("Exported {name} to {}: {} files, {} visual scripts compiled.", out.display(), files.len(), compiled.len()));
+    session.say(
+        crate::Level::Info,
+        crate::msg!(
+            "Exported {name} to {out}: {files} files, {compiled} visual scripts compiled.",
+            name = name,
+            out = out.display(),
+            files = files.len(),
+            compiled = compiled.len()
+        ),
+    );
     Ok(json!({
         "path": out,
         "program": program,
@@ -269,11 +278,11 @@ fn packed_files(
         let full = project.join(relative);
         let mut bytes = match compiled.iter().find(|(f, _)| f == relative) {
             Some((_, bytes)) => bytes.clone(),
-            None => std::fs::read(&full).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", full.display())))?,
+            None => std::fs::read(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {full}: {e}", full = full.display(), e = e)))?,
         };
         if relative.extension().is_some_and(|e| e == crate::project_cmds::PROJECT_EXTENSION) && relative.parent() == Some(Path::new("")) {
-            let text = String::from_utf8(bytes).map_err(|e| CommandError::Failed(format!("{} is not text: {e}", full.display())))?;
-            bytes = with_mode(&text, platform, mode).map_err(|e| CommandError::Failed(format!("{}: {e}", full.display())))?.into_bytes();
+            let text = String::from_utf8(bytes).map_err(|e| CommandError::Said(crate::msg!("{full} is not text: {e}", full = full.display(), e = e)))?;
+            bytes = with_mode(&text, platform, mode).map_err(|e| CommandError::Said(crate::msg!("{full}: {e}", full = full.display(), e = e)))?.into_bytes();
         }
         packed.push((relative.to_string_lossy().replace('\\', "/"), bytes));
     }
@@ -294,7 +303,7 @@ struct WebExport<'a> {
 
 /// Writes a game for the web: `index.html`, the web player and the game's files in one pack.
 fn export_web(session: &mut Session, web: &WebExport<'_>) -> Result<Value, CommandError> {
-    let failed = |what: &Path, e: std::io::Error| CommandError::Failed(format!("cannot write {}: {e}", what.display()));
+    let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot write {what}: {e}", what = what.display(), e = e));
     let folder = crate::web_export::player_folder(web.player).ok_or_else(|| CommandError::Failed(WEB_PLAYER_MISSING.to_owned()))?;
     let folder = session.allowed(&folder, Access::Read)?;
     let packed = packed_files(web.project, web.files, web.compiled, Platform::Web, web.mode, &[])?;
@@ -689,7 +698,7 @@ pub fn program_system(path: &Path) -> Option<Platform> {
 fn linux_files(out: &Path, name: &str, project: &Path) -> Result<(), CommandError> {
     let write = |file: &str, text: &str| {
         let path = out.join(file);
-        std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     };
     let icon = crate::project_cmds::project_file_in(project)
         .and_then(|f| std::fs::read_to_string(f).ok())
@@ -699,7 +708,8 @@ fn linux_files(out: &Path, name: &str, project: &Path) -> Result<(), CommandErro
         .map(|i| project.join(i))
         .filter(|p| p.is_file());
     if let Some(icon) = &icon {
-        std::fs::copy(icon, out.join("icon.png")).map_err(|e| CommandError::Failed(format!("cannot copy the icon {}: {e}", icon.display())))?;
+        std::fs::copy(icon, out.join("icon.png"))
+            .map_err(|e| CommandError::Said(crate::msg!("cannot copy the icon {icon}: {e}", icon = icon.display(), e = e)))?;
     }
     // Quotes and backslashes cannot reach the entry: the name has only letters, digits, spaces, - and _.
     let icon_line = if icon.is_some() { "Icon=icon.png\n" } else { "" };
@@ -735,7 +745,7 @@ fn image_icon_data(path: &Path) -> Option<Vec<u8>> {
 /// one; says so in the console when the player carries no icon to replace.
 fn give_icon(session: &mut Session, project: &Path, program: &Path) -> Result<(), CommandError> {
     let Some(icon) = game_icon_data(session, project) else { return Ok(()) };
-    let failed = |e: std::io::Error| CommandError::Failed(format!("cannot write the icon into {}: {e}", program.display()));
+    let failed = |e: std::io::Error| CommandError::Said(crate::msg!("cannot write the icon into {program}: {e}", program = program.display(), e = e));
     let mut bytes = std::fs::read(program).map_err(failed)?;
     if bayleaf_core::program_icon::replace(&mut bytes, &icon) {
         std::fs::write(program, bytes).map_err(failed)
@@ -761,7 +771,7 @@ fn player_program(session: &Session, given: Option<&Path>) -> Result<PathBuf, Co
     match given {
         Some(path) => session.allowed(path, Access::Read),
         None => {
-            let here = std::env::current_exe().map_err(|e| CommandError::Failed(format!("cannot find this program: {e}")))?;
+            let here = std::env::current_exe().map_err(|e| CommandError::Said(crate::msg!("cannot find this program: {e}", e = e)))?;
             let program = |name: &str| here.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             let size = |path: &Path| std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
             let fitting = PLAYERS.iter().map(|name| program(name)).filter(|p| p.is_file() && lacking_modules(session, p).is_empty()).min_by_key(|p| size(p));
@@ -933,7 +943,7 @@ fn player_findings(session: &Session, project: &Path, platform: Platform, mode: 
 /// scripts that compile, Rust scripts built from their latest sources, files the scenes name, and
 /// how each script would run.
 pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Option<&Path>) -> Result<Report, CommandError> {
-    let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
+    let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let project = session.allowed(&project, Access::Read)?;
     let mut findings = Vec::new();
     let mut found = |severity: Severity, message: String, file: Option<String>| findings.push(Finding { severity, message, file });
