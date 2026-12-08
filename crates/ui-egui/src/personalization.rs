@@ -80,13 +80,59 @@ pub struct Personalization {
     /// Where the Scene view's tool palette sits, as last dragged there.
     pub palette: PalettePlace,
     /// Transform's Scale keeps its proportions in the Inspector: one axis changed changes the others
-    /// by the same factor.
+    /// by the same factor. The Bounds tool sizes objects the same way while it is on.
     pub link_scale: bool,
+    /// The steps the Scene view's tools go in with Shift held.
+    pub snap: SnapSteps,
 }
 
 impl Default for Personalization {
     fn default() -> Self {
-        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false, palette: PalettePlace::default(), link_scale: false }
+        Self {
+            theme: ThemeChoice::Auto,
+            tree_lines: true,
+            stripes: true,
+            compact: false,
+            palette: PalettePlace::default(),
+            link_scale: false,
+            snap: SnapSteps::default(),
+        }
+    }
+}
+
+/// The steps a drag in the Scene view goes in with Shift held; with Ctrl and Shift, a tenth of them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SnapSteps {
+    /// Scene units a move or a Bounds edge goes by.
+    pub distance: f32,
+    /// Degrees a turn goes by.
+    pub angle: f32,
+    /// What a size (Scale) goes by.
+    pub size: f32,
+}
+
+impl Default for SnapSteps {
+    fn default() -> Self {
+        Self { distance: 1.0, angle: 15.0, size: 0.1 }
+    }
+}
+
+/// Smallest and largest steps the settings take.
+pub const SNAP_RANGE: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
+
+impl SnapSteps {
+    /// The steps a drag goes in with the keys held now: these with Shift, a tenth of them with Ctrl
+    /// and Shift, none without Shift. Steps out of range (a hand-edited settings file) are put back
+    /// in it.
+    pub fn held(self, modifiers: egui::Modifiers) -> Option<Self> {
+        if !modifiers.shift {
+            return None;
+        }
+        let fine = if modifiers.command { 0.1 } else { 1.0 };
+        let step = |v: f32, default: f32| if v.is_finite() { v.clamp(*SNAP_RANGE.start(), *SNAP_RANGE.end()) * fine } else { default * fine };
+        let defaults = Self::default();
+        Some(Self { distance: step(self.distance, defaults.distance), angle: step(self.angle, defaults.angle), size: step(self.size, defaults.size) })
     }
 }
 

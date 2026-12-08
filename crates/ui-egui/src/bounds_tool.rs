@@ -1,6 +1,7 @@
 //! The Bounds tool: grips on the selected object's bounds, on the edges and corners of one face.
-//! Dragging an edge or corner sizes the object from the opposite side (Shift keeps its
-//! proportions, Alt sizes it from its centre); dragging inside the face moves it. In the 2D view
+//! Dragging an edge or corner sizes the object from the opposite side (Alt sizes it from its
+//! centre, and with Scale's proportions linked every axis follows); dragging inside the face moves
+//! it. Shift makes the pointer go in the snap distance, Ctrl and Shift in a tenth of it. In the 2D view
 //! the face is the object's XY plane; in 3D it is the face of its box toward the view. Each drag
 //! changes the Transform through `scene.component.set`, as one undo step.
 
@@ -78,12 +79,29 @@ impl Grip {
 }
 
 /// How the pointer sizes the object.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Sizing {
-    /// Shift: every axis by the same factor.
+    /// Scale's proportions linked: every axis by the same factor.
     pub keep_proportions: bool,
     /// Alt: the centre stays and both sides move.
     pub from_centre: bool,
+    /// Shift: the pointer's way from where it was pressed goes in steps of this many scene units
+    /// along each of the face's axes, so edges and moves go by whole steps.
+    pub snap: Option<f32>,
+}
+
+/// `to` moved so that its way from `from` along each of `face`'s axes is whole steps of `step`
+/// scene units (the object's own units times its `scale`).
+fn stepped(face: &Face, scale: Vec3, from: Vec3, to: Vec3, step: f32) -> Vec3 {
+    let mut snapped = to;
+    for axis in face.axes {
+        let size = scale[axis].abs();
+        if size > f32::EPSILON {
+            let way = (to[axis] - from[axis]) * size;
+            snapped[axis] = from[axis] + (way / step).round() * step / size;
+        }
+    }
+    snapped
 }
 
 /// The smallest a side is sized down to, as a share of its size when the drag began.
@@ -98,6 +116,10 @@ pub(crate) fn dragged(start: &Transform, face: &Face, grip: Grip, from: Vec3, to
         DQuat::from_euler(EulerRot::XYZ, rx, ry, rz)
     };
     let scale = DVec3::from(start.scale.map(f64::from));
+    let to = match sizing.snap {
+        Some(step) if step > 0.0 => stepped(face, scale.as_vec3(), from, to, step),
+        _ => to,
+    };
     let mut moved = start.clone();
     if grip == Grip::INSIDE {
         let by = rotation * (scale * (to - from).as_dvec3());
@@ -260,7 +282,8 @@ pub(crate) fn edit(
             && drag.object == id
             && let Some(to) = on_face(projector, drag.world, &drag.face, pointer)
         {
-            let sizing = ui.input(|i| Sizing { keep_proportions: i.modifiers.shift, from_centre: i.modifiers.alt });
+            let snap = editor.personalization.snap.held(ui.input(|i| i.modifiers)).map(|s| s.distance);
+            let sizing = Sizing { keep_proportions: editor.personalization.link_scale, from_centre: ui.input(|i| i.modifiers.alt), snap };
             let moved = dragged(&drag.start, &drag.face, drag.grip, drag.from, to, sizing);
             if moved != local && moved.is_finite() {
                 let key = format!("bounds {}", editor.gesture);
@@ -337,17 +360,34 @@ mod tests {
     }
 
     #[test]
-    fn a_corner_with_shift_keeps_proportions_and_with_alt_keeps_the_centre() {
+    fn a_corner_with_linked_proportions_keeps_them_and_with_alt_keeps_the_centre() {
         let start = Transform { scale: [2.0, 1.0, 1.0], ..Transform::default() };
         let face = square();
         let corner = Grip { x: 1, y: 1 };
-        let keep = dragged(&start, &face, corner, face.point(corner), Vec3::new(1.5, 0.6, 0.0), Sizing { keep_proportions: true, from_centre: false });
+        let keep =
+            dragged(&start, &face, corner, face.point(corner), Vec3::new(1.5, 0.6, 0.0), Sizing { keep_proportions: true, from_centre: false, snap: None });
         assert!((keep.scale[0] / keep.scale[1] - 2.0).abs() < 1e-5, "the width stays twice the height: {keep:?}");
         let low = Vec3::new(-0.5, -0.5, 0.0);
         assert!(world_of(&keep, low).distance(world_of(&start, low)) < 1e-5, "the opposite corner stays");
-        let centred = dragged(&start, &face, corner, face.point(corner), Vec3::new(1.0, 1.0, 0.0), Sizing { keep_proportions: false, from_centre: true });
+        let centred =
+            dragged(&start, &face, corner, face.point(corner), Vec3::new(1.0, 1.0, 0.0), Sizing { keep_proportions: false, from_centre: true, snap: None });
         assert!(DVec3::from(centred.position).distance(DVec3::from(start.position)) < 1e-6, "the centre stays: {centred:?}");
         assert!(centred.scale[0] > start.scale[0] && centred.scale[1] > start.scale[1]);
+    }
+
+    #[test]
+    fn with_a_snap_step_edges_and_moves_go_by_whole_steps_from_where_they_were() {
+        // 2 wide at 0.3: its right edge at 1.3, so steps of 0.5 take it to 1.8 or 2.3, not to 1.5.
+        let start = Transform { position: [0.3, 0.0, 0.0], scale: [2.0, 1.0, 1.0], ..Transform::default() };
+        let face = square();
+        let right = Grip { x: 1, y: 0 };
+        let snap = Sizing { snap: Some(0.5), ..Sizing::default() };
+        let wider = dragged(&start, &face, right, face.point(right), Vec3::new(0.85, 0.0, 0.0), snap);
+        assert!((wider.scale[0] - 2.5).abs() < 1e-5, "0.7 units of pointer is one step of 0.5: {wider:?}");
+        let moved = dragged(&start, &face, Grip::INSIDE, Vec3::ZERO, Vec3::new(0.32, 0.1, 0.0), snap);
+        assert!((DVec3::from(moved.position) - DVec3::new(0.8, 0.0, 0.0)).length() < 1e-5, "0.64 across is one step, 0.1 up none: {moved:?}");
+        let free = dragged(&start, &face, right, face.point(right), Vec3::new(0.85, 0.0, 0.0), Sizing::default());
+        assert!((free.scale[0] - 2.7).abs() < 1e-5, "without it the edge follows the pointer: {free:?}");
     }
 
     #[test]

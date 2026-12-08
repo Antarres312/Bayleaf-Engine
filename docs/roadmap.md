@@ -167,7 +167,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   from the opposite side (Shift keeps proportions, Alt sizes from the centre), dragging inside
   moves it. In 2D on the XY plane; in 3D on the face toward the view. One undo step per drag.
   (Done as the Bounds Tool, since "Rect tool" is another engine's name for its own: the grips sit on
-  the box around the object's drawn shapes, and a drag sets its Transform.)
+  the box around the object's drawn shapes, and a drag sets its Transform. Since: proportions follow Scale's
+  link in the Inspector, and Shift moves edges and the object in whole snap steps, Ctrl and Shift in
+  tenths of them; the Scene view's Snap menu sets the steps for the handles too.)
 - **Scene view keys.** W Move, E Rotate, R Scale, T the Rect tool above; the other tools' keys move
   so none clash, and the palette's tooltips and the key list say the new ones. (Done: Erase Tiles
   moved from E to X; the rest kept C, B and I.)
@@ -212,7 +214,7 @@ Items earlier milestones left open, and gaps found while building the sample gam
   to the selection instead of replacing it. Hidden objects and those of hidden helpers are left out,
   and children are selected with their own shapes, not through their parent. A rectangle drawn in a
   theme token colour while dragging; Escape cancels it. Screen readers hear how many objects were
-  selected. Ctrl on a handle still snaps the drag.
+  selected. Shift on a handle snaps the drag (Ctrl and Shift by a tenth of the step).
   (Done: a shape counts when its whole box on screen is inside the rectangle; the scene has no
   hidden objects or helper switches for icons yet, so everything drawn takes part. The hint above
   the view says how many were selected for a few seconds, as a live region.)

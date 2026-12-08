@@ -230,9 +230,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     particles_bar(editor, ui);
     let mut view = std::mem::take(&mut editor.scene_view);
     step_preview(&mut view, editor, ui);
-    if let Some(command) = toolbar(&mut view, editor, ui) {
+    let mut snap = editor.personalization.snap;
+    if let Some(command) = toolbar(&mut view, editor, ui, &mut snap) {
         editor.dispatch(command, &serde_json::Value::Null, None);
     }
+    editor.personalization.snap = snap;
     if !view.framed_once && editor.session.scene().object_count() > 0 {
         view.frame_selection(editor);
         view.framed_once = true;
@@ -364,8 +366,8 @@ fn particles_bar(editor: &mut Editor, ui: &mut egui::Ui) {
     });
 }
 
-/// View controls and the play controls. Returns a play command to run.
-fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&'static str> {
+/// View controls and the play controls, and the steps tools snap to. Returns a play command to run.
+fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) -> Option<&'static str> {
     let mut command = None;
     ui.horizontal(|ui| {
         command = play_controls(ui, &editor.session);
@@ -386,11 +388,23 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&
             .on_hover_text(tl("Draw the joints of every model with a skeleton; selected objects always show theirs"));
         ui.checkbox(&mut view.show_effects, tl("Effects"))
             .on_hover_text(tl("Show the scene's post-processing (its settings name the asset); off, the plain picture"));
+        snap_menu(ui, snap);
         ui.separator();
         // Shortened with an ellipsis when the view is narrow; hovering shows all of it.
         // While a handle is dragged: how to move it in steps.
+        let steps = || {
+            let number = |v: f32| format!("{}", (f64::from(v) * 1000.0).round() / 1000.0);
+            [("distance", number(snap.distance)), ("angle", number(snap.angle)), ("size", number(snap.size))]
+        };
+        let stepped;
         let hint = if view.gizmo_drag.is_some() {
-            "Hold Ctrl to go in steps: whole units, 15°, tenths of a size"
+            let [d, a, s] = steps();
+            stepped = crate::i18n::tf("Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them", &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]);
+            stepped.as_str()
+        } else if view.bounds_drag.is_some() {
+            let [d, ..] = steps();
+            stepped = crate::i18n::tf("Shift: steps of {distance} · Ctrl+Shift: a tenth · Alt: from the centre", &[(d.0, &d.1)]);
+            stepped.as_str()
         } else if view.flying {
             "W A S D: move · Q E: down, up · Shift: faster · Scroll: speed"
         } else {
@@ -404,10 +418,32 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&
             ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((SAID_FOR - (now - when)).max(0.0)));
         } else {
-            ui.add(egui::Label::new(egui::RichText::new(tl(hint)).weak()).truncate());
+            ui.add(
+                egui::Label::new(egui::RichText::new(if view.gizmo_drag.is_some() || view.bounds_drag.is_some() { hint } else { tl(hint) }).weak()).truncate(),
+            );
         }
     });
     command
+}
+
+/// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too).
+fn snap_menu(ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) {
+    let range = crate::personalization::SNAP_RANGE;
+    ui.menu_button(tl("Snap"), |ui| {
+        ui.label(egui::RichText::new(tl("Hold Shift while dragging to go in these steps; Ctrl and Shift, a tenth of them.")).small());
+        egui::Grid::new("snap steps").num_columns(2).show(ui, |ui| {
+            for (label, value, suffix) in [("Move by", &mut snap.distance, ""), ("Turn by", &mut snap.angle, "°"), ("Size by", &mut snap.size, "")] {
+                let name = ui.label(tl(label));
+                ui.add(egui::DragValue::new(value).range(range.clone()).speed(0.01).max_decimals(3).suffix(suffix)).labelled_by(name.id);
+                ui.end_row();
+            }
+        });
+        if ui.button(tl("Reset")).clicked() {
+            *snap = crate::personalization::SnapSteps::default();
+        }
+    })
+    .response
+    .on_hover_text(tl("The steps Shift snaps moves, turns, sizes and the Bounds tool to"));
 }
 
 /// Play, or Pause and Stop with the time played, in a horizontal row. Returns a play command to run.
@@ -622,7 +658,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
             // Every changed object, under one merge key: the whole drag is one undo step.
             let key = format!("gizmo {}", editor.gesture);
-            for (object, moved) in gizmo::drag_to(&projector, &drag, pointer, ui.input(|i| i.modifiers.command)) {
+            let snap = editor.personalization.snap.held(ui.input(|i| i.modifiers));
+            for (object, moved) in gizmo::drag_to(&projector, &drag, pointer, snap) {
                 let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
                 if current.as_ref() != Some(&moved) {
                     editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
