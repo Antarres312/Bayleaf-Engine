@@ -845,9 +845,8 @@ fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Project
     let painter = ui.painter().with_clip_rect(clip);
     for (id, world) in scene.world_matrices() {
         let Some(camera) = scene.get::<Camera>(id) else { continue };
-        // Out to a few times the handles' length, so the lines keep a size to read at any zoom.
-        let at = (world.w_axis.truncate() - projector.origin).as_vec3();
-        let reach = gizmo::handle_length(projector, at) * 3.0;
+        // A size in the scene, the same at any zoom, like the objects around it.
+        let reach = CAMERA_VIEW_REACH;
         let selected = editor.selected == Some(id) || editor.also_selected.contains(&id);
         let stroke = if selected { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.text_muted) };
         for (a, b) in camera_view_lines(world, camera, game, reach, projector.origin) {
@@ -857,6 +856,10 @@ fn paint_camera_views(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Project
         }
     }
 }
+
+/// How far from a camera its view lines reach at most, in scene units: a far plane thousands of
+/// units away would fill the view.
+const CAMERA_VIEW_REACH: f32 = 10.0;
 
 /// The edges of what a camera placed by `world` sees in a picture of `viewport`, measured from
 /// `origin`: its near plane's outline, its far plane's, and the four lines between their corners

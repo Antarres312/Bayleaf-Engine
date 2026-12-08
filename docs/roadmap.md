@@ -136,8 +136,8 @@ Items earlier milestones left open, and gaps found while building the sample gam
   selected one in the accent colour; both from theme tokens, and hidden with the other helpers.
   (Done: each camera's near and far outlines and the edges between them, a box for an
   orthographic camera, which a 2D view sees as the rectangle the game shows; shaped by the Game
-  view's last picture (its pixels too, for pixel art), and reaching a few handle lengths, so a far
-  plane thousands of units away keeps a size to read. They replace the line toward where the
+  view's last picture (its pixels too, for pixel art), and reaching at most 10 units, so a far
+  plane thousands of units away does not fill the view. They replace the line toward where the
   camera looks.)
 
 - **Add Component finds by typing.** Today it is a menu of folders to open one by one. A search field
