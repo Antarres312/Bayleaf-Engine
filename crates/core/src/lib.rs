@@ -8,6 +8,7 @@ pub use web_time as time;
 
 pub mod files;
 pub mod hash;
+pub mod program_icon;
 
 use std::fmt;
 

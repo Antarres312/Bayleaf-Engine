@@ -72,6 +72,14 @@ fn open(registry: &CommandRegistry, session: &mut Session, game: &Path) -> Resul
         registry.execute(session, "project.open", &json!({ "path": game }))
     };
     let opened = opened.map_err(|e| format!("Cannot open {}: {e}", game.display()))?;
+    // A player built without a module the game uses would leave part of it out: say so instead.
+    let missing: Vec<&str> = bayleaf_engine::modules::missing_from_build(session).iter().map(|m| m.id).collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "This player was built without {}, which the game uses; export the game again, and the export picks a player that has them.",
+            bayleaf_engine::modules::names(&missing)
+        ));
+    }
     // Scripts run the way the game was exported: interpreted, or compiled to machine code.
     let mode = bayleaf_engine::export::chosen_mode(session, bayleaf_engine::export::Platform::current());
     registry.execute(session, "play.start", &json!({ "scripts": mode.runtime() })).map_err(|e| format!("The game cannot start: {e}"))?;
@@ -291,6 +299,7 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
 
     // The export check looks for this build's formats mark in the program: keep it there.
     std::hint::black_box(&bayleaf_engine::export::FORMATS);
+    std::hint::black_box(&bayleaf_engine::modules::BUILT_MARK);
     let args = Args::parse();
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -334,5 +343,7 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     Ok(())
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod access;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

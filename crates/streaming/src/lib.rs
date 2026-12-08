@@ -222,9 +222,17 @@ impl Streamer {
             let Some((id, path)) = self.queue.pop_front() else { return };
             let Some(entry) = self.entries.get_mut(&id) else { continue };
             let (send, receive) = mpsc::channel();
-            let spawned = std::thread::Builder::new().name("bayleaf-streaming".to_owned()).spawn(move || {
+            let read = move || {
                 let _ = send.send(Scene::load(&path).map_err(|e| e.to_string()));
-            });
+            };
+            // A browser gives no threads: the area is read at once, from the game's files in memory.
+            #[cfg(target_arch = "wasm32")]
+            let spawned: std::io::Result<()> = {
+                read();
+                Ok(())
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let spawned = std::thread::Builder::new().name("bayleaf-streaming".to_owned()).spawn(read);
             match spawned {
                 Ok(_) => {
                     entry.state = State::Reading;

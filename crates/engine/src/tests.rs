@@ -3769,3 +3769,45 @@ fn a_project_from_a_newer_editor_says_it_is_newer_rather_than_failing_on_a_field
     assert!(refused.contains("newer than this program reads"), "{refused}");
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn export_takes_a_player_holding_the_project_modules_and_warns_of_parts_left_out() {
+    use crate::export::{Platform, ScriptMode};
+    let registry = CommandRegistry::with_builtins();
+    let base = std::env::temp_dir().join(format!("bayleaf-export-modules-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    // A stand-in for the 2D set's player: this build's formats, and only the 2D game's modules.
+    let player = base.join("player-2d");
+    let held = ["render2d", "lights2d", "tilemap", "animation2d", "physics2d", "audio", "gameplay"];
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS, &crate::modules::mark_of(&held)].concat()).unwrap();
+    let check = |session: &mut Session| {
+        registry.execute(session, "project.export.check", &json!({"platform": Platform::current(), "mode": ScriptMode::Interpreted, "player": player})).unwrap()
+    };
+    let messages = |report: &Value, severity: &str| -> Vec<String> {
+        report["findings"].as_array().unwrap().iter().filter(|f| f["severity"] == severity).map(|f| f["message"].as_str().unwrap().to_owned()).collect()
+    };
+
+    let mut flat = Session::default();
+    let flat_project = base.join("Flat");
+    registry.execute(&mut flat, "project.new", &json!({"path": flat_project, "start": "2d"})).unwrap();
+    let report = check(&mut flat);
+    assert_eq!(report["ready"], true, "a 2D game plays in the 2D player: {report}");
+    assert!(messages(&report, "note").iter().any(|n| n.contains("2D Drawing")), "the report says which modules the player holds: {report}");
+
+    // A 3D game is refused that player, naming what it lacks.
+    let mut lit = Session::default();
+    registry.execute(&mut lit, "project.new", &json!({"path": base.join("Lit"), "start": "3d"})).unwrap();
+    let report = check(&mut lit);
+    assert_eq!(report["ready"], false);
+    assert!(messages(&report, "error").iter().any(|e| e.contains("built without") && e.contains("3D Drawing")), "{report}");
+
+    // A 2D game may keep a 3D part with 3D Drawing turned off: the export warns that the game leaves it out.
+    let main = flat_project.join("scenes/main.bscene");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&main).unwrap()).unwrap();
+    doc["objects"].as_array_mut().unwrap().push(json!({"id": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7", "components": {"name": "Statue", "mesh": {"shape": "cube"}}}));
+    std::fs::write(&main, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    let report = check(&mut flat);
+    assert!(messages(&report, "warning").iter().any(|w| w.contains("main.bscene") && w.contains("3D Drawing")), "{report}");
+    std::fs::remove_dir_all(&base).ok();
+}

@@ -10,11 +10,17 @@ checked and recorded in `docs/feature-names.md` before it ships.
 
 Items earlier milestones left open, and gaps found while building the sample games.
 
-- **Several shadow-casting lights at once.** Today one light casts shadows at a time (M2).
-- **Players with only the game's modules.** Prebuilt players per set (2D, 3D, everything), then a
-  player built per project at export (`docs/modules.md`, steps 4 and 5).
+- **Several shadow-casting lights at once.** (Done before this roadmap: Project Settings > Graphics
+  sets how many lights cast shadows at once, up to four.)
+- **Players with only the game's modules.** (Done: `cargo xtask players` builds the 2D and 3D sets,
+  export takes the smallest player holding the project's modules, and native exports build one with
+  just them; `docs/modules.md`, step 4.)
 - **Export details.** The program file's own icon; a Linux player built from Windows and AppImages;
   Streamed Areas on the web; screen readers reading the game's interface on the web (M8, M10).
+  (Done: a Windows game's program shows the game's icon, in native mode too; Streamed Areas load in
+  a browser, each read at once as it comes within reach; the web page keeps a hidden copy of the
+  game's interface for screen readers. Left: the Linux player from Windows and AppImages, which need
+  a cross-compiling linker and the AppImage runtime on this computer.)
 - **Particles in 2D games.** Particle Emitters draw only with 3D Drawing; a 2D game without it gets
   none.
 - **Import defaults in Project Settings.** An Import tab holds what each new file brought in starts

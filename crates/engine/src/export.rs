@@ -214,13 +214,20 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     match &player {
         Some(player) => {
             std::fs::copy(player, &program).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", program.display())))?;
+            if platform == Platform::Windows {
+                give_icon(session, &project, &program)?;
+            }
             let pack = out.join(crate::pack::PACK_FILE);
             std::fs::write(&pack, &game).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", pack.display())))?;
         }
         None => {
             let engine = crate::native_export::engine_source().ok_or_else(|| CommandError::Failed("the engine's source is not found".to_owned()))?;
             let folder = session.allowed(&project.join(".build").join("native").join(platform.code()), Access::Write)?;
-            let plan = crate::native_export::prepare(&engine, &project, &natives, &folder, &program, &game).map_err(CommandError::Failed)?;
+            // The program's icon: the game's, else the engine's logo.
+            let icon = game_icon_data(session, &project).or_else(|| image_icon_data(&engine.join("assets").join("brand").join("bayleaf-logo.png")));
+            let plan = crate::native_export::prepare(&engine, &project, &natives, &crate::modules::used(session), &folder, &program, &game)
+                .map_err(CommandError::Failed)?;
+            crate::native_export::set_icon(&folder, icon.as_deref()).map_err(CommandError::Failed)?;
             if p.wait {
                 crate::native_export::build(&plan).map_err(CommandError::Failed)?;
             } else {
@@ -523,7 +530,7 @@ fn system_findings(session: &Session, platform: Platform, player: Option<&Path>)
             ),
             Some(Err(e)) => push(Severity::Error, e.to_string()),
             Some(Ok(path)) => match program_system(&path) {
-                Some(system) if system == platform => match stale_player(&path) {
+                Some(system) if system == platform => match stale_player(&path).or_else(|| modules_problem(session, &path)) {
                     Some(stale) => push(Severity::Error, stale),
                     None => push(Severity::Note, format!("The game uses the {} player you chose: {}.", platform.label(), path.display())),
                 },
@@ -574,29 +581,59 @@ pub const fn formats_mark(project: u32, scene: u32) -> [u8; FORMATS_LEN] {
 /// The project and scene versions the player program at `path` reads, from its mark; `None` when
 /// it carries none (a player built before players said so, or not a player).
 pub fn player_formats(path: &Path) -> std::io::Result<Option<(u32, u32)>> {
-    let find = |bytes: &[u8]| {
-        bytes.windows(FORMATS_LEN).find(|w| w[..16] == FORMATS_TAG && w[24..] == FORMATS_END).and_then(|w| {
+    find_mark(path, FORMATS_LEN, |w| {
+        (w[..16] == FORMATS_TAG && w[24..] == FORMATS_END).then_some(()).and_then(|()| {
             let number = |at: usize| w.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
             Some((number(16)?, number(20)?))
         })
-    };
+    })
+}
+
+/// The modules the player program at `path` holds, by id, from its mark; `None` when it carries
+/// none (a player built before players said so, or not a player).
+pub fn player_modules(path: &Path) -> std::io::Result<Option<Vec<String>>> {
+    let tag = crate::modules::mark_tag();
+    find_mark(path, crate::modules::MARK_LEN, |w| if w.starts_with(tag) { crate::modules::read_mark(w) } else { None })
+}
+
+/// The first `len` bytes of the file at `path` that `read` makes something of, read in chunks.
+fn find_mark<T>(path: &Path, len: usize, read: impl Fn(&[u8]) -> Option<T>) -> std::io::Result<Option<T>> {
     let mut file = std::fs::File::open(path)?;
     let mut buffer = vec![0u8; 1 << 20];
     // Bytes kept from the chunk before, where a mark may have begun.
     let mut kept = 0;
     loop {
-        let read = std::io::Read::read(&mut file, &mut buffer[kept..])?;
-        let filled = kept + read;
-        if let Some(found) = find(&buffer[..filled]) {
+        let got = std::io::Read::read(&mut file, &mut buffer[kept..])?;
+        let filled = kept + got;
+        if let Some(found) = buffer[..filled].windows(len).find_map(&read) {
             return Ok(Some(found));
         }
-        if read == 0 {
+        if got == 0 {
             return Ok(None);
         }
-        let tail = filled.saturating_sub(FORMATS_LEN - 1);
+        let tail = filled.saturating_sub(len - 1);
         buffer.copy_within(tail..filled, 0);
         kept = filled - tail;
     }
+}
+
+/// The modules the open project uses that the player program at `path` lacks; none when it does not
+/// say which it holds (it is then checked by its formats mark).
+fn lacking_modules(session: &Session, path: &Path) -> Vec<&'static str> {
+    let Ok(Some(held)) = player_modules(path) else { return Vec::new() };
+    crate::modules::used(session).into_iter().filter(|id| !held.iter().any(|h| h == id)).collect()
+}
+
+/// Why the player program at `path` cannot play this project's modules, if it cannot.
+fn modules_problem(session: &Session, path: &Path) -> Option<String> {
+    let lacking = lacking_modules(session, path);
+    (!lacking.is_empty()).then(|| {
+        format!(
+            "The player program {} was built without {}, which this project uses; build the player with every module ({BUILD_PLAYER}).",
+            path.display(),
+            crate::modules::names(&lacking)
+        )
+    })
 }
 
 /// The command that builds the player program beside this one: the player is looked for in this
@@ -625,7 +662,7 @@ fn stale_player(path: &Path) -> Option<String> {
 /// playing the game, if anything: it is missing, or older than the editor's formats.
 fn player_problem(session: &Session, given: Option<&Path>) -> Option<String> {
     match player_program(session, given) {
-        Ok(path) if path.is_file() => stale_player(&path),
+        Ok(path) if path.is_file() => stale_player(&path).or_else(|| modules_problem(session, &path)),
         Ok(path) => Some(format!("The player program {} is not there; build it first ({BUILD_PLAYER}).", path.display())),
         Err(e) => Some(e.to_string()),
     }
@@ -677,13 +714,57 @@ fn linux_files(out: &Path, name: &str, project: &Path) -> Result<(), CommandErro
     write("install.sh", &install)
 }
 
-/// The player program to copy: `given`, else the one built beside this program.
+/// The game's icon (Project Settings > Game > Icon) as a Windows program icon, if it names an image
+/// that reads.
+fn game_icon_data(session: &Session, project: &Path) -> Option<Vec<u8>> {
+    let icon = crate::project_cmds::settings_of(session).game.icon;
+    if icon.is_empty() {
+        return None;
+    }
+    image_icon_data(&project.join(icon))
+}
+
+/// The image at `path` as a Windows program icon, if it reads.
+fn image_icon_data(path: &Path) -> Option<Vec<u8>> {
+    let image = bayleaf_render::assets::load_image(path).ok()?;
+    Some(bayleaf_core::program_icon::icon_data(&image.rgba, image.width as usize, image.height as usize))
+}
+
+/// Writes the game's icon over the player's in the Windows program at `program`, when the game has
+/// one; says so in the console when the player carries no icon to replace.
+fn give_icon(session: &mut Session, project: &Path, program: &Path) -> Result<(), CommandError> {
+    let Some(icon) = game_icon_data(session, project) else { return Ok(()) };
+    let failed = |e: std::io::Error| CommandError::Failed(format!("cannot write the icon into {}: {e}", program.display()));
+    let mut bytes = std::fs::read(program).map_err(failed)?;
+    if bayleaf_core::program_icon::replace(&mut bytes, &icon) {
+        std::fs::write(program, bytes).map_err(failed)
+    } else {
+        session.log(
+            crate::Level::Info,
+            format!(
+                "{} keeps the player's own icon: the player carries no icon to replace (it was built before players had one, or not with the Microsoft linker); build it again ({BUILD_PLAYER}).",
+                program.display()
+            ),
+        );
+        Ok(())
+    }
+}
+
+/// The player programs built beside the editor, by name: every module, and the sets
+/// `cargo xtask players` builds (a 2D game's and a 3D game's).
+pub const PLAYERS: [&str; 3] = ["bayleaf-player", "bayleaf-player-2d", "bayleaf-player-3d"];
+
+/// The player program to copy: `given`, else the smallest of those built beside this program that
+/// holds every module the project uses (the one with every module when none of them is there).
 fn player_program(session: &Session, given: Option<&Path>) -> Result<PathBuf, CommandError> {
     match given {
         Some(path) => session.allowed(path, Access::Read),
         None => {
             let here = std::env::current_exe().map_err(|e| CommandError::Failed(format!("cannot find this program: {e}")))?;
-            Ok(here.with_file_name(format!("bayleaf-player{}", std::env::consts::EXE_SUFFIX)))
+            let program = |name: &str| here.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            let size = |path: &Path| std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+            let fitting = PLAYERS.iter().map(|name| program(name)).filter(|p| p.is_file() && lacking_modules(session, p).is_empty()).min_by_key(|p| size(p));
+            Ok(fitting.unwrap_or_else(|| program(PLAYERS[0])))
         }
     }
 }
@@ -736,7 +817,7 @@ fn referenced_files(value: &Value, out: &mut Vec<String>) {
 
 /// What a scene or prefab file of the project needs: the files it names that are not there, and, for
 /// the web, what does not work in a browser.
-fn scene_findings(project: &Path, path: &Path, shown: &str, platform: Platform) -> Vec<(Severity, String)> {
+fn scene_findings(session: &Session, project: &Path, path: &Path, shown: &str, platform: Platform) -> Vec<(Severity, String)> {
     let Some(value) = std::fs::read_to_string(project.join(path)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
         return vec![(Severity::Error, format!("{shown} cannot be read."))];
     };
@@ -753,8 +834,13 @@ fn scene_findings(project: &Path, path: &Path, shown: &str, platform: Platform) 
         .collect();
     let streamed = <bayleaf_scene::components::StreamedArea as bayleaf_scene::components::SceneComponent>::NAME;
     if platform == Platform::Web && names_key(&value["objects"], streamed) {
-        findings.push((Severity::Warning, format!("{shown} has Streamed Areas, which do not load in a browser yet: they are read on worker threads.")));
+        findings.push((
+            Severity::Note,
+            format!("{shown} has Streamed Areas. A browser gives the game one thread, so each is read at once as it comes within reach: a large area may pause the game for a moment."),
+        ));
     }
+    // A 2D game may hold 3D parts, and the other way round: what a module turned off adds is left out.
+    findings.extend(crate::modules::problems_in(session, &value).into_iter().map(|problem| (Severity::Warning, format!("{shown}: {problem}"))));
     findings
 }
 
@@ -784,6 +870,62 @@ fn newest_source(dir: &Path) -> Option<std::time::SystemTime> {
     newest
 }
 
+/// What the export check says of the player: whether the script mode is available, the player
+/// program it takes and what that holds, and the game's icon.
+fn player_findings(session: &Session, project: &Path, platform: Platform, mode: ScriptMode, player: Option<&Path>) -> Vec<(Severity, String)> {
+    let mut findings = Vec::new();
+    let mut found = |severity: Severity, message: String| findings.push((severity, message));
+    if !mode.available_for(platform) {
+        let why = match mode {
+            ScriptMode::Compiled => format!("{} is not available for {}: browsers run scripts interpreted.", mode.label(), platform.label()),
+            ScriptMode::Native if platform != Platform::current() => {
+                format!("{} builds the game's player on this computer, so only for {}.", mode.label(), Platform::current().label())
+            }
+            ScriptMode::Native if crate::native_export::engine_source().is_none() => {
+                format!("{} builds the game's player from the engine's source, which is not found; set BAYLEAF_SOURCE_DIR to its folder.", mode.label())
+            }
+            _ => format!("{} builds the game's player with Rust (cargo), which is not installed; get it from rustup.rs.", mode.label()),
+        };
+        found(Severity::Error, why);
+    }
+    if mode == ScriptMode::Native {
+        found(
+            Severity::Warning,
+            "Native scripts run with no sandbox: such a script can do anything a program can, and a fault in one stops the game. Use them only for code you trust.".to_owned(),
+        );
+        found(Severity::Note, "The export builds the game's own player; the first build takes several minutes, later ones less.".to_owned());
+    } else if platform == Platform::current() {
+        match player_problem(session, player) {
+            Some(problem) => found(Severity::Error, problem),
+            None => {
+                if let Ok(path) = player_program(session, player) {
+                    let held = player_modules(&path).ok().flatten().unwrap_or_default();
+                    let held: Vec<&str> = held.iter().map(String::as_str).collect();
+                    let holds = if held.is_empty() { String::new() } else { format!(", which holds {}", crate::modules::names(&held)) };
+                    found(Severity::Note, format!("The game uses the player program {}{holds}.", path.display()));
+                }
+            }
+        }
+    }
+    // The game's icon goes into a Windows program over the player's own.
+    if platform == Platform::Windows
+        && mode != ScriptMode::Native
+        && game_icon_data(session, project).is_some()
+        && let Ok(path) = player_program(session, player)
+        && let Ok(bytes) = std::fs::read(&path)
+        && !bayleaf_core::program_icon::holds_icon(&bytes)
+    {
+        found(
+            Severity::Warning,
+            format!(
+                "The program file will show the player's icon, not the game's: the player program {} carries no icon to replace (built before players had one, or not with the Microsoft linker).",
+                path.display()
+            ),
+        );
+    }
+    findings
+}
+
 /// Whether the game can be exported for `platform` with its scripts run in `mode`, and what it would
 /// take: the platform and mode this version supports, the player program, the main scene, visual
 /// scripts that compile, Rust scripts built from their latest sources, files the scenes name, and
@@ -798,30 +940,8 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     for (severity, message) in system_findings(session, platform, player) {
         found(severity, message, None);
     }
-    if !mode.available_for(platform) {
-        let why = match mode {
-            ScriptMode::Compiled => format!("{} is not available for {}: browsers run scripts interpreted.", mode.label(), platform.label()),
-            ScriptMode::Native if platform != Platform::current() => {
-                format!("{} builds the game's player on this computer, so only for {}.", mode.label(), Platform::current().label())
-            }
-            ScriptMode::Native if crate::native_export::engine_source().is_none() => {
-                format!("{} builds the game's player from the engine's source, which is not found; set BAYLEAF_SOURCE_DIR to its folder.", mode.label())
-            }
-            _ => format!("{} builds the game's player with Rust (cargo), which is not installed; get it from rustup.rs.", mode.label()),
-        };
-        found(Severity::Error, why, None);
-    }
-    if mode == ScriptMode::Native {
-        found(
-            Severity::Warning,
-            "Native scripts run with no sandbox: such a script can do anything a program can, and a fault in one stops the game. Use them only for code you trust.".to_owned(),
-            None,
-        );
-        found(Severity::Note, "The export builds the game's own player; the first build takes several minutes, later ones less.".to_owned(), None);
-    } else if platform == Platform::current()
-        && let Some(problem) = player_problem(session, player)
-    {
-        found(Severity::Error, problem, None);
+    for (severity, message) in player_findings(session, &project, platform, mode, player) {
+        found(severity, message, None);
     }
     // The scene the game starts with.
     let file =
@@ -889,7 +1009,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     // Files the scenes and prefabs name that are not in the project.
     for path in files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_scene::doc::EXTENSION || e == crate::prefab_cmds::PREFAB_EXTENSION)) {
         let shown = relative(&project.join(path));
-        for (severity, message) in scene_findings(&project, path, &shown, platform) {
+        for (severity, message) in scene_findings(session, &project, path, &shown, platform) {
             found(severity, message, Some(shown.clone()));
         }
     }

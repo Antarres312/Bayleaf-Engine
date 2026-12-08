@@ -696,6 +696,7 @@ dependencies = [
  "eframe",
  "js-sys",
  "log",
+ "png",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

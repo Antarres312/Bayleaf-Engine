@@ -68,7 +68,15 @@ const BINARY: &str = "game";
 
 /// Writes the workspace that builds `program` with `scripts` built in, and the game's pack `game`
 /// in it, in `folder` (made if needed; its earlier build output is kept, so building again is quicker).
-pub fn prepare(engine: &Path, project: &Path, scripts: &[NativeSource], folder: &Path, program: &Path, game: &[u8]) -> Result<NativeBuild, String> {
+pub fn prepare(
+    engine: &Path,
+    project: &Path,
+    scripts: &[NativeSource],
+    modules: &[&str],
+    folder: &Path,
+    program: &Path,
+    game: &[u8],
+) -> Result<NativeBuild, String> {
     let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
     std::fs::create_dir_all(folder.join("player").join("src")).map_err(|e| fail(folder, e))?;
     let copies = folder.join("scripts");
@@ -92,7 +100,7 @@ pub fn prepare(engine: &Path, project: &Path, scripts: &[NativeSource], folder: 
         std::fs::copy(&lock, folder.join("Cargo.lock")).map_err(|e| fail(&folder.join("Cargo.lock"), e))?;
     }
     let player = folder.join("player").join("Cargo.toml");
-    std::fs::write(&player, player_manifest(engine, &names)).map_err(|e| fail(&player, e))?;
+    std::fs::write(&player, player_manifest(engine, &names, modules)).map_err(|e| fail(&player, e))?;
     let main = folder.join("player").join("src").join("main.rs");
     std::fs::write(&main, player_main(scripts, &names)).map_err(|e| fail(&main, e))?;
     // The game's files, built into the program (main.rs includes them).
@@ -291,11 +299,65 @@ fn workspace_manifest(engine: &Path, project: &Path, scripts: &[String]) -> Resu
     Ok(doc.to_string())
 }
 
-fn player_manifest(engine: &Path, names: &[String]) -> String {
+/// The native player's build script when it has an icon: it links `icon.res` beside it.
+const ICON_BUILD: &str = "//! Links the game's icon into the program. Written by the export; do not edit.
+
+fn main() {
+    println!(\"cargo:rerun-if-changed=icon.res\");
+    let msvc = std::env::var(\"CARGO_CFG_TARGET_ENV\").is_ok_and(|env| env == \"msvc\");
+    if let (true, Ok(dir)) = (msvc, std::env::var(\"CARGO_MANIFEST_DIR\")) {
+        println!(\"cargo:rustc-link-arg-bins={}\", std::path::Path::new(&dir).join(\"icon.res\").display());
+    }
+}
+";
+
+/// Gives the player [`prepare`] wrote in `folder` the Windows program icon `icon`
+/// (`bayleaf_core::program_icon::icon_data`), or none.
+pub fn set_icon(folder: &Path, icon: Option<&[u8]>) -> Result<(), String> {
+    let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
+    let (resource, script) = (folder.join("player").join("icon.res"), folder.join("player").join("build.rs"));
+    match icon {
+        Some(icon) => {
+            std::fs::write(&resource, bayleaf_core::program_icon::resource_file(icon)).map_err(|e| fail(&resource, e))?;
+            std::fs::write(&script, ICON_BUILD).map_err(|e| fail(&script, e))
+        }
+        None => {
+            for stale in [&resource, &script] {
+                if stale.exists() {
+                    std::fs::remove_file(stale).map_err(|e| fail(stale, e))?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The player's cargo features for the modules `modules` (ids): the 2D modules come with 2D Drawing.
+pub fn player_features(modules: &[&str]) -> Vec<&'static str> {
+    const FEATURES: [(&str, &str); 10] = [
+        ("render3d", "render3d"),
+        ("render2d", "render2d"),
+        ("lights2d", "render2d"),
+        ("tilemap", "render2d"),
+        ("animation2d", "render2d"),
+        ("physics", "physics"),
+        ("physics2d", "physics2d"),
+        ("gameplay", "gameplay"),
+        ("audio", "audio"),
+        ("streaming", "streaming"),
+    ];
+    let mut features: Vec<&'static str> = FEATURES.iter().filter(|(id, _)| modules.contains(id)).map(|(_, feature)| *feature).collect();
+    features.dedup();
+    features
+}
+
+fn player_manifest(engine: &Path, names: &[String], modules: &[&str]) -> String {
     let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+    let features: Vec<String> = player_features(modules).iter().map(|f| format!("\"{f}\"")).collect();
     let mut text = format!(
-        "[package]\nname = \"bayleaf-native-player\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"{BINARY}\"\npath = \"src/main.rs\"\n\n[dependencies]\nbayleaf-player = {{ path = \"{}\" }}\n",
-        path(engine.join("apps").join("bayleaf-player"))
+        "[package]\nname = \"bayleaf-native-player\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"{BINARY}\"\npath = \"src/main.rs\"\n\n[dependencies]\nbayleaf-player = {{ path = \"{}\", default-features = false, features = [{}] }}\n",
+        path(engine.join("apps").join("bayleaf-player")),
+        features.join(", ")
     );
     for (i, name) in names.iter().enumerate() {
         text.push_str(&format!("script_{i} = {{ path = \"../scripts/{name}\", package = \"{name}\" }}\n"));

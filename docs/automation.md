@@ -139,7 +139,12 @@ folder inside `folder`, named after the game: the player program under the game'
 its scenes, assets and scripts in one file (visual scripts compiled), which the player reads into
 memory; in native mode the pack is built into the program, with no module of the scripts built in,
 so the folder holds the program alone. Saved values are written in a `game` folder beside it. The folder must be inside the
-write roots; `player` (default: `bayleaf-player` beside the running program) must be readable.
+write roots; `player` (default: the smallest of `bayleaf-player`, `bayleaf-player-2d` and `bayleaf-player-3d`
+beside the running program that holds every module the project uses; `cargo xtask players` builds
+the two sets) must be readable. A player program also lists the modules built into it, and the check
+refuses one that lacks a module the project uses, names the player it takes and the modules it holds,
+and warns of objects whose components belong to a module the project turned off (the game leaves them
+out). In native mode the player is built with only the project's modules.
 `platform` is `windows`, `linux`, `mac` or `web` (default: this computer's) and `mode` how scripts
 run: `interpreted`, `compiled` or `native` (default: the project's choice for the platform,
 `settings.game.scriptModes`). `project.export.check` (same params, without `folder`) writes nothing
@@ -149,7 +154,7 @@ error. For another desktop system, `player` must be a player built there (the ch
 bytes to tell which system a program is for), since this computer cannot build one. A desktop player program carries the newest project and scene versions it reads, and the check refuses one that reads older versions than the editor writes, or that carries none (built before players said so): such a player would close as the game starts. A player that cannot open its game shows why in its window. For `web` the folder holds `index.html`, the web player
 (`bayleaf_player.js` and `bayleaf_player_bg.wasm`, copied from `player`, a folder, by default the
 one `cargo xtask web-player` built) and `game.pack`, the game's files in one file, which the web
-player reads into memory when the page loads; saved values are kept in the browser's storage. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
+player reads into memory when the page loads; saved values are kept in the browser's storage. The page keeps a hidden copy of the game's interface beside the canvas, so screen readers read its text and controls and the one with focus. A Windows game's program file shows the game's icon (`settings.game.icon`): the export writes it over the player's own, which needs a player built with the Microsoft linker. A Linux game also gets `<game>.desktop`, its icon as `icon.png`, and `install.sh`, which
 makes the program runnable (a copy made on Windows loses that) and adds the game to the applications
 menu. `compiled` needs a desktop system and `native` the engine's source and cargo (and this
 computer's system), and the check says when they are missing. In native mode

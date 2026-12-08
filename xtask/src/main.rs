@@ -7,6 +7,9 @@
 //!   list and that NOTICE lists them all; `--write` writes NOTICE.
 //! - `cargo xtask web-player [--dev]`: builds the web player into `target/web-player` (see `web.rs`).
 //! - `cargo xtask serve <folder> [port]`: serves a game exported for the web, to try it.
+//! - `cargo xtask players [--release]`: builds the players for a 2D game and a 3D game, with only
+//!   their modules, beside the editor (`target/debug` or `target/release`), where export picks the
+//!   smallest that holds a project's modules.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -26,14 +29,46 @@ fn main() -> anyhow::Result<()> {
         Some("layers") => check_layers(&workspace_root()?),
         Some("scripts") => build_scripts(&workspace_root()?),
         Some("licences") => licences::check(&workspace_root()?, std::env::args().any(|a| a == "--write")),
+        Some("players") => build_players(&workspace_root()?, std::env::args().any(|a| a == "--release")),
         Some("web-player") => web::build_player(&workspace_root()?, std::env::args().any(|a| a == "--dev")),
         Some("serve") => {
             let folder = std::env::args().nth(2).context("usage: cargo xtask serve <folder> [port]")?;
             let port = std::env::args().nth(3).map(|p| p.parse()).transpose().context("the port is a number")?.unwrap_or(8000);
             web::serve(Path::new(&folder), port)
         }
-        _ => bail!("usage: cargo xtask layers | scripts | licences [--write] | web-player | serve <folder> [port]"),
+        _ => bail!("usage: cargo xtask layers | scripts | licences [--write] | web-player | players [--release] | serve <folder> [port]"),
     }
+}
+
+/// The players `cargo xtask players` builds: the program's name and the player's features.
+const PLAYER_SETS: [(&str, &str); 2] = [("bayleaf-player-2d", "set-2d"), ("bayleaf-player-3d", "set-3d")];
+
+/// Builds each set's player in a target folder of its own (one build would join their features) and
+/// copies it beside the editor under the set's name.
+fn build_players(root: &Path, release: bool) -> anyhow::Result<()> {
+    let profile = if release { "release" } else { "debug" };
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let beside = root.join("target").join(profile);
+    std::fs::create_dir_all(&beside).with_context(|| format!("creating {}", beside.display()))?;
+    for (name, features) in PLAYER_SETS {
+        let target = root.join("target").join("players").join(features);
+        let status = std::process::Command::new(&cargo)
+            .args(["build", "-p", "bayleaf-player", "--bin", "bayleaf-player", "--no-default-features", "--features", features, "--target-dir"])
+            .arg(&target)
+            .args(release.then_some("--release"))
+            .current_dir(root)
+            .status()
+            .context("could not run cargo")?;
+        if !status.success() {
+            bail!("building {name} failed");
+        }
+        let exe = std::env::consts::EXE_SUFFIX;
+        let built = target.join(profile).join(format!("bayleaf-player{exe}"));
+        let out = beside.join(format!("{name}{exe}"));
+        std::fs::copy(&built, &out).with_context(|| format!("copying {} to {}", built.display(), out.display()))?;
+        println!("players: {}", out.display());
+    }
+    Ok(())
 }
 
 fn build_scripts(root: &Path) -> anyhow::Result<()> {

@@ -174,7 +174,11 @@ in the world too.
      commands, animation states (`.banim`) and the animation script nodes work on sprites, playing
      clips by name, and frame events reach scripts. The Inspector card builds clips from the sheet's
      palette by keyboard or pointer and shows the clip moving. The 2D starting point turns it on.
-4. Players built per set, then per project at export.
+4. Players built per set, then per project at export. (Done: the player's cargo features are the
+   modules; `cargo xtask players` builds a 2D game's and a 3D game's player beside the editor, and
+   export takes the smallest that holds the project's modules, reading the list each player carries
+   in its program; a native export builds its player with just the project's modules; a player
+   refuses a game that uses a module it lacks.)
 5. `splines`.
 
 ## Decisions (2026-12-07)

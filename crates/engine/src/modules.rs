@@ -241,6 +241,145 @@ pub const STARTS: &[Start] = &[
     Start { id: "empty", name: "Empty", description: "A scene with only a camera, and no modules", modules: &[], scene: StartScene::Empty, sample: None },
 ];
 
+/// Where a player program says which modules it holds: this tag, the ids of the modules built into
+/// it, each followed by a comma and padded with spaces, then [`MARK_END`]. Export reads it to pick
+/// the smallest player that holds a project's modules, and to refuse one that lacks some.
+const MARK_TAG: [u8; 16] = *b" bayleaf modules";
+const MARK_END: [u8; 4] = *b"end ";
+const MARK_IDS: usize = 192;
+/// The length of a modules mark.
+pub const MARK_LEN: usize = MARK_TAG.len() + MARK_IDS + MARK_END.len();
+
+/// Every module id with its comma fits in a mark.
+const _: () = assert!(ids_length() <= MARK_IDS, "the module ids outgrew the modules mark");
+
+const fn ids_length() -> usize {
+    let (mut total, mut i) = (0, 0);
+    while i < MODULES.len() {
+        total += MODULES[i].id.len() + 1;
+        i += 1;
+    }
+    total
+}
+
+/// This build's modules mark. The player keeps it in its program (`std::hint::black_box`).
+pub static BUILT_MARK: [u8; MARK_LEN] = built_mark();
+
+const fn built_mark() -> [u8; MARK_LEN] {
+    let mut mark = [b' '; MARK_LEN];
+    let mut i = 0;
+    while i < MARK_TAG.len() {
+        mark[i] = MARK_TAG[i];
+        i += 1;
+    }
+    let (mut at, mut m) = (MARK_TAG.len(), 0);
+    while m < MODULES.len() {
+        if MODULES[m].built {
+            let id = MODULES[m].id.as_bytes();
+            let mut j = 0;
+            while j < id.len() {
+                mark[at] = id[j];
+                at += 1;
+                j += 1;
+            }
+            mark[at] = b',';
+            at += 1;
+        }
+        m += 1;
+    }
+    let mut e = 0;
+    while e < MARK_END.len() {
+        mark[MARK_TAG.len() + MARK_IDS + e] = MARK_END[e];
+        e += 1;
+    }
+    mark
+}
+
+/// A modules mark listing `ids`, as a player built with them carries.
+#[cfg(test)]
+pub(crate) fn mark_of(ids: &[&str]) -> Vec<u8> {
+    let mut mark = MARK_TAG.to_vec();
+    let listed: String = ids.iter().map(|id| format!("{id},")).collect();
+    mark.extend_from_slice(listed.as_bytes());
+    mark.resize(MARK_TAG.len() + MARK_IDS, b' ');
+    mark.extend_from_slice(&MARK_END);
+    mark
+}
+
+/// The module ids a modules mark found at the start of `bytes` lists, if it is one.
+pub fn read_mark(bytes: &[u8]) -> Option<Vec<String>> {
+    let mark = bytes.get(..MARK_LEN)?;
+    if mark[..MARK_TAG.len()] != MARK_TAG || mark[MARK_LEN - MARK_END.len()..] != MARK_END {
+        return None;
+    }
+    let ids = std::str::from_utf8(&mark[MARK_TAG.len()..MARK_LEN - MARK_END.len()]).ok()?;
+    Some(ids.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect())
+}
+
+/// The tag a modules mark starts with, for finding one in a program.
+pub fn mark_tag() -> &'static [u8] {
+    &MARK_TAG
+}
+
+/// The modules the open project uses, by id.
+pub fn used(session: &Session) -> Vec<&'static str> {
+    MODULES.iter().filter(|m| is_on(session, m.id)).map(|m| m.id).collect()
+}
+
+/// The modules the open project uses that this build of the engine lacks.
+pub fn missing_from_build(session: &Session) -> Vec<&'static Module> {
+    MODULES.iter().filter(|m| is_on(session, m.id) && !m.built).collect()
+}
+
+/// The names of the modules `ids`, for a message: "3D Drawing and 3D Physics".
+pub fn names(ids: &[&str]) -> String {
+    let names: Vec<&str> = ids.iter().map(|id| module(id).map_or(*id, |m| m.name)).collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a scene or prefab file's objects keep of modules the project has turned off, one line each,
+/// as [`problems`] says it for the open scene.
+pub fn problems_in(session: &Session, doc: &Value) -> Vec<String> {
+    let registry = bayleaf_scene::registry::ComponentRegistry::builtin();
+    let label_of = |name: &str| registry.kinds().iter().find(|k| k.name == name).map(|k| k.label);
+    let mut counts: Vec<(&'static Module, usize, Vec<&'static str>)> = Vec::new();
+    for object in doc["objects"].as_array().into_iter().flatten() {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for name in object["components"].as_object().into_iter().flat_map(|c| c.keys()) {
+            if let Some(module) = component_off(session, name)
+                && !seen.contains(&module.id)
+            {
+                seen.push(module.id);
+                let label = label_of(name).unwrap_or(module.name);
+                match counts.iter_mut().find(|(m, _, _)| m.id == module.id) {
+                    Some((_, count, labels)) => {
+                        *count += 1;
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                    None => counts.push((module, 1, vec![label])),
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(module, count, labels)| {
+            let objects = if count == 1 { "1 object uses".to_owned() } else { format!("{count} objects use") };
+            format!(
+                "{objects} {} of the {} module, which this project has turned off: the game will not have them (turn it on in Project Settings > Modules).",
+                labels.join(", "),
+                module.name
+            )
+        })
+        .collect()
+}
+
 /// The starting point with `id`.
 pub fn start(id: &str) -> Option<&'static Start> {
     STARTS.iter().find(|s| s.id == id)

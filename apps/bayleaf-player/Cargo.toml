@@ -9,15 +9,15 @@ publish = false
 
 [dependencies]
 bayleaf-core = { workspace = true }
-bayleaf-engine = { workspace = true, features = ["physics", "physics2d", "gameplay", "audio"] }
-bayleaf-ui-egui = { workspace = true }
+# Which modules the player holds comes from its features below.
+bayleaf-engine = { path = "../../crates/engine", default-features = false }
+bayleaf-ui-egui = { path = "../../crates/ui-egui", default-features = false }
 eframe = { workspace = true }
 serde_json = { workspace = true }
 
-# Desktop systems: world streaming (worker threads), scripts compiled to machine code, and scripts on
-# several threads.
+# Desktop systems: scripts compiled to machine code, and scripts on several threads.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bayleaf-engine = { workspace = true, features = ["streaming", "compiled-scripts", "script-threads"] }
+bayleaf-engine = { path = "../../crates/engine", default-features = false, features = ["compiled-scripts", "script-threads"] }
 anyhow = { workspace = true }
 clap = { workspace = true }
 
@@ -28,7 +28,28 @@ wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 log = { workspace = true }
 js-sys = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlCanvasElement", "Response", "Storage", "console"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "Node", "HtmlCanvasElement", "Response", "Storage", "console"] }
+
+# The Windows program's icon resource, from the engine's logo (build.rs).
+[build-dependencies]
+bayleaf-core = { workspace = true }
+png = { workspace = true }
+
+# The modules (docs/modules.md) the player holds: every one by default. Exported games use the
+# smallest player that holds the project's modules: the sets below are built beside the editor by
+# `cargo xtask players`, and a native export builds its own with just the project's.
+[features]
+default = ["render3d", "render2d", "physics", "physics2d", "gameplay", "audio", "streaming"]
+render3d = ["bayleaf-engine/render3d", "bayleaf-ui-egui/render3d"]
+render2d = ["bayleaf-engine/render2d", "bayleaf-ui-egui/render2d"]
+physics = ["bayleaf-engine/physics"]
+physics2d = ["bayleaf-engine/physics2d"]
+gameplay = ["bayleaf-engine/gameplay"]
+audio = ["bayleaf-engine/audio"]
+streaming = ["bayleaf-engine/streaming"]
+# A 2D game's player and a 3D game's.
+set-2d = ["render2d", "physics2d", "gameplay", "audio"]
+set-3d = ["render3d", "physics", "gameplay", "audio", "streaming"]
 
 [lints]
 workspace = true
