@@ -46,6 +46,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"ids": [real], "layer": "No Such Layer"}),
         json!({"skyColor": "blue", "ambient": 1e9}),
         json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
+        json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -4502,5 +4503,37 @@ fn a_script_holds_a_morph_of_its_model_and_stopping_play_lets_go() {
     registry.execute(&mut session, "animation.preview", &json!({"id": id, "clip": "Talk", "time": 0.5, "playing": false})).unwrap();
     let weights = session.animation_weights().get(&face).cloned().unwrap();
     assert!((weights[0] - 0.5).abs() < 1e-4, "{weights:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_set_takes_the_normal_map_beside_its_image_and_only_one_of_its_size() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-tile-normals-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let assets = dir.join("assets");
+    for (name, side) in [("walk.png", 16), ("walk_normal.png", 16), ("small.png", 8)] {
+        bayleaf_render::Image { width: side, height: side, pixels: vec![128; (side * side * 4) as usize] }.write_png(&assets.join(name)).unwrap();
+    }
+    let made = registry.execute(&mut session, "tileset.create", &json!({"image": "assets/walk.png", "tileSize": [8, 8]})).unwrap();
+    assert_eq!(made["normal"], "assets/walk_normal.png", "the image's _normal partner is its normal map");
+    let path = "assets/walk.btileset";
+    let read = |session: &mut Session| registry.execute(session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"]["normal"].clone();
+    assert!(registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": "assets/small.png"})).is_err(), "not another size");
+    assert_eq!(read(&mut session), "assets/walk_normal.png", "a refused one changes nothing");
+    registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": ""})).unwrap();
+    assert_eq!(read(&mut session), Value::Null, "none");
+    registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": "assets\\walk_normal.png"})).unwrap();
+    assert_eq!(read(&mut session), "assets/walk_normal.png");
+
+    // Agents give it only images inside their folders.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    let outside = std::env::temp_dir().join(format!("bayleaf-outside-normal-{}.png", std::process::id()));
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![128; 16 * 16 * 4] }.write_png(&outside).unwrap();
+    assert!(registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": outside})).is_err());
+    assert_eq!(read(&mut session), "assets/walk_normal.png");
+    std::fs::remove_file(&outside).ok();
     std::fs::remove_dir_all(&dir).ok();
 }

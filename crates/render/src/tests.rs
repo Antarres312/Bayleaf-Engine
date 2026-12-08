@@ -300,3 +300,69 @@ fn a_model_s_morphs_are_drawn_as_its_animation_and_its_mesh_s_own_weights_set_th
     assert!(rise.abs() < 1e-4, "{rise}");
     assert!(mesh.positions[0][0] < made.positions[0][0] - 0.4, "Wide still follows the animation");
 }
+
+/// Images named by their path, and one sheet; nothing else.
+struct Sheets;
+
+impl crate::AssetSource for Sheets {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, path: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        let id = path.bytes().map(u64::from).sum();
+        Some(std::sync::Arc::new(bayleaf_assets::Image::new(id, 2, 2, vec![255; 16])))
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn tile_set(&mut self, path: &str) -> Option<std::sync::Arc<bayleaf_scene::tiles::TileSet>> {
+        let normal = if path == "lit.btileset" { "sheet_normal.png" } else { "" };
+        let mut set = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 16, [16, 16]).ok()?;
+        set.normal = normal.to_owned();
+        Some(std::sync::Arc::new(set))
+    }
+}
+
+#[test]
+fn a_sprite_s_normal_map_is_drawn_from_its_own_field_its_sheet_or_its_tile_set() {
+    let mut scene = Scene::new();
+    let plain = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png"}), [0.0; 3], [0.0; 3]);
+    let own =
+        object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png", "normal": "a_normal.png"}), [2.0, 0.0, 0.0], [0.0; 3]);
+    let sheet = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "normal": "a_normal.png"}), [4.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(sheet, "spriteAnimation").unwrap();
+    let clip = json!({"name": "Walk", "frames": [0, 1], "rate": 2});
+    scene
+        .set_component(sheet, "spriteAnimation", json!({"sheet": "lit.btileset", "clips": [clip], "clip": "", "playing": true, "looping": true, "speed": 1}))
+        .unwrap();
+    let flat_sheet = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "normal": "a_normal.png"}), [6.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(flat_sheet, "spriteAnimation").unwrap();
+    scene
+        .set_component(
+            flat_sheet,
+            "spriteAnimation",
+            json!({"sheet": "flat.btileset", "clips": [clip], "clip": "", "playing": true, "looping": true, "speed": 1}),
+        )
+        .unwrap();
+    let map = object(
+        &mut scene,
+        "tileMap",
+        json!({"tileSet": "lit.btileset", "cellSize": [1, 1], "cells": [[0, 0, 1]], "color": [1, 1, 1, 1]}),
+        [0.0, 3.0, 0.0],
+        [0.0; 3],
+    );
+    let frame = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut Sheets);
+    let slots = |id: StableId| {
+        let item = frame.items.iter().find(|i| i.object == id).unwrap();
+        item.textures.iter().map(|t| t.as_ref().map(|i| i.id)).collect::<Vec<_>>()
+    };
+    let id = |path: &str| Some(path.bytes().map(u64::from).sum::<u64>());
+    assert_eq!(slots(plain), vec![id("a.png")], "no normal map: the image alone, and the shader's flat default");
+    assert_eq!(slots(own), vec![id("a.png"), None, id("a_normal.png")], "its own, in slot 2");
+    assert_eq!(slots(sheet), vec![id("sheet.png"), None, id("sheet_normal.png")], "the sheet's own wins over the sprite's");
+    assert_eq!(slots(flat_sheet), vec![id("sheet.png"), None, id("a_normal.png")], "a sheet without one keeps the sprite's");
+    assert_eq!(slots(map), vec![id("sheet.png"), None, id("sheet_normal.png")], "a tile map's tiles take their tile set's");
+}

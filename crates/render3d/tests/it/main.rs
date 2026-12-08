@@ -1431,3 +1431,41 @@ fn a_texture_transform_turns_a_model_s_image_counter_clockwise() {
     assert!(bottom[0] > bottom[2] + 100, "and its left half at the bottom: {bottom:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_sprite_s_normal_map_turns_its_pixels_toward_or_away_from_2d_lights() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("normals");
+    // Two pixels: the left one turned left, the right one turned right (45° each).
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[38, 128, 218, 255, 218, 128, 218, 255]).unwrap();
+    }
+    std::fs::write(dir.join("bump.png"), png_bytes).unwrap();
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, 0.0, 0.0)), 64);
+    // A grey sprite 4 wide, lit by a point light off to its left.
+    let shade = |normal: &str, scale_x: f32| {
+        let mut scene = Scene::new();
+        let sprite = object(&mut scene, "sprite", json!({"color": [0.4, 0.4, 0.4, 1], "size": [4, 2], "normal": normal}), [0.0; 3], [0.0; 3]);
+        scene.set_component(sprite, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [scale_x, 1, 1]})).unwrap();
+        let light = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 10, "falloff": 0.2, "angle": 60, "softness": 0.3});
+        object(&mut scene, "light2d", light, [-4.0, 0.0, 0.0], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let ((lx, ly), (rx, ry)) = (at(-1.0), at(1.0));
+        (brightness(image.pixel(lx, ly).unwrap()), brightness(image.pixel(rx, ry).unwrap()))
+    };
+    let (left, right) = shade("", 1.0);
+    assert!(left > 100 && left.abs_diff(right) < 15, "without a normal map both halves take the same light: {left} {right}");
+    let (toward, away) = shade("bump.png", 1.0);
+    assert!(toward > left + 30, "the pixel turned toward the light takes more than a flat one: {toward} {left}");
+    assert!(away + 60 < right, "the pixel turned away takes less: {away} {right}");
+    // Mirrored, its pixels swap sides and their normals turn with them: the left side still faces the light.
+    let (toward, away) = shade("bump.png", -1.0);
+    assert!(toward > away + 100, "a mirrored sprite's normals turn with it: {toward} {away}");
+    std::fs::remove_dir_all(&dir).ok();
+}

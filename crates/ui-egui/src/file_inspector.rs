@@ -143,6 +143,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut changed_enum = None;
     let mut make_tiles = None;
     let mut solid_tile = None;
+    let mut tile_normal = None;
+    let images = if file.info.kind == "Tile Set" { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
     let files: Vec<String> =
@@ -189,6 +191,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     }
                 });
                 solid_tile = toggle.map(|tile| (tile, !shown.set.is_solid(tile)));
+                // Its normal map turns tiles and frames toward point and spot 2D lights.
+                let field = crate::inspector::FileField {
+                    component: "tileSet",
+                    field: "normal",
+                    label: "Normal Map",
+                    none: "None (flat)",
+                    no_files: "No .png files in the project folder",
+                    files: images.clone(),
+                    problem: None,
+                    editable: false,
+                };
+                tile_normal = crate::inspector::file_row(ui, t, &field, &shown.set.normal, &base, &mut None);
                 ui.add_space(theme::SECTION_GAP);
             }
             Some(Err(problem)) => {
@@ -441,6 +455,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     if let Some((tile, solid)) = solid_tile {
         editor.dispatch("tileset.solid.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "solid": solid }), None);
+    }
+    if let Some(normal) = tile_normal {
+        editor.dispatch("tileset.normal.set", &serde_json::json!({ "path": file.path, "normal": normal }), None);
     }
     let mut made_tiles = None;
     if let Some((image, tile_size)) = make_tiles

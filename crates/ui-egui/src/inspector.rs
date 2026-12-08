@@ -1058,24 +1058,24 @@ pub(crate) fn empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
 }
 
 /// A field that holds a file path, picked from the project's files instead of typed.
-struct FileField {
-    component: &'static str,
-    field: &'static str,
-    label: &'static str,
+pub(crate) struct FileField {
+    pub(crate) component: &'static str,
+    pub(crate) field: &'static str,
+    pub(crate) label: &'static str,
     /// What an empty choice means, e.g. "None (colour above)".
-    none: &'static str,
+    pub(crate) none: &'static str,
     /// Said when the project has no files of the kind.
-    no_files: &'static str,
-    files: Vec<String>,
+    pub(crate) no_files: &'static str,
+    pub(crate) files: Vec<String>,
     /// Why the chosen file does not load, if it does not.
-    problem: Option<String>,
+    pub(crate) problem: Option<String>,
     /// The file opens in the graph editor (materials).
-    editable: bool,
+    pub(crate) editable: bool,
 }
 
 /// One file field: a choice of the project's files, an Edit button for graphs, and a warning
 /// when the chosen file does not load. Returns a new choice ("" for none).
-fn file_row(
+pub(crate) fn file_row(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
     field: &FileField,
@@ -1369,6 +1369,17 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             no_files: "No .png files in the project folder",
             files: editor.project.image_files(),
             problem: image,
+            editable: false,
+        });
+        let normal = (!sprite.normal.is_empty()).then(|| editor.scene_view.assets.image(&base.join(&sprite.normal)).err()).flatten();
+        fields.push(FileField {
+            component: "sprite",
+            field: "normal",
+            label: "Normal Map",
+            none: "None (flat)",
+            no_files: "No .png files in the project folder",
+            files: editor.project.image_files(),
+            problem: normal,
             editable: false,
         });
     }

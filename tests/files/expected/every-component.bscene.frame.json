@@ -168,9 +168,7 @@
         "order": -1,
         "overlay": true
       },
-      "textures": [
-        null
-      ],
+      "textures": [],
       "transparent": true,
       "unlit": true,
       "uvRect": [

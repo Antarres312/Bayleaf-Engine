@@ -403,12 +403,24 @@ map, occlusion, cutting out by alpha, hidden back faces, unlit, the second textu
 the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
-version 1: `{format, version, image, tileSize, columns, rows, solid}`) cuts its image, relative to
+version 2: `{format, version, image, normal?, tileSize, columns, rows, solid}`) cuts its image, relative to
 the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
 out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
 unless given; the path is the image's with `.btileset` unless given) writes one and does not write
-over a file; it returns `{path, relative, columns, rows}`. `tileset.get` (`{path}`) reads one, and
-`tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid or not, refusing a tile past the last.
+over a file; an image of the same size beside it named like it with `_normal` (`walk_normal.png` for
+`walk.png`) becomes its normal map. It returns `{path, relative, columns, rows, normal}`.
+`tileset.get` (`{path}`) reads one, `tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid
+or not, refusing a tile past the last, and `tileset.normal.set` (`{path, normal}`, `""` for none)
+gives it a normal map, refusing one of another size than its image.
+
+A normal map says which way each pixel of a sprite faces (red to the right, green up the image,
+blue out of it, as an art tool's normal pass renders it; read as plain numbers whatever the image's
+colour space). A Sprite's `normal` (scene format 44) is its image's; a Sprite Animation's sheet and a
+Tile Map's tile set use the tile set's own, cut like its image, and a sheet without one keeps the
+sprite's. Point and spot 2D lights stand a quarter of their radius out of the plane and light each
+pixel by how much it faces them, measured against a flat pixel: a flat pixel takes what it would
+without a normal map, one turned toward the light up to twice that, one turned away none. The
+global 2D light is not changed by it. A mirrored sprite's normals turn with it.
 A Tile Map component (`tileMap`, scene format 33: `{tileSet, cellSize, color, layer, order, cells}`)
 draws each painted cell as a quad of `cellSize` scene units in the 2D path, ordered like a sprite by
 `layer` and `order`; cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object, and

@@ -1,6 +1,7 @@
 //! Tile sets (`.btileset`): an image cut into a grid of equal tiles, numbered left to right and top
 //! to bottom from 0, and which of them are solid (2D Physics gives a Tile Map's solid tiles
-//! colliders). A Tile Map component names one and lays its tiles on a grid of cells.
+//! colliders). A Tile Map component names one and lays its tiles on a grid of cells. Its normal map,
+//! cut the same way, says which way each pixel faces for 2D lights.
 
 use std::path::Path;
 
@@ -13,7 +14,7 @@ pub const EXTENSION: &str = "btileset";
 /// `format` of tile set files.
 pub const FORMAT: &str = "bayleaf.tileset";
 /// Current tile set file version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Most tiles across or down a tile set.
 pub const MAX_TILES_ACROSS: u32 = 1024;
 
@@ -23,6 +24,9 @@ pub const MAX_TILES_ACROSS: u32 = 1024;
 pub struct TileSet {
     /// A PNG or JPEG image, relative to the project folder.
     pub image: String,
+    /// The image's normal map, the same size, relative like `image`; empty for flat tiles.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub normal: String,
     /// Each tile's width and height in the image's pixels.
     pub tile_size: [u32; 2],
     pub columns: u32,
@@ -52,7 +56,14 @@ impl TileSet {
         if columns == 0 || rows == 0 {
             return Err(format!("a {width} by {height} image holds no tile of {} by {} pixels", tile_size[0], tile_size[1]));
         }
-        let tiles = Self { image: image.to_owned(), tile_size, columns: columns.min(MAX_TILES_ACROSS), rows: rows.min(MAX_TILES_ACROSS), solid: Vec::new() };
+        let tiles = Self {
+            image: image.to_owned(),
+            normal: String::new(),
+            tile_size,
+            columns: columns.min(MAX_TILES_ACROSS),
+            rows: rows.min(MAX_TILES_ACROSS),
+            solid: Vec::new(),
+        };
         tiles.validate()?;
         Ok(tiles)
     }
@@ -81,6 +92,7 @@ impl TileSet {
         if self.image.is_empty() {
             return Err("a tile set needs an image".to_owned());
         }
+        crate::components::file_field("normal", &self.normal, &["png", "jpg", "jpeg"])?;
         if self.tile_size.iter().any(|s| !(1..=8192).contains(s)) {
             return Err("tileSize must be 1 to 8192 pixels each way".to_owned());
         }

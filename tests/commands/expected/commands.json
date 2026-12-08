@@ -1641,7 +1641,7 @@
     "label": "Make Tile Set",
     "menu": "",
     "shortcut": "",
-    "params": "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. Returns {path, relative, columns, rows}",
+    "params": "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. An image of the same size beside it named like it with _normal (walk_normal.png for walk.png) becomes its normal map. Returns {path, relative, columns, rows, normal}",
     "prompt": "none",
     "enabled": true
   },
@@ -1650,7 +1650,7 @@
     "label": "Read Tile Set",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: a tile set (.btileset); returns {tileSet: {image, tileSize, columns, rows, solid}}",
+    "params": "{path}: a tile set (.btileset); returns {tileSet: {image, normal?, tileSize, columns, rows, solid}}",
     "prompt": "none",
     "enabled": true
   },
@@ -1660,6 +1660,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{path, tiles: [n], solid: bool}: makes the tiles solid (2D Physics gives a Tile Map's solid tiles colliders) or not, and writes the tile set; returns {solid}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.normal.set",
+    "label": "Set Tile Set Normal Map",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, normal}: gives the tile set a normal map (a PNG or JPEG the size of its image, relative to the project folder; \"\" for none), which turns its tiles and frames toward point and spot 2D lights, and writes the tile set; returns {normal}",
     "prompt": "none",
     "enabled": true
   },

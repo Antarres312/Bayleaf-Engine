@@ -300,6 +300,8 @@ the model loads again when the file is exported over. What is missing:
 - **Normal maps for sprites.** Blender renders a normal pass beside the colours; a sprite with a
   normal image is lit by Light 2D by its shape, and the sequence import pairs `_normal` images with
   their frames.
+  (Done: the Sprite's Normal Map, a tile set's normal map for sheets and tile maps, paired by name
+  when the tile set is made, and `tileset.normal.set`; `docs/automation.md`.)
 - **Pixels per unit from the camera.** The guide shows how an orthographic camera's scale and the
   render size give a sprite's pixels per unit, and the sequence import can take it as a setting.
 - **Open question: a Blender add-on.** One-click export into a project's folder would be a Python

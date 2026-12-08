@@ -406,6 +406,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
     }
     let tiles = if map.tile_set.is_empty() { None } else { assets.tile_set(&map.tile_set) };
     let image = tiles.as_ref().and_then(|t| assets.image(&t.image));
+    let normal = tiles.as_ref().filter(|t| !t.normal.is_empty()).and_then(|t| assets.image(&t.normal));
     let [w, h] = map.cell_size;
     let base = DrawItem {
         object: id,
@@ -417,7 +418,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         unlit: true,
         material: None,
         mesh: None,
-        textures: image.clone().map(|i| vec![Some(i)]).unwrap_or_default(),
+        textures: sprite_textures(image.clone(), normal),
         part: None,
         additive: false,
         look: Look::PLAIN,
@@ -439,6 +440,16 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         let centre = Vec3::new((x as f32 + 0.5) * w, (y as f32 + 0.5) * h, 0.0);
         let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, h, 1.0));
         items.push(DrawItem { model, uv_rect, ..base.clone() });
+    }
+}
+
+/// A sprite's images by slot: its image, then its normal map in slot 2, where the sprite shader
+/// reads it as plain numbers (an empty slot 2 is flat).
+fn sprite_textures(image: Option<Arc<Image>>, normal: Option<Arc<Image>>) -> Vec<Option<Arc<Image>>> {
+    match (image, normal) {
+        (image, Some(normal)) => vec![image, None, Some(normal)],
+        (Some(image), None) => vec![Some(image)],
+        (None, None) => Vec::new(),
     }
 }
 
@@ -955,11 +966,17 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 let tile = assets.sprite_frame(id).or_else(|| animation.frame_at(options.time))?;
                 let image = assets.image(&sheet.image)?;
                 let uv = sheet.uv_rect(tile)?;
-                Some((image, uv))
+                // The sheet's own normal map, else the sprite's.
+                let normal = if sheet.normal.is_empty() { None } else { assets.image(&sheet.normal) };
+                Some((image, normal, uv))
             });
+            let own_normal = |assets: &mut dyn AssetSource| if sprite.normal.is_empty() { None } else { assets.image(&sprite.normal) };
             let (textures, uv_rect) = match frame {
-                Some((image, uv)) => (vec![Some(image)], uv),
-                None => (if sprite.image.is_empty() { Vec::new() } else { vec![assets.image(&sprite.image)] }, WHOLE_IMAGE),
+                Some((image, normal, uv)) => (sprite_textures(Some(image), normal.or_else(|| own_normal(assets))), uv),
+                None => {
+                    let image = if sprite.image.is_empty() { None } else { assets.image(&sprite.image) };
+                    (sprite_textures(image, own_normal(assets)), WHOLE_IMAGE)
+                }
             };
             items.push(DrawItem {
                 object: id,

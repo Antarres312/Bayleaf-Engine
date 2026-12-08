@@ -170,7 +170,8 @@ in the world too.
      much of the radius fades. Once a scene has a Light 2D, sprites in the world show only the light
      they get (dark where none reaches); a scene without one draws sprites as before, and overlay
      sprites are never lit. A frame takes the 32 lights nearest the camera. The Scene view shows a
-     selected light's circle or cone. Shadows cast by 2D shapes come later.
+     selected light's circle or cone. A sprite's or tile set's normal map turns its pixels toward
+     or away from point and spot lights. Shadows cast by 2D shapes come later.
    - 3c (built). `tilemap` Tile Maps: a tile set (`.btileset`) cuts an image into tiles and marks
      which are solid; the Tile Map component (scene format 33) paints them onto a grid of cells
      that draws in the 2D path like sprites (layer and order) and whose solid tiles are fixed

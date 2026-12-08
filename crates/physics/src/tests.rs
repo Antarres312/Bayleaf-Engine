@@ -750,7 +750,8 @@ fn joints_in_2d_hold_their_anchor_on_the_plane_and_slide_along_their_angle() {
 
 #[test]
 fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through() {
-    let tiles = bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![0] };
+    let tiles =
+        bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), normal: String::new(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![0] };
     let mut scene = Scene::new();
     // Cells of half a unit at twice the scale: a floor from x = -4 to 4 whose top is at y = 0,
     // but for the two cells over x = 0 to 2, which hold the tile that is not solid.

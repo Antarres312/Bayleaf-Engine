@@ -1,4 +1,4 @@
-//! Tile sets (`tileset.create`, `tileset.get`, `tileset.solid.set`) and painting Tile Maps
+//! Tile sets (`tileset.create`, `tileset.get`, `tileset.solid.set`, `tileset.normal.set`) and painting Tile Maps
 //! (`tilemap.paint`, `tilemap.cells`): the Tile Maps module's commands, which the Scene view's
 //! painting and the Inspector's tile picker use too.
 
@@ -22,14 +22,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "tileset.create",
             "Make Tile Set",
-            "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. Returns {path, relative, columns, rows}",
+            "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. An image of the same size beside it named like it with _normal (walk_normal.png for walk.png) becomes its normal map. Returns {path, relative, columns, rows, normal}",
             Mutates::No,
             tileset_create,
         ),
         spec(
             "tileset.get",
             "Read Tile Set",
-            "{path}: a tile set (.btileset); returns {tileSet: {image, tileSize, columns, rows, solid}}",
+            "{path}: a tile set (.btileset); returns {tileSet: {image, normal?, tileSize, columns, rows, solid}}",
             Mutates::No,
             tileset_get,
         ),
@@ -39,6 +39,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{path, tiles: [n], solid: bool}: makes the tiles solid (2D Physics gives a Tile Map's solid tiles colliders) or not, and writes the tile set; returns {solid}",
             Mutates::No,
             tileset_solid_set,
+        ),
+        spec(
+            "tileset.normal.set",
+            "Set Tile Set Normal Map",
+            "{path, normal}: gives the tile set a normal map (a PNG or JPEG the size of its image, relative to the project folder; \"\" for none), which turns its tiles and frames toward point and spot 2D lights, and writes the tile set; returns {normal}",
+            Mutates::No,
+            tileset_normal_set,
         ),
         spec(
             "tilemap.paint",
@@ -89,10 +96,25 @@ fn tileset_create(session: &mut Session, params: &Value) -> Result<Value, Comman
         return Err(CommandError::BadParams(format!("{} is already there", path.display())));
     }
     let pixels = bayleaf_render::assets::load_image(&image_path).map_err(|e| CommandError::BadParams(format!("{image}: {e}")))?;
-    let tiles = TileSet::cut(&image, pixels.width, pixels.height, p.tile_size).map_err(CommandError::BadParams)?;
+    let mut tiles = TileSet::cut(&image, pixels.width, pixels.height, p.tile_size).map_err(CommandError::BadParams)?;
+    tiles.normal = paired_normal(session, &image, (pixels.width, pixels.height)).unwrap_or_default();
     tiles.save(&path)?;
     let relative = path.strip_prefix(session.script_dir()).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-    Ok(json!({ "path": path, "relative": relative, "columns": tiles.columns, "rows": tiles.rows }))
+    Ok(json!({ "path": path, "relative": relative, "columns": tiles.columns, "rows": tiles.rows, "normal": tiles.normal }))
+}
+
+/// The normal map beside `image` (relative to the project folder) named like it with `_normal`,
+/// when there is one of `size` that loads.
+fn paired_normal(session: &Session, image: &str, size: (u32, u32)) -> Option<String> {
+    let (stem, _) = image.rsplit_once('.')?;
+    ["png", "jpg", "jpeg"].iter().map(|ext| format!("{stem}_normal.{ext}")).find(|candidate| {
+        session
+            .allowed(&session.script_dir().join(candidate), Access::Read)
+            .ok()
+            .filter(|full| full.is_file())
+            .and_then(|full| bayleaf_render::assets::load_image(&full).ok())
+            .is_some_and(|pixels| (pixels.width, pixels.height) == size)
+    })
 }
 
 #[derive(Deserialize)]
@@ -131,6 +153,35 @@ fn tileset_solid_set(session: &mut Session, params: &Value) -> Result<Value, Com
     set.solid.dedup();
     set.save(&path)?;
     Ok(json!({ "solid": set.solid }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NormalParams {
+    path: PathBuf,
+    normal: String,
+}
+
+fn tileset_normal_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: NormalParams = parse(params)?;
+    let path = tileset_path(session, &p.path, Access::Write)?;
+    let mut set = TileSet::load(&path)?;
+    let normal = p.normal.replace('\\', "/");
+    if !normal.is_empty() {
+        let size = |relative: &str| -> Result<(u32, u32), CommandError> {
+            let full = session.allowed(&session.script_dir().join(relative), Access::Read)?;
+            let pixels = bayleaf_render::assets::load_image(&full).map_err(|e| CommandError::BadParams(format!("{relative}: {e}")))?;
+            Ok((pixels.width, pixels.height))
+        };
+        let (want, have) = (size(&set.image)?, size(&normal)?);
+        if want != have {
+            return Err(CommandError::BadParams(format!("{normal} is {} by {} pixels; the tile set's image is {} by {}", have.0, have.1, want.0, want.1)));
+        }
+    }
+    set.normal = normal;
+    set.validate().map_err(CommandError::BadParams)?;
+    set.save(&path)?;
+    Ok(json!({ "normal": set.normal }))
 }
 
 #[derive(Deserialize)]

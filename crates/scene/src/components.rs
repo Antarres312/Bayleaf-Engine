@@ -533,6 +533,10 @@ pub struct Sprite {
     /// A PNG image, relative to the project folder (or the scene's folder outside a project).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// A normal map for the image (PNG or JPEG, relative like `image`): which way each pixel's
+    /// surface faces, so point and spot 2D lights light the side turned toward them. Empty: flat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub normal: String,
     /// Sprites draw layer by layer, lowest first, whatever their distance from the camera.
     #[serde(default)]
     pub layer: i32,
@@ -549,7 +553,7 @@ pub const MAX_SPRITE_ORDER: i32 = 32_767;
 
 impl Default for Sprite {
     fn default() -> Self {
-        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new(), layer: 0, order: 0, overlay: false }
+        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new(), normal: String::new(), layer: 0, order: 0, overlay: false }
     }
 }
 
@@ -562,6 +566,7 @@ impl SceneComponent for Sprite {
     fn validate(&self) -> Result<(), String> {
         unit_range("color", &self.color)?;
         file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
+        file_field("normal", &self.normal, &["png", "jpg", "jpeg"])?;
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }

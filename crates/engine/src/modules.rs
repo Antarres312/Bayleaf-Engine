@@ -99,7 +99,7 @@ pub const MODULES: &[Module] = &[
         needs: &["render2d"],
         components: &["tileMap"],
         nodes: &[],
-        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tilemap.paint", "tilemap.cells"],
+        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tileset.normal.set", "tilemap.paint", "tilemap.cells"],
         // Tiles draw in the 2D drawing path.
         built: cfg!(feature = "render2d"),
     },
