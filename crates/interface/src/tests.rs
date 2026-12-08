@@ -350,3 +350,32 @@ fn the_shared_interface_files_rewrite_as_the_expected_files_say() {
     }
     assert!(checked > 10, "only {checked} shared interface files were found");
 }
+
+#[test]
+fn wrapped_text_in_a_fixed_size_box_keeps_the_height_of_its_lines() {
+    let text = |name: &str, words: &str, size: &str| {
+        let mut e = element(Kind::Text, name, &[("fontSize", size)]);
+        e.text = words.to_owned();
+        e
+    };
+    let tall_enough = |all: &[Placed<'_>], name: &str| {
+        let p = placed(all, name);
+        let needs = Monospace.text(&p.element.text, p.style.font_size, Some(p.rect.w))[1];
+        assert!(p.rect.h >= needs - 0.01, "{name} is as tall as its lines at its width: {} against {needs}", p.rect.h);
+    };
+    // A small sign: a title that wraps over a line of text, in a box too short for both.
+    let mut sign = element(Kind::Column, "Sign", &[("width", "120px"), ("height", "70px"), ("padding", "6px")]);
+    sign.children = vec![text("Title", "The old lighthouse keeper", "20px"), text("Body", "Closed until spring", "12px")];
+    let all = layout(&sign, &[], [800.0, 600.0], 1.0, &Monospace);
+    tall_enough(&all, "Title");
+    assert!(placed(&all, "Title").rect.bottom() <= placed(&all, "Body").rect.y + 0.01, "the title stays above the text under it");
+
+    // A row whose text wraps once the row is too narrow for it on one line.
+    let mut row = element(Kind::Row, "Row", &[("width", "120px")]);
+    row.children = vec![element(Kind::Image, "Icon", &[]), text("Label", "a label too long for the room", "12px"), text("After", "x", "12px")];
+    let mut column = element(Kind::Column, "Card", &[("width", "120px")]);
+    column.children = vec![row, text("Under", "under", "12px")];
+    let all = layout(&column, &[], [800.0, 600.0], 1.0, &Monospace);
+    tall_enough(&all, "Label");
+    assert!(placed(&all, "Label").rect.bottom() <= placed(&all, "Under").rect.y + 0.01, "the row is as tall as its wrapped text");
+}

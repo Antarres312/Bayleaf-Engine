@@ -114,6 +114,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   until then: the docked panels, toolbars, inspector rows and status bar each name a side today.)
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
   layout of wrapped text inside fixed-size boxes.
+  (Done: down a column text keeps the height of its lines, and what a fixed-size box cannot hold
+  is cut off at its edge instead of drawn over the text under it; across a row, text that wraps
+  makes its row as tall as its lines.)
 
 - **A new project's objects get their own IDs.** The starter scene is written from a template with
   fixed IDs (`crates/engine/src/project_cmds.rs`) that differ only in their last characters, so the

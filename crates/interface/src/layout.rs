@@ -170,10 +170,23 @@ fn content_size(node: &Node<'_>, width: Option<f32>, measure: &dyn TextMeasure) 
                 main += m + if i > 0 { style.gap } else { 0.0 };
                 cross = cross.max(c);
             }
+            // A row given a width wraps its text there, and is as tall as the tallest child then.
+            if let (true, Some(width)) = (row, inner_width) {
+                let shared = shared_sizes(node, Rect { x: 0.0, y: 0.0, w: width, h: 0.0 }, measure);
+                cross = shared.iter().fold(0.0, |most, s| most.max(s[1]));
+            }
             if row { [main, cross] } else { [cross, main] }
         }
     };
     [inner[0] + pad_w(style), inner[1] + pad_h(style)]
+}
+
+/// How much `node` gives up along a row (`row`) or a column. Text gives room by wrapping, which
+/// only a row's width can ask of it: down a column it keeps the height of its lines, and what does
+/// not fit is cut off at the box instead of drawn over the text under it.
+fn shrink(node: &Node<'_>, row: bool) -> f32 {
+    let holds_text = matches!(node.element.kind, Kind::Text | Kind::Button | Kind::TextField | Kind::Toggle) && !node.element.text.is_empty();
+    if !row && holds_text && node.style.height == Length::Auto { 0.0 } else { node.style.shrink }
 }
 
 /// A child's size before growing and shrinking: fixed, a share of the parent, or its content.
@@ -189,22 +202,14 @@ fn outer_size(node: &Node<'_>, width: Option<f32>, parent_w: f32, parent_h: f32,
     [clamp(fixed_w.unwrap_or(content[0]), &node.style, parent_w, true), clamp(fixed_h.unwrap_or(content[1]), &node.style, parent_h, false)]
 }
 
-fn place<'a>(node: &Node<'a>, rect: Rect, clip: Rect, parent: Option<usize>, measure: &dyn TextMeasure, out: &mut Vec<Placed<'a>>) {
-    let index = out.len();
-    let clip = rect.intersect(&clip);
-    out.push(Placed { element: node.element, style: node.style.clone(), rect, clip, parent, scroll: None });
-    if node.children.is_empty() {
-        return;
-    }
+/// Each child's size along `node` and across it, inside `inner`: its own size, then the room left
+/// over shared by `grow` or the room missing given up by `shrink`, inside the sizes each allows.
+/// Across a row, text is measured again at the width it is given, so text that wraps there makes
+/// its row as tall as its lines.
+fn shared_sizes(node: &Node<'_>, inner: Rect, measure: &dyn TextMeasure) -> Vec<[f32; 2]> {
     let style = &node.style;
-    let inner = rect.inset([
-        style.padding[0] + style.border_width,
-        style.padding[1] + style.border_width,
-        style.padding[2] + style.border_width,
-        style.padding[3] + style.border_width,
-    ]);
     let row = style.direction == Direction::Row;
-    let (inner_main, inner_cross) = if row { (inner.w, inner.h) } else { (inner.h, inner.w) };
+    let inner_main = if row { inner.w } else { inner.h };
     // Each child's size along the box and across it, before the room left over is shared.
     let mut sizes: Vec<[f32; 2]> = node
         .children
@@ -223,6 +228,7 @@ fn place<'a>(node: &Node<'a>, rect: Rect, clip: Rect, parent: Option<usize>, mea
             if row { [w, h] } else { [h, w] }
         })
         .collect();
+    let own: Vec<f32> = sizes.iter().map(|s| s[0]).collect();
     let gaps = style.gap * node.children.len().saturating_sub(1) as f32;
     let used: f32 = sizes.iter().map(|s| s[0]).sum::<f32>() + gaps;
     let free = inner_main - used;
@@ -233,17 +239,42 @@ fn place<'a>(node: &Node<'a>, rect: Rect, clip: Rect, parent: Option<usize>, mea
         }
     } else if free < 0.0 && node.element.kind != Kind::List {
         // A list keeps its entries whole and cuts off what does not fit.
-        let weight: f32 = sizes.iter().zip(&node.children).map(|(s, c)| s[0] * c.style.shrink).sum();
+        let weight: f32 = sizes.iter().zip(&node.children).map(|(s, c)| s[0] * shrink(c, row)).sum();
         if weight > 0.0 {
             for (size, child) in sizes.iter_mut().zip(&node.children) {
-                size[0] = (size[0] + free * size[0] * child.style.shrink / weight).max(0.0);
+                size[0] = (size[0] + free * size[0] * shrink(child, row) / weight).max(0.0);
             }
         }
     }
     // Sizes stay inside the smallest and largest each child allows.
-    for (size, child) in sizes.iter_mut().zip(&node.children) {
+    for ((size, child), own) in sizes.iter_mut().zip(&node.children).zip(own) {
         size[0] = clamp(size[0], &child.style, inner_main, row);
+        // Only a child narrower than its own width wraps further.
+        if row && child.style.height == Length::Auto && size[0] < own - 0.01 {
+            size[1] = clamp(content_size(child, Some(size[0]), measure)[1], &child.style, inner.h, false);
+        }
     }
+    sizes
+}
+
+fn place<'a>(node: &Node<'a>, rect: Rect, clip: Rect, parent: Option<usize>, measure: &dyn TextMeasure, out: &mut Vec<Placed<'a>>) {
+    let index = out.len();
+    let clip = rect.intersect(&clip);
+    out.push(Placed { element: node.element, style: node.style.clone(), rect, clip, parent, scroll: None });
+    if node.children.is_empty() {
+        return;
+    }
+    let style = &node.style;
+    let inner = rect.inset([
+        style.padding[0] + style.border_width,
+        style.padding[1] + style.border_width,
+        style.padding[2] + style.border_width,
+        style.padding[3] + style.border_width,
+    ]);
+    let row = style.direction == Direction::Row;
+    let (inner_main, inner_cross) = if row { (inner.w, inner.h) } else { (inner.h, inner.w) };
+    let sizes = shared_sizes(node, inner, measure);
+    let gaps = style.gap * node.children.len().saturating_sub(1) as f32;
     let left_over = (inner_main - sizes.iter().map(|s| s[0]).sum::<f32>() - gaps).max(0.0);
     let (mut cursor, between) = match style.justify {
         Justify::Start => (0.0, 0.0),
