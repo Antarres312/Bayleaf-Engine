@@ -72,6 +72,8 @@ pub(crate) fn shape_mesh(shape: Shape) -> std::sync::Arc<bayleaf_assets::MeshDat
                     morph_weights: Vec::new(),
                     bound_positions: Vec::new(),
                     bound_normals: Vec::new(),
+                    levels: Vec::new(),
+                    detail_size: 0.0,
                 })
             })
             .collect()

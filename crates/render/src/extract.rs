@@ -883,6 +883,25 @@ impl Default for ShadowSettings {
 /// Light used when the scene has none, so a new scene is not black.
 const FALLBACK_LIGHT: LightItem = LightItem::directional(Vec3::new(-0.4, -1.0, -0.6), Vec3::new(2.8, 2.8, 2.8), false);
 
+/// `model`, or the simpler level of it (see [`bayleaf_assets::detail`]) its share of the screen's
+/// height calls for, placed by `world` (relative to `camera`).
+fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
+    if model.levels.is_empty() {
+        return model;
+    }
+    let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
+    let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
+    let radius = (hi - lo).length() * 0.5 * scale;
+    let focal = camera.proj.y_axis.y.abs();
+    // Through a lens it shrinks with distance; seen straight on (orthographic) it does not.
+    let size =
+        if camera.proj.w_axis.w == 0.0 { radius * focal / world.transform_point3((lo + hi) * 0.5).distance(camera.position).max(1e-4) } else { radius * focal };
+    match bayleaf_assets::detail::level_for(size, model.detail_size, model.levels.len() + 1) {
+        0 => model,
+        level => model.levels[level - 1].clone(),
+    }
+}
+
 /// Collects the draw items and lights of `scene` as seen by `camera`, without the files it names.
 pub fn extract(scene: &Scene, camera: CameraView, options: FrameOptions) -> Frame {
     extract_with(scene, camera, options, &mut NoAssets)
@@ -907,6 +926,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if let Some(mesh) = scene.get::<Mesh>(id) {
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
             let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
+            // Far away, a simpler level of the model.
+            let model = model.map(|model| at_detail(model, world, &camera));
             // Smooth or flat: the model, or the shape as a mesh of its own, with its normals made again.
             let model = match mesh.shading {
                 Shading::AsMade => model,

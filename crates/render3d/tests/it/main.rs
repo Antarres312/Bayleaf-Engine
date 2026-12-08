@@ -1513,3 +1513,19 @@ fn a_shape_out_of_view_is_not_drawn_but_still_casts_its_shadow_into_it() {
     assert!(at(&with, aside) > at(&with, middle) + 60, "its shadow falls across the middle: {} beside {}", at(&with, middle), at(&with, aside));
     assert!(at(&without, middle).abs_diff(at(&without, aside)) < 30, "and only its");
 }
+
+#[test]
+fn copies_of_one_shape_and_look_draw_in_one_call() {
+    let Some(gpu) = gpu() else { return };
+    let camera = CameraView::look_at(Vec3::new(0.0, 8.0, 14.0), Vec3::ZERO, 60.0, 1.0);
+    let drawn = |count: i32| {
+        let mut scene = Scene::new();
+        for i in 0..count {
+            mesh(&mut scene, "cube", [(i % 6) as f32 * 1.5 - 4.0, 0.0, (i / 6) as f32 * 1.5 - 3.0]);
+        }
+        gpu.render_counted(&extract(&scene, camera, OPTIONS), 64, 64, bayleaf_render::DEFAULT_SAMPLES).unwrap().1
+    };
+    let (one, many) = (drawn(1), drawn(30));
+    assert_eq!(many.draw_calls, one.draw_calls, "thirty cubes alike are one instanced call");
+    assert_eq!(many.triangles, one.triangles * 30, "and every one of them is drawn");
+}

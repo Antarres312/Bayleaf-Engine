@@ -339,9 +339,14 @@ read first, so a file that cannot be read says why and nothing is copied; a name
 a number, and a file already in the project stays where it is. The files must be inside the read
 roots. Models and images get import settings beside them (`robot.glb.bimport`), read with
 `asset.importSettings.get` and written with `asset.importSettings.set` (`{path, settings: {model?:
-{scale, upAxis: "y" | "z", objects?}, image?: {mipmaps, colorSpace: "color" | "data", compression: "none" | "bc1" |
+{scale, upAxis: "y" | "z", objects?, detailSize?}, image?: {mipmaps, colorSpace: "color" | "data", compression: "none" | "bc1" |
 "bc3", sharp}, sound?: {stream}}}`); scenes using the file read it again. A sharp image shows its pixels
-sharp when drawn larger, for pixel art. A data image is read as stored numbers, not as
+sharp when drawn larger, for pixel art. A glTF model whose nodes are named for levels of
+detail (`Rock_LOD0`, `Rock_LOD1`, …; a node without such a name is in every level) draws a simpler
+level when it covers less of the screen's height than `detailSize` (0.4 unless given), and each
+further level below half the size of the one before; placed as objects, a node's simpler levels come
+with its object instead of being objects of their own. A model with animations or skins draws its
+full level and says so. A data image is read as stored numbers, not as
 sRGB colour (a model's normal and metallic-roughness images always are). BC1 and BC3 keep the image in
 4 x 4 blocks on the GPU (half a byte or a byte a pixel) where the device reads them, else as it is;
 they need sides in multiples of 4, which the command checks. A streamed sound is read from its file as

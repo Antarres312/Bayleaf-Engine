@@ -159,6 +159,8 @@ mod tests {
             morph_weights: Vec::new(),
             bound_positions: Vec::new(),
             bound_normals: Vec::new(),
+            levels: Vec::new(),
+            detail_size: 0.0,
         }
     }
 

@@ -640,6 +640,21 @@ pub(crate) fn model_import(ui: &mut egui::Ui, model: &mut ModelImport) -> bool {
     {
         done = true;
     }
+    // When a model with levels of detail switches to a simpler one, as a share of the screen.
+    crate::value_editor::row(ui, t, "Simpler Below", |ui, label, width| {
+        let mut percent = model.detail_size() * 100.0;
+        let response = ui
+            .add_sized([width.min(120.0), ROW_HEIGHT - 4.0], egui::DragValue::new(&mut percent).speed(0.5).range(0.1..=100.0).max_decimals(1).suffix(tl("% of the screen")))
+            .wrap_drag()
+            .labelled_by(label)
+            .on_hover_text(tl(
+                "A model with levels of detail (parts named Rock_LOD0, Rock_LOD1 and on) draws its next simpler level when it covers less of the screen's height than this; each further level at half that",
+            ));
+        if response.changed() {
+            model.detail_size = percent / 100.0;
+        }
+        done |= response.drag_stopped() || response.lost_focus() || (response.changed() && !response.dragged() && !response.has_focus());
+    });
     done
 }
 

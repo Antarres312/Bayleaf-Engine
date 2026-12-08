@@ -56,11 +56,26 @@ pub struct ModelImport {
     /// Placed as an object for each of its nodes, linked to the file, instead of one object.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub objects: bool,
+    /// Share of the screen's height below which a model with levels of detail draws its first
+    /// simpler level (each further one at half the size before); 0 for [`crate::detail::DEFAULT_SIZE`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub detail_size: f32,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 impl Default for ModelImport {
     fn default() -> Self {
-        Self { scale: 1.0, up_axis: UpAxis::Y, objects: false }
+        Self { scale: 1.0, up_axis: UpAxis::Y, objects: false, detail_size: 0.0 }
+    }
+}
+
+impl ModelImport {
+    /// [`Self::detail_size`] as the renderer takes it: the default for 0, and within 0.001 to 1.
+    pub fn detail_size(&self) -> f32 {
+        if self.detail_size > 0.0 && self.detail_size.is_finite() { self.detail_size.clamp(0.001, 1.0) } else { crate::detail::DEFAULT_SIZE }
     }
 }
 
@@ -204,6 +219,11 @@ impl ImportSettings {
             && !(model.scale.is_finite() && (0.0001..=10_000.0).contains(&model.scale))
         {
             return Err("a model's scale must be between 0.0001 and 10000".to_owned());
+        }
+        if let Some(model) = &self.model
+            && !(model.detail_size.is_finite() && (0.0..=1.0).contains(&model.detail_size))
+        {
+            return Err("a model's detail size must be a share of the screen from 0 to 1 (0 for the default)".to_owned());
         }
         Ok(())
     }

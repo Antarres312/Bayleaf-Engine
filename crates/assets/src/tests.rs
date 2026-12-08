@@ -520,3 +520,77 @@ fn morph_targets_of_several_meshes_mix_by_name_and_animations_weigh_them() {
     let moved = flat.positions.iter().zip(&flat_smile.positions).filter(|(a, b)| (b[1] - a[1] - 1.0).abs() < 1e-4).count();
     assert_eq!(moved, 3, "the face's corner is in two triangles, the brow's in one");
 }
+
+/// A model of a ground square and a rock with a simpler level: the square again for the full
+/// rock, one triangle for the simpler one; `animated` adds an animation moving the ground.
+fn rock_with_levels(dir: &Path, animated: bool) -> PathBuf {
+    let square: [[f32; 3]; 4] = [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]];
+    let mut bin: Vec<u8> = square.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    for i in [0u16, 2, 1, 0, 3, 2, 0, 2, 1, 0] {
+        bin.extend(i.to_le_bytes());
+    }
+    bin.extend([0f32, 1.0].iter().flat_map(|f| f.to_le_bytes()));
+    bin.extend([0f32, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|f| f.to_le_bytes()));
+    let mut gltf = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {"name": "Ground", "mesh": 0},
+            {"name": "Rock_LOD0", "mesh": 0, "translation": [3.0, 0.0, 0.0]},
+            {"name": "Rock_LOD1", "mesh": 1, "translation": [3.0, 0.0, 0.0]}
+        ],
+        "meshes": [
+            {"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "indices": 2}]}
+        ],
+        "buffers": [{"uri": format!("data:application/octet-stream;base64,{}", base64(&bin)), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 12},
+            {"buffer": 0, "byteOffset": 60, "byteLength": 6},
+            {"buffer": 0, "byteOffset": 68, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 76, "byteLength": 24}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, 0, -1], "max": [1, 0, 1]},
+            {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC3"}
+        ]
+    });
+    if animated {
+        gltf["animations"] = serde_json::json!([{"name": "Slide", "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}], "samplers": [{"input": 3, "output": 4}]}]);
+    }
+    let path = dir.join(if animated { "animated-rock.gltf" } else { "rock.gltf" });
+    std::fs::write(&path, gltf.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn nodes_named_for_levels_of_detail_give_a_model_simpler_copies_and_are_not_objects_of_their_own() {
+    let dir = temp_dir("levels");
+    let model = rock_with_levels(&dir, false);
+    let whole = load_model(&model).unwrap();
+    assert_eq!(whole.indices.len(), 12, "the ground and the full rock");
+    assert_eq!(whole.levels.len(), 1);
+    assert_eq!(whole.levels[0].indices.len(), 9, "the ground and the simpler rock");
+    assert!(whole.levels[0].max[0] > 3.5, "the simpler rock stands where the full one does");
+    assert_ne!(whole.levels[0].id, whole.id, "each level is its own mesh to the cache");
+    assert!(whole.detail_size > 0.0, "it says when to switch");
+
+    let nodes = model_nodes(&model).unwrap();
+    let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["Ground", "Rock_LOD0"], "the simpler rock comes with the full one");
+    let rock = load_model_node(&model, "Rock_LOD0").unwrap();
+    assert_eq!((rock.indices.len(), rock.levels.len()), (6, 1));
+    assert_eq!(rock.levels[0].indices.len(), 3);
+    assert!(load_model_node(&model, "Ground").unwrap().levels.is_empty());
+
+    // An animated model draws its full level, and says so.
+    let animated = load_model(&rock_with_levels(&dir, true)).unwrap();
+    assert!(animated.levels.is_empty() && animated.indices.len() == 12);
+    assert!(animated.warnings.iter().any(|w| w.contains("levels of detail")), "{:?}", animated.warnings);
+    std::fs::remove_dir_all(&dir).ok();
+}

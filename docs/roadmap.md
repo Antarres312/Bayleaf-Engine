@@ -333,8 +333,13 @@ What a larger 3D scene needs to stay fast and look finished.
   Hiding what is behind other shapes is still to come.)
 - **Many copies drawn at once.** Objects that share a mesh and material draw as one instanced call;
   static objects can be merged.
+  (Instancing is done, in the 3D and 2D paths alike, and a test now keeps it. Merging static
+  objects of different meshes is still to come.)
 - **Level of detail.** A model gives simpler meshes for distance (from Blender, objects named for
   their level, M13), switched (or faded) by screen size.
+  (Done as a switch: nodes named `_LOD0`, `_LOD1`… give a model its levels, whole or placed as
+  objects, and the import settings' Simpler Below sets the screen size where the next one starts.
+  Fading between levels, and levels for animated models, are still to come.)
 - **More lights.** Beyond 8 lights a frame: lights sorted into screen tiles or clusters, so a scene
   can have hundreds of small lights.
 - **Light from the surroundings.** A sky from an HDR image or a cube of images that lights and

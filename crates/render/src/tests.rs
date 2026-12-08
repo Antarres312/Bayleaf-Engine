@@ -392,3 +392,64 @@ fn a_sheet_s_pivot_stands_on_the_object_and_its_own_clips_play_when_the_sprite_h
     let sheet = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 16, [16, 16]).unwrap();
     assert_eq!(Some(item(feet).uv_rect), sheet.uv_rect(1), "the sheet's own clip is the one played");
 }
+
+/// One model, "rock.glb": a sphere, with a cube and then a plane as its simpler levels.
+struct Rocks(std::sync::Arc<bayleaf_assets::MeshData>);
+
+impl Rocks {
+    fn new() -> Self {
+        let full = crate::mesh::shape_mesh(bayleaf_scene::components::Shape::Sphere);
+        let levels = vec![crate::mesh::shape_mesh(bayleaf_scene::components::Shape::Cube), crate::mesh::shape_mesh(bayleaf_scene::components::Shape::Plane)];
+        Rocks(std::sync::Arc::new(bayleaf_assets::MeshData { levels, detail_size: bayleaf_assets::detail::DEFAULT_SIZE, ..(*full).clone() }))
+    }
+}
+
+impl crate::AssetSource for Rocks {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        Some(self.0.clone())
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
+    let mut rocks = Rocks::new();
+    let mut scene = Scene::new();
+    let rock = |scene: &mut Scene, z: f32, scale: f32| {
+        let id = object(
+            scene,
+            "mesh",
+            json!({"shape": "cube", "model": "rock.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}),
+            [0.0, 0.0, z],
+            [0.0; 3],
+        );
+        scene.set_component(id, "transform", json!({"position": [0, 0, z], "rotation": [0, 0, 0], "scale": [scale, scale, scale]})).unwrap();
+        id
+    };
+    let near = rock(&mut scene, -2.0, 1.0);
+    let middle = rock(&mut scene, -5.0, 1.0);
+    let far = rock(&mut scene, -40.0, 1.0);
+    let big_far = rock(&mut scene, -40.0, 10.0);
+    let ids: Vec<u64> = std::iter::once(rocks.0.id).chain(rocks.0.levels.iter().map(|l| l.id)).collect();
+    let level_of = |frame: &crate::Frame, id: StableId| {
+        let drawn = frame.items.iter().find(|i| i.object == id).and_then(|i| i.mesh.clone()).unwrap().id;
+        ids.iter().position(|level| *level == drawn).unwrap()
+    };
+    let camera = CameraView::look_at(Vec3::ZERO, Vec3::NEG_Z, 60.0, 1.0);
+    let frame = crate::extract_with(&scene, camera, OPTIONS, &mut rocks);
+    let levels = [near, middle, far, big_far].map(|id| level_of(&frame, id));
+    assert_eq!((levels[0], levels[2]), (0, 2), "the full rock near, the simplest far: {levels:?}");
+    assert!(levels[0] <= levels[1] && levels[1] <= levels[2], "simpler with distance: {levels:?}");
+    assert!(levels[3] < levels[2], "a rock ten times larger stays fuller at the same distance: {levels:?}");
+    // Seen straight on, distance does not shrink it.
+    let flat = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut rocks);
+    assert_eq!(level_of(&flat, near), level_of(&flat, far), "in 2D only its size on screen counts");
+}

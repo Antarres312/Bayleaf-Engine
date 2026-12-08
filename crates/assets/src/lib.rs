@@ -7,7 +7,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use std::time::SystemTime;
 
 pub mod collision;
 mod data_uri;
+pub mod detail;
 pub mod fixtures;
 pub mod import;
 pub mod morph;
@@ -133,6 +134,11 @@ pub struct MeshData {
     /// pose moved by them, which skinning reads instead of the skeleton's own. Empty otherwise.
     pub bound_positions: Vec<[f32; 3]>,
     pub bound_normals: Vec<[f32; 3]>,
+    /// Simpler copies of it for far away, the next simpler first (see [`detail`]); empty for none.
+    pub levels: Vec<Arc<MeshData>>,
+    /// Share of the screen's height below which the first of `levels` draws instead of it; each
+    /// further one at half the size of the one before.
+    pub detail_size: f32,
 }
 
 impl MeshData {
@@ -167,6 +173,8 @@ impl MeshData {
             morph_weights: self.morph_weights.clone(),
             bound_positions: Vec::new(),
             bound_normals: Vec::new(),
+            levels: Vec::new(),
+            detail_size: 0.0,
         }
     }
 }
@@ -651,7 +659,8 @@ fn model_camera(camera: &gltf::Camera<'_>, scale: f32) -> Option<ModelCamera> {
 pub const MAX_MODEL_NODES: usize = 10_000;
 
 /// The nodes of a glTF model's default scene, each parent before its children, as objects of the
-/// engine: the top ones with the import settings' scale and up axis. A model whose animations or
+/// engine: the top ones with the import settings' scale and up axis. A node's simpler levels of
+/// detail are not objects: its own mesh brings them. A model whose animations or
 /// skins move its nodes together is refused: it is placed as one object.
 pub fn model_nodes(path: &Path) -> Result<Vec<ModelNode>, String> {
     if neutral::reads(&extension_of(path)) {
@@ -668,6 +677,8 @@ pub fn model_nodes(path: &Path) -> Result<Vec<ModelNode>, String> {
     let root = glam::Mat4::from_scale(glam::Vec3::splat(settings.scale)) * up_axis(settings.up_axis);
     let mut nodes = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // A node's simpler levels of detail come with it, not as objects of their own.
+    let simpler = detail::left_out(&names, 0);
     // Depth first, so each parent comes before its children.
     let mut stack: Vec<(gltf::Node<'_>, Option<usize>, usize)> = scene.nodes().collect::<Vec<_>>().into_iter().rev().map(|n| (n, None, 0)).collect();
     while let Some((node, parent, depth)) = stack.pop() {
@@ -676,6 +687,9 @@ pub fn model_nodes(path: &Path) -> Result<Vec<ModelNode>, String> {
         }
         if !seen.insert(node.index()) {
             return Err(format!("{}: node {} is in the tree twice", path.display(), names[node.index()]));
+        }
+        if simpler.contains(&node.index()) {
+            continue;
         }
         if nodes.len() >= MAX_MODEL_NODES {
             return Err(format!("{}: models are placed as at most {MAX_MODEL_NODES} objects", path.display()));
@@ -740,7 +754,8 @@ fn up_axis(axis: import::UpAxis) -> glam::Mat4 {
     }
 }
 
-/// A glTF model: all of it, or only node `only`'s triangles in its own space.
+/// A glTF model: all of it, or only node `only`'s triangles in its own space; with its simpler
+/// levels of detail (see [`detail`]) when its nodes are named for them.
 fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
     let settings = import::ImportSettings::read_for(path)?.and_then(|s| s.model).unwrap_or_default();
     let (bytes, modified) = read_limited(path)?;
@@ -763,12 +778,62 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
         }
         buffers.push(data);
     }
+    let names = node_names(&gltf);
+    // Each level of a node or of the whole model is a mesh of its own.
+    let id = |level: u32| {
+        let key = only.map_or_else(|| path.to_path_buf(), |node| path.join(node));
+        file_id(&if level == 0 { key } else { key.join(format!("level {level}")) }, modified)
+    };
+    let read = Read { path, gltf: &gltf, buffers: &buffers, folder, settings: &settings };
+    let mut mesh = match only {
+        None => {
+            let mut mesh = gather(&read, None, &detail::left_out(&names, 0), id(0))?;
+            let count = detail::level_count(&names);
+            if count > 1 && (gltf.animations().len() > 0 || gltf.skins().len() > 0) {
+                mesh.warnings.push("its simpler levels of detail are left out: a model with animations or skins draws its full level".to_owned());
+            } else {
+                for level in 1..count {
+                    mesh.levels.push(Arc::new(gather(&read, None, &detail::left_out(&names, level), id(level))?));
+                }
+            }
+            mesh
+        }
+        Some(name) => {
+            let index = names.iter().position(|n| n == name).ok_or_else(|| format!("{}: it has no node named {name}", path.display()))?;
+            let mut mesh = gather(&read, Some(index), &HashSet::new(), id(0))?;
+            // A node named for a level brings the simpler levels of its name.
+            if let Some((base, own)) = detail::tagged(name) {
+                let mut simpler: Vec<(u32, usize)> =
+                    names.iter().enumerate().filter_map(|(i, n)| detail::tagged(n).filter(|(b, l)| *b == base && *l > own).map(|(_, l)| (l, i))).collect();
+                simpler.sort_unstable();
+                for (level, index) in simpler {
+                    mesh.levels.push(Arc::new(gather(&read, Some(index), &HashSet::new(), id(level))?));
+                }
+            }
+            mesh
+        }
+    };
+    if !mesh.levels.is_empty() {
+        mesh.detail_size = settings.detail_size();
+    }
+    Ok(mesh)
+}
+
+/// A glTF file as read, for gathering its meshes.
+struct Read<'a> {
+    path: &'a Path,
+    gltf: &'a gltf::Gltf,
+    buffers: &'a [Vec<u8>],
+    folder: &'a Path,
+    settings: &'a import::ModelImport,
+}
+
+/// The triangles of a glTF file's default scene, but for the nodes in `skip` (and what is under
+/// them), or only node `only`'s in its own space, as mesh `id`.
+fn gather(read: &Read<'_>, only: Option<usize>, skip: &HashSet<usize>, id: u64) -> Result<MeshData, String> {
+    let Read { path, gltf, buffers, folder, settings } = *read;
     let mut mesh = MeshData {
-        // A node's triangles are a mesh of their own.
-        id: match only {
-            None => file_id(path, modified),
-            Some(node) => file_id(&path.join(node), modified),
-        },
+        id,
         positions: Vec::new(),
         normals: Vec::new(),
         uvs: Vec::new(),
@@ -786,6 +851,8 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
         morph_weights: Vec::new(),
         bound_positions: Vec::new(),
         bound_normals: Vec::new(),
+        levels: Vec::new(),
+        detail_size: 0.0,
     };
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| format!("{}: the model has no scene", path.display()))?;
     // Runs of indices and the glTF material each uses.
@@ -795,19 +862,18 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
     match only {
         None => {
             for node in scene.nodes() {
-                let mut gathered = Gathered { buffers: &buffers, root, mesh: &mut mesh, runs: &mut runs, rig: &mut rig, alone: false };
+                let mut gathered = Gathered { buffers, root, mesh: &mut mesh, runs: &mut runs, rig: &mut rig, alone: false, skip };
                 add_node(&node, glam::Mat4::IDENTITY, &mut gathered, 0).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
-        Some(name) => {
-            let names = node_names(&gltf);
-            let node = gltf.nodes().find(|n| names[n.index()] == name).ok_or_else(|| format!("{}: it has no node named {name}", path.display()))?;
-            let mut gathered = Gathered { buffers: &buffers, root: glam::Mat4::IDENTITY, mesh: &mut mesh, runs: &mut runs, rig: &mut rig, alone: true };
+        Some(index) => {
+            let node = gltf.nodes().nth(index).ok_or_else(|| format!("{}: it has no node {index}", path.display()))?;
+            let mut gathered = Gathered { buffers, root: glam::Mat4::IDENTITY, mesh: &mut mesh, runs: &mut runs, rig: &mut rig, alone: true, skip };
             add_node(&node, glam::Mat4::IDENTITY, &mut gathered, 0).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     if only.is_none() && (gltf.animations().len() > 0 || gltf.skins().len() > 0) {
-        let skeleton = rig_skeleton(&gltf, &scene, &buffers, rig, root, &mut mesh).map_err(|e| format!("{}: {e}", path.display()))?;
+        let skeleton = rig_skeleton(gltf, &scene, buffers, rig, root, &mut mesh).map_err(|e| format!("{}: {e}", path.display()))?;
         // Skinned parts stand as their joints hold them.
         let rest = skeleton.posed(&mesh, None, 0.0, false, mesh.id, 0);
         mesh.positions = rest.positions;
@@ -834,7 +900,7 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
         let material = match index.and_then(|i| gltf.materials().nth(i).map(|m| (i, m))) {
             Some((i, m)) => {
                 if let std::collections::hash_map::Entry::Vacant(slot) = materials.entry(i) {
-                    slot.insert(model_material(&m, &buffers, folder, mesh.id, &mut mesh.warnings).map_err(|e| format!("{}: {e}", path.display()))?);
+                    slot.insert(model_material(&m, buffers, folder, mesh.id, &mut mesh.warnings).map_err(|e| format!("{}: {e}", path.display()))?);
                 }
                 materials.get(&i).cloned()
             }
@@ -1032,6 +1098,8 @@ struct Gathered<'a> {
     rig: &'a mut Rig,
     /// Only this node's own triangles, in its own space: no transform, no children.
     alone: bool,
+    /// Nodes left out, with what is under them (other levels of detail).
+    skip: &'a HashSet<usize>,
 }
 
 /// The skeleton of a glTF model: its nodes at rest, the bindings its parts gathered, and its
@@ -1189,6 +1257,9 @@ where
 fn add_node(node: &gltf::Node<'_>, parent: glam::Mat4, gathered: &mut Gathered<'_>, depth: usize) -> Result<(), String> {
     if depth > 64 {
         return Err("the node tree is too deep".to_owned());
+    }
+    if gathered.skip.contains(&node.index()) {
+        return Ok(());
     }
     let (buffers, root) = (gathered.buffers, gathered.root);
     let local = if gathered.alone { glam::Mat4::IDENTITY } else { parent * glam::Mat4::from_cols_array_2d(&node.transform().matrix()) };
