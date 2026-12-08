@@ -214,10 +214,29 @@ fn light_reach(index: u32, world_pos: vec3<f32>, geometric: vec3<f32>) -> LightR
     return LightReach(l, falloff);
 }
 
-// Pattern helpers for material graphs: the usual sine-based hash, and value noise made by blending
-// the hashes of the eight surrounding lattice points with a smoothstep fade.
+// Pattern helpers for material graphs: a hash of whole-number lattice points, and value noise made
+// by blending the hashes of the eight surrounding lattice points with a smoothstep fade.
+//
+// The hash works on the points' integers, so every cell that shares a lattice point gets exactly
+// the same value for it. A hash of the sine of a float does not: the shader compiler may round
+// the two cells' sums differently, and the sine's large multiplier turns that last bit into a
+// different value, which shows as seams along the cells' edges.
+fn bl_scramble(v: u32) -> u32 {
+    var h = v;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return h ^ (h >> 16u);
+}
+
+// 0 to 1 for the lattice point holding `p` (its floor), one of several streams by `seed`.
+fn bl_hash_seeded(p: vec3<f32>, seed: u32) -> f32 {
+    let c = bitcast<vec3<u32>>(vec3<i32>(floor(p)));
+    let h = bl_scramble(c.x ^ bl_scramble(c.y ^ bl_scramble(c.z ^ bl_scramble(seed))));
+    return f32(h >> 8u) / 16777216.0;
+}
+
 fn bl_hash(p: vec3<f32>) -> f32 {
-    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+    return bl_hash_seeded(p, 0u);
 }
 
 fn bl_noise(p: vec3<f32>) -> f32 {
@@ -252,7 +271,7 @@ fn bl_normal_map(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, mapped: vec3<f32>) -
 }
 
 fn bl_hash3(p: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(bl_hash(p), bl_hash(p + vec3<f32>(17.13, 3.71, 29.3)), bl_hash(p + vec3<f32>(41.7, 59.3, 7.9)));
+    return vec3<f32>(bl_hash_seeded(p, 1u), bl_hash_seeded(p, 2u), bl_hash_seeded(p, 3u));
 }
 
 // Noise in layers (octaves), each `lacunarity` times finer and `roughness` times fainter, added
@@ -302,7 +321,7 @@ fn bl_voronoi(p: vec3<f32>, randomness: f32) -> vec3<f32> {
                 if (d < nearest) {
                     second = nearest;
                     nearest = d;
-                    value = bl_hash(cell + offset + vec3<f32>(3.3, 7.7, 1.1));
+                    value = bl_hash_seeded(cell + offset, 4u);
                 } else if (d < second) {
                     second = d;
                 }

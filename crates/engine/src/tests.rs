@@ -2305,6 +2305,80 @@ fn a_smooth_sprites_edge_shows_its_own_pixels_not_the_images_other_side() {
 }
 
 #[test]
+fn noise_has_no_seams_between_its_cells() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-noise-seams-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Seams");
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    // Stripes bent by noise: the bend turns a small step in the noise into a plain edge.
+    let material = json!({
+        "format": "bayleaf.graph", "version": 12, "domain": "material", "comments": [], "properties": [],
+        "nodes": [
+            {"id": 1, "kind": "output", "position": [600, 0], "values": {"baseColor": [0, 0, 0]}},
+            {"id": 2, "kind": "position", "position": [0, 0]},
+            {"id": 3, "kind": "waves", "position": [200, 0], "values": {"scale": 0.08, "distortion": 2.0}},
+            {"id": 4, "kind": "multiply", "position": [400, 0], "values": {"b": 0.6}},
+            {"id": 5, "kind": "add", "position": [500, 0], "values": {"b": 0.2}}
+        ],
+        "links": [
+            {"from": {"node": 2, "pin": "position"}, "to": {"node": 3, "pin": "position"}},
+            {"from": {"node": 3, "pin": "value"}, "to": {"node": 4, "pin": "a"}},
+            {"from": {"node": 4, "pin": "result"}, "to": {"node": 5, "pin": "a"}},
+            {"from": {"node": 5, "pin": "result"}, "to": {"node": 1, "pin": "emissive"}}
+        ]
+    });
+    std::fs::write(project.join("noise.bmaterial"), material.to_string()).unwrap();
+    registry.execute(&mut session, "scene.new", &json!({})).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {
+            "transform": {"position": [0, 0, 10], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+            "camera": {"projection": "orthographic", "fov": 60, "size": 30, "near": 0.1, "far": 100}}}),
+    );
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Wall", "components": {
+            "transform": {"position": [0, 0, 0], "rotation": [90, 0, 0], "scale": [200, 1, 200]},
+            "mesh": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "noise.bmaterial"}}}),
+    );
+    let png = base.join("noise.png");
+    if registry.execute(&mut session, "scene.render", &json!({"path": png, "width": 512, "height": 512})).is_err() {
+        return; // no GPU here
+    }
+    let image = bayleaf_render::assets::load_image(&png).unwrap();
+    let green = |x: usize, y: usize| i32::from(image.rgba[(y * image.width as usize + x) * 4 + 1]);
+    // A seam is a step far steeper than the steps on either side of it; smooth stripes change
+    // their steepness gradually.
+    let (width, height) = (image.width as usize, image.height as usize);
+    let mut seams = 0;
+    for y in 0..height {
+        for x in 2..width - 1 {
+            let step = |x: usize| (green(x, y) - green(x - 1, y)).abs();
+            if step(x) > 3 * step(x - 1).max(step(x + 1)) + 8 {
+                seams += 1;
+            }
+        }
+    }
+    for x in 0..width {
+        for y in 2..height - 1 {
+            let step = |y: usize| (green(x, y) - green(x, y - 1)).abs();
+            if step(y) > 3 * step(y - 1).max(step(y + 1)) + 8 {
+                seams += 1;
+            }
+        }
+    }
+    let row: Vec<i32> = (0..width).map(|x| green(x, height / 2)).collect();
+    let spread = row.iter().max().unwrap() - row.iter().min().unwrap();
+    assert!(spread > 20, "the stripes show: {spread}");
+    assert!(seams < 20, "{seams} steps stand out from the steps beside them, as at the edges of the noise's cells");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn a_scenes_post_processing_asset_changes_its_render_as_far_as_the_project_allows() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
