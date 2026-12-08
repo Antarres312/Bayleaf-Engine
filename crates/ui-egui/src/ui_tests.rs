@@ -369,6 +369,51 @@ fn add_component_menu_lists_components_and_scripts_in_folders_by_their_menu_path
 }
 
 #[test]
+fn add_component_finds_by_typing_and_lists_what_was_added_lately_first() {
+    let mut harness = harness();
+    create_named(&mut harness, "Lamp");
+    let lamp = harness.state().selected.unwrap();
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.get_by_label("Search components").is_focused(), "the search field takes focus as the menu opens");
+    harness.get_by_label("Search components").type_text("point li");
+    harness.run();
+    assert!(harness.query_by_label("Point Light, in Light").is_some(), "the words find Point Light outside its folder, and say where it sits");
+    assert!(harness.query_by_label_contains("Rigid Body").is_none() && harness.query_by_label("Rendering").is_none(), "and nothing else");
+    assert!(harness.query_by_label_contains("result").is_some(), "screen readers hear how many");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().session.scene().component(lamp, "pointLight").is_ok(), "Enter adds the best match");
+
+    // Arrows move from the field into the results; typing goes back to the field.
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.get_by_label("Search components").value().unwrap_or_default().is_empty(), "it opens empty again");
+    harness.get_by_label("Search components").type_text("rigid");
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Rigid Body").next().is_some_and(|n| n.is_focused()), "the first result takes focus");
+    harness.get_by_label("Search components").type_text("x");
+    harness.run();
+    assert!(harness.get_by_label("Search components").is_focused(), "typing goes into the field");
+    assert!(harness.query_by_label("No components match").is_some(), "rigidx finds nothing, and says so");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Rendering").is_some(), "Escape clears the field: the folders are back");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Rendering").is_none(), "a second Escape closes the menu");
+
+    // On another object, what was added lately comes first.
+    create_named(&mut harness, "Torch");
+    harness.run_steps(2);
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.query_by_label("Recently added").is_some() && harness.query_by_label("Point Light, in Light").is_some(), "Point Light is offered at once");
+}
+
+#[test]
 fn agent_commands_are_confined_and_the_users_own_commands_are_not() {
     let base = std::env::temp_dir().join(format!("bayleaf-ui-agent-{}", std::process::id()));
     let (inside, outside) = (base.join("inside"), base.join("outside"));

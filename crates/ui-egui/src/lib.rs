@@ -93,6 +93,8 @@ pub struct Editor {
     profiler_view: profiler_view::ProfilerView,
     /// The Keyframes panel: the selected keys and where its keyboard is.
     keyframes_view: timeline_view::KeyframesView,
+    /// What is typed in Add Component, and what was added lately.
+    add_component: inspector::AddComponentSearch,
     /// The selection of each level underneath an open prefab, the scene's first.
     prefab_selections: Vec<(Option<StableId>, Vec<StableId>)>,
     /// Bumped when an edit gesture (a drag, a text field) ends, so the next edit gets its own undo step.
@@ -203,6 +205,7 @@ impl Default for Editor {
             prefab_selections: Vec::new(),
             profiler_view: profiler_view::ProfilerView::default(),
             keyframes_view: timeline_view::KeyframesView::default(),
+            add_component: inspector::AddComponentSearch::default(),
             title: String::new(),
             scene_view: scene_view::SceneView::new(),
             game_view: game_view::GameView::default(),

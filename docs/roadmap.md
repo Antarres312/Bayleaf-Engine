@@ -146,6 +146,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   shown with their folder, the best matches first. Arrows move through the results, Enter adds the
   chosen one and Escape clears the field, then closes. With the field empty the folders are as
   today; recently added components come first. Screen readers hear how many results there are.
+  (Done: the field is read as Search components; results are read with their folder ("Point
+  Light, in Light"); arrows move focus into the results; the last five components added come
+  first under Recently added while the field is empty.)
 
 ## M13 Working with Blender
 

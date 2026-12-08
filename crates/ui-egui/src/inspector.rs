@@ -357,18 +357,30 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             entries.push(MenuEntry { path, hint: Some(module.clone()), add: Pending::AddScript(module.clone()) });
         }
         let mut chosen = None;
-        egui::containers::menu::MenuButton::from_button(egui::Button::new(tl("Add Component")).min_size(egui::vec2(width, ROW_HEIGHT + 2.0))).ui(ui, |ui| {
-            ui.set_min_width(width.min(260.0));
-            let all: Vec<usize> = (0..entries.len()).collect();
-            menu_tree(ui, &entries, &all, 0, &mut chosen);
-            if script_menus.is_empty() {
-                ui.separator();
-                ui.label(egui::RichText::new(tl("No scripts in the project folder")).color(t.text_muted));
-            }
-        });
-        if let Some(index) = chosen {
-            pending = Some(entries.swap_remove(index).add);
+        let mut search = std::mem::take(&mut editor.add_component);
+        // Clicks inside (in the search field) keep it open; a choice closes it.
+        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let shown = egui::containers::menu::MenuButton::from_button(egui::Button::new(tl("Add Component")).min_size(egui::vec2(width, ROW_HEIGHT + 2.0)))
+            .config(config)
+            .ui(ui, |ui| {
+                ui.set_min_width(width.min(260.0));
+                add_component_menu(ui, t, &entries, &mut search, &mut chosen);
+                if script_menus.is_empty() && search.query.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new(tl("No scripts in the project folder")).color(t.text_muted));
+                }
+            });
+        if shown.1.is_none() {
+            // Closed: it opens again empty, with the field focused.
+            search.query.clear();
+            search.open = false;
         }
+        if let Some(index) = chosen {
+            let entry = entries.swap_remove(index);
+            search.remember(entry.key());
+            pending = Some(entry.add);
+        }
+        editor.add_component = search;
         ui.label(egui::RichText::new(tl("Tip: drag a script from the Project panel onto this panel.")).small().color(t.text_muted));
     });
 
@@ -410,6 +422,162 @@ struct MenuEntry {
     /// Shown on hover: a script's module.
     hint: Option<String>,
     add: Pending,
+}
+
+impl MenuEntry {
+    /// What the recent list knows it by: the component's name or the script's module.
+    fn key(&self) -> String {
+        match &self.add {
+            Pending::Add(name) => (*name).to_owned(),
+            Pending::AddScript(module) => format!("script:{module}"),
+            _ => String::new(),
+        }
+    }
+
+    fn name(&self) -> &str {
+        self.path.last().map_or("", String::as_str)
+    }
+
+    fn folder(&self) -> String {
+        self.path[..self.path.len().saturating_sub(1)].join(" / ")
+    }
+}
+
+/// How many recently added components Add Component lists first.
+const RECENT: usize = 5;
+
+/// Add Component's search: what is typed, and what was added lately (newest first).
+#[derive(Default)]
+pub(crate) struct AddComponentSearch {
+    query: String,
+    /// Whether the menu was open last frame, so the field takes focus as it opens.
+    open: bool,
+    recent: Vec<String>,
+}
+
+impl AddComponentSearch {
+    fn remember(&mut self, key: String) {
+        self.recent.retain(|k| *k != key);
+        self.recent.insert(0, key);
+        self.recent.truncate(RECENT);
+    }
+}
+
+/// The entries whose name or folder holds every word of `query`, best first: a name that starts
+/// with it, then a name that holds it whole, then a name that holds every word, then the rest.
+fn matches(entries: &[MenuEntry], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut found: Vec<(u8, String, usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            let (name, folder) = (entry.name().to_lowercase(), entry.folder().to_lowercase());
+            if !words.iter().all(|w| name.contains(w) || folder.contains(w)) {
+                return None;
+            }
+            let rank = if name.starts_with(&query) {
+                0
+            } else if name.contains(&query) {
+                1
+            } else if words.iter().all(|w| name.contains(w)) {
+                2
+            } else {
+                3
+            };
+            Some((rank, name, i))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, _, i)| i).collect()
+}
+
+/// The menu: a search field on top, focused as it opens. Empty, it lists the recently added
+/// components and then the folders; with words, the components and scripts they find, each with
+/// its folder. Arrows move from the field into the results, Enter adds the first (or the focused
+/// one), Escape clears the field and then closes the menu.
+fn add_component_menu(ui: &mut egui::Ui, t: &theme::Tokens, entries: &[MenuEntry], search: &mut AddComponentSearch, chosen: &mut Option<usize>) {
+    let opening = !search.open;
+    search.open = true;
+    let field_id = ui.make_persistent_id("add component search");
+    // Typing anywhere in the menu goes into the field.
+    if !ui.ctx().memory(|m| m.has_focus(field_id)) {
+        let typed: String = ui.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(text) = e { Some(text.as_str()) } else { None }).collect());
+        if !typed.is_empty() {
+            search.query.push_str(&typed);
+            ui.ctx().memory_mut(|m| m.request_focus(field_id));
+        }
+    }
+    // Escape with words clears them and keeps the menu; with none, it closes.
+    if !search.query.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        search.query.clear();
+        ui.ctx().memory_mut(|m| m.request_focus(field_id));
+    }
+    let field = ui.add_sized(
+        [ui.available_width(), ROW_HEIGHT],
+        egui::TextEdit::singleline(&mut search.query).id(field_id).hint_text(tl("Search components")).align(egui::Align2::LEFT_CENTER),
+    );
+    ui.ctx().accesskit_node_builder(field.id, |n| n.set_label(tl("Search components")));
+    if opening {
+        field.request_focus();
+    }
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let down = field.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+    ui.separator();
+    if search.query.trim().is_empty() {
+        let recent: Vec<usize> = search.recent.iter().filter_map(|key| entries.iter().position(|e| e.key() == *key)).collect();
+        let mut first = None;
+        if !recent.is_empty() {
+            ui.label(egui::RichText::new(tl("Recently added")).small().color(t.text_muted));
+            for &i in &recent {
+                let button = result_button(ui, &entries[i], chosen, i);
+                first.get_or_insert(button);
+            }
+            ui.separator();
+        }
+        if down && let Some(first) = first {
+            first.request_focus();
+        }
+        let all: Vec<usize> = (0..entries.len()).collect();
+        menu_tree(ui, entries, &all, 0, chosen);
+        return;
+    }
+    let found = matches(entries, &search.query);
+    // Screen readers hear how many there are as the list changes.
+    let count = if found.is_empty() { tl("No components match").to_owned() } else { crate::i18n::tn(found.len() as u64, "1 result", "{n} results") };
+    let said = ui.label(egui::RichText::new(count).small().color(t.text_muted));
+    ui.ctx().accesskit_node_builder(said.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    let mut first = None;
+    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        for &i in &found {
+            let button = result_button(ui, &entries[i], chosen, i);
+            first.get_or_insert(button);
+        }
+    });
+    if entered && let Some(&best) = found.first() {
+        *chosen = Some(best);
+        ui.close();
+    }
+    if down && let Some(first) = first {
+        first.request_focus();
+    }
+}
+
+/// A found or recent entry: its name, with its folder beside it. Sets `chosen` when clicked.
+fn result_button(ui: &mut egui::Ui, entry: &MenuEntry, chosen: &mut Option<usize>, index: usize) -> egui::Response {
+    let folder = entry.folder();
+    let mut button = ui.add(egui::Button::new(entry.name()).shortcut_text(&folder));
+    // Read as its name, then where it sits.
+    let said = if folder.is_empty() { entry.name().to_owned() } else { crate::i18n::tf("{name}, in {folder}", &[("name", entry.name()), ("folder", &folder)]) };
+    ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(said));
+    if let Some(hint) = &entry.hint {
+        button = button.on_hover_text(hint);
+    }
+    if button.clicked() {
+        *chosen = Some(index);
+        ui.close();
+    }
+    button
 }
 
 /// The entries `indices` at folder depth `depth`: their folders first, each a submenu, then the
