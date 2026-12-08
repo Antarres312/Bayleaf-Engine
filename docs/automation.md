@@ -318,7 +318,14 @@ sRGB colour (a model's normal and metallic-roughness images always are). BC1 and
 4 x 4 blocks on the GPU (half a byte or a byte a pixel) where the device reads them, else as it is;
 they need sides in multiples of 4, which the command checks. A streamed sound is read from its file as
 it plays (WAV, AIFF, MP3, Opus and AAC; Ogg Vorbis and FLAC are always loaded whole, and the command
-refuses streaming them), so long music neither waits to be decoded nor takes memory to hold. Then
+refuses streaming them), so long music neither waits to be decoded nor takes memory to hold. A file
+brought in starts with the project's import defaults, `settings.import` in `project.settings.set`
+(`{image, model, sound}`, each as above; project format 15), which Project Settings > Import edits;
+files already in the project keep their own. `asset.importSettings.applyDefaults` (`{folder?, kinds?:
+["image" | "model" | "sound"]}`) writes the defaults into the settings of every such file in a folder
+and the folders in it (the whole project when left out) and returns `{changed: [{path, note?}]}`; an
+image whose sides are not multiples of 4 stays without block compression and a sound that cannot
+stream stays loaded whole, each with a note. Then
 `scene.file.place` (`{path, parent?, index?, position?}`) puts a model or a sound in the scene as an
 object, and `scene.image.apply` (`{id, image}`) shows an image on a sprite, or on a mesh through a
 new material made beside the image. Dropping files on the editor runs the same commands.

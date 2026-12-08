@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bayleaf_engine::asset_info::{self, Info};
-use bayleaf_render::assets::import::{ColorSpace, Compression, ImportSettings, UpAxis};
+use bayleaf_render::assets::import::{ColorSpace, Compression, ImageImport, ImportSettings, ModelImport, SoundImport, UpAxis};
 
 use crate::Editor;
 use crate::drag_wrap::WrapDrag;
@@ -509,71 +509,88 @@ fn import_settings(ui: &mut egui::Ui, settings: &mut ImportSettings) -> bool {
     let mut done = false;
     theme::headed(t, "Import Settings").show(ui, |ui| {
         if let Some(model) = settings.model.as_mut() {
-            crate::value_editor::row(ui, t, "Scale", |ui, label, width| {
-                let response = ui
-                    .add_sized(
-                        [width.min(120.0), ROW_HEIGHT - 4.0],
-                        egui::DragValue::new(&mut model.scale).speed(0.01).range(0.0001..=10_000.0).max_decimals(4),
-                    )
-                    .wrap_drag()
-                    .labelled_by(label)
-                    .on_hover_text(tl("Every position times this: 0.01 for a model made in centimetres"));
-                done |= response.drag_stopped() || response.lost_focus() || (response.changed() && !response.dragged() && !response.has_focus());
-            });
-            crate::value_editor::row(ui, t, "Up Axis", |ui, _, _| {
-                for (axis, label, hint) in [
-                    (UpAxis::Y, "Y Up", "The model was made with Y up, as the engine uses"),
-                    (UpAxis::Z, "Z Up", "The model was made with Z up: it is turned to stand up"),
-                ] {
-                    if ui.radio_value(&mut model.up_axis, axis, tl(label)).on_hover_text(tl(hint)).changed() {
-                        done = true;
-                    }
-                }
-            });
+            done |= model_import(ui, model);
         }
         if let Some(image) = settings.image.as_mut() {
-            if ui
-                .checkbox(&mut image.mipmaps, tl("Mipmaps"))
-                .on_hover_text(tl("Smaller copies for far away, so it does not shimmer; off keeps every pixel sharp, as pixel art wants"))
-                .changed()
-            {
-                done = true;
-            }
-            if ui
-                .checkbox(&mut image.sharp, tl("Sharp Pixels"))
-                .on_hover_text(tl("Shown larger than it is, each pixel stays a sharp square instead of blending into the next, as pixel art wants"))
-                .changed()
-            {
-                done = true;
-            }
-            crate::value_editor::row(ui, t, "Pixels Are", |ui, _, _| {
-                for (space, label, hint) in [
-                    (ColorSpace::Color, "Colors", "Colours, stored as sRGB: shown as they look"),
-                    (ColorSpace::Data, "Data", "Plain numbers, read as stored: normal maps, roughness, masks"),
-                ] {
-                    done |= ui.radio_value(&mut image.color_space, space, tl(label)).on_hover_text(tl(hint)).changed();
-                }
-            });
-            crate::value_editor::row(ui, t, "Compression", |ui, _, _| {
-                ui.vertical(|ui| {
-                    for (kind, label, hint) in [
-                        (Compression::None, "None", "Every pixel as it is: 4 bytes each"),
-                        (Compression::Bc1, "BC1", "Half a byte a pixel; transparency only on or off. Sides must be multiples of 4"),
-                        (Compression::Bc3, "BC3", "A byte a pixel, with smooth transparency. Sides must be multiples of 4"),
-                    ] {
-                        done |= ui.radio_value(&mut image.compression, kind, tl(label)).on_hover_text(tl(hint)).changed();
-                    }
-                });
-            });
+            done |= image_import(ui, image);
         }
         if let Some(sound) = settings.sound.as_mut() {
-            done |= ui
-                .checkbox(&mut sound.stream, tl("Stream"))
-                .on_hover_text(tl("Read from the file as it plays, for long music: WAV, AIFF, MP3, Opus and AAC. Off decodes it whole the first time it plays"))
-                .changed();
+            done |= sound_import(ui, sound);
         }
     });
     done
+}
+
+/// A model's scale and up axis; true when a change is finished.
+pub(crate) fn model_import(ui: &mut egui::Ui, model: &mut ModelImport) -> bool {
+    let t = theme::tokens(ui);
+    let mut done = false;
+    crate::value_editor::row(ui, t, "Scale", |ui, label, width| {
+        let response = ui
+            .add_sized([width.min(120.0), ROW_HEIGHT - 4.0], egui::DragValue::new(&mut model.scale).speed(0.01).range(0.0001..=10_000.0).max_decimals(4))
+            .wrap_drag()
+            .labelled_by(label)
+            .on_hover_text(tl("Every position times this: 0.01 for a model made in centimetres"));
+        done |= response.drag_stopped() || response.lost_focus() || (response.changed() && !response.dragged() && !response.has_focus());
+    });
+    crate::value_editor::row(ui, t, "Up Axis", |ui, _, _| {
+        for (axis, label, hint) in [
+            (UpAxis::Y, "Y Up", "The model was made with Y up, as the engine uses"),
+            (UpAxis::Z, "Z Up", "The model was made with Z up: it is turned to stand up"),
+        ] {
+            if ui.radio_value(&mut model.up_axis, axis, tl(label)).on_hover_text(tl(hint)).changed() {
+                done = true;
+            }
+        }
+    });
+    done
+}
+
+/// An image's mipmaps, sharp pixels, colour space and compression; true when a change is made.
+pub(crate) fn image_import(ui: &mut egui::Ui, image: &mut ImageImport) -> bool {
+    let t = theme::tokens(ui);
+    let mut done = false;
+    if ui
+        .checkbox(&mut image.mipmaps, tl("Mipmaps"))
+        .on_hover_text(tl("Smaller copies for far away, so it does not shimmer; off keeps every pixel sharp, as pixel art wants"))
+        .changed()
+    {
+        done = true;
+    }
+    if ui
+        .checkbox(&mut image.sharp, tl("Sharp Pixels"))
+        .on_hover_text(tl("Shown larger than it is, each pixel stays a sharp square instead of blending into the next, as pixel art wants"))
+        .changed()
+    {
+        done = true;
+    }
+    crate::value_editor::row(ui, t, "Pixels Are", |ui, _, _| {
+        for (space, label, hint) in [
+            (ColorSpace::Color, "Colors", "Colours, stored as sRGB: shown as they look"),
+            (ColorSpace::Data, "Data", "Plain numbers, read as stored: normal maps, roughness, masks"),
+        ] {
+            done |= ui.radio_value(&mut image.color_space, space, tl(label)).on_hover_text(tl(hint)).changed();
+        }
+    });
+    crate::value_editor::row(ui, t, "Compression", |ui, _, _| {
+        ui.vertical(|ui| {
+            for (kind, label, hint) in [
+                (Compression::None, "None", "Every pixel as it is: 4 bytes each"),
+                (Compression::Bc1, "BC1", "Half a byte a pixel; transparency only on or off. Sides must be multiples of 4"),
+                (Compression::Bc3, "BC3", "A byte a pixel, with smooth transparency. Sides must be multiples of 4"),
+            ] {
+                done |= ui.radio_value(&mut image.compression, kind, tl(label)).on_hover_text(tl(hint)).changed();
+            }
+        });
+    });
+    done
+}
+
+/// Whether a sound streams; true when changed.
+pub(crate) fn sound_import(ui: &mut egui::Ui, sound: &mut SoundImport) -> bool {
+    ui.checkbox(&mut sound.stream, tl("Stream"))
+        .on_hover_text(tl("Read from the file as it plays, for long music: WAV, AIFF, MP3, Opus and AAC. Off decodes it whole the first time it plays"))
+        .changed()
 }
 
 /// The image, fitted to the panel's width and the preview height, over a checkerboard so

@@ -1,7 +1,8 @@
 //! Bringing files into a project: `asset.import` copies models, images and sounds from outside
 //! (a drop from the system, or an agent) into a folder of the project, checking first that each
 //! can be read, so nothing half-imported stays behind. Models and images get import settings beside
-//! them (`asset.importSettings.get`/`.set`). `scene.file.place` puts a model or sound in the scene
+//! them, starting with the project's import defaults (`asset.importSettings.get`/`.set`,
+//! `.applyDefaults`). `scene.file.place` puts a model or sound in the scene
 //! as an object, and `scene.image.apply` makes an image an object's look.
 
 use std::path::{Path, PathBuf};
@@ -132,6 +133,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             import_settings_set,
         ),
         spec(
+            "asset.importSettings.applyDefaults",
+            "Apply Import Defaults",
+            "{folder?, kinds?: [\"image\" | \"model\" | \"sound\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model and sound in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
+            Mutates::No,
+            apply_defaults,
+        ),
+        spec(
             "scene.file.place",
             "Place File",
             "{path, parent?, index?, position?: [x, y, z]}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). Returns {id}",
@@ -233,14 +241,19 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
             } else {
                 copy_in(session, plan, &folder, &mut created)?
             };
-            if let Some(settings) = ImportSettings::defaults_for(&path)
+            let mut entry = json!({ "path": relative(session, &path), "kind": plan.kind.word(), "source": plan.source });
+            // It starts with the project's import defaults.
+            if let Some((settings, note)) = project_defaults_for(session, &path)
                 && !settings_path(&path).exists()
             {
                 let at = session.allowed(&settings_path(&path), Access::Write)?;
                 std::fs::write(&at, settings.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", at.display())))?;
                 created.push(at);
+                if let Some(note) = note {
+                    entry["note"] = json!(note);
+                }
             }
-            imported.push(json!({ "path": relative(session, &path), "kind": plan.kind.word(), "source": plan.source }));
+            imported.push(entry);
         }
         Ok(())
     })();
@@ -374,6 +387,110 @@ fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, C
     let path = settings_path(&file);
     std::fs::write(&path, settings.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
     Ok(json!({ "path": path }))
+}
+
+/// The project's import defaults for `file`, fitted to it: block compression only for an image whose
+/// sides are multiples of 4, streaming only for a sound that can stream. With what did not fit.
+fn project_defaults_for(session: &Session, file: &Path) -> Option<(ImportSettings, Option<&'static str>)> {
+    use bayleaf_render::assets::import::Compression;
+    let mut settings = crate::project_cmds::settings_of(session).import.settings_for(file)?;
+    let mut note = None;
+    if let Some(image) = settings.image.as_mut()
+        && image.compression != Compression::None
+    {
+        let pixels = std::fs::read(file).ok().and_then(|bytes| bayleaf_render::assets::decode_image(&bytes).ok());
+        if !pixels.is_some_and(|p| p.width.is_multiple_of(4) && p.height.is_multiple_of(4)) {
+            image.compression = Compression::None;
+            note = Some("kept without block compression, which needs sides that are multiples of 4");
+        }
+    }
+    if let Some(sound) = settings.sound.as_mut()
+        && sound.stream
+        && streamable(file).is_err()
+    {
+        sound.stream = false;
+        note = Some("decoded whole when first played, as this kind of sound cannot stream");
+    }
+    Some((settings, note))
+}
+
+/// Most files one `asset.importSettings.applyDefaults` looks at.
+const MAX_APPLIED: usize = 10_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyDefaultsParams {
+    #[serde(default)]
+    folder: Option<PathBuf>,
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
+}
+
+fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ApplyDefaultsParams = parse(params)?;
+    if session.project_dir().is_none() {
+        return Err(CommandError::Failed("open a project first: the defaults are the project's".to_owned()));
+    }
+    let kinds: Vec<Kind> = match &p.kinds {
+        None => vec![Kind::Image, Kind::Model, Kind::Sound],
+        Some(words) => words
+            .iter()
+            .map(|w| [Kind::Image, Kind::Model, Kind::Sound].into_iter().find(|k| k.word() == w))
+            .collect::<Option<_>>()
+            .ok_or_else(|| CommandError::BadParams("kinds holds \"image\", \"model\" or \"sound\"".to_owned()))?,
+    };
+    let base = session.script_dir();
+    let folder = session.allowed(&p.folder.as_ref().map_or_else(|| base.clone(), |f| base.join(f)), Access::Read)?;
+    if !folder.is_dir() {
+        return Err(CommandError::BadParams(format!("{} is not a folder", folder.display())));
+    }
+    if !in_project(session, &folder) {
+        return Err(CommandError::BadParams(format!("{} is not inside the project", folder.display())));
+    }
+    // Every file of the folder and the folders in it, hidden folders left out.
+    let mut files = Vec::new();
+    let mut waiting = vec![folder];
+    while let Some(dir) = waiting.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", dir.display())))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                waiting.push(path);
+            } else if Kind::of(&path).is_some_and(|k| kinds.contains(&k)) {
+                files.push(path);
+                if files.len() > MAX_APPLIED {
+                    return Err(CommandError::BadParams(format!("more than {MAX_APPLIED} files: pick a smaller folder")));
+                }
+            }
+        }
+    }
+    files.sort();
+    let mut changed = Vec::new();
+    for file in files {
+        let Some((defaults, note)) = project_defaults_for(session, &file) else { continue };
+        let current = ImportSettings::read_for(&file).map_err(CommandError::Failed)?.unwrap_or_else(|| defaults.clone());
+        let wanted = ImportSettings {
+            model: defaults.model.clone().or(current.model.clone()),
+            image: defaults.image.clone().or(current.image.clone()),
+            sound: defaults.sound.clone().or(current.sound.clone()),
+            ..defaults
+        };
+        let path = settings_path(&file);
+        if wanted == current && path.is_file() {
+            continue;
+        }
+        let at = session.allowed(&path, Access::Write)?;
+        std::fs::write(&at, wanted.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", at.display())))?;
+        let mut entry = json!({ "path": relative(session, &file) });
+        if let Some(note) = note {
+            entry["note"] = json!(note);
+        }
+        changed.push(entry);
+    }
+    Ok(json!({ "changed": changed }))
 }
 
 /// Sets each field of `from` on `into` (both objects).

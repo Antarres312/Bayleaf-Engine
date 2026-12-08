@@ -26,6 +26,20 @@
           "shadowLights": 1,
           "shadowResolution": 2048
         },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
+        },
         "input": {
           "map": ""
         },
@@ -74,6 +88,20 @@
           "shadowDistance": 0.0,
           "shadowLights": 1,
           "shadowResolution": 2048
+        },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
         },
         "input": {
           "map": "input/game.binput"
@@ -416,6 +444,20 @@
           "shadowLights": 2,
           "shadowResolution": 1024
         },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
+        },
         "input": {
           "map": "input/menus.binput"
         },
@@ -458,6 +500,20 @@
           "shadowDistance": 0.0,
           "shadowLights": 2,
           "shadowResolution": 1024
+        },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
         },
         "input": {
           "map": "input/menus.binput"

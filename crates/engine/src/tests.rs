@@ -3811,3 +3811,58 @@ fn export_takes_a_player_holding_the_project_modules_and_warns_of_parts_left_out
     assert!(messages(&report, "warning").iter().any(|w| w.contains("main.bscene") && w.contains("3D Drawing")), "{report}");
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// Project Settings > Import: files brought in start with the project's defaults, files already in
+/// the project keep theirs until the defaults are applied to their folder, and applying writes only
+/// inside the confinement.
+#[test]
+fn files_brought_in_start_with_the_projects_import_defaults() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-import-defaults-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let (project, outside) = (base.join("Game"), base.join("outside"));
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(project.join("art")).unwrap();
+    // Already in the project, read with the engine's defaults: smooth.
+    bayleaf_render::Image { width: 6, height: 4, pixels: vec![200; 96] }.write_png(&project.join("art/old.png")).unwrap();
+    bayleaf_render::Image { width: 8, height: 8, pixels: vec![90; 256] }.write_png(&outside.join("hero.png")).unwrap();
+    let sharp = |session: &mut Session, path: &str| {
+        let got = registry.execute(session, "asset.importSettings.get", &json!({"path": path})).unwrap();
+        (got["settings"]["image"]["sharp"].as_bool().unwrap_or(false), got["settings"]["image"]["compression"].as_str().unwrap_or("").to_owned())
+    };
+    assert!(!sharp(&mut session, "art/old.png").0);
+
+    // A pixel-art project: sharp pixels and block compression for every image brought in.
+    let mut settings = registry.execute(&mut session, "project.settings", &json!({})).unwrap()["settings"].clone();
+    settings["import"]["image"] = json!({"mipmaps": false, "sharp": true, "compression": "bc3"});
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+    let bad = settings_with(&settings, json!({"model": {"scale": -1.0, "upAxis": "y"}}));
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": bad})).is_err(), "defaults are checked as a file's settings are");
+    registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("hero.png")], "folder": "art"})).unwrap();
+    assert_eq!(sharp(&mut session, "art/hero.png"), (true, "bc3".to_owned()), "a file brought in starts with the defaults");
+    assert!(!sharp(&mut session, "art/old.png").0, "a file already there keeps its settings");
+
+    // Applied to a folder the project's agent may only read, nothing is written.
+    let (inside, scenes) = (project.clone(), project.join("scenes"));
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&inside), std::slice::from_ref(&scenes)).unwrap()));
+    assert!(registry.execute(&mut session, "asset.importSettings.applyDefaults", &json!({"folder": "art"})).is_err());
+    assert!(!bayleaf_render::assets::import::settings_path(&project.join("art/old.png")).exists());
+    session.set_confinement(None);
+
+    let applied = registry.execute(&mut session, "asset.importSettings.applyDefaults", &json!({"folder": "art", "kinds": ["image"]})).unwrap();
+    let changed: Vec<&str> = applied["changed"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
+    assert_eq!(changed, ["art/old.png"], "only the file whose settings differ");
+    assert!(applied["changed"][0]["note"].as_str().is_some_and(|n| n.contains("multiples of 4")), "a 6 x 4 image cannot be block-compressed");
+    assert_eq!(sharp(&mut session, "art/old.png"), (true, "none".to_owned()));
+    assert!(registry.execute(&mut session, "asset.importSettings.applyDefaults", &json!({"kinds": ["texture"]})).is_err());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// `settings` with its import defaults replaced by `import`.
+fn settings_with(settings: &Value, import: Value) -> Value {
+    let mut settings = settings.clone();
+    settings["import"] = import;
+    settings
+}

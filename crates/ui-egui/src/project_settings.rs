@@ -1,5 +1,6 @@
 //! Project Settings: what applies to the whole project, such as the modules it uses, physics, the
-//! project's Input Map, how shadows are drawn and the editor's preferences for it. Reads the settings
+//! project's Input Map, how shadows are drawn, what files brought in start with and the editor's
+//! preferences for it. Reads the settings
 //! once per project and changes them only through `project.settings.set` (the modules through
 //! `project.modules.set`).
 
@@ -28,12 +29,14 @@ enum Category {
     Physics,
     Input,
     Graphics,
+    Import,
     Game,
     Preferences,
 }
 
 impl Category {
-    const ALL: [Category; 6] = [Category::Modules, Category::Physics, Category::Input, Category::Graphics, Category::Game, Category::Preferences];
+    const ALL: [Category; 7] =
+        [Category::Modules, Category::Physics, Category::Input, Category::Graphics, Category::Import, Category::Game, Category::Preferences];
 
     fn label(self) -> &'static str {
         match self {
@@ -41,6 +44,7 @@ impl Category {
             Category::Physics => "Physics",
             Category::Input => "Input",
             Category::Graphics => "Graphics",
+            Category::Import => "Import",
             Category::Game => "Game",
             Category::Preferences => "Preferences",
         }
@@ -52,6 +56,7 @@ impl Category {
             Category::Physics => "Physics in play mode, gravity and precision",
             Category::Input => "The project's Input Map",
             Category::Graphics => "How sharp shadows are, how far they reach and how many lights cast them",
+            Category::Import => "What images, models and sounds brought into the project start with",
             Category::Game => "How the exported game shows itself",
             Category::Preferences => "How the editor looks to you, and how it shows this project",
         }
@@ -112,10 +117,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     Category::Physics => physics_section(ui, t, &mut settings),
                     Category::Input => edit = input_section(ui, t, &input_files, &mut settings),
                     Category::Graphics => graphics_section(ui, t, &mut settings, gpu_samples.as_deref()),
+                    Category::Import => import_section(ui, t, &mut settings),
                     Category::Game => game_section(ui, t, &images, &mut settings),
                     Category::Preferences => preferences_section(ui, t, &mut settings),
                 }
-                if !matches!(category, Category::Preferences | Category::Game | Category::Graphics | Category::Modules) {
+                if !matches!(category, Category::Preferences | Category::Game | Category::Graphics | Category::Modules | Category::Import) {
                     ui.add_space(theme::GAP);
                     ui.label(egui::RichText::new(tl("Play mode uses these settings from its next start.")).small().color(t.text_muted));
                 }
@@ -372,6 +378,34 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
     });
     ui.add_space(theme::GAP);
     note(ui, "The Scene and Game views show changes at once; the exported game and scene renders use them too.");
+}
+
+/// What files brought into the project start with: each kind's import settings, as a file's own are
+/// shown in the Inspector.
+fn import_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut ProjectSettings) {
+    let import = &mut settings.import;
+    theme::headed(t, "Images").show(ui, |ui| {
+        crate::file_inspector::image_import(ui, &mut import.image);
+    });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Models").show(ui, |ui| {
+        crate::file_inspector::model_import(ui, &mut import.model);
+    });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Sounds").show(ui, |ui| {
+        crate::file_inspector::sound_import(ui, &mut import.sound);
+    });
+    ui.add_space(theme::GAP);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(tl(
+                "Each image, model and sound brought into the project starts with these; files already in it keep their own settings. To give a folder's files these settings, choose Apply Import Defaults on it in the Project panel.",
+            ))
+            .small()
+            .color(t.text_muted),
+        )
+        .wrap(),
+    );
 }
 
 /// How the editor shows this project.

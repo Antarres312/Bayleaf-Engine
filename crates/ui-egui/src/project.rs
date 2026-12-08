@@ -550,6 +550,8 @@ enum Action {
     OpenInterface(PathBuf),
     /// Bring files from the system into this folder.
     Import(Vec<PathBuf>, PathBuf),
+    /// Give the images, models and sounds in this folder the project's import defaults.
+    ApplyImportDefaults(PathBuf),
 }
 
 /// What the panel's parts ask for after drawing.
@@ -742,6 +744,16 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
         Some(Action::Refresh) => editor.project.scanned = None,
+        Some(Action::ApplyImportDefaults(folder)) => {
+            if let Some(done) = editor.dispatch("asset.importSettings.applyDefaults", &json!({ "folder": folder }), None) {
+                let count = done["changed"].as_array().map_or(0, Vec::len);
+                editor.status = crate::i18n::tn(count as u64, "Import defaults given to 1 file", "Import defaults given to {n} files");
+                // The Inspector shows the file's settings as they are now.
+                if let Some(file) = editor.inspected_file.as_ref().map(|f| f.path.clone()) {
+                    editor.inspected_file = Some(crate::file_inspector::Inspected::new(file));
+                }
+            }
+        }
         Some(Action::AskDelete(path)) => editor.project.deleting = Some(path),
         Some(Action::BuildScript(dir)) => editor.build_script(&dir),
         Some(Action::AddScript(module)) => {
@@ -1535,6 +1547,14 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         if entry.kind == Kind::Folder && view.is_in_project(&entry.path) {
             ui.separator();
             ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(&entry.path), &view.shape_menus, outcome));
+            if ui
+                .button(tl("Apply Import Defaults"))
+                .on_hover_text(tl("Give the images, models and sounds in it, and in the folders in it, the import settings of Project Settings > Import"))
+                .clicked()
+            {
+                outcome.action = Some(Action::ApplyImportDefaults(entry.path.clone()));
+                ui.close();
+            }
         }
         if view.is_in_project(&entry.path) {
             ui.separator();
@@ -1550,12 +1570,20 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
     });
 }
 
-/// A folder's context menu: create in it (inside the project), show it in the system's file
-/// manager, and read the folders again.
+/// A folder's context menu: create in it and give its files the import defaults (inside the
+/// project), show it in the system's file manager, and read the folders again.
 fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, outcome: &mut Outcome) {
     response.context_menu(|ui| {
         if view.is_in_project(folder) {
             ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(folder), &view.shape_menus, outcome));
+            if ui
+                .button(tl("Apply Import Defaults"))
+                .on_hover_text(tl("Give the images, models and sounds in it, and in the folders in it, the import settings of Project Settings > Import"))
+                .clicked()
+            {
+                outcome.action = Some(Action::ApplyImportDefaults(folder.to_path_buf()));
+                ui.close();
+            }
             ui.separator();
         }
         if ui.button(tl("Show in File Explorer")).clicked() {

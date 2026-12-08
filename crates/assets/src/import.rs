@@ -117,6 +117,38 @@ pub enum Compression {
     Bc3,
 }
 
+/// What files brought into a project start with, for each kind (Project Settings > Import). Files
+/// already in the project keep their own settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportDefaults {
+    #[serde(default)]
+    pub image: ImageImport,
+    #[serde(default)]
+    pub model: ModelImport,
+    #[serde(default)]
+    pub sound: SoundImport,
+}
+
+impl ImportDefaults {
+    /// The settings a file of `file`'s kind starts with, or `None` for a kind without settings.
+    pub fn settings_for(&self, file: &Path) -> Option<ImportSettings> {
+        let kind = Imported::of(file)?;
+        Some(ImportSettings {
+            format: FORMAT.to_owned(),
+            version: VERSION,
+            model: (kind == Imported::Model).then(|| self.model.clone()),
+            image: (kind == Imported::Image).then(|| self.image.clone()),
+            sound: (kind == Imported::Sound).then(|| self.sound.clone()),
+        })
+    }
+
+    /// Checks every value, as a file's own settings are checked.
+    pub fn validate(&self) -> Result<(), String> {
+        ImportSettings { format: FORMAT.to_owned(), version: VERSION, model: Some(self.model.clone()), image: None, sound: None }.validate()
+    }
+}
+
 /// What kind of file settings are kept for, by its extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Imported {
@@ -151,16 +183,9 @@ pub fn is_settings_file(path: &Path) -> bool {
 }
 
 impl ImportSettings {
-    /// The defaults for `file`, or `None` for a kind of file without settings.
+    /// The engine's defaults for `file`, or `None` for a kind of file without settings.
     pub fn defaults_for(file: &Path) -> Option<Self> {
-        let kind = Imported::of(file)?;
-        Some(Self {
-            format: FORMAT.to_owned(),
-            version: VERSION,
-            model: (kind == Imported::Model).then(ModelImport::default),
-            image: (kind == Imported::Image).then(ImageImport::default),
-            sound: (kind == Imported::Sound).then(SoundImport::default),
-        })
+        ImportDefaults::default().settings_for(file)
     }
 
     /// Checks the format and every value.

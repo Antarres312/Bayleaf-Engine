@@ -1202,6 +1202,15 @@
     "enabled": true
   },
   {
+    "id": "asset.importSettings.applyDefaults",
+    "label": "Apply Import Defaults",
+    "menu": "",
+    "shortcut": "",
+    "params": "{folder?, kinds?: [\"image\" | \"model\" | \"sound\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model and sound in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "scene.file.place",
     "label": "Place File",
     "menu": "",

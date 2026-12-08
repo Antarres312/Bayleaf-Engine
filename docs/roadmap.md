@@ -31,6 +31,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   rendered or painted in Blender is not pixel art); a pixel-art project turns Sharp Pixels on once
   there instead of on every image. Files already in the project keep their own settings, and a
   command applies the defaults to the files of a folder when asked.
+  (Done: Project Settings > Import, `settings.import` (project format 15), which `asset.import`
+  gives each file it brings in; Apply Import Defaults on a folder in the Project panel, and
+  `asset.importSettings.applyDefaults` for agents.)
 - **Gathering what is in an area.** Sphere and box queries that give every collider and character
   inside them (not only the first a cast meets), in 3D and in 2D (a circle and a box there), for
   scripts (SDK calls and visual script nodes giving a list of objects) and agents (a

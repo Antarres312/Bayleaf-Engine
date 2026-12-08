@@ -1354,6 +1354,23 @@ fn graphics_settings_change_the_shadow_maps_the_views_draw() {
 }
 
 #[test]
+fn import_settings_set_what_files_brought_in_start_with() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-import-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Import").click();
+    harness.run();
+    harness.get_by_label("Sharp Pixels").click();
+    harness.run();
+    let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
+    assert_eq!(settings["settings"]["import"]["image"]["sharp"], true, "the choice went through project.settings.set into the file");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn project_settings_list_their_categories_on_the_left_physics_first() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-categories-{}", std::process::id()));
