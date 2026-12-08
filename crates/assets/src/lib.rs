@@ -507,6 +507,9 @@ pub struct ModelNode {
     pub light: Option<ModelLight>,
     /// The camera on it, looking along its −Z axis.
     pub camera: Option<ModelCamera>,
+    /// Its custom properties (glTF `extras`, Blender's object custom properties) when they are an
+    /// object of values; empty otherwise.
+    pub properties: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Lumens per watt of light at the eye's most sensitive colour: a glTF light's photometric
@@ -649,6 +652,7 @@ pub fn model_nodes(path: &Path) -> Result<Vec<ModelNode>, String> {
             mesh: node.mesh().is_some_and(|m| m.primitives().any(|p| p.mode() == gltf::mesh::Mode::Triangles)),
             light: node.light().as_ref().and_then(|l| model_light(l, settings.scale)),
             camera: node.camera().as_ref().and_then(|c| model_camera(c, settings.scale)),
+            properties: node.extras().as_ref().and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or_default(),
         });
         stack.extend(node.children().collect::<Vec<_>>().into_iter().rev().map(|c| (c, Some(at), depth + 1)));
     }

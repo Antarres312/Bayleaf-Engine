@@ -266,6 +266,9 @@ the model loads again when the file is exported over. What is missing:
   capsule, convex or exact mesh), a rigid body, a trigger, a prefab to place there, a tag, script
   property values. Objects named with a suffix for colliders only (drawn nowhere) and for levels of
   detail (M14) work the same way.
+  (Done for a model placed as objects: `collider`, `trigger`, `friction`, `restitution`, `body`,
+  `mass`, `tags`, `prefab` and `script` with its property values, and the `_collider` name ending;
+  the table is in `docs/automation.md`. The levels of detail come with M14.)
 - **The rest of a glTF material.** Emission (with its strength), the alpha mode (opaque, cut out at a
   threshold, or blended) and double sides, the occlusion image, vertex colours, a second set of
   texture coordinates, moved and scaled textures, and unlit materials. A command turns a model's

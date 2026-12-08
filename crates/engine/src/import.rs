@@ -142,7 +142,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "scene.file.place",
             "Place File",
-            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again. Returns {id}",
+            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
             Mutates::Scene,
             file_place,
         ),
@@ -541,14 +541,21 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         .unwrap_or_else(|| bayleaf_render::assets::import::ImportSettings::read_for(&file).ok().flatten().and_then(|s| s.model).is_some_and(|m| m.objects));
     if as_objects && Kind::of(&file) == Some(Kind::Model) {
         // One object for each node, linked to the file as a prefab copy is to its file.
-        let objects = crate::model_objects::objects(session, &named)?;
+        let mut notes = Vec::new();
+        let objects = crate::model_objects::objects(session, &named, &mut notes)?;
         let id = *session.scene.import(&objects, p.parent, p.index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("the model has no nodes")))?;
         let linked = session.scene.set(id, bayleaf_scene::components::Prefab::new(named.clone())).map_err(CommandError::from);
         if let Err(problem) = linked.and_then(|()| crate::model_objects::place_root(session, id, p.position)) {
             let _ = session.scene.delete_object(id);
             return Err(problem);
         }
-        return Ok(json!({ "id": id }));
+        if notes.is_empty() {
+            return Ok(json!({ "id": id }));
+        }
+        for note in &notes {
+            session.log_line(crate::Level::Info, note.clone());
+        }
+        return Ok(json!({ "id": id, "notes": notes }));
     }
     let (component, value) = match Kind::of(&file) {
         Some(Kind::Model) => ("mesh", json!({ "model": named })),

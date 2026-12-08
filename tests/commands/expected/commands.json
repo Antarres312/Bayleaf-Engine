@@ -1261,7 +1261,7 @@
     "label": "Place File",
     "menu": "",
     "shortcut": "",
-    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again. Returns {id}",
+    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
     "prompt": "none",
     "enabled": true
   },

@@ -4412,3 +4412,53 @@ fn a_model_s_lights_and_cameras_are_placed_as_the_engine_s_components() {
     assert_eq!(session.scene().component(find("Map"), "camera").unwrap()["projection"], json!("orthographic"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_model_s_custom_properties_set_up_its_objects_and_say_what_they_could_not() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-properties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-properties.gltf"), dir.join("yard.gltf")).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    let lamp = create(&registry, &mut session, json!({"name": "Lamp"}));
+    run(&mut session, "scene.prefab.create", json!({"id": lamp, "path": "lamp.bprefab"}));
+    run(&mut session, "scene.object.delete", json!({"id": lamp}));
+    let placed = run(&mut session, "scene.file.place", json!({"path": "yard.gltf", "asObjects": true}));
+    let find = |session: &Session, name: &str| {
+        session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name)).unwrap_or_else(|| panic!("no {name}"))
+    };
+    let component = |session: &Session, name: &str, component: &str| session.scene().component(find(session, name), component).ok();
+
+    // A box around the crate's triangles, a body and tags.
+    let crate_box = component(&session, "Crate", "collider").unwrap();
+    let close = |value: &Value, want: [f64; 3]| (0..3).all(|i| (value[i].as_f64().unwrap() - want[i]).abs() < 1e-4);
+    assert!(close(&crate_box["size"], [2.0, 2.0, 1.0]) && close(&crate_box["offset"], [0.0, 1.0, 0.0]), "{crate_box}");
+    assert_eq!(component(&session, "Crate", "rigidBody").unwrap()["mass"], json!(4.0));
+    assert_eq!(component(&session, "Crate", "tags").unwrap(), json!(["loot", "wooden"]));
+    let ball = component(&session, "Ball", "collider").unwrap();
+    assert!(ball["shape"] == json!("sphere") && ball["trigger"] == json!(true), "{ball}");
+    // A collider node is not drawn; its own triangles are its shape.
+    assert!(component(&session, "Wall_collider.001", "mesh").is_none());
+    let wall = component(&session, "Wall_collider.001", "collider").unwrap();
+    assert!(wall["shape"] == json!("mesh") && wall["model"] == json!("yard.gltf") && wall["node"] == json!("Wall_collider.001"), "{wall}");
+    let door = component(&session, "Door", "scripts").unwrap();
+    assert_eq!(door[0]["module"], json!("door.wasm"));
+    assert!(door[0]["properties"]["speed"] == json!(2.5) && door[0]["properties"]["locked"] == json!(true), "{door}");
+    // The prefab is placed under its node, once, also after the file is read again.
+    let lamps = |session: &Session| session.scene().children(Some(find(session, "Spot"))).len();
+    assert_eq!(lamps(&session), 1);
+    assert_eq!(session.scene().component(session.scene().children(Some(find(&session, "Spot")))[0], "prefab").unwrap()["source"], json!("lamp.bprefab"));
+    run(&mut session, "scene.prefab.update", json!({}));
+    assert_eq!(lamps(&session), 1);
+
+    // What could not be used is said.
+    let notes = placed["notes"].to_string();
+    for word in ["hinge", "cone", "floaty", "colour", "Spot: a collider shaped by its triangles"] {
+        assert!(notes.contains(word), "{word} in {notes}");
+    }
+    assert!(!notes.contains("Crate"), "{notes}");
+    std::fs::remove_dir_all(&dir).ok();
+}

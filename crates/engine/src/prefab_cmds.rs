@@ -208,7 +208,7 @@ pub(crate) fn link_path(session: &Session, path: &Path) -> String {
 
 pub(crate) fn read_prefab(session: &Session, source: &str) -> Result<Vec<ObjectDoc>, CommandError> {
     if crate::model_objects::is_model(source) {
-        return crate::model_objects::objects(session, source);
+        return crate::model_objects::objects(session, source, &mut Vec::new());
     }
     let path = session.allowed(&session.script_dir().join(source), Access::Read)?;
     let text =

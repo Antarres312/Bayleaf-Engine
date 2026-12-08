@@ -366,6 +366,24 @@ or per square metre, the units Blender's own strengths come from, so the file's 
 fallen to a hundredth of the light a unit away; ranges and camera distances are scaled as the model
 is. A spot light's cone is twice its outer angle, its softness the part of it outside the inner one.
 A light that cannot be (a negative intensity) or a camera without a usable view is left out.
+A node's custom properties (glTF `extras`; Blender writes an object's custom properties there when
+its exporter includes them) set up its object:
+
+| Property | Value | Becomes |
+| --- | --- | --- |
+| `collider` | `box`, `sphere`, `capsule`, `convex` or `mesh` | A Collider; a box, sphere or capsule fits around the node's triangles |
+| `trigger` | true (or 1, "yes") | The collider (a box when `collider` is not given) notices instead of blocking |
+| `friction`, `restitution` | numbers | The collider's |
+| `body` | `dynamic`, `kinematic` or `static` | A Rigid Body, with `mass` (a number) |
+| `tags` | text, the tags split by commas | Tags |
+| `prefab` | a `.bprefab` path | A copy of the prefab placed under the object |
+| `script` | a `.wasm` or `.bscript` path | A script; every other property is one of its property values |
+
+A node whose name ends with `_collider` (before the `.001` Blender adds to a repeated name) is a
+collider only, drawn nowhere: its triangles are its Mesh collider's shape (`collider.node` names the
+node; scene format 42), or the `collider` property's shape around them. What cannot be used (an
+unknown shape, a property the engine does not read on an object without a script) is said in the
+console and in the result's `notes`.
 `scene.prefab.update` (`{sources?}`) reads every copy of the given prefab or model files (every
 copy when left out) again, keeping their own changes, and returns `{updated, problems}`; the editor
 runs it when a model placed as objects is exported again, as scenes do when they open.

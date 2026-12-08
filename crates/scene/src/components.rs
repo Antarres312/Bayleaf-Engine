@@ -1455,12 +1455,17 @@ impl Collider {
         (!path.is_empty()).then_some(path)
     }
 
-    /// The node of [`model_path`](Self::model_path)'s model the shape comes from: the Mesh's node
-    /// when it takes the Mesh's model (a model placed as objects), else none (the whole model).
+    /// The node of [`model_path`](Self::model_path)'s model the shape comes from: its own `node`
+    /// with its own model, the Mesh's node when it takes the Mesh's model (a model placed as
+    /// objects), else none (the whole model).
     pub fn model_node<'a>(&'a self, mesh: Option<&'a Mesh>) -> &'a str {
+        if !self.shape.from_model() {
+            return "";
+        }
         match mesh {
-            Some(mesh) if self.model.is_empty() && self.shape.from_model() => &mesh.node,
-            _ => "",
+            _ if !self.model.is_empty() => &self.node,
+            Some(mesh) => &mesh.node,
+            None => "",
         }
     }
 
@@ -1497,6 +1502,10 @@ pub struct Collider {
     /// shapes take their triangles from; empty for the object's own Mesh's model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// With `model`: the one node of it the shape comes from, by its name in the file (a collider
+    /// node of a model placed as objects); empty for the whole model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
 }
 
 impl Default for Collider {
@@ -1510,6 +1519,7 @@ impl Default for Collider {
             restitution: 0.0,
             trigger: false,
             model: String::new(),
+            node: String::new(),
         }
     }
 }
@@ -1531,6 +1541,8 @@ impl Serialize for Collider {
             trigger: bool,
             #[serde(skip_serializing_if = "str::is_empty")]
             model: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            node: &'a str,
         }
         Written {
             shape: self.shape,
@@ -1541,6 +1553,7 @@ impl Serialize for Collider {
             restitution: self.restitution,
             trigger: self.trigger,
             model: &self.model,
+            node: &self.node,
         }
         .serialize(serializer)
     }
@@ -1554,6 +1567,9 @@ impl SceneComponent for Collider {
 
     fn validate(&self) -> Result<(), String> {
         file_field("model", &self.model, MODEL_FILES)?;
+        if self.node.chars().count() > MAX_NODE_NAME {
+            return Err(format!("node is a name of at most {MAX_NODE_NAME} characters"));
+        }
         collider_values(&self.size, &self.offset, self.friction, self.restitution)
     }
 
