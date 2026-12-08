@@ -100,6 +100,10 @@ pub fn load_model(path: &Path) -> Result<MeshData, String> {
         warnings: scene.warnings.clone(),
         skeleton: None,
         version: 0,
+        morphs: Vec::new(),
+        morph_weights: Vec::new(),
+        bound_positions: Vec::new(),
+        bound_normals: Vec::new(),
     };
     // Runs of indices and the material each uses.
     let mut runs: Vec<(u32, u32, Option<usize>)> = Vec::new();

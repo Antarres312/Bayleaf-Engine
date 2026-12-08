@@ -710,6 +710,34 @@ fn a_placed_prefab_is_marked_and_its_card_unlinks_it() {
 }
 
 #[test]
+fn a_mesh_s_morph_targets_are_held_by_their_rows_and_released() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-morphs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-morph.gltf"), dir.join("face.gltf")).unwrap();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    let mesh = json!({ "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf" });
+    editor.dispatch("scene.object.create", &json!({ "name": "Face", "components": { "mesh": mesh } }), None);
+    let id = editor.selected.unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Morph Targets").is_some());
+    assert!(harness.query_by_label("Release").is_none(), "nothing is held yet");
+    // A key on the Smile row's slider holds it there.
+    harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Smile").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    let held = harness.state().session.scene().component(id, "mesh").unwrap()["morphs"]["Smile"].as_f64();
+    assert!(held.is_some_and(|w| w > 0.25), "{held:?}");
+    harness.get_by_label("Release").click();
+    harness.run();
+    assert!(harness.state().session.scene().component(id, "mesh").unwrap().get("morphs").is_none(), "released, Smile follows the file again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_model_placed_as_objects_offers_reading_its_file_again_and_follows_it_when_exported_again() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-model-objects-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

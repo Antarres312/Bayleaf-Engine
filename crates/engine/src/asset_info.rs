@@ -177,6 +177,10 @@ fn model(path: &Path) -> Info {
                     info.row("Animations", animations.join(", "));
                 }
             }
+            if !mesh.morphs.is_empty() {
+                let morphs: Vec<&str> = mesh.morphs.iter().map(|m| m.name.as_str()).collect();
+                info.row("Morph targets", morphs.join(", "));
+            }
             info.problems.extend(mesh.warnings.iter().cloned());
         }
         Err(e) => info.problems.push(e),

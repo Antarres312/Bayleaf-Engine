@@ -429,6 +429,17 @@ impl Object {
         abi::animation_number(self.0, name, value)
     }
 
+    /// Holds the morph target `name` of the object's model at `weight` (0 as made, 1 all the way;
+    /// -100 to 100), over its animations and the file, after this step.
+    pub fn set_morph(self, name: &str, weight: f32) -> bool {
+        abi::morph_set(self.0, name, weight)
+    }
+
+    /// Gives the morph target `name` back to the model's animations and the file, after this step.
+    pub fn clear_morph(self, name: &str) -> bool {
+        abi::morph_clear(self.0, name)
+    }
+
     /// Sets a true/false parameter of the object's animation.
     pub fn set_animation_flag(self, name: &str, value: bool) -> bool {
         abi::animation_flag(self.0, name, value)

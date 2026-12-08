@@ -119,6 +119,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 .model_node(&script_dir.join(&mesh.model), &mesh.node)
                 .is_ok_and(|model| model.parts.iter().any(|p| p.material.is_some()))
     });
+    // The morph targets of the mesh's model, each with the file's weight.
+    let model_morphs: Vec<(String, f32)> = editor
+        .session
+        .scene()
+        .get::<bayleaf_engine::scene::components::Mesh>(id)
+        .filter(|mesh| !mesh.model.is_empty())
+        .and_then(|mesh| editor.scene_view.assets.model_node(&script_dir.join(&mesh.model), &mesh.node).ok())
+        .map(|model| model.morphs.iter().zip(&model.morph_weights).map(|(m, w)| (m.name.clone(), *w)).collect())
+        .unwrap_or_default();
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
@@ -263,6 +272,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     .iter()
                     .map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field)).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
                     .collect();
+                // A mesh's morph weights have rows of their own, one for each of its model's morphs.
+                let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
                 // A tile map's cells are painted, not typed: the card counts them instead.
                 let cells = if *name == "tileMap" { edited.as_object_mut().and_then(|o| o.remove("cells")) } else { None };
                 // A Sprite Animation's clips, and the one it plays, have rows of their own below.
@@ -282,6 +293,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     if let Some(object) = edited.as_object_mut() {
                         if let Some(cells) = &cells {
                             object.insert("cells".to_owned(), cells.clone());
+                        }
+                        if let Some(morphs) = &morphs {
+                            object.insert("morphs".to_owned(), morphs.clone());
                         }
                         if let Some((clips, clip)) = &clips {
                             for (key, kept) in [("clips", clips), ("clip", clip)] {
@@ -312,6 +326,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         .on_hover_text(tl("Writes the model's own material as a material graph beside the model, with its images, and uses it here"));
                     if make.clicked() {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
+                    }
+                }
+                if *name == "mesh" && !model_morphs.is_empty() {
+                    let (made, ended) = morph_rows(ui, t, &model_morphs, morphs.as_ref());
+                    gesture_ended |= ended;
+                    if let Some(made) = made {
+                        let mut value = value.clone();
+                        value["morphs"] = made;
+                        pending = Some(Pending::Set { component: "mesh", value });
                     }
                 }
                 if *name == "spriteAnimation"
@@ -1435,4 +1458,46 @@ fn preview_rows(ui: &mut egui::Ui, t: &theme::Tokens, preview: &Preview) -> Opti
         });
     }
     out
+}
+
+/// The rows of a mesh's morph targets: each with its weight, the file's (shown muted) until a
+/// weight of its own holds it, and a button giving a held one back to the animations and the
+/// file. Returns the mesh's new `morphs` when one changed, and whether a drag ended.
+fn morph_rows(ui: &mut egui::Ui, t: &crate::theme::Tokens, model: &[(String, f32)], held: Option<&Value>) -> (Option<Value>, bool) {
+    let mut held: serde_json::Map<String, Value> = held.and_then(Value::as_object).cloned().unwrap_or_default();
+    let (mut changed, mut ended) = (false, false);
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Morph Targets")).strong());
+    for (name, from_file) in model {
+        ui.push_id(("morph", name.as_str()), |ui| {
+            ui.horizontal(|ui| {
+                let own = held.get(name).and_then(Value::as_f64).map(|w| w as f32);
+                let mut weight = own.unwrap_or(*from_file);
+                let label = ui.add_sized(
+                    [110.0, 20.0],
+                    egui::Label::new(egui::RichText::new(name.as_str()).color(if own.is_some() { t.text } else { t.text_muted })).truncate(),
+                );
+                let slider = ui.add(egui::Slider::new(&mut weight, 0.0..=1.0).clamping(egui::SliderClamping::Never).max_decimals(3));
+                let hint = if own.is_some() {
+                    crate::i18n::tf("{name}: held here, over the animations and the file", &[("name", name)])
+                } else {
+                    crate::i18n::tf("{name}: as the animations and the file set it; drag to hold it here", &[("name", name)])
+                };
+                let slider = slider.labelled_by(label.id).on_hover_text(hint);
+                if slider.changed() && weight.is_finite() {
+                    held.insert(name.clone(), Value::from(f64::from(weight.clamp(-100.0, 100.0))));
+                    changed = true;
+                }
+                ended |= slider.drag_stopped() || slider.lost_focus();
+                if own.is_some()
+                    && ui.button(tl("Release")).on_hover_text(crate::i18n::tf("Give {name} back to the animations and the file", &[("name", name)])).clicked()
+                {
+                    held.remove(name);
+                    changed = true;
+                    ended = true;
+                }
+            });
+        });
+    }
+    (changed.then_some(Value::Object(held)), ended)
 }

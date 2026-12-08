@@ -4462,3 +4462,45 @@ fn a_model_s_custom_properties_set_up_its_objects_and_say_what_they_could_not() 
     assert!(!notes.contains("Crate"), "{notes}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_script_holds_a_morph_of_its_model_and_stopping_play_lets_go() {
+    use bayleaf_graph::{Graph, Link, PinRef};
+    use bayleaf_script::visual::CATALOG;
+    let dir = std::env::temp_dir().join(format!("bayleaf-morph-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-morph.gltf"), dir.join("face.gltf")).unwrap();
+    // On Start: smile three quarters, then a morph the model does not have.
+    let mut graph = Graph::empty(&CATALOG);
+    let start = graph.add_node(&CATALOG, "start", [0.0, 0.0]).unwrap();
+    let smile = graph.add_node(&CATALOG, "setMorphWeight", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, smile, "morph", json!("Smile")).unwrap();
+    graph.set_value(&CATALOG, smile, "weight", json!(0.75)).unwrap();
+    let missing = graph.add_node(&CATALOG, "setMorphWeight", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, missing, "morph", json!("Frown")).unwrap();
+    graph.connect(&CATALOG, Link { from: PinRef::new(start, "then"), to: PinRef::new(smile, "run") }).unwrap();
+    graph.connect(&CATALOG, Link { from: PinRef::new(smile, "then"), to: PinRef::new(missing, "run") }).unwrap();
+    std::fs::write(dir.join("smile.bscript"), graph.to_json()).unwrap();
+
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("face.bscene")})).unwrap();
+    let mesh = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf"});
+    let id = create(&registry, &mut session, json!({"name": "Face", "components": {"mesh": mesh, "scripts": [{"module": "smile.bscript"}]}}));
+    let face = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let morphs = |s: &Session| s.scene().component(face, "mesh").unwrap()["morphs"].clone();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 2})).unwrap();
+    assert_eq!(morphs(&session), json!({"Smile": 0.75}));
+    let status = registry.execute(&mut session, "play.status", &Value::Null).unwrap();
+    assert!(status["console"].to_string().contains("no morph target named Frown"), "{status}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(morphs(&session).is_null(), "stopping play gives the morph back: {}", morphs(&session));
+    // A clip previewed in the editor weighs the morphs the views draw.
+    registry.execute(&mut session, "animation.preview", &json!({"id": id, "clip": "Talk", "time": 0.5, "playing": false})).unwrap();
+    let weights = session.animation_weights().get(&face).cloned().unwrap();
+    assert!((weights[0] - 0.5).abs() < 1e-4, "{weights:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

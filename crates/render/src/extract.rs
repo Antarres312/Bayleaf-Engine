@@ -30,6 +30,18 @@ pub trait AssetSource {
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
         Arc::new(bayleaf_assets::shading::shaded(mesh, normals))
     }
+    /// `mesh` with its morphs mixed by `weights` for `object`. A source with a cache keeps what it
+    /// made while the weights stay; this one makes it each time.
+    fn morphed(&mut self, mesh: &Arc<MeshData>, object: StableId, weights: &[f32]) -> Arc<MeshData> {
+        let (id, version) = bayleaf_assets::morph::morphed_id(mesh, object_key(object), weights);
+        Arc::new(bayleaf_assets::morph::morphed(mesh, weights, id, version))
+    }
+    /// Each morph's weight of `object`'s model now, when something animates it (as for
+    /// [`AssetSource::pose`]). `None` leaves them to the object's Model Animation at the frame's
+    /// time, else the file's.
+    fn morph_weights(&mut self, _object: StableId) -> Option<Arc<Vec<f32>>> {
+        None
+    }
     /// A lighting asset (`.blight`) the scene's settings name.
     fn lighting(&mut self, _path: &str) -> Option<Arc<Lighting>> {
         None
@@ -103,6 +115,9 @@ impl AssetSource for FileAssets<'_> {
     }
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
         self.cache.shaded(mesh, normals)
+    }
+    fn morphed(&mut self, mesh: &Arc<MeshData>, object: StableId, weights: &[f32]) -> Arc<MeshData> {
+        self.cache.morphed(mesh, object_key(object), weights)
     }
     fn lighting(&mut self, path: &str) -> Option<Arc<Lighting>> {
         self.load(path, |s, full| s.materials.lighting(full))
@@ -631,6 +646,36 @@ fn model_pose(scene: &Scene, id: StableId, skeleton: &bayleaf_assets::skeleton::
     }
 }
 
+/// Object `id`'s `model` with its morphs mixed: by what animates it (see [`model_pose`]), with the
+/// Mesh's own weights written over them by name. A model without morphs, or with every weight 0,
+/// is drawn as it is.
+fn with_morphs(scene: &Scene, id: StableId, mesh: &Mesh, model: Arc<MeshData>, time: f32, assets: &mut dyn AssetSource) -> Arc<MeshData> {
+    if model.morphs.is_empty() {
+        return model;
+    }
+    let animated = match assets.morph_weights(id) {
+        Some(weights) => Some(weights.as_ref().clone()),
+        None => model.skeleton.as_ref().and_then(|skeleton| {
+            let animation = scene.get::<bayleaf_scene::components::ModelAnimation>(id).filter(|a| a.playing)?;
+            let index = skeleton.animation(&animation.animation)?;
+            Some(skeleton.sampled(index, skeleton.clip_time(Some(index), time * animation.speed, animation.looping)).weights)
+        }),
+    };
+    let weights = bayleaf_assets::morph::weights(&model, animated.as_deref(), &mesh.morphs);
+    if weights.iter().all(|w| *w == 0.0) {
+        return model;
+    }
+    assets.morphed(&model, id, &weights)
+}
+
+/// A number that tells objects apart, for the meshes made for each.
+fn object_key(object: StableId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    object.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The skeleton of object `id`'s model, when it has one.
 fn skeleton_of(scene: &Scene, id: StableId, assets: &mut dyn AssetSource) -> Option<Arc<bayleaf_assets::skeleton::Skeleton>> {
     let mesh = scene.get::<Mesh>(id)?;
@@ -860,6 +905,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     Some(assets.shaded(&made, normals))
                 }
             };
+            let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
             let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
             let mut item = DrawItem {
                 object: id,

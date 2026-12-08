@@ -235,6 +235,8 @@ const fn map_node(kind: &'static str, label: &'static str, description: &'static
 const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text("") };
 /// The parameter an animation node sets.
 const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed") };
+/// The morph target of a model a node sets, by its name in the file.
+const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile") };
 /// The interface element a node works on, by its name.
 const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start") };
 /// What Interface Value and Set Interface Value read or set: an element's number, or its text. The
@@ -913,6 +915,16 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN, TARGET, PinDef::with("value", "Value", PinType::Float, PinDefault::Float(0.0))],
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setMorphWeight",
+            label: "Set Morph Weight",
+            category: "Animation",
+            description: "Holds the model's morph target named in Morph Target (a shape key made in Blender) at Weight: 0 as made, 1 all the way. Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, PinDef::with("weight", "Weight", PinType::Float, PinDefault::Float(1.0))],
+            outputs: &[THEN],
+            settings: &[MORPH, OBJECT_NAME],
             unique: false,
         },
         NodeDef {
@@ -2760,6 +2772,16 @@ impl Compiler<'_> {
                     }
                 }
             }
+            "setMorphWeight" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let (at, len) = self.named(next, "morph", "name the morph target")?;
+                // The host refuses a weight out of range; held within -100 to 100 here.
+                let weight = self.input(next, "weight").and_then(|v| as_float(next, v))?;
+                let _ = writeln!(
+                    code,
+                    "{indent}(drop (call $morph_set {handle} (i32.const {at}) (i32.const {len}) (f32.min (f32.max {weight} (f32.const -100)) (f32.const 100))))"
+                );
+            }
             "playClip" | "stopClip" | "setAnimationNumber" | "setAnimationFlag" | "triggerAnimation" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 // The host refuses a fade out of range; held within 0 to 60 here.
@@ -3928,6 +3950,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "animation_play" (func $animation_play (param i32 i32 i32 f32 i32) (result i32)))
   (import "bayleaf" "animation_stop" (func $animation_stop (param i32 f32) (result i32)))
   (import "bayleaf" "animation_number" (func $animation_number (param i32 i32 i32 f32) (result i32)))
+  (import "bayleaf" "morph_set" (func $morph_set (param i32 i32 i32 f32) (result i32)))
   (import "bayleaf" "animation_flag" (func $animation_flag (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_trigger" (func $animation_trigger (param i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_state" (func $animation_state (param i32 i32 i32) (result i32)))

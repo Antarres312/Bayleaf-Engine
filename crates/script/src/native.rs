@@ -42,6 +42,8 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("animation_play", "i32 i32 i32 f32 i32", "i32"),
     ("animation_stop", "i32 f32", "i32"),
     ("animation_number", "i32 i32 i32 f32", "i32"),
+    ("morph_set", "i32 i32 i32 f32", "i32"),
+    ("morph_clear", "i32 i32 i32", "i32"),
     ("animation_flag", "i32 i32 i32 i32", "i32"),
     ("animation_trigger", "i32 i32 i32", "i32"),
     ("animation_state", "i32 i32 i32", "i32"),

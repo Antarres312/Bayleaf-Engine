@@ -122,6 +122,12 @@ pub enum AnimationAction {
     Trigger {
         name: String,
     },
+    /// Hold a morph target of the object's model at `weight`, or (`None`) give it back to its
+    /// animations and the file.
+    Morph {
+        name: String,
+        weight: Option<f32>,
+    },
 }
 
 /// What scripts read of the animated objects: each one's animation state, and its joints' places in

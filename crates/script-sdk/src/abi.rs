@@ -35,6 +35,8 @@ mod raw {
         pub fn animation_play(handle: i32, ptr: *const u8, len: usize, fade: f32, looping: i32) -> i32;
         pub fn animation_stop(handle: i32, fade: f32) -> i32;
         pub fn animation_number(handle: i32, ptr: *const u8, len: usize, value: f32) -> i32;
+        pub fn morph_set(handle: i32, ptr: *const u8, len: usize, weight: f32) -> i32;
+        pub fn morph_clear(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn animation_flag(handle: i32, ptr: *const u8, len: usize, value: i32) -> i32;
         pub fn animation_trigger(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn animation_state(handle: i32, out: *mut u8, cap: usize) -> i32;
@@ -421,6 +423,14 @@ mod raw {
     pub unsafe fn animation_number(handle: i32, ptr: *const u8, n: usize, value: f32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         around_text("animation_number", unsafe { bytes(ptr, n) }, &[I32(handle)], &[F32(value)])
+    }
+    pub unsafe fn morph_set(handle: i32, ptr: *const u8, n: usize, weight: f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("morph_set", unsafe { bytes(ptr, n) }, &[I32(handle)], &[F32(weight)])
+    }
+    pub unsafe fn morph_clear(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("morph_clear", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
     }
     pub unsafe fn animation_flag(handle: i32, ptr: *const u8, n: usize, value: i32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1235,6 +1245,18 @@ pub(crate) fn animation_number(handle: i32, name: &str, value: f32) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`; the host only reads.
     unsafe { raw::animation_number(handle, name.as_ptr(), name.len(), value) != 0 }
+}
+
+pub(crate) fn morph_set(handle: i32, name: &str, weight: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::morph_set(handle, name.as_ptr(), name.len(), weight) != 0 }
+}
+
+pub(crate) fn morph_clear(handle: i32, name: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::morph_clear(handle, name.as_ptr(), name.len()) != 0 }
 }
 
 pub(crate) fn animation_flag(handle: i32, name: &str, value: bool) -> bool {

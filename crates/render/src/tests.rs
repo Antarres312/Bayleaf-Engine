@@ -257,3 +257,46 @@ fn an_effects_area_blends_its_effects_in_as_the_eye_comes_near_and_over_lower_pr
     let overlap = post_at(&scene, &mut posts, [0.0; 3]);
     assert!(overlap.saturation.abs() < 1e-6 && overlap.vignette.abs() < 1e-6, "the highest priority blends last: {overlap:?}");
 }
+
+#[test]
+fn a_model_s_morphs_are_drawn_as_its_animation_and_its_mesh_s_own_weights_set_them() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let mut materials = crate::MaterialLibrary::new();
+    let mut cache = bayleaf_assets::AssetCache::new();
+    let allow = |p: &std::path::Path| Ok(p.to_path_buf());
+    let mut assets = crate::FileAssets { base: files.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let made = bayleaf_assets::load_model(&files.join("gltf-morph.gltf")).unwrap();
+    let mut scene = Scene::new();
+    let face = object(
+        &mut scene,
+        "mesh",
+        json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "gltf-morph.gltf"}),
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let camera = CameraView::framing(DVec3::ZERO, 4.0, 1.0);
+    // The drawn corner's rise over the model as made, and the drawn mesh.
+    let mut drawn = |scene: &Scene, time: f32| {
+        let frame = crate::extract_with(scene, camera, FrameOptions { time, ..OPTIONS }, &mut assets);
+        let mesh = frame.items.iter().find(|i| i.object == face).and_then(|i| i.mesh.clone()).unwrap();
+        (mesh.positions[2][1] - made.positions[2][1], mesh)
+    };
+
+    // The file's weights: a quarter of a smile, moved in the bound pose skinning reads too.
+    let (rise, mesh) = drawn(&scene, 0.0);
+    assert!((rise - 0.25).abs() < 1e-4, "{rise}");
+    let skeleton = made.skeleton.as_ref().unwrap();
+    assert!((mesh.bound_pose(skeleton).0[2][1] - skeleton.positions[2][1] - 0.25).abs() < 1e-4);
+    // Its Model Animation weighs them: all the way at the end of Talk.
+    scene.add_component(face, "modelAnimation").unwrap();
+    scene.set_component(face, "modelAnimation", json!({"animation": "Talk", "playing": true, "looping": false, "speed": 1})).unwrap();
+    let (rise, _) = drawn(&scene, 2.0);
+    assert!((rise - 1.0).abs() < 1e-4, "{rise}");
+    // The Mesh's own weight holds it over the animation.
+    let mut value = scene.component(face, "mesh").unwrap();
+    value["morphs"] = json!({"Smile": 0.0});
+    scene.set_component(face, "mesh", value).unwrap();
+    let (rise, mesh) = drawn(&scene, 2.0);
+    assert!(rise.abs() < 1e-4, "{rise}");
+    assert!(mesh.positions[0][0] < made.positions[0][0] - 0.4, "Wide still follows the animation");
+}

@@ -1252,11 +1252,13 @@ fn model_vertices(mesh: &bayleaf_assets::MeshData) -> Vec<Vertex> {
         ..Vertex::new(position, normal, uv(i))
     };
     if let Some(skeleton) = gpu_skeleton(mesh) {
+        // The bound pose, as the morphs moved it.
+        let (positions, normals) = mesh.bound_pose(skeleton);
         return (0..mesh.positions.len())
             .map(|i| Vertex {
                 joints: skeleton.vertex_bindings.get(i).copied().unwrap_or_default(),
                 weights: skeleton.vertex_weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]),
-                ..own(i, skeleton.positions[i], skeleton.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))
+                ..own(i, positions[i], normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))
             })
             .collect();
     }

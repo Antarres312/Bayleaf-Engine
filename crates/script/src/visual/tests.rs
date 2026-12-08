@@ -727,6 +727,7 @@ fn every_node_kind_compiles_and_runs() {
     for (kind, settings) in [
         ("playClip", json!({ "clip": "Walk" })),
         ("setAnimationNumber", json!({ "parameter": "speed", "value": 2.0 })),
+        ("setMorphWeight", json!({ "morph": "Smile", "weight": 0.5 })),
         ("setAnimationFlag", json!({ "parameter": "moving" })),
         ("triggerAnimation", json!({ "parameter": "jump" })),
         ("stopClip", json!({})),

@@ -296,9 +296,17 @@ of the object's glTF model, by name (empty for the first), from when the view's 
 move by their translation, rotation and scale keys, parts without a skin follow their node and
 skinned parts their joints (up to four a vertex), skinned on the GPU. In play mode, and with the
 `animation.*` commands, clips also fade, mix, play in layers, run as animation states, mark events
-and move the object by root motion (`docs/animation.md`). Cubic spline keys are joined in straight lines; shape blending (morph targets) is
-left out and the model's asset info says so. `asset.info` lists a model's animations and their
-lengths.
+and move the object by root motion (`docs/animation.md`). Cubic spline keys are joined in straight lines.
+`asset.info` lists a model's animations and their lengths, and its morph targets.
+A model's morph targets (Blender's shape keys) move some of its vertices by their weights: targets
+of different meshes with the same name (Blender's `targetNames`) are one, the file gives each a
+weight, its animations' weight keys move them (mixed, faded and layered as the nodes are), and a
+Mesh's `morphs` (`{name: weight}`, -100 to 100; scene format 43) hold some at a weight of their own
+over both. The Inspector's Mesh card has a row for each, with Release to give a held one back.
+Scripts hold and release them in play mode (`morph_set`, `morph_clear`, `docs/script-abi.md`).
+The renderer mixes them on the CPU into a copy of the model for each object, made again only when
+the weights change; a skinned model's bound pose moves with them before skinning. A flat-shaded
+model's morphs move its vertices but keep its normals.
 
 A Particle Emitter component (`particleEmitter`, scene format 19) starts particles while the game
 plays: its cycle (`playing`, `looping`, `duration`, `rate`, `burst`, `maxParticles`), where they start

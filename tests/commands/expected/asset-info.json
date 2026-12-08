@@ -237,7 +237,6 @@
       "kind": "Model",
       "path": "$root/tests/files/assets/gltf-skinned.gltf",
       "problems": [
-        "Bend: shape blending (morph targets) is left out",
         "Animation 2: a channel with keys out of order or unmatched is left out"
       ],
       "rows": [

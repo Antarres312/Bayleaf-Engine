@@ -17,6 +17,7 @@ pub mod collision;
 mod data_uri;
 pub mod fixtures;
 pub mod import;
+pub mod morph;
 mod neutral;
 pub mod shading;
 pub mod skeleton;
@@ -123,6 +124,50 @@ pub struct MeshData {
     pub skeleton: Option<Arc<skeleton::Skeleton>>,
     /// Changes when the vertices change while the id stays (a model posed by its animation).
     pub version: u64,
+    /// Its morph targets (Blender's shape keys), which move some vertices by their weights.
+    pub morphs: Vec<morph::Morph>,
+    /// Each morph's weight when nothing else sets it: the file's.
+    pub morph_weights: Vec<f32>,
+    /// A copy with its morphs mixed ([`morph::morphed`]) and a skeleton: the skeleton's bound
+    /// pose moved by them, which skinning reads instead of the skeleton's own. Empty otherwise.
+    pub bound_positions: Vec<[f32; 3]>,
+    pub bound_normals: Vec<[f32; 3]>,
+}
+
+impl MeshData {
+    /// The bound pose skinning moves: [`MeshData::bound_positions`] when the morphs moved it, else
+    /// the skeleton's own.
+    pub fn bound_pose<'a>(&'a self, skeleton: &'a skeleton::Skeleton) -> (&'a [[f32; 3]], &'a [[f32; 3]]) {
+        if self.bound_positions.len() == skeleton.positions.len() && !self.bound_positions.is_empty() {
+            (&self.bound_positions, &self.bound_normals)
+        } else {
+            (&skeleton.positions, &skeleton.normals)
+        }
+    }
+
+    /// A copy without its vertices, normals and morphs, for a copy that replaces them.
+    pub(crate) fn clone_without_morphs(&self) -> MeshData {
+        MeshData {
+            id: self.id,
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: self.uvs.clone(),
+            uvs2: self.uvs2.clone(),
+            colors: self.colors.clone(),
+            indices: self.indices.clone(),
+            min: self.min,
+            max: self.max,
+            material: self.material.clone(),
+            parts: self.parts.clone(),
+            warnings: self.warnings.clone(),
+            skeleton: self.skeleton.clone(),
+            version: self.version,
+            morphs: Vec::new(),
+            morph_weights: self.morph_weights.clone(),
+            bound_positions: Vec::new(),
+            bound_normals: Vec::new(),
+        }
+    }
 }
 
 /// Triangles `indices[first..first + count]` and the material they use.
@@ -736,6 +781,10 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
         warnings: Vec::new(),
         skeleton: None,
         version: 0,
+        morphs: Vec::new(),
+        morph_weights: Vec::new(),
+        bound_positions: Vec::new(),
+        bound_normals: Vec::new(),
     };
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| format!("{}: the model has no scene", path.display()))?;
     // Runs of indices and the glTF material each uses.
@@ -757,12 +806,27 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
         }
     }
     if only.is_none() && (gltf.animations().len() > 0 || gltf.skins().len() > 0) {
-        let skeleton = rig_skeleton(&gltf, &scene, &buffers, rig, root, &mut mesh.warnings).map_err(|e| format!("{}: {e}", path.display()))?;
+        let skeleton = rig_skeleton(&gltf, &scene, &buffers, rig, root, &mut mesh).map_err(|e| format!("{}: {e}", path.display()))?;
         // Skinned parts stand as their joints hold them.
         let rest = skeleton.posed(&mesh, None, 0.0, false, mesh.id, 0);
         mesh.positions = rest.positions;
         mesh.normals = rest.normals;
+        // The morphs move the parts as they stand: their bound movements, skinned at rest.
+        let matrices = skeleton.skin_matrices(&skeleton.pose(None, 0.0));
+        for morph in &mut mesh.morphs {
+            for (k, v) in morph.vertices.iter().enumerate() {
+                let m = skeleton.vertex_matrix(*v as usize, &matrices);
+                let (turn, normals) = (glam::Mat3::from_mat4(m), glam::Mat3::from_mat4(m).inverse().transpose());
+                morph.positions[k] = (turn * glam::Vec3::from(morph.bound_positions[k])).to_array();
+                morph.normals[k] = (normals * glam::Vec3::from(morph.bound_normals[k])).to_array();
+            }
+        }
         mesh.skeleton = Some(Arc::new(skeleton));
+    } else {
+        for morph in &mut mesh.morphs {
+            morph.bound_positions = Vec::new();
+            morph.bound_normals = Vec::new();
+        }
     }
     let mut materials: HashMap<usize, ModelMaterial> = HashMap::new();
     for (first, count, index) in runs {
@@ -977,8 +1041,10 @@ fn rig_skeleton(
     buffers: &[Vec<u8>],
     rig: Rig,
     root: glam::Mat4,
-    warnings: &mut Vec<String>,
+    mesh: &mut MeshData,
 ) -> Result<skeleton::Skeleton, String> {
+    let morphs: Vec<String> = mesh.morphs.iter().map(|m| m.name.clone()).collect();
+    let warnings = &mut mesh.warnings;
     let mut nodes: Vec<skeleton::Node> = gltf
         .nodes()
         .map(|n| {
@@ -1014,6 +1080,7 @@ fn rig_skeleton(
     for animation in gltf.animations() {
         let name = animation.name().map_or_else(|| format!("Animation {}", animation.index() + 1), str::to_owned);
         let mut channels = Vec::new();
+        let mut weight_channels = Vec::new();
         let mut duration = 0.0f32;
         for channel in animation.channels() {
             let reader = channel.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
@@ -1022,7 +1089,18 @@ fn rig_skeleton(
                 gltf::animation::Property::Rotation => skeleton::Property::Rotation,
                 gltf::animation::Property::Scale => skeleton::Property::Scale,
                 gltf::animation::Property::MorphTargetWeights => {
-                    warnings.push(format!("{name}: shape blending (morph targets) is left out"));
+                    match weight_channel(&channel, &reader, &morphs, &name) {
+                        Ok(Some(weights)) => {
+                            keys += weights.values.len();
+                            if keys > skeleton::MAX_KEYS {
+                                return Err(format!("the animations have more than {} keys", skeleton::MAX_KEYS));
+                            }
+                            duration = duration.max(weights.times.last().copied().unwrap_or(0.0));
+                            weight_channels.push(weights);
+                        }
+                        Ok(None) => {}
+                        Err(e) => warnings.push(e),
+                    }
                     continue;
                 }
             };
@@ -1051,7 +1129,7 @@ fn rig_skeleton(
             let step = interpolation == gltf::animation::Interpolation::Step;
             channels.push(skeleton::Channel { node: channel.target().node().index(), property, step, times, values });
         }
-        animations.push(skeleton::Animation { name, duration, channels });
+        animations.push(skeleton::Animation { name, duration, channels, weights: weight_channels });
     }
     let names = gltf.nodes().map(|n| n.name().map_or_else(|| format!("Node {}", n.index() + 1), str::to_owned)).collect();
     let mut skeleton = skeleton::Skeleton {
@@ -1066,9 +1144,45 @@ fn rig_skeleton(
         animations,
         names,
         binding_bounds: Vec::new(),
+        morph_weights: mesh.morph_weights.clone(),
     };
     skeleton.binding_bounds = skeleton.bounds_of_bindings();
     Ok(skeleton)
+}
+
+/// An animation channel of morph weights: the model's morph each of the node's mesh's targets is,
+/// and each key's weights. `None` for a node without morphs; an error says why it is left out.
+fn weight_channel<'a, 's, F>(
+    channel: &gltf::animation::Channel<'a>,
+    reader: &gltf::animation::Reader<'a, 's, F>,
+    morphs: &[String],
+    animation: &str,
+) -> Result<Option<skeleton::WeightChannel>, String>
+where
+    F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+{
+    let node = channel.target().node();
+    let Some(mesh) = node.mesh() else { return Ok(None) };
+    let count = mesh.primitives().map(|p| p.morph_targets().len()).max().unwrap_or(0);
+    if count == 0 {
+        return Ok(None);
+    }
+    let names = morph::target_names(&mesh, count);
+    let targets: Vec<usize> = names.iter().map(|n| morphs.iter().position(|m| m == n).unwrap_or(usize::MAX)).collect();
+    let times: Vec<f32> = reader.read_inputs().ok_or_else(|| format!("{animation}: a channel has no key times"))?.collect();
+    let mut values: Vec<f32> = match reader.read_outputs() {
+        Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(w)) => w.into_f32().collect(),
+        _ => return Err(format!("{animation}: a channel of morph weights has no values")),
+    };
+    if channel.sampler().interpolation() == gltf::animation::Interpolation::CubicSpline {
+        // In-tangents, values, out-tangents for each key: the values.
+        values = values.chunks(count * 3).flat_map(|c| c.get(count..count * 2).unwrap_or_default().to_vec()).collect();
+    }
+    if values.len() != times.len() * count || times.windows(2).any(|w| w[0] > w[1]) || times.iter().any(|t| !t.is_finite()) {
+        return Err(format!("{animation}: a channel of morph weights with keys out of order or unmatched is left out"));
+    }
+    let step = channel.sampler().interpolation() == gltf::animation::Interpolation::Step;
+    Ok(Some(skeleton::WeightChannel { morphs: targets, step, times, values }))
 }
 
 fn add_node(node: &gltf::Node<'_>, parent: glam::Mat4, gathered: &mut Gathered<'_>, depth: usize) -> Result<(), String> {
@@ -1150,6 +1264,33 @@ fn add_node(node: &gltf::Node<'_>, parent: glam::Mat4, gathered: &mut Gathered<'
                 let weights: Vec<[f32; 4]> = reader.read_weights(0)?.into_f32().collect();
                 Some((skin, joints, weights))
             });
+            // Its morph targets, by the mesh's names for them; a skinned part's are in its skin's
+            // space, as its vertices are.
+            let names = morph::target_names(&gltf_mesh, primitive.morph_targets().len());
+            let targets: Vec<morph::Target> = reader
+                .read_morph_targets()
+                .zip(&names)
+                .map(|((p, n, _), name)| morph::Target {
+                    name: name.clone(),
+                    positions: p.map(Iterator::collect).unwrap_or_default(),
+                    normals: n.map(Iterator::collect).unwrap_or_default(),
+                })
+                .collect();
+            if targets.iter().any(|t| t.positions.len() != count && !t.positions.is_empty() || t.normals.len() != count && !t.normals.is_empty()) {
+                return Err("a morph target moves a different number of vertices than its part has".to_owned());
+            }
+            if !targets.is_empty() {
+                let to_bound = if skin.is_some() { glam::Mat4::IDENTITY } else { local };
+                morph::add_targets(gathered.mesh, base, targets, world, to_bound)?;
+                // The file's weights: the node's, else the mesh's.
+                if let Some(defaults) = node.weights().or_else(|| gltf_mesh.weights()) {
+                    for (name, weight) in names.iter().zip(defaults) {
+                        if let Some(i) = gathered.mesh.morphs.iter().position(|m| &m.name == name) {
+                            gathered.mesh.morph_weights[i] = if weight.is_finite() { *weight } else { 0.0 };
+                        }
+                    }
+                }
+            }
             let part = Part { positions: &positions, normals: &normals, local, local_normals };
             bind_part(node.index(), skin.as_ref().map(|(s, j, w)| (s, j.as_slice(), w.as_slice())), &part, gathered)?;
         }
@@ -1232,6 +1373,8 @@ pub struct AssetCache {
     /// Meshes with their normals made again, by the mesh's id and how; each with the version of
     /// the mesh it was made from.
     shaded: HashMap<(u64, shading::Normals), (u64, Arc<MeshData>)>,
+    /// Meshes with their morphs mixed, by the copy's id (one for each object), with its version.
+    morphed: HashMap<u64, (u64, Arc<MeshData>)>,
 }
 
 impl AssetCache {
@@ -1272,6 +1415,23 @@ impl AssetCache {
         }
         let made = Arc::new(shading::shaded(mesh, normals));
         self.shaded.insert(key, (mesh.version, made.clone()));
+        made
+    }
+
+    /// `mesh` with its morphs mixed by `weights` for one object (`object`, see
+    /// [`morph::morphed_id`]), made again only when the weights change.
+    pub fn morphed(&mut self, mesh: &Arc<MeshData>, object: u64, weights: &[f32]) -> Arc<MeshData> {
+        let (id, version) = morph::morphed_id(mesh, object, weights);
+        if let Some((known, made)) = self.morphed.get(&id)
+            && *known == version
+        {
+            return made.clone();
+        }
+        if self.morphed.len() >= MAX_SHADED {
+            self.morphed.clear();
+        }
+        let made = Arc::new(morph::morphed(mesh, weights, id, version));
+        self.morphed.insert(id, (version, made.clone()));
         made
     }
 }

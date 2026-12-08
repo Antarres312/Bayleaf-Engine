@@ -2705,6 +2705,17 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 animation_request(&mut caller, "animation_number", handle, crate::AnimationAction::Number { name, value })
             },
         )?;
+        linker.func_wrap("bayleaf", "morph_set", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, weight: f32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("morph_set: {m}")))?;
+            if !weight.is_finite() || weight.abs() > 100.0 {
+                return Err(fault(&mut caller, "morph_set: the weight must be a number from -100 to 100".to_owned()));
+            }
+            animation_request(&mut caller, "morph_set", handle, crate::AnimationAction::Morph { name, weight: Some(weight) })
+        })?;
+        linker.func_wrap("bayleaf", "morph_clear", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("morph_clear: {m}")))?;
+            animation_request(&mut caller, "morph_clear", handle, crate::AnimationAction::Morph { name, weight: None })
+        })?;
         linker.func_wrap(
             "bayleaf",
             "animation_flag",

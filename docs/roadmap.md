@@ -285,6 +285,9 @@ the model loads again when the file is exported over. What is missing:
   values Blender's exporter writes compare with Blender's own look is checked with the guide's
   export files.)
 - **Shape keys.** glTF morph targets (faces, correctives), weighted by animations and by scripts.
+  (Done: targets merged by name across meshes, the file's weights, animation weight keys through
+  every kind of mixing, the Mesh's own weights with Inspector rows, and `morph_set`/`morph_clear`
+  with the Set Morph Weight node; `docs/automation.md`. Mixed on the CPU, per object.)
 - **Files that say why they do not load.** `.gltf` files with their buffers inside as text are read;
   meshes compressed with Draco or meshopt, which no library on the licence list decodes, are refused
   with a message naming the exporter option to turn off.

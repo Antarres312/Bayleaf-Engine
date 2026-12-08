@@ -3895,6 +3895,46 @@
         },
         {
           "category": "Animation",
+          "description": "Holds the model's morph target named in Morph Target (a shape key made in Blender) at Weight: 0 as made, 1 all the way. Which object: as Play Clip.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Weight",
+              "name": "weight",
+              "type": "float"
+            }
+          ],
+          "kind": "setMorphWeight",
+          "label": "Set Morph Weight",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Morph Target",
+              "name": "morph"
+            },
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Animation",
           "description": "Sets the true/false parameter named in Parameter. Which object: as Play Clip.",
           "inputs": [
             {

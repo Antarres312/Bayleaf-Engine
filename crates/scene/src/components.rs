@@ -210,7 +210,14 @@ pub struct Mesh {
     /// Smooth or flat light across the triangles, or the model's own normals.
     #[serde(default)]
     pub shading: Shading,
+    /// With `model`: weights of its morph targets by name, which hold them there over what its
+    /// animations and the file give (0 leaves a morph's vertices as made, 1 moves them all the way).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub morphs: std::collections::BTreeMap<String, f32>,
 }
+
+/// Most morph weights a Mesh holds.
+pub const MAX_MORPH_WEIGHTS: usize = 256;
 
 impl Default for Mesh {
     fn default() -> Self {
@@ -223,6 +230,7 @@ impl Default for Mesh {
             model: String::new(),
             node: String::new(),
             shading: Shading::AsMade,
+            morphs: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -241,6 +249,11 @@ impl SceneComponent for Mesh {
         file_field("model", &self.model, MODEL_FILES)?;
         if self.node.chars().count() > MAX_NODE_NAME {
             return Err(format!("node is a name of at most {MAX_NODE_NAME} characters"));
+        }
+        if self.morphs.len() > MAX_MORPH_WEIGHTS
+            || self.morphs.iter().any(|(name, w)| name.is_empty() || name.chars().count() > MAX_NODE_NAME || !w.is_finite() || w.abs() > 100.0)
+        {
+            return Err(format!("morphs are at most {MAX_MORPH_WEIGHTS} names of at most {MAX_NODE_NAME} characters, each with a weight from -100 to 100"));
         }
         Ok(())
     }

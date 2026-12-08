@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{Image, ModelCamera, ModelLightKind, decode_image, decode_png, load_image, load_model, load_model_node, mip_levels, model_nodes};
+use super::{Image, MeshData, ModelCamera, ModelLightKind, decode_image, decode_png, load_image, load_model, load_model_node, mip_levels, model_nodes};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bayleaf-assets-{name}-{}", std::process::id()));
@@ -481,4 +481,42 @@ fn a_model_s_lights_and_cameras_come_in_the_engine_s_units() {
     assert!(node("Torch").parent.is_some(), "a light on a child node stays on it");
     assert!(matches!(node("Eye").camera, Some(ModelCamera::Perspective { far: None, .. })), "{:?}", node("Eye").camera);
     assert!(matches!(node("Map").camera, Some(ModelCamera::Orthographic { size, .. }) if (size - 4.5).abs() < 1e-4), "{:?}", node("Map").camera);
+}
+
+#[test]
+fn morph_targets_of_several_meshes_mix_by_name_and_animations_weigh_them() {
+    use crate::morph::morphed;
+    use crate::shading::{Normals, shaded};
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let model = load_model(&files.join("gltf-morph.gltf")).unwrap();
+    let names: Vec<&str> = model.morphs.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Smile", "Wide"], "the brow's Smile is the face's");
+    assert!(model.morph_weights[0] > 0.0 && model.morph_weights[1] == 0.0, "the file's weights: {:?}", model.morph_weights);
+    let y = |mesh: &MeshData, i: usize| mesh.positions[i][1];
+
+    // At full Smile the face's corner and the brow (scaled twice by its node) rise as far.
+    let smiling = morphed(&model, &[1.0, 0.0], 7, 1);
+    assert!(smiling.morphs.is_empty() && smiling.id == 7);
+    let rise = |i: usize| y(&smiling, i) - y(&model, i);
+    assert!((rise(2) - 1.0).abs() < 1e-4 && (rise(4) - 1.0).abs() < 1e-4, "{} {}", rise(2), rise(4));
+    assert!(rise(0).abs() < 1e-6, "a vertex no morph moves stays");
+    assert!(smiling.max[1] > model.max[1], "the box grows with the vertices");
+    // The face is skinned: what the skeleton moves is the morphed bound pose, so skinning at rest
+    // gives the same.
+    let skeleton = model.skeleton.as_ref().unwrap();
+    let matrices = skeleton.skin_matrices(&skeleton.pose(None, 0.0));
+    let skinned = skeleton.skin_on_cpu(&smiling, &matrices, 8, 1);
+    assert!((y(&skinned, 2) - y(&smiling, 2)).abs() < 1e-4, "{} {}", y(&skinned, 2), y(&smiling, 2));
+
+    // An animation's keys weigh the morphs; halfway between its keys, halfway between weights.
+    let talk = skeleton.animation("Talk").unwrap();
+    let pose = skeleton.sampled(talk, 0.5);
+    assert!((pose.weights[0] - 0.5).abs() < 1e-4 && (pose.weights[1] - 0.25).abs() < 1e-4, "{:?}", pose.weights);
+    assert_eq!(skeleton.rest_pose().weights, model.morph_weights);
+
+    // Flat shading copies vertices; a morph moves every copy.
+    let flat = shaded(&model, Normals::Flat);
+    let flat_smile = morphed(&flat, &[1.0, 0.0], 9, 1);
+    let moved = flat.positions.iter().zip(&flat_smile.positions).filter(|(a, b)| (b[1] - a[1] - 1.0).abs() < 1e-4).count();
+    assert_eq!(moved, 3, "the face's corner is in two triangles, the brow's in one");
 }
