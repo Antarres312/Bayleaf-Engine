@@ -255,6 +255,8 @@ the model loads again when the file is exported over. What is missing:
   model, a character with actions, a level and 2D art, and what each Blender feature becomes. Test
   files exported from Blender (our own work, recorded in `ATTRIBUTION.md`) join `tests/files/`, so
   a change in reading them shows.
+  (Put off by the operator on 2026-12-08: it needs Blender to export and check the files, and
+  Blender is not installed for this work.)
 - **A file's objects stay objects.** Today every node of a file is merged into one mesh. Placing a
   model can instead make one object per node, with its name, its place in the hierarchy and its
   transform, linked to the file like a prefab: exporting again updates them and keeps what was
