@@ -1554,3 +1554,67 @@ fn every_one_of_many_small_lights_lights_the_floor_it_reaches_and_not_between() 
         }
     }
 }
+
+/// A lighting asset and the one image it names as its sky.
+struct SkyAssets(Arc<bayleaf_scene::lighting::Lighting>, Arc<bayleaf_assets::Image>);
+
+impl bayleaf_render::AssetSource for SkyAssets {
+    fn material(&mut self, _: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, path: &str) -> Option<Arc<bayleaf_assets::Image>> {
+        (path == self.0.sky_image).then(|| Arc::clone(&self.1))
+    }
+    fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn lighting(&mut self, _: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+#[test]
+fn an_image_of_the_surroundings_is_the_sky_lights_shapes_from_its_bright_side_and_is_mirrored() {
+    let Some(gpu) = gpu() else { return };
+    // A panorama with light brighter than 1: red to the right (+X), blue to the left.
+    let (w, h) = (64u32, 32u32);
+    let mut light = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let d = bayleaf_render::sky_light::direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            let c = if d.x > 0.0 { [1.2, 0.02, 0.02] } else { [0.02, 0.02, 1.2] };
+            light.extend([c[0], c[1], c[2], 1.0].map(|v: f32| half::f16::from_f32(v).to_bits()));
+        }
+    }
+    let image = Arc::new(bayleaf_assets::Image { light: Some(light.into()), ..bayleaf_assets::Image::new(7, w, h, vec![255; (w * h * 4) as usize]) });
+    let render = |turn: f32, metallic: f32, roughness: f32| {
+        let mut scene = Scene::new();
+        let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
+        scene.set_component(ball, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": metallic, "roughness": roughness})).unwrap();
+        let mut settings = scene.settings().clone();
+        settings.lighting = "around.blight".to_owned();
+        scene.set_settings(settings).unwrap();
+        let mut lighting = bayleaf_scene::lighting::Lighting { sky_image: "around.exr".to_owned(), sky_turn: turn, ..Default::default() };
+        lighting.sun.enabled = false;
+        let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+        let mut frame = extract_with(&scene, camera, OPTIONS, &mut SkyAssets(Arc::new(lighting), Arc::clone(&image)));
+        assert!(frame.sky_image.is_some(), "the lighting's image reaches the frame");
+        frame.lights.clear();
+        gpu.render(&frame, 64, 64).unwrap()
+    };
+    let red = |p: [u8; 4]| i32::from(p[0]) - i32::from(p[2]);
+    let matte = render(0.0, 0.0, 1.0);
+    let (right, left) = (matte.pixel(40, 32).unwrap(), matte.pixel(24, 32).unwrap());
+    assert!(red(right) > 60 && red(left) < -60, "a matte ball is red where it faces the red side, blue where it faces the blue: {right:?} {left:?}");
+    let (sky_right, sky_left) = (matte.pixel(60, 4).unwrap(), matte.pixel(3, 4).unwrap());
+    assert!(red(sky_right) > 60 && red(sky_left) < -60, "the image is the sky: {sky_right:?} {sky_left:?}");
+    let turned = render(180.0, 0.0, 1.0);
+    let (right, left) = (turned.pixel(40, 32).unwrap(), turned.pixel(24, 32).unwrap());
+    assert!(red(right) < -60 && red(left) > 60, "turned half way round, the sides swap: {right:?} {left:?}");
+    let mirror = render(0.0, 1.0, 0.05);
+    let (right, left) = (mirror.pixel(38, 32).unwrap(), mirror.pixel(26, 32).unwrap());
+    assert!(red(right) > 60 && red(left) < -60, "a mirror ball reflects each side where it turns to it: {right:?} {left:?}");
+}

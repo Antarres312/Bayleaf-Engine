@@ -151,7 +151,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut solid_tile = None;
     let mut tile_normal = None;
     let mut make_sheet = None;
-    let images = if file.info.kind == "Tile Set" { editor.project.image_files() } else { Vec::new() };
+    let images = if file.info.kind == "Tile Set" || file.lighting.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
     let files: Vec<String> =
@@ -248,7 +248,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
         // A lighting asset is edited here; every scene that names it changes.
         if let Some(Ok(lighting)) = file.lighting.as_mut()
-            && crate::scene_settings::lighting_editor(ui, lighting)
+            && crate::scene_settings::lighting_editor(ui, lighting, &images)
         {
             changed_lighting = Some(lighting.clone());
         }

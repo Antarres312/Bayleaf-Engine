@@ -110,8 +110,9 @@ fn new_lighting(editor: &mut Editor) {
     editor.project.rescan_soon();
 }
 
-/// Fields for every value of a lighting asset. Returns true when one changed.
-pub(crate) fn lighting_editor(ui: &mut egui::Ui, lighting: &mut Lighting) -> bool {
+/// Fields for every value of a lighting asset; `images` are the project's, for its sky image.
+/// Returns true when one changed.
+pub(crate) fn lighting_editor(ui: &mut egui::Ui, lighting: &mut Lighting, images: &[String]) -> bool {
     let t = theme::tokens(ui);
     let mut changed = false;
     let color = |ui: &mut egui::Ui, label: egui::Id, value: &mut [f32; 3]| ui.color_edit_button_rgb(value).labelled_by(label).changed();
@@ -125,6 +126,37 @@ pub(crate) fn lighting_editor(ui: &mut egui::Ui, lighting: &mut Lighting) -> boo
         changed |= row(ui, t, "Ambient", |ui, label, width| number(ui, label, width, &mut lighting.ambient, 0.0..=4.0, 0.01));
         changed |= row(ui, t, "Show Sky", |ui, label, _| ui.checkbox(&mut lighting.show_sky, "").labelled_by(label).changed());
         changed |= row(ui, t, "Fog Distance", |ui, label, width| number(ui, label, width, &mut lighting.fog_distance, 0.0..=100_000.0, 0.5));
+    });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Sky Image").show(ui, |ui| {
+        changed |= row(ui, t, "Image", |ui, label, width| {
+            let fits = |path: &str| {
+                let path = path.to_ascii_lowercase();
+                bayleaf_engine::scene::lighting::SKY_IMAGE_EXTENSIONS.iter().any(|e| path.ends_with(&format!(".{e}")))
+            };
+            let (response, picked) = crate::value_editor::file_combo(ui, "sky image", &lighting.sky_image, images, fits, width);
+            response.labelled_by(label);
+            let picked_any = picked.is_some();
+            if let Some(path) = picked {
+                lighting.sky_image = path;
+            }
+            picked_any
+        });
+        changed |= row(ui, t, "Turn", |ui, label, width| {
+            ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(&mut lighting.sky_turn).range(-360.0..=360.0).speed(0.5).suffix("°").max_decimals(1))
+                .wrap_drag()
+                .labelled_by(label)
+                .changed()
+        });
+        changed |= row(ui, t, "Strength", |ui, label, width| number(ui, label, width, &mut lighting.sky_strength, 0.0..=100.0, 0.01));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl("A panorama of everything around (2 by 1): drawn as the sky, it lights shapes from all around and is what they reflect, in place of the colours above. An OpenEXR image keeps light brighter than 1."))
+                    .small()
+                    .color(t.text_muted),
+            )
+            .wrap(),
+        );
     });
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Sun").show(ui, |ui| {

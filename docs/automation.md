@@ -171,7 +171,11 @@ with `wait: false` it returns once the build can start, with `build: {folder, pr
 (`{lighting?}`) changes them, as an undo step. A lighting asset (`.blight`) holds a scene's sky,
 light around everything, fog and a sun for scenes without a Directional Light: `lighting.get`
 (`{path}`) reads one and `lighting.set` (`{path, lighting}`) writes it, inside the write roots;
-`asset.create` with kind `lighting` makes one.
+`asset.create` with kind `lighting` makes one. Its `skyImage` (a project path of an `.exr`, `.png`
+or `.jpg` panorama, 2 by 1, the view straight ahead in its middle; empty for none) replaces the
+sky's colours: it is drawn as the sky, lights shapes from all around (times `ambient`) and is what
+they reflect. `skyTurn` turns it around the up axis (degrees, -360 to 360) and `skyStrength`
+(0 to 100, 1 unless set) makes it brighter or darker; the fog keeps the horizon colour.
 
 Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`docs/script-abi.md`,
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind

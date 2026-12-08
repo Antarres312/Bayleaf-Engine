@@ -82,6 +82,11 @@ struct Globals {
     clusters: vec4<f32>,
     // A point's depth in view: this row's dot product with it (xyz) plus w.
     depth_row: vec4<f32>,
+    // An image of the surroundings: x: 1 when there is one, y: radians it is turned around the up
+    // axis, z: its strength, w: its smallest copy's level.
+    sky_view: vec4<f32>,
+    // The light it gives a surface facing each way, over pi: nine spherical harmonics (rgb).
+    sky_harmonics: array<vec4<f32>, 9>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -129,6 +134,37 @@ fn bl_cluster_light(cluster: u32, i: u32) -> Light {
     );
 }
 
+// The image of the surroundings, a panorama (its middle straight ahead, -Z, its top straight up),
+// with smaller copies for rougher reflections; see sky_light.rs.
+@group(0) @binding(4) var sky_texture: texture_2d<f32>;
+@group(0) @binding(5) var sky_sampler: sampler;
+
+// A world direction as the image sees it: turned back by the image's turn.
+fn bl_sky_dir(dir: vec3<f32>) -> vec3<f32> {
+    let c = cos(globals.sky_view.y);
+    let s = sin(globals.sky_view.y);
+    return vec3<f32>(dir.x * c + dir.z * s, dir.y, -dir.x * s + dir.z * c);
+}
+
+// The image's light in direction `dir` (unit length), from its copy `level` (0 the sharpest).
+fn bl_sky_image(dir: vec3<f32>, level: f32) -> vec3<f32> {
+    let d = bl_sky_dir(dir);
+    let uv = vec2<f32>(atan2(d.x, -d.z) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265);
+    return textureSampleLevel(sky_texture, sky_sampler, uv, level).rgb * globals.sky_view.z;
+}
+
+// The light the surroundings give a matte surface facing `n` (unit length), over pi.
+fn bl_sky_light(n: vec3<f32>) -> vec3<f32> {
+    let d = bl_sky_dir(n);
+    let h = globals.sky_harmonics;
+    let sum = h[0].rgb * 0.282095
+        + h[1].rgb * (0.488603 * d.y) + h[2].rgb * (0.488603 * d.z) + h[3].rgb * (0.488603 * d.x)
+        + h[4].rgb * (1.092548 * d.x * d.y) + h[5].rgb * (1.092548 * d.y * d.z)
+        + h[6].rgb * (0.315392 * (3.0 * d.z * d.z - 1.0)) + h[7].rgb * (1.092548 * d.x * d.z)
+        + h[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
+    return max(sum, vec3<f32>(0.0));
+}
+
 fn bl_joint(index: u32) -> mat4x4<f32> {
     let x = i32((index % 256u) * 4u);
     let y = i32(index / 256u);
@@ -154,6 +190,9 @@ fn bl_skin(joint: vec4<u32>, weight: vec4<f32>, skin: vec4<f32>) -> mat4x4<f32> 
 // The sky's colour in direction `dir` (unit length): from the horizon up to the top, or down to the
 // ground. Drawn behind the scene and seen in reflections.
 fn bl_sky(dir: vec3<f32>) -> vec3<f32> {
+    if (globals.sky_view.x > 0.5) {
+        return bl_sky_image(dir, 0.0);
+    }
     if (dir.y >= 0.0) {
         return mix(globals.sky_horizon.rgb, globals.sky_zenith.rgb, pow(dir.y, 0.6));
     }

@@ -109,6 +109,12 @@ pub struct Globals {
     pub clusters: [f32; 4],
     // A point's depth in view: this row's dot product with it (xyz) plus w.
     pub depth_row: [f32; 4],
+    // An image of the surroundings: x: 1 when there is one, y: radians it is turned around the up
+    // axis, z: its strength, w: its smallest copy's level.
+    pub sky_view: [f32; 4],
+    // The light it gives a surface facing each way, over π: nine spherical harmonics (rgb), times
+    // its strength and the lighting's ambient.
+    pub sky_harmonics: [[f32; 4]; 9],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -343,6 +349,8 @@ pub struct Renderer {
     joint_rows: u32,
     /// The lights past the first [`MAX_LIGHTS`] and their clusters (group 0, bindings 2 and 3).
     cluster_textures: ClusterTextures,
+    /// The frame's image of the surroundings and its smaller copies (group 0, bindings 4 and 5).
+    sky_texture: SkyTexture,
     /// Moves skinned models' vertices on the CPU and uploads them per item, instead of on the GPU:
     /// for devices without the vertex inputs GPU skinning needs, and for tests.
     cpu_skinning: bool,
@@ -412,11 +420,28 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
         let cluster_textures = ClusterTextures::new(device);
-        let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures);
+        let sky_texture = SkyTexture::new(device, None, None);
+        let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures, &sky_texture);
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf shadow layout"),
             entries: &[
@@ -533,6 +558,7 @@ impl Renderer {
             joints,
             joint_rows: 1,
             cluster_textures,
+            sky_texture,
             // Sixteen vertex inputs: the vertex's five (with its joints and weights) and the item's eleven.
             cpu_skinning: device.limits().max_vertex_attributes < 16,
             posed_version: 0,
@@ -581,6 +607,16 @@ impl Renderer {
         let clusters = self.cluster_textures.update(queue, &frame.lights, &frame.camera);
         globals.clusters = clusters.params;
         globals.depth_row = clusters.depth_row;
+        if let Some(sky) = &frame.sky_image {
+            if self.sky_texture.id != Some(sky.image.id) {
+                self.sky_texture = SkyTexture::new(device, Some(queue), Some(&sky.image));
+                self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures, &self.sky_texture);
+            }
+            globals.sky_view = [1.0, sky.turn, sky.strength, self.sky_texture.top_level];
+            for (out, c) in globals.sky_harmonics.iter_mut().zip(self.sky_texture.harmonics) {
+                *out = c.map(|v| v * sky.strength * sky.ambient);
+            }
+        }
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame);
 
@@ -866,7 +902,7 @@ impl Renderer {
         if rows > self.joint_rows {
             self.joint_rows = rows.next_power_of_two().min(MAX_JOINT_ROWS);
             self.joints = joint_texture(device, self.joint_rows);
-            self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures);
+            self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures, &self.sky_texture);
         }
         data.resize(rows as usize * JOINTS_PER_ROW as usize * 4, [0.0; 4]);
         queue.write_texture(
@@ -1203,17 +1239,77 @@ impl ClusterTextures {
     }
 }
 
-/// The per-frame group: the globals, the joint texture and the many lights' clusters.
+/// An image of the surroundings on the GPU: the panorama and its smaller copies, as light.
+struct SkyTexture {
+    /// The image's id; `None` for the black pixel bound while there is none.
+    id: Option<u64>,
+    texture: wgpu::Texture,
+    sampler: wgpu::Sampler,
+    /// The level of its smallest copy.
+    top_level: f32,
+    harmonics: [[f32; 4]; 9],
+}
+
+impl SkyTexture {
+    /// `image` made ready and uploaded, or a black pixel without one (or without a queue).
+    fn new(device: &wgpu::Device, queue: Option<&wgpu::Queue>, image: Option<&bayleaf_assets::Image>) -> Self {
+        let prepared = image.filter(|_| queue.is_some()).map(crate::sky_light::prepare);
+        let levels = prepared.as_ref().map_or_else(|| vec![(1, 1, vec![0u16; 4])], |p| p.levels.clone());
+        let (width, height) = (levels[0].0, levels[0].1);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bayleaf sky image"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if let Some(queue) = queue {
+            for (level, (w, h, data)) in levels.iter().enumerate() {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    bytemuck::cast_slice(data),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(*h) },
+                    wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+                );
+            }
+        }
+        // Around the panorama it wraps; at its top and bottom it stops.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bayleaf sky sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            id: prepared.as_ref().and(image.map(|i| i.id)),
+            texture,
+            sampler,
+            top_level: (levels.len() - 1) as f32,
+            harmonics: prepared.map_or([[0.0; 4]; 9], |p| p.harmonics),
+        }
+    }
+}
+
+/// The per-frame group: the globals, the joint texture, the many lights' clusters and the image
+/// of the surroundings.
 fn globals_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     globals: &wgpu::Buffer,
     joints: &wgpu::Texture,
     clusters: &ClusterTextures,
+    sky: &SkyTexture,
 ) -> wgpu::BindGroup {
     let view = joints.create_view(&wgpu::TextureViewDescriptor::default());
     let lights = clusters.lights.create_view(&wgpu::TextureViewDescriptor::default());
     let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
+    let sky_view = sky.texture.create_view(&wgpu::TextureViewDescriptor::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bayleaf globals group"),
         layout,
@@ -1222,6 +1318,8 @@ fn globals_group(
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lights) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&table) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sky_view) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&sky.sampler) },
         ],
     })
 }

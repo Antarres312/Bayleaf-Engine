@@ -167,6 +167,7 @@ Finding nothing does not mean a name is free.
 | Make Sprite Sheet, From the Whole Folder, Image Sequence, Update from Frames, Edit Here (a sheet's clips copied into a Sprite Animation; `asset.sequence.import`) | 2026-12-08 | Pass: plain descriptions | Inspector, image and tile set cards; Sprite Animation card |
 | Snap (Scene view menu), Move by, Turn by, Size by, Reset, Keep Proportions (chain-link toggle) | 2026-12-08 | Pass: generic words | Scene view toolbar; Inspector, Transform's Scale |
 | Frame Readout, Readout Rows (the panel over the Game view with the frame rate and times, and its menu of rows) | 2026-12-08 | Pass: plain words; the roadmap's working name "Stats" was not used, as another engine names its Game view button so | Game view toolbar, `profile.readout` |
+| Sky Image, Turn, Strength (a lighting asset's panorama of the surroundings) | 2026-12-09 | Pass: generic words | Inspector, lighting asset |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

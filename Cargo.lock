@@ -718,6 +718,7 @@ dependencies = [
  "bayleaf-graph",
  "bayleaf-scene",
  "bytemuck",
+ "half",
  "png",
  "pollster 1.0.3",
  "serde_json",

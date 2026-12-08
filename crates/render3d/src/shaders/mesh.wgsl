@@ -503,7 +503,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let k = r * r / 8.0;
 
     // Hemisphere ambient, brighter from above, for the diffuse part.
-    let ambient = mix(globals.ambient_ground.rgb, globals.ambient.rgb, n.y * 0.5 + 0.5);
+    var ambient = mix(globals.ambient_ground.rgb, globals.ambient.rgb, n.y * 0.5 + 0.5);
     // Reflections: what lies in the mirror direction. A smooth surface sees the sky as drawn; a
     // rough one sees it blurred, which the hemisphere light stands in for. Rough surfaces also
     // brighten less at grazing angles (Fresnel with the roughness taken into account).
@@ -513,7 +513,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if (globals.sky_horizon.w > 0.5) {
         sharp = bl_sky(mirror);
     }
-    let env = mix(sharp, blurred, roughness);
+    var env = mix(sharp, blurred, roughness);
+    // An image of the surroundings lights the point from all around, and rougher surfaces reflect
+    // its more blurred copies.
+    if (globals.sky_view.x > 0.5) {
+        ambient = bl_sky_light(n);
+        env = bl_sky_image(mirror, roughness * globals.sky_view.w);
+    }
     let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
     let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
     // Occlusion darkens only the light from all around.

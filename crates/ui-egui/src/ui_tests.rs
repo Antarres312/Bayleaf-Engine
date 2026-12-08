@@ -2811,6 +2811,21 @@ fn the_scene_s_settings_name_a_lighting_asset_the_inspector_edits() {
     harness.run();
     let after = bayleaf_engine::scene::lighting::Lighting::load(&project.join("scenes/daylight.blight")).unwrap();
     assert_ne!(before.show_sky, after.show_sky, "unticking Show Sky changes the file");
+    // A panorama of the project's becomes the sky.
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("exr-rgb-half-zip.exr"), project.join("around.exr")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Image")))
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness.get_by_label("around.exr").click();
+    harness.run();
+    let after = bayleaf_engine::scene::lighting::Lighting::load(&project.join("scenes/daylight.blight")).unwrap();
+    assert_eq!(after.sky_image, "around.exr", "the chosen image is the lighting's sky");
 
     // Back on the scene: the engine's light, then New makes an asset beside the scene and uses it.
     harness.state_mut().dispatch("scene.settings.set", &json!({ "lighting": "" }), None);

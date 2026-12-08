@@ -550,6 +550,19 @@ pub struct Sky {
     pub ground: Vec3,
 }
 
+/// An image of the surroundings (a panorama) a lighting asset names: drawn as the sky, lighting
+/// shapes from all around and reflected by them, in place of the sky's colours.
+#[derive(Clone, Debug)]
+pub struct SkyImage {
+    pub image: Arc<Image>,
+    /// Radians it is turned around the up axis.
+    pub turn: f32,
+    /// How bright it is, drawn and as light.
+    pub strength: f32,
+    /// How strongly its light reaches shapes from all around (the lighting's ambient).
+    pub ambient: f32,
+}
+
 /// Ambient light and background for a scene without an environment.
 const DEFAULT_AMBIENT: Vec3 = Vec3::new(0.22, 0.24, 0.28);
 const DEFAULT_CLEAR: Vec4 = Vec4::new(0.035, 0.04, 0.05, 1.0);
@@ -576,6 +589,8 @@ pub struct Frame {
     pub clear_color: Vec4,
     /// The sky drawn behind the scene, if the scene has one.
     pub sky: Option<Sky>,
+    /// An image of the surroundings that lights and is reflected, and is the sky when one is drawn.
+    pub sky_image: Option<SkyImage>,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -1105,6 +1120,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         Some(env) => environment_light(env),
         None => (DEFAULT_AMBIENT, DEFAULT_AMBIENT * 0.35, DEFAULT_CLEAR, None),
     };
+    let sky_image = lighting.as_ref().filter(|l| !l.sky_image.is_empty()).and_then(|l| {
+        let image = assets.image(&l.sky_image)?;
+        Some(SkyImage { image, turn: l.sky_turn.to_radians(), strength: l.sky_strength, ambient: l.ambient })
+    });
     let post = frame_post(scene, &options, assets, camera.origin + camera.position.as_dvec3());
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
@@ -1121,6 +1140,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         ambient_ground,
         clear_color,
         sky,
+        sky_image,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1195,6 +1215,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         ambient_ground,
         clear_color,
         sky,
+        sky_image: None,
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,

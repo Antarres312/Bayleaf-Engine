@@ -1,7 +1,7 @@
 //! Lighting assets (`.blight`): what a scene's light looks like, kept in a file of its own so
 //! several scenes can share it. A scene names one in its settings (`SceneSettings::lighting`).
-//! It holds the sky's colours, the light around everything, fog, and a sun that lights the scene
-//! where it has no Directional Light of its own.
+//! It holds the sky's colours (or an image of the surroundings), the light around everything, fog,
+//! and a sun that lights the scene where it has no Directional Light of its own.
 
 use std::path::Path;
 
@@ -36,7 +36,34 @@ pub struct Lighting {
     pub fog_distance: f32,
     #[serde(default)]
     pub sun: Sun,
+    /// An image of everything around (a panorama, 2 by 1, the view straight ahead in its middle),
+    /// relative to the project: drawn as the sky, it lights shapes from all around and is what they
+    /// reflect, in place of the colours. An OpenEXR image keeps light brighter than 1. Empty for
+    /// the colours.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sky_image: String,
+    /// Degrees the image is turned around the up axis, -360 to 360.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sky_turn: f32,
+    /// How bright the image is, as drawn and as light, 0 to 100.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub sky_strength: f32,
 }
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+/// File extensions a sky image may have: the images the engine reads.
+pub const SKY_IMAGE_EXTENSIONS: &[&str] = &["exr", "png", "jpg", "jpeg"];
 
 /// The sun of a lighting asset: a light from far away, as a Directional Light gives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,6 +117,9 @@ impl Lighting {
             show_sky: env.show_sky,
             fog_distance: env.fog_distance,
             sun,
+            sky_image: String::new(),
+            sky_turn: 0.0,
+            sky_strength: 1.0,
         }
     }
 
@@ -114,6 +144,16 @@ impl Lighting {
         }
         if !(0.0..=100.0).contains(&self.sun.intensity) {
             return Err("sun.intensity must be between 0 and 100".to_owned());
+        }
+        let lower = self.sky_image.to_ascii_lowercase();
+        if !self.sky_image.is_empty() && (self.sky_image.len() > 512 || !SKY_IMAGE_EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}")))) {
+            return Err("skyImage must be the path of an .exr, .png or .jpg image".to_owned());
+        }
+        if !(-360.0..=360.0).contains(&self.sky_turn) {
+            return Err("skyTurn must be between -360 and 360".to_owned());
+        }
+        if !(0.0..=100.0).contains(&self.sky_strength) {
+            return Err("skyStrength must be between 0 and 100".to_owned());
         }
         unit("skyColor", &self.sky_color)
     }

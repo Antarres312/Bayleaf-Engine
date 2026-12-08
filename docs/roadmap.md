@@ -351,6 +351,11 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Light from the surroundings.** A sky from an HDR image or a cube of images that lights and
   reflects; reflection volumes placed in the scene for reflections of other shapes (M2 left both
   open); screen-space reflections as a post-processing effect.
+  (A panorama sky is done: a lighting asset's Sky Image (OpenEXR, keeping light brighter than 1,
+  or PNG or JPEG), turned and made stronger or weaker, is drawn as the sky, lights shapes from all
+  around (nine spherical harmonics) and is what they reflect, rougher surfaces its more blurred
+  copies. Still to come: Radiance `.hdr` files (they need a decoder in craft-libs), a cube of six
+  images, reflection volumes and screen-space reflections.)
 - **Baked light.** Indirect light computed in the editor and stored (light maps or light volumes),
   for scenes whose light does not move.
 - **Decals.** Images projected onto surfaces (marks, dirt, signs).
