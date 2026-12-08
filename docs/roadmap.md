@@ -150,6 +150,43 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Light, in Light"); arrows move focus into the results; the last five components added come
   first under Recently added while the field is empty.)
 
+### M12 supplement
+
+- **Colliders in Add Component.** Collider and Collider 2D (and the bodies that go with them) are
+  offered in Add Component under Physics 3D and Physics 2D, in 2D and 3D projects alike, as long as
+  their module is on. (Done: they were already listed whenever their module is on; what kept 3D
+  Physics out of a 2D project was that a module could not be turned on later, fixed below.)
+- **Modules added later.** Project Settings > Modules turns on a module the project did not start
+  with, at any time, not only in the New Project wizard: what it needs comes with it, its
+  components, nodes and commands appear at once, and turning it off again keeps what scenes wrote.
+  Through `project.modules.set` for agents too. (Done: `project.modules.set` adds the modules a
+  module needs and lists them as `added`; the Modules page no longer greys out a module whose needs
+  are off and says what turning it on brings.)
+- **A Rect tool: move and size together.** Like Edit Collider, a tool that shows the selected
+  object's bounds with grips on its edges and corners: dragging an edge or corner sizes the object
+  from the opposite side (Shift keeps proportions, Alt sizes from the centre), dragging inside
+  moves it. In 2D on the XY plane; in 3D on the face toward the view. One undo step per drag.
+- **Scene view keys.** W Move, E Rotate, R Scale, T the Rect tool above; the other tools' keys move
+  so none clash, and the palette's tooltips and the key list say the new ones.
+- **Flying the Scene view camera.** While the right mouse button is held, the mouse turns the view
+  where it stands (first person, not around a target), W, A, S and D move it forward, left, back and
+  right, Q and E move it down and up, Shift moves faster and the wheel changes the speed. Releasing
+  the button gives the keys back to the tools. Orbiting around the target stays on Alt + left drag
+  (and the middle button pans).
+- **Scale with proportions kept.** A link toggle beside Transform's Scale in the Inspector: on,
+  changing one axis changes the others by the same factor; off, each axis is its own. The choice is
+  remembered per editor, read by screen readers as a toggle with its state, and works by keyboard.
+
+- **Folding components by double-click.** Double-clicking a component's header in the Inspector
+  folds or unfolds it, as its arrow does; Enter on the focused header does the same, and the
+  header tells screen readers whether it is open.
+- **Player Control that steers as expected.** Left and right walk sideways, not in a circle around
+  a following camera: the follow camera keeps its own heading, turned with look actions (mouse or
+  right stick), and directions come from that heading. An object with Player Control but no
+  Character says so in the console and the Inspector instead of standing still silently; the same
+  when the active Input Map lacks the movement actions. 2D projects get it too: walking on X,
+  jumping on Y, with a 2D Character. Turning to face the walk is smoothed.
+
 ## M13 Working with Blender
 
 Blender is the art tool Bayleaf projects are made with, for 3D models and for 2D art alike. glTF 2.0

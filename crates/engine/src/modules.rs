@@ -455,6 +455,27 @@ pub(crate) fn check_list(on: &[String]) -> Result<(), String> {
     check(MODULES, on)
 }
 
+/// `on` with what its modules need added, among `known`, and the ids that were added (in `known`'s order).
+/// Unknown ids are left for [`check`] to refuse.
+fn with_needs(known: &[Module], on: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut all: Vec<String> = on.to_vec();
+    let mut added = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        if let Some(module) = known.iter().find(|m| m.id == all[i]) {
+            for need in module.needs {
+                if !all.iter().any(|m| m == need) {
+                    all.push((*need).to_owned());
+                    added.push((*need).to_owned());
+                }
+            }
+        }
+        i += 1;
+    }
+    added.sort_by_key(|id| known.iter().position(|m| m.id == id));
+    (all, added)
+}
+
 /// Checks a list of modules to turn on, among `known`: each known, none twice, and each one's needs on.
 fn check(known: &[Module], on: &[String]) -> Result<(), String> {
     let mut seen = BTreeSet::new();
@@ -541,7 +562,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Change Project Modules",
             menu: "",
             shortcut: "",
-            params: "{modules: [id]}: the modules the project uses, written to the project file. Refuses unknown ids and a module whose needs are off. Data that uses a module turned off is kept as written and reported by project.modules",
+            params: "{modules: [id]}: the modules the project uses, written to the project file. A module comes with the modules it needs, listed as added. Refuses unknown ids. Data that uses a module turned off is kept as written and reported by project.modules",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| {
@@ -598,23 +619,25 @@ struct SetParams {
 
 fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = crate::parse(params)?;
-    check_list(&p.modules).map_err(CommandError::BadParams)?;
+    // A module comes with what it needs, so one can be turned on at any time.
+    let (modules, added) = with_needs(MODULES, &p.modules);
+    check_list(&modules).map_err(CommandError::BadParams)?;
     let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let file = project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
     let mut project = ProjectFile::read(&path)?;
     // In the manifest's order, so the file does not change with the order they were given in.
-    let on: Vec<String> = MODULES.iter().filter(|m| p.modules.iter().any(|id| id == m.id)).map(|m| m.id.to_owned()).collect();
+    let on: Vec<String> = MODULES.iter().filter(|m| modules.iter().any(|id| id == m.id)).map(|m| m.id.to_owned()).collect();
     project.modules = Some(on.clone());
     project.version = PROJECT_VERSION;
     project.write(&path)?;
     session.modules = Some(on.clone());
-    Ok(json!({ "modules": on, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>() }))
+    Ok(json!({ "modules": on, "added": added, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>() }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Module, check};
+    use super::{Module, check, with_needs};
 
     #[test]
     fn a_module_is_refused_without_the_modules_it_needs() {
@@ -626,5 +649,15 @@ mod tests {
         assert!(check(&known, &ids(&["top"])).is_err_and(|e| e.contains("base")), "the refusal names what is missing");
         assert!(check(&known, &ids(&["base", "base"])).is_err());
         assert!(check(&known, &ids(&["other"])).is_err());
+    }
+
+    #[test]
+    fn a_module_turned_on_brings_what_it_needs_and_what_that_needs() {
+        let base = Module { id: "base", name: "", description: "", needs: &[], components: &[], nodes: &[], commands: &[], built: true };
+        let known = [base, Module { id: "middle", needs: &["base"], ..base }, Module { id: "top", needs: &["middle"], ..base }];
+        let (on, added) = with_needs(&known, &["top".to_owned()]);
+        assert!(check(&known, &on).is_ok(), "{on:?}");
+        assert_eq!(added, ["base", "middle"]);
+        assert!(with_needs(&known, &["base".to_owned()]).1.is_empty(), "nothing is added to a module that needs nothing");
     }
 }

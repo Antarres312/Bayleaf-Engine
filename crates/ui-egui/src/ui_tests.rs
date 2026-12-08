@@ -4405,6 +4405,59 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
 }
 
 #[test]
+fn a_module_turned_on_later_brings_what_it_needs_and_its_colliders_join_add_component() {
+    for (start, module, folder, collider) in [("2d", "3D Physics", "Physics 3D", "Collider"), ("3d", "2D Physics", "Physics 2D", "Collider 2D")] {
+        let mut harness = harness();
+        let dir = std::env::temp_dir().join(format!("bayleaf-ui-later-{start}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": start }), None).unwrap();
+        create_named(&mut harness, "Crate");
+        let search = |harness: &mut Harness<'static, Editor>| {
+            harness.get_by_label("Add Component").click();
+            harness.run();
+            harness.get_by_label("Search components").type_text("collider");
+            harness.run();
+            let found = harness.query_by_label(&format!("{collider}, in {folder}")).is_some();
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+            found
+        };
+        assert!(!search(&mut harness), "a {start} project starts without {module}");
+
+        harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+        harness.run_steps(2);
+        harness.get_by_label("Modules").click();
+        harness.run();
+        let checkbox = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, module);
+        assert!(!egui_kittest::kittest::NodeT::accesskit_node(&checkbox).is_disabled(), "{module} can be turned on in a {start} project");
+        checkbox.click();
+        harness.run_steps(2);
+        harness.state_mut().show_panel(crate::Panel::Inspector);
+        harness.run_steps(2);
+        assert!(search(&mut harness), "{collider} is offered under {folder} at once");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A module that needs another brings it along.
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-later-needs-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "3d" }), None).unwrap();
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Modules").click();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Tile Maps").click();
+    harness.run_steps(2);
+    let on = |harness: &mut Harness<'static, Editor>, id: &str| {
+        let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
+        listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"] == true
+    };
+    assert!(on(&mut harness, "tilemap") && on(&mut harness, "render2d"), "Tile Maps came with 2D Drawing");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_compact_view_puts_the_project_panels_files_closer_together() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-compact-{}", std::process::id()));

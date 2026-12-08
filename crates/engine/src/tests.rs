@@ -3875,6 +3875,7 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
 
     // Data added while it was on stays when it goes off, and is reported.
     registry.execute(&mut session, "project.modules.set", &json!({"modules": ["physics", "audio"]})).unwrap();
+    assert!(registry.list(&session).iter().any(|c| c.id == "physics.raycast" && c.enabled), "a module turned on later adds its commands at once");
     add(&mut session, "rigidBody").unwrap();
     let off = registry.execute(&mut session, "project.modules.set", &json!({"modules": ["audio"]})).unwrap();
     let id = bayleaf_core::StableId::parse_hex(&object).unwrap();
@@ -3890,6 +3891,9 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
     registry.execute(&mut reopened, "project.open", &json!({"path": dir})).unwrap();
     assert!(!on(&mut reopened, "physics"));
     assert!(registry.execute(&mut reopened, "project.modules.set", &json!({"modules": ["teleport"]})).is_err());
+    let tiles = registry.execute(&mut reopened, "project.modules.set", &json!({"modules": ["audio", "tilemap"]})).unwrap();
+    assert!(tiles["added"].as_array().unwrap().iter().any(|m| m == "render2d"), "a module comes with what it needs: {tiles}");
+    assert!(on(&mut reopened, "render2d") && on(&mut reopened, "tilemap"));
     let file = crate::project_cmds::project_file_in(&dir).unwrap();
     let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     written.as_object_mut().unwrap().remove("modules");

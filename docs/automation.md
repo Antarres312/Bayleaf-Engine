@@ -224,7 +224,7 @@ has it (`built`), what it adds (component keys, visual script node kinds, comman
 objects of the open scene use its components, and `problems`: what the scene keeps of modules that
 are off, and `starts`: the starting points a new project can take (`{id, name, description,
 modules, sample}`). `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format
-version 11; version 12 adds the drawing modules to an older list, as both drew before); it refuses unknown ids and a module whose needs are off. `project.new` takes a
+version 11; version 12 adds the drawing modules to an older list, as both drew before); a module comes with the modules it needs (returned as `added`), so one can be turned on at any time; it refuses unknown ids. `project.new` takes a
 starting point as `start` (`3d`, `2d`, `largeWorld` or `empty`: its first scene and its modules) and
 the starting list as `modules` (the starting point's, or every module when neither is given); a 2D
 start opens a scene of sprites under a camera in whole pixels, with 2D Physics: the player falls

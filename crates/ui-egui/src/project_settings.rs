@@ -154,7 +154,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
 }
 
 /// The modules the project uses, each with what it adds; returns the new list when one is turned on
-/// or off. A module others need stays on while they are.
+/// or off. A module others need stays on while they are; one turned on brings what it needs.
 fn modules_section(ui: &mut egui::Ui, t: &theme::Tokens, session: &bayleaf_engine::Session) -> Option<Vec<&'static str>> {
     use bayleaf_engine::modules::{MODULES, is_on, objects_using_module};
     let on: Vec<&'static str> = MODULES.iter().filter(|m| is_on(session, m.id)).map(|m| m.id).collect();
@@ -175,12 +175,13 @@ fn modules_section(ui: &mut egui::Ui, t: &theme::Tokens, session: &bayleaf_engin
             let mut checked = on.contains(&module.id);
             let needed_by: Vec<&str> = MODULES.iter().filter(|m| on.contains(&m.id) && m.needs.contains(&module.id)).map(|m| tl(m.name)).collect();
             let missing: Vec<&str> = module.needs.iter().filter(|n| !on.contains(n)).filter_map(|n| bayleaf_engine::modules::module(n)).map(|m| tl(m.name)).collect();
-            let locked = checked && !needed_by.is_empty() || !checked && !missing.is_empty();
+            let locked = checked && !needed_by.is_empty();
             let response = ui.add_enabled(!locked, egui::Checkbox::new(&mut checked, tl(module.name)));
             let response = if !needed_by.is_empty() {
                 response.on_disabled_hover_text(crate::i18n::tf("Needed by {modules}", &[("modules", &needed_by.join(", "))]))
             } else if !missing.is_empty() {
-                response.on_disabled_hover_text(crate::i18n::tf("Needs {modules}: turn it on first", &[("modules", &missing.join(", "))]))
+                // Turning it on brings what it needs (project.modules.set adds them).
+                response.on_hover_text(crate::i18n::tf("Also turns on {modules}, which it needs", &[("modules", &missing.join(", "))]))
             } else {
                 response
             };
