@@ -1,5 +1,6 @@
 //! Play mode: runs the scene's scripts on a copy of the scene and restores the edited scene on stop.
 
+use bayleaf_render::assets::collision::ColliderModels;
 use bayleaf_scene::Scene;
 use bayleaf_scene::doc::SceneDoc;
 use bayleaf_script::{Request, Runtime, ScriptFault, ScriptHost};
@@ -347,7 +348,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let input = std::sync::Arc::clone(&session.input);
     // Input: the project's Input Map, and objects' own, ready before any script starts. A map that
     // cannot be read is reported, and play runs without it.
-    let (mut host, input_assets, input_problems) = fresh_host(session, p.scripts);
+    let models = collider_models(session);
+    let (mut host, input_assets, input_problems) = fresh_host(session, p.scripts, &models);
     // Saved values from earlier plays, before any script starts.
     let (saved_on_disk, saved_problem) = match crate::saved::read_saved(session) {
         Ok(values) => (Some(values), None),
@@ -361,7 +363,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     #[cfg(feature = "audio")]
     let sound_open = crate::sound::open(session);
     #[cfg(any(feature = "physics", feature = "physics2d"))]
-    let physics = build_physics(session);
+    let physics = build_physics(session, models.0);
     // Particles starting on a model's surface read it from the project.
     let mut particles = bayleaf_particles::Particles::new();
     particles.set_base(session.script_dir());
@@ -435,7 +437,7 @@ fn readable_modules(session: &Session, scene: &Scene) -> Result<(), CommandError
 
 /// A script host with the project's Input Map and objects' own, and its data files, before any
 /// script starts, and what could not be read.
-fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, Vec<String>) {
+fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec<String>)) -> (ScriptHost, InputAssets, Vec<String>) {
     let mut problems = Vec::new();
     // Scripts that cannot run as asked are interpreted, and the console says so.
     let mut host = ScriptHost::with_runtime(runtime)
@@ -464,14 +466,56 @@ fn fresh_host(session: &Session, runtime: Runtime) -> (ScriptHost, InputAssets, 
     if crate::modules::is_on(session, "tilemap") {
         host.set_tile_sets(crate::tile_cmds::tile_sets(session));
     }
+    // And Mesh and Convex Colliders' models, as 3D physics does.
+    host.set_collider_models(models.0.clone());
+    problems.extend(models.1.iter().cloned());
     (host, assets, problems)
+}
+
+/// The shapes Mesh and Convex Colliders take from model files, each file read once, and what
+/// went wrong: a collider whose model cannot be read or shaped is a box of its size, and says so.
+fn collider_models(session: &Session) -> (ColliderModels, Vec<String>) {
+    use bayleaf_render::assets::collision::ColliderMesh;
+    use bayleaf_scene::components::{Collider, ColliderShape, Mesh};
+    let scene = session.scene();
+    let (mut models, mut problems) = (ColliderModels::new(), Vec::new());
+    let mut tried = std::collections::HashSet::new();
+    for (id, _) in scene.world_matrices() {
+        let Some(collider) = scene.get::<Collider>(id) else { continue };
+        let mesh = scene.get::<Mesh>(id);
+        let (Some(key), Some(path)) = (collider.model_key(mesh), collider.model_path(mesh)) else {
+            if collider.shape.from_model() {
+                let name = scene.name(id).unwrap_or_default();
+                problems.push(format!("{name}: its Collider takes its shape from a model, but there is none; it is a box of its size."));
+            }
+            continue;
+        };
+        if !tried.insert(key.clone()) {
+            continue;
+        }
+        let shape = session
+            .allowed(&session.script_dir().join(path), crate::confine::Access::Read)
+            .map_err(|e| e.to_string())
+            .and_then(|full| bayleaf_render::assets::load_model(&full))
+            .and_then(|model| match collider.shape {
+                ColliderShape::Convex => ColliderMesh::convex(&model.positions),
+                _ => ColliderMesh::surface(&model.positions, &model.indices),
+            });
+        match shape {
+            Ok(shape) => {
+                models.insert(key, shape);
+            }
+            Err(why) => problems.push(format!("Collider model {path}: {why}; its colliders are boxes of their size.")),
+        }
+    }
+    (models, problems)
 }
 
 /// The physics worlds for the playing scene, as Project Settings and the project's modules say:
 /// 3D with the 3D Physics module, 2D with the 2D Physics module; `None` when the settings turn
 /// physics off or neither module is on.
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
+fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_physics::Physics> {
     let project = crate::project_cmds::settings_of(session);
     let settings = project.physics;
     let precision = match settings.precision {
@@ -484,7 +528,7 @@ fn build_physics(session: &Session) -> Option<bayleaf_physics::Physics> {
     };
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
-    let extras = bayleaf_physics::Extras { tile_sets, layers };
+    let extras = bayleaf_physics::Extras { tile_sets, layers, models };
     (settings.enabled && (worlds.three || worlds.two))
         .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
 }
@@ -543,13 +587,14 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     session.scene = loaded;
     let input = std::sync::Arc::clone(&session.input);
     let runtime = session.play.as_ref().map_or_else(Runtime::default, |p| p.host.runtime());
-    let (mut host, input_assets, problems) = fresh_host(session, runtime);
+    let models = collider_models(session);
+    let (mut host, input_assets, problems) = fresh_host(session, runtime, &models);
     host.with_state(|s| *s = state);
     let time = session.play.as_ref().map_or(0.0, |p| p.time);
     let dir = session.script_dir();
     host.load_scene(&mut session.scene, &dir, time, &input);
     #[cfg(any(feature = "physics", feature = "physics2d"))]
-    let physics = build_physics(session);
+    let physics = build_physics(session, models.0);
     if let Some(play) = session.play.as_mut() {
         play.host = host;
         play.input_assets = input_assets;
@@ -1129,7 +1174,7 @@ fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physic
             if !crate::project_cmds::settings_of(session).physics.enabled {
                 return Err(CommandError::Failed("physics is off in the project settings".to_owned()));
             }
-            build_physics(session).and_then(|physics| ask(&physics))
+            build_physics(session, collider_models(session).0).and_then(|physics| ask(&physics))
         }
     })
 }

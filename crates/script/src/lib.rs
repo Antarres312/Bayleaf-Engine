@@ -531,19 +531,19 @@ struct Layout {
 
 impl Layout {
     /// The layout `kept` holds while the scene's structure is the same, else a new one (kept too).
-    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, tile_sets: &TileSets) -> Arc<Layout> {
+    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> Arc<Layout> {
         match kept {
             Some(layout) if layout.structure == scene.structure() && layout.ids.len() == scene.object_count() => Arc::clone(layout),
             _ => {
                 let ids: Vec<StableId> = scene.world_matrices().into_iter().map(|(id, _)| id).collect();
-                let layout = Arc::new(Layout::of(scene, ids, tile_sets));
+                let layout = Arc::new(Layout::of(scene, ids, files));
                 *kept = Some(Arc::clone(&layout));
                 layout
             }
         }
     }
 
-    fn of(scene: &Scene, ids: Vec<StableId>, tile_sets: &TileSets) -> Self {
+    fn of(scene: &Scene, ids: Vec<StableId>, files: &ShapeFiles) -> Self {
         let names: Vec<Arc<str>> = ids.iter().map(|id| Arc::from(scene.name(*id).unwrap_or_default())).collect();
         let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(names.len(), Default::default());
         for (i, name) in names.iter().enumerate() {
@@ -568,7 +568,7 @@ impl Layout {
                         .unwrap_or_default()
                 })
                 .collect(),
-            shapes: ids.iter().map(|id| shape_spec(scene, *id, tile_sets)).collect(),
+            shapes: ids.iter().map(|id| shape_spec(scene, *id, files)).collect(),
             layers: ids.iter().map(|id| bayleaf_scene::components::Layer::of(scene, *id)).collect(),
             ids,
         }
@@ -604,8 +604,8 @@ impl WorldView {
     /// `scripts` is `Some` when scripts read or set component fields: then their values come along.
     /// `kept` is the layout of an earlier step, used again while the scene's structure is the same,
     /// and replaced when it is not.
-    fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>, tile_sets: &TileSets) -> Self {
-        let layout = Layout::current(scene, kept, tile_sets);
+    fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> Self {
+        let layout = Layout::current(scene, kept, files);
         let mut view = Self {
             transforms: vec![[0.0; 9]; layout.ids.len()],
             positions: vec![[0.0; 3]; layout.ids.len()],
@@ -663,88 +663,42 @@ impl WorldView {
         self.layout().and_then(|l| l.by_name.get(name)).map_or(0, |i| *i as i32 + 1)
     }
 
-    /// The nearest shape a ray hits within `max`, other than `skip`: its index and the distance.
+    /// The nearest collider a ray hits within `max`, other than `skip`: its index and the distance.
+    /// Rays meet colliders only (a character's capsule, a collider's shape, a Tile Map's solid
+    /// tiles), not a mesh or sprite without one, as physics does.
     fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: StableId) -> Option<(usize, f64)> {
-        let layout = self.layout()?;
-        let mut best: Option<(usize, f64)> = None;
-        let worlds = self.worlds();
-        for (index, spec) in layout.shapes.iter().enumerate() {
-            let (Some(spec), Some(world)) = (spec, worlds.get(index)) else { continue };
-            if layout.ids[index] == skip {
-                continue;
-            }
-            let (pose, shape) = spec.placed(*world);
-            if pose.determinant().abs() < 1e-12 {
-                continue;
-            }
-            // In the shape's own space; the ray's parameter stays the world distance.
-            let inverse = pose.inverse();
-            let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
-            if let Some(t) = shape.hit(o, d).filter(|t| *t <= max)
-                && best.is_none_or(|(_, b)| t < b)
-            {
-                best = Some((index, t));
-            }
-        }
-        best
+        self.hits(origin, direction, 0.0, max, skip, u32::MAX).first().map(|(index, t, _)| (*index, *t))
     }
 
-    /// The nearest shape a ball of `radius` hits when it moves from `origin` along `direction`
+    /// The nearest collider a ball of `radius` hits when it moves from `origin` along `direction`
     /// (unit length) up to `max`, other than `skip`: its index, the distance the ball's centre went
     /// and where it touched. A ball that starts touching a shape hits it at 0. 2D shapes, endless
     /// along Z, meet it as a circle. A ball of radius 0 is a ray.
     fn sweep(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId) -> Option<(usize, f64, DVec3)> {
-        if radius <= 0.0 {
-            return self.raycast(origin, direction, max, skip).map(|(index, t)| (index, t, origin + direction * t));
-        }
-        let layout = self.layout()?;
-        let worlds = self.worlds();
-        let placed = |index: usize| {
-            let (spec, world) = (layout.shapes.get(index)?.as_ref()?, worlds.get(index)?);
-            let (pose, shape) = spec.rigid(*world);
-            // A rigid pose keeps lengths, so the ball stays round and the distance stays the world's.
-            (pose.determinant().abs() >= 1e-12).then(|| (pose.inverse(), pose, shape))
-        };
-        let mut best: Option<(usize, f64)> = None;
-        for (index, id) in layout.ids.iter().enumerate() {
-            if *id == skip {
-                continue;
-            }
-            let Some((inverse, _, shape)) = placed(index) else { continue };
-            let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
-            if let Some(t) = shape.swept_hit(o, d, radius).filter(|t| *t <= max)
-                && best.is_none_or(|(_, b)| t < b)
-            {
-                best = Some((index, t));
-            }
-        }
-        let (index, t) = best?;
-        let (inverse, pose, shape) = placed(index)?;
-        let centre = inverse.transform_point3(origin + direction * t);
-        Some((index, t, pose.transform_point3(shape.closest(centre))))
+        self.hits(origin, direction, radius.max(0.0), max, skip, u32::MAX).first().copied()
     }
 
-    /// Each collider's shape (a character's capsule, a collider's, a Tile Map's solid tiles; not a
-    /// mesh's or sprite's box) in a pose that only moves and turns, other than `skip`'s: its index,
-    /// the pose's inverse, the pose and the shape.
+    /// Each collider's shape (a character's capsule, a collider's, a Tile Map's solid tiles) in a
+    /// pose that only moves and turns, other than `skip`'s: its index, the pose's inverse, the pose
+    /// and the shape.
     /// Only objects on the layers `layers` has bits for count.
     fn colliders(&self, skip: StableId, layers: u32) -> impl Iterator<Item = (usize, DMat4, DMat4, RayShape)> + '_ {
         let layout = self.layout();
         let worlds = self.worlds();
         layout.into_iter().flat_map(move |layout| {
             layout.shapes.iter().enumerate().filter_map(move |(index, spec)| {
-                let spec = spec.as_ref().filter(|s| !matches!(s, ShapeSpec::Half(_)))?;
+                let spec = spec.as_ref()?;
                 let on = layout.layers.get(index).and_then(|l| 1u32.checked_shl(u32::from(*l))).unwrap_or(0);
                 if layout.ids.get(index) == Some(&skip) || on & layers == 0 {
                     return None;
                 }
-                let (pose, shape) = spec.rigid(*worlds.get(index)?);
+                let (pose, shape) = spec.placed(*worlds.get(index)?);
                 (pose.determinant().abs() >= 1e-12).then(|| (index, pose.inverse(), pose, shape))
             })
         })
     }
 
-    /// The colliders (not meshes' or sprites' boxes, not triggers) that `area` touches or holds,
+    /// The colliders (not triggers) that `area` touches or holds,
     /// other than `skip`'s, on the layers `layers` has bits for: their indices, in hierarchy order.
     fn overlap(&self, area: &Area, skip: StableId, layers: u32) -> Vec<usize> {
         self.colliders(skip, layers)
@@ -759,7 +713,7 @@ impl WorldView {
             .collect()
     }
 
-    /// Every collider (not a mesh's or sprite's box, not a trigger) a ray, or a ball of `radius`
+    /// Every collider (not a trigger) a ray, or a ball of `radius`
     /// along it, meets within `max`, other than `skip`'s: its index, the distance and where it
     /// first touched, nearest first. Only colliders on the layers `layers` has bits for count.
     fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId, layers: u32) -> Vec<(usize, f64, DVec3)> {
@@ -1438,6 +1392,9 @@ enum RayShape {
     Polygon(Outline),
     /// Several boxes: a Tile Map's solid tiles.
     Boxes(Arc<[(DVec3, DVec3)]>),
+    /// A model's shape, at the scale given. Rays meet its triangles (or its convex shape); swept
+    /// balls and areas meet the box around it.
+    Model(Arc<bayleaf_assets::collision::ColliderMesh>, DVec3),
 }
 
 /// The smallest `t >= 0` where the ray `o + t d` is inside the box from `lo` to `hi`.
@@ -1498,6 +1455,13 @@ impl RayShape {
                 ends.into_iter().chain([side]).flatten().reduce(f64::min)
             }
             RayShape::Polygon(ref corners) => polygon_hit(o, d, corners),
+            RayShape::Model(ref model, scale) => {
+                // In the model's own space the ray's parameter stays the same.
+                if scale.min_element() < 1e-12 {
+                    return None;
+                }
+                model.ray((o / scale).to_array(), (d / scale).to_array())
+            }
             RayShape::Sphere(r) => sphere_hit(o, d, DVec3::ZERO, r),
             RayShape::Capsule(half, r) => {
                 // The side (an upright cylinder between the ends), then the two end spheres.
@@ -1530,6 +1494,10 @@ impl RayShape {
         match *self {
             RayShape::Box(lo, hi) => rounded_box_hit(o, d, lo, hi, r),
             RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| rounded_box_hit(o, d, *lo, *hi, r)).reduce(f64::min),
+            RayShape::Model(ref model, scale) => {
+                let (lo, hi) = model_box(model, scale);
+                rounded_box_hit(o, d, lo, hi, r)
+            }
             RayShape::Sphere(s) => sphere_hit(o, d, DVec3::ZERO, s + r),
             RayShape::Capsule(half, s) => RayShape::Capsule(half, s + r).hit(o, d),
             RayShape::Disc(center, s) => disc_hit(o, d, center, s + r),
@@ -1565,6 +1533,10 @@ impl RayShape {
         }
         match *self {
             RayShape::Box(lo, hi) => p.clamp(lo, hi),
+            RayShape::Model(ref model, scale) => {
+                let (lo, hi) = model_box(model, scale);
+                p.clamp(lo, hi)
+            }
             RayShape::Boxes(ref boxes) => {
                 boxes.iter().map(|(lo, hi)| p.clamp(*lo, *hi)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
             }
@@ -1649,6 +1621,12 @@ impl Area {
     }
 }
 
+/// The box around a model's shape at `scale`.
+fn model_box(model: &bayleaf_assets::collision::ColliderMesh, scale: DVec3) -> (DVec3, DVec3) {
+    let (lo, hi) = (DVec3::from(model.min.map(f64::from)) * scale, DVec3::from(model.max.map(f64::from)) * scale);
+    (lo.min(hi), lo.max(hi))
+}
+
 /// The nearer of two hits.
 fn nearer(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     match (a, b) {
@@ -1717,8 +1695,8 @@ fn sphere_hit(o: DVec3, d: DVec3, center: DVec3, r: f64) -> Option<f64> {
 }
 
 /// What a ray hits on an object apart from where it is (that comes from its world matrix each step):
-/// a character's capsule or a collider's shape (triggers are left out, as physics leaves them
-/// out), else its mesh shape or sprite.
+/// a character's capsule or a collider's shape. Triggers are left out, as physics leaves them out,
+/// and so are meshes and sprites without a collider.
 #[derive(Clone)]
 enum ShapeSpec {
     /// A character's capsule: its height and radius, unscaled.
@@ -1728,8 +1706,8 @@ enum ShapeSpec {
     /// A 2D collider's shape, size and offset (X and Y), and a polygon's outline before its scale
     /// and offset.
     Collider2d(bayleaf_scene::components::ColliderShape2d, DVec3, DVec3, Outline),
-    /// A mesh's or sprite's box: its half size, in the object's own (scaled) space.
-    Half(DVec3),
+    /// A Mesh or Convex collider's model shape and offset, scaled by the object's world scale.
+    Model(Arc<bayleaf_assets::collision::ColliderMesh>, DVec3),
     /// A Tile Map's solid tiles, as boxes (each a row's run of them) in the object's own (scaled)
     /// space, endless along Z as 2D bodies are.
     Tiles(Arc<[(DVec3, DVec3)]>),
@@ -1737,6 +1715,16 @@ enum ShapeSpec {
 
 /// Tile sets by the path Tile Maps give them ([`ScriptHost::set_tile_sets`]).
 pub type TileSets = HashMap<String, Arc<bayleaf_scene::tiles::TileSet>>;
+
+pub use bayleaf_assets::collision::ColliderModels;
+
+/// What colliders' shapes are read from besides the scene: Tile Maps' tile sets and the models
+/// Mesh and Convex Colliders take their shapes from.
+#[derive(Clone, Default)]
+struct ShapeFiles {
+    tile_sets: TileSets,
+    models: ColliderModels,
+}
 
 /// A Tile Map's solid tiles as boxes, a row's run of neighbours in one, in the map's own space;
 /// `None` when it has none (or its tile set is not known).
@@ -1764,39 +1752,33 @@ fn solid_tiles(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<Shap
     (!boxes.is_empty()).then(|| ShapeSpec::Tiles(boxes.into()))
 }
 
-fn shape_spec(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
-    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, Mesh, Shape, Sprite, convex_outline};
+fn shape_spec(scene: &Scene, id: StableId, files: &ShapeFiles) -> Option<ShapeSpec> {
+    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, Mesh, convex_outline};
     if let Some(c) = scene.get::<CharacterBody>(id) {
         return Some(ShapeSpec::Character(f64::from(c.height), f64::from(c.radius)));
     }
     if let Some(c) = scene.get::<Collider>(id) {
-        return (!c.trigger).then(|| ShapeSpec::Collider(c.shape, DVec3::from(c.size.map(f64::from)), DVec3::from(c.offset.map(f64::from))));
+        let offset = DVec3::from(c.offset.map(f64::from));
+        // A model collider whose model is missing is a box of its size, as physics makes it.
+        let model = c.model_key(scene.get::<Mesh>(id)).and_then(|key| files.models.get(&key));
+        return (!c.trigger).then(|| match model {
+            Some(model) => ShapeSpec::Model(Arc::clone(model), offset),
+            None if c.shape.from_model() => ShapeSpec::Collider(ColliderShape::Box, DVec3::from(c.size.map(f64::from)), offset),
+            None => ShapeSpec::Collider(c.shape, DVec3::from(c.size.map(f64::from)), offset),
+        });
     }
     if let Some(c) = scene.get::<Collider2d>(id) {
         let outline: Outline = convex_outline(&c.points).unwrap_or_default().into();
         let flat = |v: [f32; 2]| DVec3::new(f64::from(v[0]), f64::from(v[1]), 0.0);
         return (!c.trigger).then(|| ShapeSpec::Collider2d(c.shape, flat(c.size), flat(c.offset), outline));
     }
-    if scene.get::<bayleaf_scene::components::TileMap>(id).is_some() {
-        return solid_tiles(scene, id, tile_sets);
-    }
-    let half = if let Some(mesh) = scene.get::<Mesh>(id) {
-        // A mesh with a model counts as its shape's unit box; models do not keep their exact size here.
-        match mesh.shape {
-            Shape::Plane => DVec3::new(0.5, 0.001, 0.5),
-            Shape::Quad => DVec3::new(0.5, 0.5, 0.001),
-            Shape::Cube | Shape::Sphere => DVec3::splat(0.5),
-        }
-    } else {
-        let sprite = scene.get::<Sprite>(id)?;
-        DVec3::new(f64::from(sprite.size[0]) * 0.5, f64::from(sprite.size[1]) * 0.5, 0.001)
-    };
-    Some(ShapeSpec::Half(half))
+    scene.get::<bayleaf_scene::components::TileMap>(id).is_some().then(|| solid_tiles(scene, id, &files.tile_sets)).flatten()
 }
 
 impl ShapeSpec {
-    /// The shape where the object's world matrix puts it, and the pose it is in. Colliders are sized
-    /// as physics sizes them: by the object's world scale, without skewing.
+    /// The shape where the object's world matrix puts it, in a pose that only moves and turns (so a
+    /// ball keeps its shape against it and distances stay the world's). Colliders are sized as
+    /// physics sizes them: by the object's world scale, without skewing.
     fn placed(&self, world: DMat4) -> (DMat4, RayShape) {
         use bayleaf_scene::components::ColliderShape;
         let unscaled = || {
@@ -1809,7 +1791,7 @@ impl ShapeSpec {
                 let (pose, scale) = unscaled();
                 let (size, pose) = (size * scale, pose * DMat4::from_translation(offset * scale));
                 match shape {
-                    ColliderShape::Box => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
+                    ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
                     ColliderShape::Sphere => (pose, RayShape::Sphere(size.max_element() * 0.5)),
                     ColliderShape::Capsule => {
                         let r = size.x.max(size.z) * 0.5;
@@ -1836,27 +1818,16 @@ impl ShapeSpec {
                 };
                 (pose, shape)
             }
-            ShapeSpec::Half(half) => (world, RayShape::Box(-half, half)),
-            ShapeSpec::Tiles(ref boxes) => (world, RayShape::Boxes(Arc::clone(boxes))),
-        }
-    }
-
-    /// As [`placed`](Self::placed), in a pose that only moves and turns: a mesh's or sprite's box
-    /// takes the object's world scale into its size, so a ball keeps its shape against it.
-    fn rigid(&self, world: DMat4) -> (DMat4, RayShape) {
-        match *self {
-            ShapeSpec::Half(half) => {
-                let (scale, rotation, translation) = world.to_scale_rotation_translation();
-                let half = half * scale.abs();
-                (DMat4::from_rotation_translation(rotation, translation), RayShape::Box(-half, half))
+            ShapeSpec::Model(ref model, offset) => {
+                let (pose, scale) = unscaled();
+                (pose * DMat4::from_translation(offset * scale), RayShape::Model(Arc::clone(model), scale))
             }
             ShapeSpec::Tiles(ref boxes) => {
-                let (scale, rotation, translation) = world.to_scale_rotation_translation();
+                let (pose, scale) = unscaled();
                 let scale = scale.with_z(1.0);
                 let scaled: Arc<[(DVec3, DVec3)]> = boxes.iter().map(|(lo, hi)| ((*lo * scale).min(*hi * scale), (*lo * scale).max(*hi * scale))).collect();
-                (DMat4::from_rotation_translation(rotation, translation), RayShape::Boxes(scaled))
+                (pose, RayShape::Boxes(scaled))
             }
-            _ => self.placed(world),
         }
     }
 }

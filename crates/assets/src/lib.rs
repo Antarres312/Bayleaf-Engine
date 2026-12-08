@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+pub mod collision;
 pub mod fixtures;
 pub mod import;
 mod neutral;

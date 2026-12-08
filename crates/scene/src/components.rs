@@ -1374,6 +1374,37 @@ pub enum ColliderShape {
     Sphere,
     /// Upright: `size[0]` is the diameter, `size[1]` the whole height.
     Capsule,
+    /// A model's triangles as they are (`model`, else the object's own Mesh's model); `size` is not
+    /// used. For things that stay still: a moving body is better with `Convex`.
+    Mesh,
+    /// The smallest convex shape around a model's points, which a moving body can have.
+    Convex,
+}
+
+impl ColliderShape {
+    /// Whether the shape is a model's rather than one `size` gives.
+    pub fn from_model(self) -> bool {
+        matches!(self, Self::Mesh | Self::Convex)
+    }
+}
+
+impl Collider {
+    /// The model file a Mesh or Convex collider takes its shape from: its own `model`, else the
+    /// object's Mesh's; `None` for the other shapes or when there is no model.
+    pub fn model_path<'a>(&'a self, mesh: Option<&'a Mesh>) -> Option<&'a str> {
+        if !self.shape.from_model() {
+            return None;
+        }
+        let path = if self.model.is_empty() { mesh.map_or("", |m| m.model.as_str()) } else { self.model.as_str() };
+        (!path.is_empty()).then_some(path)
+    }
+
+    /// The key a model shape is kept under: its kind and file ("convex:…" or "mesh:…"), as
+    /// physics and scripts look shapes up; `None` as for [`model_path`](Self::model_path).
+    pub fn model_key(&self, mesh: Option<&Mesh>) -> Option<String> {
+        let kind = if self.shape == ColliderShape::Convex { "convex" } else { "mesh" };
+        self.model_path(mesh).map(|path| format!("{kind}:{path}"))
+    }
 }
 
 /// The shape physics uses for the object: what it collides with, or, as a trigger, what it notices
@@ -1392,11 +1423,15 @@ pub struct Collider {
     pub restitution: f32,
     /// Notices other colliders passing through instead of blocking them.
     pub trigger: bool,
+    /// The model (`.glb`, `.gltf`, `.obj`, relative to the project folder) the `mesh` and `convex`
+    /// shapes take their triangles from; empty for the object's own Mesh's model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 impl Default for Collider {
     fn default() -> Self {
-        Self { shape: ColliderShape::Box, size: [1.0, 1.0, 1.0], offset: [0.0; 3], friction: 0.5, restitution: 0.0, trigger: false }
+        Self { shape: ColliderShape::Box, size: [1.0, 1.0, 1.0], offset: [0.0; 3], friction: 0.5, restitution: 0.0, trigger: false, model: String::new() }
     }
 }
 
@@ -1407,11 +1442,14 @@ impl SceneComponent for Collider {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
+        if self.model.len() > 512 {
+            return Err("model must be a path of at most 512 bytes".to_owned());
+        }
         collider_values(&self.size, &self.offset, self.friction, self.restitution)
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "shape" { &["box", "sphere", "capsule"] } else { &[] }
+        if field == "shape" { &["box", "sphere", "capsule", "mesh", "convex"] } else { &[] }
     }
 }
 

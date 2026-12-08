@@ -84,6 +84,8 @@ rapier3d = "0.36"
 rapier3d-f64 = "0.36"
 rapier2d = "0.36"
 rapier2d-f64 = "0.36"
+# Convex hulls of models for colliders; the geometry library under Rapier (Apache-2.0).
+parry3d = "0.31"
 # Work-stealing thread pool for the ECS's `parallel` feature (MIT OR Apache-2.0).
 rayon = "1"
 # Gamepads (MIT OR Apache-2.0).

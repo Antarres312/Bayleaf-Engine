@@ -1009,6 +1009,28 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             editable: false,
         });
     }
+    if let Some(collider) = scene.get::<bayleaf_engine::scene::components::Collider>(id).cloned()
+        && (collider.shape.from_model() || !collider.model.is_empty())
+    {
+        // A Mesh or Convex collider takes its shape from this model, else from the object's Mesh's.
+        let problem = match collider.model_path(mesh.as_ref()) {
+            Some(path) => editor.scene_view.assets.model(&base.join(path)).err(),
+            None if collider.shape.from_model() => {
+                Some(crate::i18n::tl("No model here or on the object's Mesh: physics makes it a box of its size").to_owned())
+            }
+            None => None,
+        };
+        fields.push(FileField {
+            component: "collider",
+            field: "model",
+            label: "Model",
+            none: "None (the object's Mesh model)",
+            no_files: "No .glb or .gltf files in the project folder",
+            files: editor.project.model_files(),
+            problem,
+            editable: false,
+        });
+    }
     if let Some(mesh) = mesh {
         let material = (!mesh.material.is_empty()).then(|| editor.scene_view.materials.get(&base.join(&mesh.material)).err()).flatten();
         fields.push(FileField {

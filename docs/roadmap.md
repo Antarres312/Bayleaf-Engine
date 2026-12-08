@@ -95,6 +95,10 @@ Items earlier milestones left open, and gaps found while building the sample gam
   hull), so a ray meets a custom collider as well as a box, sphere or capsule. Scripts' rays still
   also meet meshes and sprites without a collider, by their box; they are to meet colliders only,
   as physics rays do.
+  (Done: the Collider's Mesh and Convex shapes take a model (its own Model, else the object's Mesh
+  model; scene format 38), in physics and in scripts' rays alike, which now meet colliders only;
+  Cast Ray has Layers. A model that cannot be read leaves a box of the collider's size, and the
+  console says so. FBX models come with the FBX reader below.)
 - **Images and models still waiting for libraries.** FBX (craft-zip's licence question), KTX2, and
   OpenEXR kept above 1 (today clipped to 8 bits).
 - **Languages.** Right-to-left languages once the layout mirrors; the engine's own messages

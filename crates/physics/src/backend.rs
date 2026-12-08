@@ -42,6 +42,8 @@ pub(crate) struct World {
     ground: Option<rp::RigidBodyHandle>,
     /// Which layers meet which.
     layers: crate::LayerTable,
+    /// The shapes Colliders take from models.
+    models: crate::ColliderModels,
 }
 
 fn vector(v: DVec3) -> rp::Vector {
@@ -75,7 +77,7 @@ struct Settings {
 
 impl World {
     /// A world with `gravity`, where the layers meet as `layers` says.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], layers: crate::LayerTable) -> Self {
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], layers: crate::LayerTable, models: crate::ColliderModels) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
@@ -94,6 +96,7 @@ impl World {
             joints: HashMap::new(),
             ground: None,
             layers,
+            models,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -159,7 +162,9 @@ impl World {
             return None;
         }
         let settings = fixed(body.map(|b| (b.kind, b.mass, b.gravity_scale, b.lock_rotation)));
-        let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
+        let collider = collider.cloned().unwrap_or_default();
+        let model = collider.model_key(scene.get::<Mesh>(id)).and_then(|key| self.models.get(&key));
+        let shape = collider_for(&collider, scale.abs(), model.map(|m| &**m));
         Some((settings, pose, scale, shape))
     }
 
@@ -507,18 +512,30 @@ fn shared_shape(shape: CastShape) -> rp::SharedShape {
     }
 }
 
-/// The Rapier collider for a Collider component, scaled by the object's world scale.
-fn collider_for(shape: &Collider, scale: DVec3) -> rp::ColliderBuilder {
+/// The Rapier collider for a Collider component, scaled by the object's world scale. A shape
+/// from a model takes `model`'s triangles; without them (the model did not read) it is a box of
+/// the collider's size.
+fn collider_for(shape: &Collider, scale: DVec3, model: Option<&bayleaf_assets::collision::ColliderMesh>) -> rp::ColliderBuilder {
     let size = DVec3::from(shape.size.map(f64::from)) * scale;
     let offset = DVec3::from(shape.offset.map(f64::from)) * scale;
-    let builder = match shape.shape {
-        ColliderShape::Box => rp::ColliderBuilder::cuboid(real(size.x * 0.5), real(size.y * 0.5), real(size.z * 0.5)),
+    let points = |m: &bayleaf_assets::collision::ColliderMesh| -> Vec<rp::Vector> {
+        m.positions.iter().map(|p| vector(DVec3::from(p.map(f64::from)) * scale)).collect()
+    };
+    let from_model = match (shape.shape, model) {
+        (ColliderShape::Mesh, Some(m)) => rp::ColliderBuilder::trimesh(points(m), m.triangles.clone()).ok(),
+        (ColliderShape::Convex, Some(m)) => rp::ColliderBuilder::convex_hull(&points(m)),
+        _ => None,
+    };
+    let builder = from_model.unwrap_or_else(|| match shape.shape {
+        ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex => {
+            rp::ColliderBuilder::cuboid(real(size.x * 0.5), real(size.y * 0.5), real(size.z * 0.5))
+        }
         ColliderShape::Sphere => rp::ColliderBuilder::ball(real(size.x.max(size.y).max(size.z) * 0.5)),
         ColliderShape::Capsule => {
             let radius = size.x.max(size.z) * 0.5;
             rp::ColliderBuilder::capsule_y(real((size.y * 0.5 - radius).max(0.0)), real(radius))
         }
-    };
+    });
     finish(builder.translation(vector(offset)), shape.friction, shape.restitution, shape.trigger)
 }
 

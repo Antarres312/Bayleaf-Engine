@@ -204,6 +204,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_tile_sets(tile_sets))
     }
 
+    /// The shapes Mesh and Convex Colliders take from models, so rays meet them as physics does.
+    pub fn set_collider_models(&mut self, models: crate::ColliderModels) {
+        each!(&mut self.0, host => host.set_collider_models(models))
+    }
+
     /// The project's layer names, by number, which scripts find layers by.
     pub fn set_layer_names(&mut self, names: Vec<String>) {
         each!(&mut self.0, host => host.set_layer_names(names))

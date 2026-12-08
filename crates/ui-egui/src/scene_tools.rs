@@ -124,6 +124,8 @@ pub(crate) fn grips(shape: &Shape) -> Vec<Grip> {
                 ColliderShape::Box => Vec3::from(c.size) * 0.5,
                 ColliderShape::Sphere => Vec3::splat(c.size[0] * 0.5),
                 ColliderShape::Capsule => Vec3::new(c.size[0], c.size[1], c.size[0]) * 0.5,
+                // A model's shape is sized by the model, not by dragging.
+                ColliderShape::Mesh | ColliderShape::Convex => return Vec::new(),
             };
             sides(center, half, 3)
         }
@@ -167,6 +169,7 @@ pub(crate) fn dragged(shape: &Shape, grip: Grip, to: Vec3, snap: bool) -> Shape 
                     let width = across(c.offset[a]);
                     (c.size[0], c.size[2]) = (width, width);
                 }
+                ColliderShape::Mesh | ColliderShape::Convex => {}
             }
             Shape::Three(c)
         }

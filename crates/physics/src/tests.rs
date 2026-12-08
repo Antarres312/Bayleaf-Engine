@@ -207,6 +207,35 @@ fn rays_hit_colliders_but_not_triggers_or_the_caster() {
     }
 }
 
+#[test]
+fn rays_meet_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
+    use bayleaf_assets::collision::ColliderMesh;
+    // A unit cube with the corner facing the ray pulled in to its middle.
+    let mut positions: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|b| b as f32 - 0.5)).collect();
+    positions[7] = [0.0; 3];
+    let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    let mut models = super::ColliderModels::new();
+    models.insert("mesh:dent.glb".to_owned(), ColliderMesh::surface(&positions, &indices).unwrap());
+    models.insert("convex:dent.glb".to_owned(), ColliderMesh::convex(&positions).unwrap());
+    let worlds = super::Worlds { three: true, two: false };
+    for precision in [Precision::Single, Precision::Double] {
+        let distance_as = |shape: &str, model: &str| -> f64 {
+            let mut scene = Scene::new();
+            let collider = json!({"collider": {"shape": shape, "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false, "model": model}});
+            object(&mut scene, "Rock", collider, [0.0; 3], [2.0; 3]);
+            let extras = super::Extras { models: models.clone(), ..Default::default() };
+            let physics = Physics::build_with(&scene, GRAVITY, precision, worlds, extras);
+            let along = bayleaf_core::math::DVec3::splat(-1.0);
+            physics.raycast(bayleaf_core::math::DVec3::splat(3.0), along, 100.0, super::Filter::ALL).map_or(f64::INFINITY, |hit| hit.distance)
+        };
+        let (surface, convex, plain) = (distance_as("mesh", "dent.glb"), distance_as("convex", "dent.glb"), distance_as("box", ""));
+        assert!(plain < convex && convex < surface, "the box's corner, then the convex shape over the dent, then the dent: {plain}, {convex}, {surface}");
+        assert!((surface - 3.0 * 3f64.sqrt()).abs() < 1e-3, "the ray reaches the dent at the middle of the scaled model: {surface}");
+        assert!((distance_as("mesh", "gone.glb") - plain).abs() < 1e-9, "a model collider without its model is a box of its size");
+    }
+}
+
 fn joint(kind: &str, connected: &str, anchor: [f32; 3], axis: [f32; 3]) -> serde_json::Value {
     json!({"kind": kind, "connected": connected, "anchor": anchor, "axis": axis, "limited": false, "lower": -45, "upper": 45, "motorSpeed": 0, "motorForce": 0})
 }

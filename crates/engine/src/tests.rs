@@ -1227,6 +1227,63 @@ fn a_scripted_character_walks_and_rays_find_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A Mesh Collider takes its shape from a model file: rays reach into the model's dent, outside play
+/// and while playing, and a collider whose model is missing is a box that the console names.
+#[cfg(feature = "physics")]
+#[test]
+fn a_mesh_collider_takes_its_shape_from_a_model_file() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-collider-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    // A unit cube with the top face's middle pulled down to the cube's middle: a dent from above.
+    let obj = "v -0.5 -0.5 -0.5
+v 0.5 -0.5 -0.5
+v 0.5 -0.5 0.5
+v -0.5 -0.5 0.5
+v -0.5 0.5 -0.5
+v 0.5 0.5 -0.5
+v 0.5 0.5 0.5
+v -0.5 0.5 0.5
+v 0 0 0
+        f 1 2 3
+f 1 3 4
+f 1 5 6
+f 1 6 2
+f 2 6 7
+f 2 7 3
+f 3 7 8
+f 3 8 4
+f 4 8 5
+f 4 5 1
+f 5 9 6
+f 6 9 7
+f 7 9 8
+f 8 9 5
+";
+    std::fs::write(dir.join("dent.obj"), obj).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("dent.bscene")})).unwrap();
+    let collider = |shape: &str, model: &str| json!({"shape": shape, "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false, "model": model});
+    let rock = create(&registry, &mut session, json!({"name": "Rock", "components": {"collider": collider("mesh", "dent.obj")}}));
+    let down = |session: &mut Session| registry.execute(session, "physics.raycast", &json!({"origin": [0, 5, 0], "direction": [0, -1, 0]})).unwrap();
+    let dent = down(&mut session);
+    assert_eq!(dent["name"], "Rock");
+    assert!((dent["distance"].as_f64().unwrap() - 5.0).abs() < 1e-3, "the ray reaches the dent's bottom at the middle: {dent}");
+
+    registry.execute(&mut session, "scene.component.set", &json!({"id": rock, "component": "collider", "value": collider("convex", "dent.obj")})).unwrap();
+    let over = down(&mut session);
+    assert!((over["distance"].as_f64().unwrap() - 4.5).abs() < 1e-3, "the convex shape covers the dent: {over}");
+
+    registry.execute(&mut session, "scene.component.set", &json!({"id": rock, "component": "collider", "value": collider("mesh", "gone.obj")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert!(session.console().iter().any(|l| l.text.contains("gone.obj")), "the console names the missing model: {:?}", session.console());
+    let boxed = down(&mut session);
+    assert!((boxed["distance"].as_f64().unwrap() - 4.5).abs() < 1e-3, "without its model the collider is a box of its size: {boxed}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Player Control: W walks the hero the way the camera looks, Space jumps, and the camera follows.
 #[cfg(all(feature = "physics", feature = "gameplay"))]
 #[test]

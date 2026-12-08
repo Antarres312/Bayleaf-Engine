@@ -241,8 +241,9 @@ fn bytes_key(bytes: &[u8]) -> u64 {
 pub struct ScriptHost {
     /// What scripts see of the scene that changes only with its structure, kept from the last step.
     layout: Option<Arc<crate::Layout>>,
-    /// The tile sets of the scene's Tile Maps, by the path they give, so rays meet solid tiles.
-    tile_sets: Arc<crate::TileSets>,
+    /// The tile sets of the scene's Tile Maps and the models of Mesh and Convex Colliders, so
+    /// rays meet solid tiles and model shapes.
+    shape_files: Arc<crate::ShapeFiles>,
     /// The project's layer names, by number.
     layer_names: Arc<[String]>,
     /// The scene's lighting, by the names in `LIGHTING_FIELDS`.
@@ -308,7 +309,7 @@ impl ScriptHost {
             engine,
             linker,
             layout: None,
-            tile_sets: Arc::default(),
+            shape_files: Arc::default(),
             layer_names: Arc::from(default_layer_names()),
             lighting: Arc::default(),
             modules: HashMap::new(),
@@ -906,7 +907,7 @@ impl ScriptHost {
                 }
             }
             (values, _) => {
-                let mut view = WorldView::of(scene, values, &mut self.layout, &self.tile_sets);
+                let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
                 view.layer_names = Arc::clone(&self.layer_names);
                 view.lighting = Arc::clone(&self.lighting);
                 self.view = Arc::new(view);
@@ -1171,7 +1172,15 @@ impl ScriptHost {
     /// The tile sets of the scene's Tile Maps, by the path each map gives: their solid tiles are
     /// what rays and swept balls meet of a Tile Map, as 2D physics meets them.
     pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
-        self.tile_sets = Arc::new(tile_sets);
+        Arc::make_mut(&mut self.shape_files).tile_sets = tile_sets;
+        self.layout = None;
+        self.view = Arc::default();
+    }
+
+    /// The shapes Mesh and Convex Colliders take from models, by `Collider::model_key`: what rays
+    /// meet of them, as 3D physics meets them. A collider whose model is not here is a box.
+    pub fn set_collider_models(&mut self, models: crate::ColliderModels) {
+        Arc::make_mut(&mut self.shape_files).models = models;
         self.layout = None;
         self.view = Arc::default();
     }

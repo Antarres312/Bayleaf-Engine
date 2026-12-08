@@ -949,18 +949,23 @@ fn a_raycast_finds_the_nearest_turned_box_and_misses_when_nothing_is_there() {
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     assert_eq!(host.take_logs()[0].text, "miss", "nothing to hit yet");
 
-    // A cube turned 45° about Y at x = 5, and a farther one behind it.
-    let cube = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5});
+    // A box collider turned 45° about Y at x = 5, and a farther one behind it; nearer still, a cube
+    // mesh without a collider, which rays pass through.
+    let solid = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
     for (name, x) in [("Near", 5.0), ("Far", 9.0)] {
         let id = scene.create_object(None, name).unwrap();
-        scene.add_component(id, "mesh").unwrap();
-        scene.set_component(id, "mesh", cube.clone()).unwrap();
+        scene.add_component(id, "collider").unwrap();
+        scene.set_component(id, "collider", solid.clone()).unwrap();
         scene.set_component(id, "transform", json!({"position": [x, 0, 0], "rotation": [0, 45, 0], "scale": [1, 1, 1]})).unwrap();
     }
+    let ghost = scene.create_object(None, "Ghost").unwrap();
+    scene.add_component(ghost, "mesh").unwrap();
+    scene.set_component(ghost, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.set_component(ghost, "transform", json!({"position": [2, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     let text = host.take_logs()[0].text.clone();
     let distance: f32 = text.trim_start_matches("hit at ").parse().unwrap();
-    assert!((distance - (5.0 - std::f32::consts::FRAC_1_SQRT_2)).abs() < 0.01, "the corner of the turned cube is hit first: {text}");
+    assert!((distance - (5.0 - std::f32::consts::FRAC_1_SQRT_2)).abs() < 0.01, "the corner of the turned box is hit first, past the mesh: {text}");
 }
 
 #[test]
@@ -975,8 +980,7 @@ fn a_raycast_finds_a_child_where_its_parent_was_moved_between_steps() {
     // A cube 5 ahead of its parent, the parent first at the origin.
     let parent = scene.create_object(None, "Holder").unwrap();
     let cube = scene.create_object(Some(parent), "Cube").unwrap();
-    scene.add_component(cube, "mesh").unwrap();
-    scene.set_component(cube, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.add_component(cube, "collider").unwrap();
     scene.set(cube, Transform { position: [5.0, 0.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let input = Arc::new(Input::default());
     let distance = |host: &mut ScriptHost, scene: &mut Scene| -> f32 {
@@ -988,6 +992,42 @@ fn a_raycast_finds_a_child_where_its_parent_was_moved_between_steps() {
     scene.set(parent, Transform { position: [10.0, 0.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let after = distance(&mut host, &mut scene);
     assert!(after > before + 5.0, "the ray meets the cube farther once its parent moved: {before} then {after}");
+}
+
+#[test]
+fn a_raycast_meets_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [2.0, 2.0, 2.0], "direction": [-1.0, -1.0, -1.0], "distance": 20.0 }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log, "run");
+    b.link(ray, "distance", log, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    // A unit cube with the corner facing the ray pulled in to its middle.
+    let mut positions: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|b| b as f32 - 0.5)).collect();
+    positions[7] = [0.0; 3];
+    let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    use bayleaf_assets::collision::ColliderMesh;
+    let mut models = crate::ColliderModels::new();
+    models.insert("mesh:dent.glb".to_owned(), ColliderMesh::surface(&positions, &indices).unwrap());
+    models.insert("convex:dent.glb".to_owned(), ColliderMesh::convex(&positions).unwrap());
+    host.set_collider_models(models);
+    let rock = scene.create_object(None, "Rock").unwrap();
+    scene.add_component(rock, "collider").unwrap();
+    let input = Arc::new(Input::default());
+    let mut distance_as = |scene: &mut Scene, shape: &str, model: &str| -> f32 {
+        let collider = json!({"shape": shape, "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false, "model": model});
+        scene.set_component(rock, "collider", collider).unwrap();
+        host.update(scene, 0.1, 0.0, &input);
+        host.take_logs()[0].text.parse().unwrap()
+    };
+    let (surface, convex, plain) =
+        (distance_as(&mut scene, "mesh", "dent.glb"), distance_as(&mut scene, "convex", "dent.glb"), distance_as(&mut scene, "box", ""));
+    assert!(plain < convex && convex < surface, "the box's corner, then the convex shape over the dent, then the dent itself: {plain}, {convex}, {surface}");
+    assert!((surface - 2.0 * 3f32.sqrt()).abs() < 1e-3, "the ray reaches the dent at the cube's middle: {surface}");
+    let missing = distance_as(&mut scene, "mesh", "gone.glb");
+    assert_eq!(missing, plain, "a model collider without its model is a box of its size");
 }
 
 #[test]
@@ -1210,8 +1250,7 @@ fn a_ball_along_a_ray_stops_where_it_first_touches_a_box_edge_a_circle_or_a_corn
 
     // A cube whose bottom is 0.3 above the ray: a thin ray passes under it, the ball catches its edge.
     let cube = scene.create_object(None, "Cube").unwrap();
-    scene.add_component(cube, "mesh").unwrap();
-    scene.set_component(cube, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.add_component(cube, "collider").unwrap();
     scene.set(cube, Transform { position: [5.0, 0.8, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let edge = cast(&mut scene);
     assert!(near(edge, [4.1, 4.5, 0.3]), "the ball stops 0.5 from the cube's near bottom edge, and touches it there: {edge:?}");

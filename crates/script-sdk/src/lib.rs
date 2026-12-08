@@ -802,17 +802,20 @@ pub struct Hit {
     pub point: [f32; 3],
 }
 
-/// The first object's shape or sprite a ray from `origin` along `direction` hits within `max`
-/// (this script's own object is left out), as the objects were when the step began.
+/// The first collider a ray from `origin` along `direction` hits within `max` (this script's own
+/// object is left out), as the objects were when the step began. Rays meet colliders only, as
+/// physics does: a Mesh Collider by its model's triangles, a Convex one by the convex shape around
+/// its model; triggers, and meshes and sprites without a collider, are left out.
 pub fn raycast(origin: [f32; 3], direction: [f32; 3], max: f32) -> Option<Hit> {
     let (handle, v) = abi::raycast(origin, direction, max);
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
 }
 
-/// The first object's shape or sprite a ball of `radius` touches when it moves from `origin` along
+/// The first collider a ball of `radius` touches when it moves from `origin` along
 /// `direction` up to `max` (this script's own object is left out), as the objects were when the
 /// step began: `distance` is how far the ball's centre went and `point` where it touched. 2D
-/// colliders meet it as a circle; a radius of 0 is a ray.
+/// colliders meet it as a circle, Mesh and Convex Colliders as the box around their model; a
+/// radius of 0 is a ray.
 pub fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Option<Hit> {
     let (handle, v) = abi::sweep(origin, direction, radius, max);
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })

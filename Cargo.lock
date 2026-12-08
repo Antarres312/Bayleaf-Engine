@@ -523,6 +523,7 @@ dependencies = [
  "craft-mesh",
  "glam 0.30.10",
  "gltf",
+ "parry3d",
  "png",
  "serde",
  "serde_json",
@@ -676,6 +677,7 @@ dependencies = [
 name = "bayleaf-physics"
 version = "0.4.0"
 dependencies = [
+ "bayleaf-assets",
  "bayleaf-core",
  "bayleaf-scene",
  "rapier2d",
@@ -762,6 +764,7 @@ dependencies = [
 name = "bayleaf-script"
 version = "0.4.0"
 dependencies = [
+ "bayleaf-assets",
  "bayleaf-core",
  "bayleaf-graph",
  "bayleaf-scene",

@@ -576,7 +576,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if let Some((id, map, world)) = &tiles {
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
     }
-    paint_colliders(ui, editor, &projector, view.show_colliders, response.rect);
+    paint_colliders(ui, editor, &mut view.assets, &projector, view.show_colliders, response.rect);
     // Grips on the selected collider take the mouse from moving the view and selecting.
     let gripping = match crate::scene_tools::collider_target(view, editor) {
         Some(collider) => crate::scene_tools::edit_collider(view, editor, ui, &response, &projector, collider),
@@ -906,8 +906,16 @@ fn paint_lights_2d(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector,
     }
 }
 
-fn paint_colliders(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, convex_outline};
+fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::assets::AssetCache, projector: &gizmo::Projector, all: bool, clip: egui::Rect) {
+    use bayleaf_engine::scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, convex_outline};
+    let base = editor.session.script_dir();
+    // A Mesh or Convex collider shows the box around its model; without a model physics makes it a
+    // box of its size, and that shows.
+    let mut model_box = |c: &Collider, mesh: Option<&Mesh>| -> Option<(Vec3, Vec3)> {
+        let model = models.model(&base.join(c.model_path(mesh)?)).ok()?;
+        let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
+        Some((hi - lo, (lo + hi) * 0.5))
+    };
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
@@ -966,14 +974,19 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector,
             (_, Some(c)) => Some((ColliderShape::Capsule, Vec3::new(c.radius * 2.0, c.height, c.radius * 2.0), Vec3::ZERO)),
             (Some(c), None) => {
                 trigger |= c.trigger;
-                Some((c.shape, Vec3::from(c.size) * scale, Vec3::from(c.offset) * scale))
+                let offset = Vec3::from(c.offset) * scale;
+                match c.shape.from_model().then(|| model_box(c, scene.get::<Mesh>(id))).flatten() {
+                    Some((size, middle)) => Some((ColliderShape::Box, size * scale, offset + middle * scale)),
+                    None if c.shape.from_model() => Some((ColliderShape::Box, Vec3::from(c.size) * scale, offset)),
+                    None => Some((c.shape, Vec3::from(c.size) * scale, offset)),
+                }
             }
             (None, None) => None,
         };
         if let Some((shape, size, center)) = shape {
             let start = lines.len();
             match shape {
-                ColliderShape::Box => {
+                ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex => {
                     let h = size * 0.5;
                     let corner =
                         |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });

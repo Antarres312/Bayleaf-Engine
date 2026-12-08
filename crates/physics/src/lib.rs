@@ -249,7 +249,7 @@ mod single {
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
         STEP, STEP_SLACK, Scene, StableId, Transform, channel, shown,
     };
-    use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
+    use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d::control as ctl;
     use rapier3d::parry::query::ShapeCastOptions;
     use rapier3d::prelude as rp;
@@ -274,7 +274,7 @@ mod double {
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
         STEP, STEP_SLACK, Scene, StableId, Transform, channel, shown,
     };
-    use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, RigidBody};
+    use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d_f64::control as ctl;
     use rapier3d_f64::parry::query::ShapeCastOptions;
     use rapier3d_f64::prelude as rp;
@@ -372,15 +372,15 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable) -> Option<Self> {
+    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, models: ColliderModels) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
-            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers))),
-            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, layers))),
+            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, models))),
+            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, layers, models))),
         });
         #[cfg(not(feature = "three"))]
         {
-            let _ = (scene, gravity, precision, layers);
+            let _ = (scene, gravity, precision, layers, models);
             None
         }
     }
@@ -411,7 +411,11 @@ pub struct Extras {
     pub tile_sets: TileSets,
     /// Which layers meet which.
     pub layers: LayerTable,
+    /// The shapes Colliders take from models, by `Collider::model_key`.
+    pub models: ColliderModels,
 }
+
+pub use bayleaf_assets::collision::ColliderModels;
 
 /// Which worlds [`Physics::build_worlds`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,7 +453,7 @@ impl Physics {
     /// name, so their solid tiles collide in the 2D world, and which layers meet.
     pub fn build_with(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, extras: Extras) -> Self {
         Self {
-            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers) } else { None },
+            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers, extras.models) } else { None },
             two: if worlds.two { Backend::two(scene, gravity, precision, extras.tile_sets, extras.layers) } else { None },
             precision,
         }

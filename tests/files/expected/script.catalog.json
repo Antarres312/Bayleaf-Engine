@@ -4300,7 +4300,7 @@
       },
       {
         "category": "Object",
-        "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle): Hit Distance is how far its centre went, and Hit Point where it touched.",
+        "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's collider (or character, or Tile Map's solid tiles), how far, and where. Triggers, and meshes or sprites without a collider, are left out; a Mesh or Convex collider is met as its model's shape. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle, model colliders as their box): Hit Distance is how far its centre went, and Hit Point where it touched. Layers names the layers it looks on (separated by commas; every layer when empty).",
         "inputs": [
           {
             "default": {
@@ -4365,7 +4365,15 @@
             "type": "vec3"
           }
         ],
-        "settings": [],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Layers",
+            "name": "layers"
+          }
+        ],
         "unique": false
       },
       {
