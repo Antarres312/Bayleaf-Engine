@@ -157,6 +157,7 @@ Finding nothing does not mean a name is free.
 | Bounds Tool (the Scene view's tool that sizes and moves an object by grips on its bounds) | 2026-12-08 | Pass: the plain word for the box around an object; the roadmap's working name "Rect tool" was not used, as another engine names its own scene tool so | Scene view's tool palette, key T |
 | Keep Proportions (the toggle beside Transform's Scale) | 2026-12-08 | Pass: plain words for what it does, used by many programs and owned by none | Inspector |
 | Character 2D (component) | 2026-12-08 | Pass: the Character word already checked, with the plain "2D" mark the other 2D physics components use | Add Component > Physics 2D, `characterBody2d` in scene files |
+| LookLeft, LookRight (actions of a new Input Map, turning Player Control's following camera); mouse:MoveX+, MoveX-, MoveY+, MoveY- (mouse movement bindings) | 2026-12-08 | Pass: plain words in the style of the MoveLeft and MoveRight actions already there | New Input Maps, the Input Map editor, `.binput` files |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

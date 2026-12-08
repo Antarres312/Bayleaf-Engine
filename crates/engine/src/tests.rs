@@ -1095,7 +1095,8 @@ fn a_2d_project_plays_2d_physics_without_the_3d_module() {
     registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
     assert!(crate::modules::is_on(&session, "physics2d") && !crate::modules::is_on(&session, "physics"));
     assert!(crate::modules::node_off(&session, "addImpulse").is_none(), "a node both modules add stays while one is on");
-    assert!(crate::modules::node_off(&session, "walk").is_some(), "a 3D character's node leaves");
+    assert!(crate::modules::node_off(&session, "walk").is_none(), "walking stays: a Character 2D walks too");
+    assert!(crate::modules::component_off(&session, "characterBody").is_some(), "but the 3D Character leaves");
 
     let crate_box = create(&registry, &mut session, json!({"name": "Crate"}));
     let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": crate_box, "component": component}));
@@ -1362,6 +1363,99 @@ fn player_control_walks_where_the_camera_looks_and_the_camera_follows() {
     registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 3})).unwrap();
     assert!(position(&session)[1] > walked[1] + 0.3, "Space jumps");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 30})).unwrap();
+
+    // D walks to the right, and the camera keeps its heading instead of swinging round the hero.
+    let eye_at = |s: &Session| s.scene().get::<bayleaf_scene::components::Transform>(camera).unwrap().position;
+    let behind = |s: &Session| {
+        let (eye, at) = (eye_at(s), position(s));
+        let (x, z) = (eye[0] - at[0], eye[2] - at[2]);
+        let length = x.hypot(z);
+        [x / length, z / length]
+    };
+    let before = (position(&session), behind(&session));
+    registry.execute(&mut session, "play.input", &json!({"keys": ["D"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 30})).unwrap();
+    let (after, back) = (position(&session), behind(&session));
+    assert!(after[0] > before.0[0] + 4.0 && (after[2] - before.0[2]).abs() < 0.5, "D walks along +X: {after:?} from {:?}", before.0);
+    assert!(back[0] * before.1[0] + back[1] * before.1[1] > 0.999, "the camera is still behind the same way: {back:?} {:?}", before.1);
+
+    // Moving the pointer to the right over the game view turns the camera round the hero.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pointer": [0, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 1})).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pointer": [0.5, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 1})).unwrap();
+    let turned = behind(&session);
+    assert!(turned[0] * back[0] + turned[1] * back[1] < 0.95, "the heading turned: {turned:?} from {back:?}");
+    assert!(turned[0] < back[0] - 0.1, "to the right, so the camera swings toward -X behind the hero: {turned:?} from {back:?}");
+    // And W walks the new way the camera looks.
+    let from = position(&session);
+    registry.execute(&mut session, "play.input", &json!({"keys": ["W"], "pointer": [0.5, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    let to = position(&session);
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let walked_way = [dx / dx.hypot(dz), dz / dx.hypot(dz)];
+    assert!(walked_way[0] * -turned[0] + walked_way[1] * -turned[1] > 0.95, "away from the camera: {walked_way:?}, camera behind {turned:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // Player Control on an object with no Character says so when play starts.
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Ghost", "components": {"playerControl": {"speed": 4, "jumpSpeed": 6, "turnToMove": true, "camera": "none", "cameraDistance": 6, "cameraHeight": 3}}}),
+    );
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let said: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("Player Control")).collect();
+    assert!(said.len() == 1 && said[0].contains("Ghost") && said[0].contains("no Character"), "{said:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Player Control in a 2D project: D walks a Character 2D along X, Space jumps it up Y, and the
+/// camera slides along at its own depth.
+#[cfg(all(feature = "physics2d", feature = "gameplay"))]
+#[test]
+fn player_control_walks_a_character_2d_and_the_camera_slides_along() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-player-control-2d-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // The starting scene's ground has its top at y = -2.5, and its Player box stands at x = 0, to the hero's right.
+    let control = json!({"speed": 4, "jumpSpeed": 6, "turnToMove": true, "camera": "follow", "cameraDistance": 6, "cameraHeight": 3});
+    let id = create(
+        &registry,
+        &mut session,
+        json!({"name": "Hero", "components": {"characterBody2d": {"height": 1, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}, "playerControl": control, "transform": {"position": [-5, -1.9, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    let hero = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let camera = session
+        .scene()
+        .world_matrices()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| session.scene().get::<bayleaf_scene::components::Camera>(*id).is_some())
+        .unwrap();
+    let at = |s: &Session, id| s.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    let depth = at(&session, camera)[2];
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert!(session.console().iter().all(|l| !l.text.contains("Player Control")), "nothing lacking: {:?}", session.console());
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 10})).unwrap();
+    let start = at(&session, hero);
+    registry.execute(&mut session, "play.input", &json!({"keys": ["D"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    let walked = at(&session, hero);
+    assert!(
+        walked[0] > start[0] + 2.0 && (walked[1] - start[1]).abs() < 0.2 && walked[2] == start[2],
+        "D walks along +X on the ground: {walked:?} from {start:?}"
+    );
+    let eye = at(&session, camera);
+    assert!((eye[0] - walked[0]).abs() < 1e-6 && eye[2] == depth, "the camera is over the hero at its own depth: {eye:?}");
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 3})).unwrap();
+    assert!(at(&session, hero)[1] > walked[1] + 0.3, "Space jumps up Y");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }

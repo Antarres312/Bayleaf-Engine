@@ -108,6 +108,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let script_menus: Vec<(String, Option<String>)> =
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
+    let player_problems = player_problems(ui, editor, id);
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
@@ -227,6 +228,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         &[("module", crate::i18n::tl(module.name))],
                     );
                     ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                }
+                if *name == "playerControl" {
+                    for problem in &player_problems {
+                        ui.add(egui::Label::new(egui::RichText::new(problem).small().color(t.warning)).wrap());
+                    }
                 }
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
@@ -690,6 +696,26 @@ fn edit_script(editor: &mut Editor, module: &std::path::Path) {
 /// A collapsible card with a title, an optional muted subtitle, and a menu (its title right-clicked,
 /// or the … button) with Edit Script on a script's card, Reset and Remove. Its arrow, a double
 /// click on its title or Enter on the focused title folds and unfolds it. Returns what was chosen.
+/// What keeps Player Control on `id` from steering it (none when it has no Player Control), in the
+/// editor's language. Its Input Map is read from the project's files at most once a second, and
+/// again at once when the object's components change.
+fn player_problems(ui: &egui::Ui, editor: &Editor, id: bayleaf_core::StableId) -> Vec<String> {
+    let scene = editor.session.scene();
+    if scene.get::<bayleaf_engine::scene::components::PlayerControl>(id).is_none() {
+        return Vec::new();
+    }
+    let key = egui::Id::unique(("player control problems", id, scene.components(id).map(|c| format!("{c:?}")).unwrap_or_default()));
+    let now = ui.input(|i| i.time);
+    if let Some((when, said)) = ui.ctx().data(|d| d.get_temp::<(f64, Vec<String>)>(key))
+        && now - when < 1.0
+    {
+        return said;
+    }
+    let said: Vec<String> = bayleaf_engine::player::problems(&editor.session, id).iter().map(crate::i18n::said).collect();
+    ui.ctx().data_mut(|d| d.insert_temp(key, (now, said.clone())));
+    said
+}
+
 fn card(
     ui: &mut egui::Ui,
     t: &theme::Tokens,

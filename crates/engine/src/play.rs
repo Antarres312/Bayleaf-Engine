@@ -63,6 +63,9 @@ pub(crate) struct Play {
     pub(crate) lighting: Option<std::sync::Arc<bayleaf_scene::lighting::Lighting>>,
     /// Where the pointer was at the last step, for how far it moved since (mouse movement bindings).
     pointer_before: Option<[f32; 2]>,
+    /// The following camera's heading (Player Control), degrees about Y; `None` while nothing follows.
+    #[cfg(feature = "gameplay")]
+    follow_heading: Option<f32>,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -397,6 +400,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         #[cfg(feature = "audio")]
         audio: Some(sound_open.0),
         pointer_before: None,
+        #[cfg(feature = "gameplay")]
+        follow_heading: None,
     });
     #[cfg(feature = "audio")]
     if let Some(why) = sound_open.1 {
@@ -423,6 +428,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     crate::animation::start(session);
     #[cfg(feature = "gameplay")]
     spawn_player(session);
+    #[cfg(feature = "gameplay")]
+    warn_players(session);
     drain(session);
     let runtime = session.play.as_ref().map(|p| p.host.runtime());
     Ok(json!({ "scripts": scripts, "running": running, "runtime": runtime }))
@@ -604,6 +611,10 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         play.input_assets = input_assets;
         play.loaded.clear();
         crate::stream::clear(play);
+        #[cfg(feature = "gameplay")]
+        {
+            play.follow_heading = None;
+        }
         #[cfg(feature = "audio")]
         play.audio.as_ref().inspect(|audio| audio.with(bayleaf_audio::Mixer::stop_all));
         #[cfg(any(feature = "physics", feature = "physics2d"))]
@@ -623,6 +634,8 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     }
     #[cfg(feature = "gameplay")]
     spawn_player(session);
+    #[cfg(feature = "gameplay")]
+    warn_players(session);
     drain(session);
     Ok(session.scene.children(None).to_vec())
 }
@@ -853,7 +866,7 @@ fn step_parts(session: &mut Session, dt: f32) {
         for problem in problems {
             session.say(Level::Error, problem);
         }
-        #[cfg(all(feature = "physics", feature = "gameplay"))]
+        #[cfg(feature = "gameplay")]
         let gameplay = crate::modules::is_on(session, "gameplay");
         let Some(play) = session.play.as_mut() else { return };
         play.time += f64::from(dt);
@@ -863,9 +876,11 @@ fn step_parts(session: &mut Session, dt: f32) {
             play.host.set_velocities(physics.velocities());
             play.host.set_grounded(physics.grounded());
         }
-        #[cfg(all(feature = "physics", feature = "gameplay"))]
+        #[cfg(feature = "gameplay")]
         if gameplay {
-            drive_players(play, &mut session.scene, &input);
+            look_around(play, &session.scene, &input, dt);
+            #[cfg(any(feature = "physics", feature = "physics2d"))]
+            drive_players(play, &mut session.scene, &input, dt);
         }
         // Scripts read the interfaces as they show at the step's start.
         crate::interface::refresh_values(session);
@@ -906,7 +921,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         // The camera follows after physics moved the player.
         #[cfg(feature = "gameplay")]
         if crate::modules::is_on(session, "gameplay")
-            && let Some((camera, placed)) = bayleaf_gameplay::controller::follow_camera(&session.scene)
+            && let Some(heading) = session.play.as_ref().and_then(|play| play.follow_heading)
+            && let Some((camera, placed)) = bayleaf_gameplay::controller::follow_camera(&session.scene, heading)
         {
             let _ = session.scene.set(camera, placed);
         }
@@ -1391,7 +1407,7 @@ type InputAssets = std::collections::HashMap<String, Result<std::sync::Arc<bayle
 
 /// The project's Input Map: the asset Project Settings names, actions still in an old project
 /// file, or for a scene outside any project the usual controls. `None` when the project has none.
-fn project_input(session: &Session) -> Result<Option<std::sync::Arc<bayleaf_script::actions::InputMaps>>, String> {
+pub(crate) fn project_input(session: &Session) -> Result<Option<std::sync::Arc<bayleaf_script::actions::InputMaps>>, String> {
     if session.project_dir().is_none() {
         return crate::input_cmds::InputAsset::starter().maps().map(|m| Some(std::sync::Arc::new(m)));
     }
@@ -1447,15 +1463,52 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
     problems
 }
 
+/// Player Control: the following camera's heading, turned by the followed player's look actions.
+#[cfg(feature = "gameplay")]
+fn look_around(play: &mut Play, scene: &Scene, input: &bayleaf_script::Input, dt: f32) {
+    use bayleaf_gameplay::controller::{LOOK_LEFT, LOOK_RIGHT, followed, look, start_heading};
+    let Some(target) = followed(scene) else {
+        play.follow_heading = None;
+        return;
+    };
+    let heading = *play.follow_heading.get_or_insert_with(|| start_heading(scene));
+    let ((held_left, moved_left), (held_right, moved_right)) =
+        play.host.with_input(|set| set.of(target).map_or(((0.0, 0.0), (0.0, 0.0)), |maps| (maps.turn(LOOK_LEFT, input), maps.turn(LOOK_RIGHT, input))));
+    play.follow_heading = Some(look(heading, held_left - held_right, moved_left - moved_right, dt));
+}
+
+/// Player Control: says in the console what keeps it from steering each object that has it.
+#[cfg(feature = "gameplay")]
+fn warn_players(session: &mut Session) {
+    if !crate::modules::is_on(session, "gameplay") {
+        return;
+    }
+    let Some(play) = session.play.as_ref() else { return };
+    let scene = &session.scene;
+    let said: Vec<crate::Message> = scene
+        .world_matrices()
+        .into_iter()
+        .filter(|(id, _)| scene.get::<bayleaf_scene::components::PlayerControl>(*id).is_some())
+        .flat_map(|(id, _)| {
+            let name = scene.name(id).unwrap_or("Object").to_owned();
+            let problems = play.host.with_input(|set| crate::player::check(scene, id, set.of(id)));
+            problems.into_iter().map(move |problem| crate::msg!("[{name}] Player Control: {problem}", name = name, problem = problem))
+        })
+        .collect();
+    for message in said {
+        session.say(Level::Info, message);
+    }
+}
+
 /// Player Control: steers each controlled Character with the input actions.
-#[cfg(all(feature = "physics", feature = "gameplay"))]
-fn drive_players(play: &mut Play, scene: &mut Scene, input: &bayleaf_script::Input) {
+#[cfg(all(any(feature = "physics", feature = "physics2d"), feature = "gameplay"))]
+fn drive_players(play: &mut Play, scene: &mut Scene, input: &bayleaf_script::Input, dt: f32) {
     let Some(physics) = play.physics.as_mut() else { return };
     // Each player reads its own Input Map when it has one, else the project's.
     let commands = play.host.with_input(|set| {
         let value = |id, name: &str| set.of(id).map_or(0.0, |maps| maps.value(name, input));
         let pressed = |id, name: &str| set.of(id).is_some_and(|maps| maps.pressed(name));
-        bayleaf_gameplay::controller::drive(scene, &value, &pressed)
+        bayleaf_gameplay::controller::drive(scene, play.follow_heading, dt, &value, &pressed)
     });
     for command in commands {
         physics.walk(command.object, command.walk);

@@ -287,6 +287,11 @@ impl InputState {
         (pressed, moves.iter().map(|b| b.moved(input)).sum())
     }
 
+    /// Whether the active map has the action.
+    pub fn knows(&self, name: &str) -> bool {
+        self.maps.find(&self.active, name).is_some()
+    }
+
     /// True in the step the action went down, whatever its kind.
     pub fn pressed(&self, name: &str) -> bool {
         self.maps.find(&self.active, name).is_some_and(|a| {

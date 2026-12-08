@@ -25,6 +25,7 @@ pub mod native_export;
 pub mod pack;
 mod play;
 mod play_lighting;
+pub mod player;
 pub mod prefab_cmds;
 pub mod profiler;
 pub mod project_cmds;

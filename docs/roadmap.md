@@ -193,6 +193,11 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Character says so in the console and the Inspector instead of standing still silently; the same
   when the active Input Map lacks the movement actions. 2D projects get it too: walking on X,
   jumping on Y, with a 2D Character. Turning to face the walk is smoothed.
+  (Done: new Input Maps have LookLeft and LookRight, bound to the mouse's sideways movement over
+  the game view and to the right stick; there is no pointer lock yet, so the mouse turns the view
+  only while it moves over the game view. The camera starts with the heading it has toward the
+  player, and with a Character 2D it slides along X and Y at its own depth. The Inspector reads the
+  Input Map from the project's files, so it checks the map the object starts with.)
 
 ### M12 supplement 2
 

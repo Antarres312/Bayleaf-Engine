@@ -5014,3 +5014,16 @@ fn a_sprite_animation_clip_is_built_from_its_sheets_tiles_by_keyboard() {
     assert!(made[0].events.is_empty(), "an event on a removed frame goes with it");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn player_control_says_in_the_inspector_when_its_object_has_no_character() {
+    let mut harness = harness();
+    create_named(&mut harness, "Hero");
+    let id = harness.state().selected.unwrap().to_hex();
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "playerControl" }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("no Character or Character 2D").is_some(), "the Player Control card says what it lacks");
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "characterBody" }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("no Character or Character 2D").is_none(), "and stops once it has one");
+}
