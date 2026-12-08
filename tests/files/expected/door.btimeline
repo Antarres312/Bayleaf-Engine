@@ -4,6 +4,7 @@
   "prefab": "prefabs/door.bprefab",
   "length": 2.5,
   "looping": true,
+  "frameRate": 30,
   "parts": [
     {
       "id": "00000000000000000000000000000010",

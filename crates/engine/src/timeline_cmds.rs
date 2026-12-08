@@ -132,7 +132,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "timeline.set",
             "Change Keyframe Animation",
-            "{length?, looping?}: a shorter length drops the keys after it; returns {dropped}",
+            "{length?, looping?, frameRate?}: a shorter length drops the keys after it; frameRate (1 to 240 frames a second) is where the editor snaps keys; returns {dropped}",
             Mutates::Timeline,
             timeline_set,
         ),
@@ -149,14 +149,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "timeline.key.set",
             "Set Key",
-            "{part, track, time?, value?, ease?}: places a key (at the playhead when time is left out) or changes the one there; value left out keeps the key's or reads the part's value now; ease \"step\", \"linear\" or \"smooth\" (the default) says how it goes to the next key; the track and part are added too",
+            "{part, track, time?, value?, ease?, curve?}: places a key (at the playhead when time is left out) or changes the one there; value left out keeps the key's or reads the part's value now; ease \"step\", \"linear\", \"smooth\" (the default) or \"curve\" says how it goes to the next key; curve [x1, y1, x2, y2] gives a curve's two handles, across from 0 (this key) to 1 (the next) and up from 0 (this key's value) to 1 (the next's), x 0 to 1 and y -2 to 3, and makes the ease a curve; the track and part are added too",
             Mutates::Timeline,
             key_set,
         ),
         spec(
             "timeline.key.move",
             "Move Keys",
-            "{keys: [{part, track, time}], by}: moves the keys by seconds, inside the length; a key moved onto another's moment replaces it; returns {keys}, where they are now",
+            "{keys: [{part, track, time}], by?, scale?, pivot?}: moves the keys by seconds, and with scale (more than 0) stretches their times away from pivot (the earliest key's when left out) first, inside the length; a key moved onto another's moment replaces it; returns {keys}, where they are now",
             Mutates::Timeline,
             key_move,
         ),
@@ -507,12 +507,14 @@ fn timeline_get(session: &mut Session, params: &Value) -> Result<Value, CommandE
 // Edits.
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetParams {
     #[serde(default)]
     length: Option<f32>,
     #[serde(default)]
     looping: Option<bool>,
+    #[serde(default)]
+    frame_rate: Option<u32>,
 }
 
 fn timeline_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -520,7 +522,13 @@ fn timeline_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     if let Some(length) = p.length {
         timeline::check_length(length).map_err(CommandError::BadParams)?;
     }
+    if let Some(rate) = p.frame_rate {
+        timeline::check_frame_rate(rate).map_err(CommandError::BadParams)?;
+    }
     let doc = doc_mut(session)?;
+    if let Some(rate) = p.frame_rate {
+        doc.timeline.frame_rate = rate;
+    }
     let mut dropped = 0;
     if let Some(length) = p.length {
         doc.timeline.length = length;
@@ -636,6 +644,8 @@ struct KeySetParams {
     value: Option<Value>,
     #[serde(default)]
     ease: Option<Ease>,
+    #[serde(default)]
+    curve: Option<[f32; 4]>,
 }
 
 /// The object that stands for `part` of the open timeline, whether or not it is animated yet.
@@ -676,12 +686,17 @@ fn key_set(session: &mut Session, params: &Value) -> Result<Value, CommandError>
             .ok_or_else(|| failed(format!("give a value: the part is not in the scene to read its {} from", p.track.describe())))?,
     };
     timeline::check_value(&value).map_err(CommandError::BadParams)?;
-    let ease = p.ease.or(existing.map(|k| k.ease)).unwrap_or_default();
+    if let Some(curve) = p.curve {
+        timeline::check_curve(curve).map_err(CommandError::BadParams)?;
+    }
+    // Handles given make the key follow them.
+    let ease = p.ease.or(p.curve.map(|_| Ease::Curve)).or(existing.as_ref().map(|k| k.ease)).unwrap_or_default();
+    let curve = p.curve.or(existing.and_then(|k| k.curve));
     let track = ensure_track(session, p.part, &p.track)?;
     if track.key_at(time).is_none() && track.keys.len() >= timeline::MAX_KEYS {
         return Err(failed(format!("a track has at most {} keys", timeline::MAX_KEYS)));
     }
-    track.place(Key { time, value, ease });
+    track.place(Key { time, value, ease, curve });
     Ok(json!({ "time": time }))
 }
 
@@ -719,20 +734,34 @@ fn take_keys(timeline: &mut Timeline, refs: &[KeyRef]) -> Result<Vec<(KeyRef, Ke
 #[serde(deny_unknown_fields)]
 struct MoveParams {
     keys: Vec<KeyRef>,
+    #[serde(default)]
     by: f32,
+    #[serde(default)]
+    scale: Option<f32>,
+    #[serde(default)]
+    pivot: Option<f32>,
 }
+
+/// The most a stretch makes keys' times longer or shorter by.
+const MAX_STRETCH: f32 = 1000.0;
 
 fn key_move(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: MoveParams = parse(params)?;
     if !p.by.is_finite() {
         return Err(CommandError::BadParams("by is a finite number of seconds".to_owned()));
     }
+    let scale = p.scale.unwrap_or(1.0);
+    if !(scale.is_finite() && (1.0 / MAX_STRETCH..=MAX_STRETCH).contains(&scale)) || p.pivot.is_some_and(|t| !t.is_finite()) {
+        return Err(CommandError::BadParams(format!("scale is more than 0, from 1/{MAX_STRETCH} to {MAX_STRETCH}, and pivot a finite number of seconds")));
+    }
     let timeline = &mut doc_mut(session)?.timeline;
     let length = timeline.length;
     let taken = take_keys(timeline, &p.keys)?;
+    let pivot = p.pivot.unwrap_or_else(|| taken.iter().map(|(_, k)| k.time).fold(f32::INFINITY, f32::min));
     let mut moved = Vec::with_capacity(taken.len());
     for (r, mut key) in taken {
-        key.time = (key.time + p.by).clamp(0.0, length);
+        let stretched = if scale == 1.0 { key.time } else { pivot + (key.time - pivot) * scale };
+        key.time = (stretched + p.by).clamp(0.0, length);
         let time = key.time;
         if let Some(track) = timeline.part_mut(r.part).and_then(|part| part.track_mut(&r.track)) {
             track.place(key);
@@ -892,11 +921,11 @@ fn key_record(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let mut keys = Vec::with_capacity(changes.len());
     for (target, value) in changes {
         let track = ensure_track(session, part, &target)?;
-        let ease = track.key_at(time).map(|i| track.keys[i].ease).unwrap_or_default();
+        let (ease, curve) = track.key_at(time).map(|i| (track.keys[i].ease, track.keys[i].curve)).unwrap_or_default();
         if track.key_at(time).is_none() && track.keys.len() >= timeline::MAX_KEYS {
             return Err(failed(format!("a track has at most {} keys", timeline::MAX_KEYS)));
         }
-        track.place(Key { time, value, ease });
+        track.place(Key { time, value, ease, curve });
         keys.push(KeyRef { part, track: target, time });
     }
     // The recorded values show at once.

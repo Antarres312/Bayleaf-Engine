@@ -127,6 +127,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             said: editor.tiles.said.clone(),
         }
     });
+    // While a keyframe animation records and this object is one of its prefab's parts, each field
+    // it can key offers to add its track.
+    let recorded_part = editor
+        .session
+        .timeline()
+        .filter(|doc| doc.recording && !editor.session.is_playing())
+        .and_then(|_| editor.session.timeline_prefab_objects().into_iter().find(|(_, object, _)| *object == Some(id)).map(|(part, _, _)| part));
     // The layer the object is on, and the project's named layers to choose from.
     let layer = bayleaf_engine::scene::components::Layer::of(editor.session.scene(), id);
     let layers = crate::project_settings::current(editor).layers.named();
@@ -234,7 +241,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 } else {
                     None
                 };
-                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field));
+                let mut keyed = None;
+                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed));
+                if let (Some(part), Some(field)) = (recorded_part, keyed) {
+                    pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
+                }
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {

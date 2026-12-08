@@ -19,11 +19,12 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 30,
         "length": 2.0,
         "looping": false,
         "parts": [],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {},

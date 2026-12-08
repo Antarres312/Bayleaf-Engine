@@ -68,6 +68,14 @@ Items earlier milestones left open, and gaps found while building the sample gam
   in place; a curve view for how a value changes between keys, with handles; tracks that fold by
   part and component; and adding a track by picking a field in the Inspector while recording. Each
   through `timeline.*` commands, by keyboard as well, with the accessibility check left on.
+  (Done: the ruler and names stay while the lanes scroll; the toolbar folds the key's settings
+  into a Key menu when narrow and shows them beside the lanes when wide; Ctrl and the wheel zoom,
+  Shift and the wheel, a middle drag and the Visible Time bar scroll; a box selects keys, which
+  move together and stretch from the brackets on the ruler or with [ and ]; keys snap to frames
+  (a timeline's frame rate, format 2), other keys and the playhead; Enter or a double-click edits a
+  key in place; Curves shows the track in use as a graph whose handles give a key a curve ease
+  (`curve` on `timeline.key.set`); parts and components fold; while recording, the Inspector's
+  key button beside a field adds its track. `timeline.key.move` takes `scale` and `pivot`.)
 - **`scene.render` draws everything the views draw.** It leaves out particles and interfaces and
   always draws time 0, so a headless picture of a scene differs from the Game view.
 - **Scripts change the scene's lighting while playing.** The sky, the light around everything and fog

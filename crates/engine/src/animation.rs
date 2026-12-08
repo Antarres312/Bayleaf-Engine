@@ -1259,7 +1259,7 @@ mod tests {
         std::fs::write(dir.join("rig.bprefab"), prefab.to_string()).unwrap();
         let mut timeline = bayleaf_scene::timeline::Timeline::new("rig.bprefab", 1.0);
         let target = bayleaf_scene::timeline::Target::field("transform", "position");
-        let key = |time: f32, y: f64| bayleaf_scene::timeline::Key { time, value: json!([0.0, y, 0.0]), ease: bayleaf_scene::timeline::Ease::Linear };
+        let key = |time: f32, y: f64| bayleaf_scene::timeline::Key::new(time, json!([0.0, y, 0.0]), bayleaf_scene::timeline::Ease::Linear);
         timeline.parts.push(bayleaf_scene::timeline::Part {
             id: arm_part,
             tracks: vec![bayleaf_scene::timeline::Track { target, keys: vec![key(0.0, 0.0), key(1.0, 2.0)] }],

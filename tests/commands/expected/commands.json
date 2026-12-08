@@ -1435,7 +1435,7 @@
     "label": "Change Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{length?, looping?}: a shorter length drops the keys after it; returns {dropped}",
+    "params": "{length?, looping?, frameRate?}: a shorter length drops the keys after it; frameRate (1 to 240 frames a second) is where the editor snaps keys; returns {dropped}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"
@@ -1485,7 +1485,7 @@
     "label": "Set Key",
     "menu": "",
     "shortcut": "",
-    "params": "{part, track, time?, value?, ease?}: places a key (at the playhead when time is left out) or changes the one there; value left out keeps the key's or reads the part's value now; ease \"step\", \"linear\" or \"smooth\" (the default) says how it goes to the next key; the track and part are added too",
+    "params": "{part, track, time?, value?, ease?, curve?}: places a key (at the playhead when time is left out) or changes the one there; value left out keeps the key's or reads the part's value now; ease \"step\", \"linear\", \"smooth\" (the default) or \"curve\" says how it goes to the next key; curve [x1, y1, x2, y2] gives a curve's two handles, across from 0 (this key) to 1 (the next) and up from 0 (this key's value) to 1 (the next's), x 0 to 1 and y -2 to 3, and makes the ease a curve; the track and part are added too",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"
@@ -1495,7 +1495,7 @@
     "label": "Move Keys",
     "menu": "",
     "shortcut": "",
-    "params": "{keys: [{part, track, time}], by}: moves the keys by seconds, inside the length; a key moved onto another's moment replaces it; returns {keys}, where they are now",
+    "params": "{keys: [{part, track, time}], by?, scale?, pivot?}: moves the keys by seconds, and with scale (more than 0) stretches their times away from pivot (the earliest key's when left out) first, inside the length; a key moved onto another's moment replaces it; returns {keys}, where they are now",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"

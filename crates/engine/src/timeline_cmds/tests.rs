@@ -121,6 +121,40 @@ fn keys_move_copy_paste_and_delete_as_single_undo_steps() {
 }
 
 #[test]
+fn keys_stretch_from_a_pivot_and_a_key_follows_the_curve_its_handles_give() {
+    let mut f = Fixture::new("stretch");
+    f.run("prefab.open", json!({"path": "lamp.bprefab"}));
+    f.run("timeline.new", json!({"prefab": "lamp.bprefab", "length": 10.0}));
+    let lamp = f.lamp;
+    for t in [1.0, 2.0, 4.0] {
+        f.run("timeline.key.set", json!({"part": lamp, "track": POSITION(), "time": t, "value": [t, 0, 0], "ease": "linear"}));
+    }
+    let key = |t: f32| json!({"part": lamp, "track": POSITION(), "time": t});
+    let stretched = f.run("timeline.key.move", json!({"keys": [key(1.0), key(2.0), key(4.0)], "scale": 2.0}));
+    assert_eq!(f.keys(lamp, "transform", "position"), [1.0, 3.0, 7.0], "twice as far apart, from the earliest key: {stretched}");
+    f.run("timeline.key.move", json!({"keys": [key(3.0), key(7.0)], "scale": 0.5, "pivot": 7.0, "by": 1.0}));
+    assert_eq!(f.keys(lamp, "transform", "position"), [1.0, 6.0, 8.0], "half as far from the pivot, then moved");
+
+    // Handles make the key follow a curve; a curve held back starts slower than an even change.
+    f.run("timeline.seek", json!({"time": 3.5}));
+    let even = f.position(lamp)[0];
+    f.run("timeline.key.set", json!({"part": lamp, "track": POSITION(), "time": 1.0, "curve": [0.75, 0.0, 1.0, 1.0]}));
+    let doc = f.run("timeline.get", json!({}));
+    assert_eq!(doc["timeline"]["parts"][0]["tracks"][0]["keys"][0]["ease"], "curve", "handles given make the key a curve");
+    f.run("timeline.seek", json!({"time": 3.5}));
+    assert!(f.position(lamp)[0] < even - 0.2, "the curve is slower at first: {} against {even}", f.position(lamp)[0]);
+    f.run("timeline.key.set", json!({"part": lamp, "track": POSITION(), "time": 1.0, "value": [0, 0, 0]}));
+    assert_eq!(
+        f.run("timeline.get", json!({}))["timeline"]["parts"][0]["tracks"][0]["keys"][0]["curve"],
+        json!([0.75, 0.0, 1.0, 1.0]),
+        "a new value keeps the handles"
+    );
+
+    f.run("timeline.set", json!({"frameRate": 24}));
+    assert_eq!(f.session.timeline().map(|d| d.timeline.frame_rate), Some(24));
+}
+
+#[test]
 fn recording_turns_a_moved_part_into_a_key_at_the_playhead() {
     let mut f = Fixture::new("record");
     f.run("prefab.open", json!({"path": "lamp.bprefab"}));
@@ -187,6 +221,13 @@ fn hostile_timeline_params_change_nothing() {
         json!({"part": "0".repeat(32), "track": POSITION(), "value": [0, 0, 0]}),
         json!({"keys": [{"part": lamp, "track": POSITION(), "time": 9.0}], "by": 1.0}),
         json!({"keys": [{"part": lamp, "track": POSITION(), "time": 0.0}], "by": f32::NAN}),
+        json!({"keys": [{"part": lamp, "track": POSITION(), "time": 0.0}], "scale": 0.0}),
+        json!({"keys": [{"part": lamp, "track": POSITION(), "time": 0.0}], "scale": -2.0, "pivot": 1.0}),
+        json!({"keys": [{"part": lamp, "track": POSITION(), "time": 0.0}], "scale": 2.0, "pivot": f32::INFINITY}),
+        json!({"part": lamp, "track": POSITION(), "time": 0.0, "curve": [2.0, 0.0, 0.5, 1.0]}),
+        json!({"part": lamp, "track": POSITION(), "time": 0.0, "curve": [0.5, 0.0, 0.5]}),
+        json!({"frameRate": 0}),
+        json!({"frameRate": 100_000}),
         json!({"text": "{\"format\": \"bayleaf.scene\"}"}),
         json!({"text": "not json"}),
         json!({"length": -1.0}),

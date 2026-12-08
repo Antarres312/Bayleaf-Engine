@@ -18,11 +18,12 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 30,
         "length": 3.0,
         "looping": false,
         "parts": [],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {},
@@ -54,6 +55,7 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 30,
         "length": 3.0,
         "looping": false,
         "parts": [
@@ -108,7 +110,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -199,6 +201,32 @@
       ]
     },
     {
+      "time": 0.0
+    },
+    {
+      "keys": [
+        {
+          "part": "<id 0>",
+          "time": 0.875,
+          "track": {
+            "component": "transform",
+            "field": "rotation"
+          }
+        },
+        {
+          "part": "<id 0>",
+          "time": 1.75,
+          "track": {
+            "component": "transform",
+            "field": "rotation"
+          }
+        }
+      ]
+    },
+    {
+      "dropped": 0
+    },
+    {
       "dropped": 1
     },
     {
@@ -219,6 +247,7 @@
       "recording": true,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 24,
         "length": 3.0,
         "looping": false,
         "parts": [
@@ -228,8 +257,14 @@
               {
                 "keys": [
                   {
-                    "ease": "linear",
-                    "time": 0.0,
+                    "curve": [
+                      0.25,
+                      -0.5,
+                      0.75,
+                      1.5
+                    ],
+                    "ease": "curve",
+                    "time": 0.875,
                     "value": [
                       0,
                       0,
@@ -299,7 +334,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -328,6 +363,7 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 24,
         "length": 3.0,
         "looping": false,
         "parts": [
@@ -337,8 +373,14 @@
               {
                 "keys": [
                   {
-                    "ease": "linear",
-                    "time": 0.0,
+                    "curve": [
+                      0.25,
+                      -0.5,
+                      0.75,
+                      1.5
+                    ],
+                    "ease": "curve",
+                    "time": 0.875,
                     "value": [
                       0,
                       0,
@@ -399,7 +441,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {},

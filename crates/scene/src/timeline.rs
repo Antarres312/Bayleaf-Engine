@@ -21,8 +21,9 @@ use crate::components::{PropertyValue, Scripts};
 
 /// `format` of timeline files.
 pub const FORMAT: &str = "bayleaf.timeline";
-/// Version of the timeline file format.
-pub const VERSION: u32 = 1;
+/// Version of the timeline file format. 2 adds the frame rate keys snap to and keys whose easing
+/// follows a curve of their own.
+pub const VERSION: u32 = 2;
 /// File extension of timeline files.
 pub const EXTENSION: &str = "btimeline";
 
@@ -40,6 +41,14 @@ pub const MAX_NUMBERS: usize = 16;
 pub const MAX_TEXT: usize = 1024;
 /// Keys closer in time than this are at the same moment.
 pub const SAME_TIME: f32 = 0.0005;
+/// Frames a second, for snapping keys, when a timeline does not say.
+pub const FRAME_RATE: u32 = 30;
+/// Most frames a second a timeline counts.
+pub const MAX_FRAME_RATE: u32 = 240;
+/// The handles a key that eases along a curve starts with: gently out and in, as Smooth.
+pub const CURVE: [f32; 4] = [0.33, 0.0, 0.67, 1.0];
+/// How far beyond the two keys' values a curve's handles may reach, as a share of the change.
+pub const CURVE_REACH: f32 = 2.0;
 
 /// How a key's value changes towards the next key's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,18 +61,22 @@ pub enum Ease {
     /// Starts and ends gently (smooth step).
     #[default]
     Smooth,
+    /// Follows the key's own curve, shaped by two handles.
+    Curve,
 }
 
 impl Ease {
-    pub const ALL: [Ease; 3] = [Ease::Step, Ease::Linear, Ease::Smooth];
+    pub const ALL: [Ease; 4] = [Ease::Step, Ease::Linear, Ease::Smooth, Ease::Curve];
 
-    /// How far along (0 to 1) the value is at `t` (0 to 1) of the way to the next key.
-    pub fn progress(self, t: f32) -> f32 {
+    /// How far along (0 to 1, a curve may go past) the value is at `t` (0 to 1) of the way to the
+    /// next key; `curve` gives a curve's handles.
+    pub fn progress(self, t: f32, curve: [f32; 4]) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Ease::Step => 0.0,
             Ease::Linear => t,
             Ease::Smooth => t * t * (3.0 - 2.0 * t),
+            Ease::Curve => bezier(curve, t),
         }
     }
 
@@ -73,8 +86,35 @@ impl Ease {
             Ease::Step => "Step",
             Ease::Linear => "Linear",
             Ease::Smooth => "Smooth",
+            Ease::Curve => "Curve",
         }
     }
+}
+
+/// A curve from (0, 0) to (1, 1) through handles `[x1, y1, x2, y2]`: its height where it is `t`
+/// of the way across. The handles' x is kept within 0 and 1, so the curve never turns back.
+fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
+    let (x1, x2) = (x1.clamp(0.0, 1.0), x2.clamp(0.0, 1.0));
+    let along = |a: f32, b: f32, s: f32| {
+        let r = 1.0 - s;
+        3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+    };
+    // The point of the curve at t across: halve the range until it is found.
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    let mut s = t;
+    for _ in 0..32 {
+        let x = along(x1, x2, s);
+        if (x - t).abs() < 1e-6 {
+            break;
+        }
+        if x < t {
+            low = s;
+        } else {
+            high = s;
+        }
+        s = (low + high) / 2.0;
+    }
+    along(y1, y2, s)
 }
 
 /// What a track animates.
@@ -131,6 +171,22 @@ pub struct Key {
     /// How it eases to the next key.
     #[serde(default)]
     pub ease: Ease,
+    /// The handles of a curve (`ease` `curve`), as `[x1, y1, x2, y2]`: across from 0 (this key's
+    /// moment) to 1 (the next's) and up from 0 (this key's value) to 1 (the next's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<[f32; 4]>,
+}
+
+impl Key {
+    /// A key that eases as `ease` says, with no curve of its own.
+    pub fn new(time: f32, value: Value, ease: Ease) -> Self {
+        Self { time, value, ease, curve: None }
+    }
+
+    /// The handles its curve follows: its own, or [`CURVE`].
+    pub fn handles(&self) -> [f32; 4] {
+        self.curve.unwrap_or(CURVE)
+    }
 }
 
 /// One animated value of a part, with its keys in time order.
@@ -154,7 +210,7 @@ impl Track {
         let Some(next) = self.keys.get(after) else { return Some(key.value.clone()) };
         let span = next.time - key.time;
         let t = if span > 0.0 { (time - key.time) / span } else { 1.0 };
-        Some(blend(&key.value, &next.value, key.ease.progress(t)))
+        Some(blend(&key.value, &next.value, key.ease.progress(t, key.handles())))
     }
 
     /// The index of the key at `time` (within [`SAME_TIME`]).
@@ -207,8 +263,15 @@ pub struct Timeline {
     /// Starts over at its end; otherwise it stays at its last moment.
     #[serde(default)]
     pub looping: bool,
+    /// Frames a second: where keys snap to in the editor.
+    #[serde(default = "frame_rate")]
+    pub frame_rate: u32,
     #[serde(default)]
     pub parts: Vec<Part>,
+}
+
+fn frame_rate() -> u32 {
+    FRAME_RATE
 }
 
 /// One track's value at a moment.
@@ -222,7 +285,7 @@ pub struct Sample<'a> {
 impl Timeline {
     /// An empty timeline for `prefab`, `length` seconds long.
     pub fn new(prefab: &str, length: f32) -> Self {
-        Self { format: FORMAT.to_owned(), version: VERSION, prefab: prefab.to_owned(), length, looping: false, parts: Vec::new() }
+        Self { format: FORMAT.to_owned(), version: VERSION, prefab: prefab.to_owned(), length, looping: false, frame_rate: FRAME_RATE, parts: Vec::new() }
     }
 
     /// Reads a timeline file's text.
@@ -248,6 +311,7 @@ impl Timeline {
     /// track can hold.
     pub fn validate(&self) -> Result<(), String> {
         check_length(self.length)?;
+        check_frame_rate(self.frame_rate)?;
         if self.prefab.is_empty() || self.prefab.len() > 1024 || self.prefab.contains('\0') {
             return Err("a timeline names its prefab, in 1 to 1024 bytes".to_owned());
         }
@@ -272,6 +336,9 @@ impl Timeline {
                 for (k, key) in track.keys.iter().enumerate() {
                     check_time(key.time, self.length)?;
                     check_value(&key.value)?;
+                    if let Some(curve) = key.curve {
+                        check_curve(curve)?;
+                    }
                     if k > 0 && key.time - track.keys[k - 1].time <= SAME_TIME {
                         return Err(format!("the keys of {} are not in time order, or two share a moment", track.target.describe()));
                     }
@@ -308,6 +375,23 @@ impl Timeline {
             .iter()
             .flat_map(|part| part.tracks.iter().filter_map(move |track| Some(Sample { part: part.id, target: &track.target, value: track.value_at(time)? })))
             .collect()
+    }
+}
+
+/// Checks a frame rate: 1 to [`MAX_FRAME_RATE`] frames a second.
+pub fn check_frame_rate(rate: u32) -> Result<(), String> {
+    if (1..=MAX_FRAME_RATE).contains(&rate) { Ok(()) } else { Err(format!("a frame rate is 1 to {MAX_FRAME_RATE} frames a second")) }
+}
+
+/// Checks a curve's handles: finite, across within 0 and 1, up within [`CURVE_REACH`] of the keys.
+pub fn check_curve(curve: [f32; 4]) -> Result<(), String> {
+    let [x1, y1, x2, y2] = curve;
+    let across = |x: f32| (0.0..=1.0).contains(&x);
+    let up = |y: f32| y.is_finite() && (-CURVE_REACH..=1.0 + CURVE_REACH).contains(&y);
+    if across(x1) && across(x2) && up(y1) && up(y2) {
+        Ok(())
+    } else {
+        Err(format!("a curve's handles are [x1, y1, x2, y2]: x from 0 to 1, y from {} to {}", -CURVE_REACH, 1.0 + CURVE_REACH))
     }
 }
 
@@ -514,7 +598,7 @@ mod tests {
     use crate::components::{ScriptRef, Transform};
 
     fn track(target: Target, keys: &[(f32, Value, Ease)]) -> Track {
-        Track { target, keys: keys.iter().map(|(time, value, ease)| Key { time: *time, value: value.clone(), ease: *ease }).collect() }
+        Track { target, keys: keys.iter().map(|(time, value, ease)| Key::new(*time, value.clone(), *ease)).collect() }
     }
 
     fn at(track: &Track, time: f32) -> f64 {
@@ -531,6 +615,24 @@ mod tests {
         assert!(at(&smooth, 0.5) < at(&linear, 0.5), "smooth starts more gently than linear");
         assert!(at(&smooth, 1.5) > at(&linear, 1.5), "and ends more gently");
         assert!((at(&smooth, 1.0) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_curve_follows_its_handles_and_may_overshoot() {
+        let curved = |handles: [f32; 4]| {
+            let mut t = track(Target::field("pointLight", "intensity"), &[(0.0, json!(0.0), Ease::Curve), (2.0, json!(10.0), Ease::Linear)]);
+            t.keys[0].curve = Some(handles);
+            t
+        };
+        let linear = track(Target::field("pointLight", "intensity"), &[(0.0, json!(0.0), Ease::Linear), (2.0, json!(10.0), Ease::Linear)]);
+        let (slow_start, overshoot) = (curved([0.6, 0.0, 1.0, 1.0]), curved([0.2, 0.5, 0.5, 1.8]));
+        assert!(at(&slow_start, 1.0) < at(&linear, 1.0) - 1.0, "handles held back start slowly");
+        assert!(at(&overshoot, 1.5) > 10.0, "a handle above the next key's value goes past it");
+        for curve in [&slow_start, &overshoot] {
+            assert!(at(curve, 0.0).abs() < 1e-4 && (at(curve, 2.0) - 10.0).abs() < 1e-4, "a curve starts and ends on its keys");
+        }
+        let unset = track(Target::field("pointLight", "intensity"), &[(0.0, json!(0.0), Ease::Curve), (2.0, json!(10.0), Ease::Linear)]);
+        assert!(at(&unset, 0.5) < at(&linear, 0.5), "without handles of its own a curve eases in as Smooth does");
     }
 
     #[test]
@@ -557,9 +659,9 @@ mod tests {
     fn placing_a_key_keeps_time_order_and_replaces_one_at_the_same_moment() {
         let mut t = track(Target::field("transform", "scale"), &[]);
         for time in [2.0, 0.5, 1.0] {
-            t.place(Key { time, value: json!(time), ease: Ease::Linear });
+            t.place(Key::new(time, json!(time), Ease::Linear));
         }
-        t.place(Key { time: 1.0002, value: json!(9), ease: Ease::Step });
+        t.place(Key::new(1.0002, json!(9), Ease::Step));
         let times: Vec<f32> = t.keys.iter().map(|k| k.time).collect();
         assert_eq!(times, [0.5, 1.0002, 2.0]);
         assert_eq!(t.keys[1].value, json!(9));
@@ -579,7 +681,7 @@ mod tests {
         let mut late = good();
         late.parts[0].tracks[0].keys[0].time = 3.0;
         let mut unordered = good();
-        unordered.parts[0].tracks[0].keys.push(Key { time: 0.0, value: json!([1, 1, 1]), ease: Ease::Step });
+        unordered.parts[0].tracks[0].keys.push(Key::new(0.0, json!([1, 1, 1]), Ease::Step));
         let mut object = good();
         object.parts[0].tracks[0].keys[0].value = json!({"x": 1});
         let mut twice = good();
@@ -588,10 +690,23 @@ mod tests {
         name.parts[0].tracks[0].target = Target::field("name", "x");
         let mut long = good();
         long.length = f32::INFINITY;
-        for broken in [late, unordered, object, twice, name, long] {
+        let mut backwards = good();
+        backwards.parts[0].tracks[0].keys[0].curve = Some([1.5, 0.0, 0.5, 1.0]);
+        let mut far = good();
+        far.parts[0].tracks[0].keys[0].curve = Some([0.5, 9.0, 0.5, 1.0]);
+        let mut no_frames = good();
+        no_frames.frame_rate = 0;
+        for broken in [late, unordered, object, twice, name, long, backwards, far, no_frames] {
             assert!(broken.validate().is_err(), "{broken:?}");
         }
         assert!(Timeline::from_json(&good().to_json().replace(FORMAT, "bayleaf.scene")).is_err());
+        let first = good().to_json().replace("\"version\": 2", "\"version\": 1").replace(
+            "  \"frameRate\": 30,
+",
+            "",
+        );
+        assert!(!first.contains("frameRate"), "{first}");
+        assert_eq!(Timeline::from_json(&first).map(|t| t.frame_rate), Ok(FRAME_RATE), "a first-version file counts the usual frames");
     }
 
     #[test]

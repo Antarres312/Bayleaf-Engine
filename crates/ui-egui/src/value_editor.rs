@@ -32,14 +32,30 @@ const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
 const AXIS_LABEL_WIDTH: f32 = 14.0;
 
 /// Edits the fields of a component: one row per field, label column on the left.
-/// Text fields with a fixed set of allowed values (`options`) get a choice list.
-pub(crate) fn edit_fields(ui: &mut egui::Ui, value: &mut Value, salt: &str, options: &dyn Fn(&str) -> &'static [&'static str]) -> Outcome {
+/// Text fields with a fixed set of allowed values (`options`) get a choice list. With `keyed`,
+/// each field a keyframe animation can key gets a button that adds its track (while recording),
+/// and the field whose button was pressed is put there.
+pub(crate) fn edit_fields(
+    ui: &mut egui::Ui,
+    value: &mut Value,
+    salt: &str,
+    options: &dyn Fn(&str) -> &'static [&'static str],
+    mut keyed: Option<&mut Option<String>>,
+) -> Outcome {
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
         Value::Object(fields) => {
             for (key, field) in fields.iter_mut() {
-                outcome.merge(row(ui, t, &title_case(key), |ui, label, width| {
+                let title = title_case(key);
+                outcome.merge(row(ui, t, &title, |ui, label, width| {
+                    let mut width = width;
+                    if let Some(keyed) = keyed.as_deref_mut().filter(|_| crate::timeline_view::keyable(field)) {
+                        if key_button(ui, &title) {
+                            *keyed = Some(key.clone());
+                        }
+                        width = (width - 20.0).max(16.0);
+                    }
                     let choices = options(key);
                     match field {
                         Value::String(current) if !choices.is_empty() => choose(ui, current, choices, key, label, width),
@@ -55,6 +71,26 @@ pub(crate) fn edit_fields(ui: &mut egui::Ui, value: &mut Value, salt: &str, opti
         }
     });
     outcome
+}
+
+/// A small diamond button: add this field's track to the keyframe animation being recorded and
+/// key its value at the playhead. Drawn, so it needs no glyph of the font.
+fn key_button(ui: &mut egui::Ui, field: &str) -> bool {
+    let t = theme::tokens(ui);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, ROW_HEIGHT - 4.0), egui::Sense::click());
+    let label = crate::i18n::tf("Add Track for {field}", &[("field", crate::i18n::tl(field))]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let c = rect.center();
+    let color = if response.hovered() || response.has_focus() { t.accent } else { t.text_muted };
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![egui::pos2(c.x, c.y - 5.0), egui::pos2(c.x + 5.0, c.y), egui::pos2(c.x, c.y + 5.0), egui::pos2(c.x - 5.0, c.y)],
+        color,
+        egui::Stroke::NONE,
+    ));
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    }
+    response.on_hover_text(label).clicked()
 }
 
 /// The least width a value gets beside its label; in a narrower panel it goes under the label.
