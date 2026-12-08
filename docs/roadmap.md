@@ -26,8 +26,26 @@ Items earlier milestones left open, and gaps found while building the sample gam
 - **Gathering what is in an area.** Sphere and box queries that give every collider and character
   inside them (not only the first a cast meets), in 3D and in 2D (a circle and a box there), for
   scripts (SDK calls and visual script nodes giving a list of objects) and agents (a
-  `physics.*` command). With them: casts that give every hit along their way, and collision layers
-  (which colliders meet which), so a query, a ray or a body can leave some objects out.
+  `physics.*` command). With them: casts that give every hit along their way, and a query or a ray
+  that takes only some layers (below).
+- **Layers.** Named layers the project defines in Project Settings (up to 32, a few built in: the
+  default one, the player's, triggers), and a layer for each object, chosen in the Inspector and
+  kept by prefabs. Physics filters by them: a table in Project Settings says which layers meet
+  which, for bodies, characters and triggers, in 3D and in 2D; rays, casts and area queries take
+  the layers they look for; contacts and trigger events come only between layers that meet. Scripts
+  read and change an object's layer and pass layer lists to queries (SDK calls and visual script
+  nodes), and agents do the same through commands. Later the same layers choose what a camera
+  draws and what a light lights.
+- **A Keyframes panel fit for work.** Today it is cramped and stiff: in a low docked panel only the
+  first track shows, the end of the ruler is cut off, and the focused key's settings sit below the
+  lanes where a short panel never shows them. Needed: a layout that works at any panel size (the
+  toolbar wrapping or folding into a menu, lanes that scroll on their own while the ruler and the
+  track names stay in place, the key's settings beside the lanes or in the Inspector); zooming and
+  scrolling along time with the wheel and a drag; selecting keys by dragging a box, moving and
+  stretching a selection with the mouse, snapping to frames and to other keys; editing a key's value
+  in place; a curve view for how a value changes between keys, with handles; tracks that fold by
+  part and component; and adding a track by picking a field in the Inspector while recording. Each
+  through `timeline.*` commands, by keyboard as well, with the accessibility check left on.
 - **`scene.render` draws everything the views draw.** It leaves out particles and interfaces and
   always draws time 0, so a headless picture of a scene differs from the Game view.
 - **Scripts change the scene's lighting while playing.** The sky, the light around everything and fog
@@ -41,6 +59,27 @@ Items earlier milestones left open, and gaps found while building the sample gam
   (command errors, the console, the CLI) through the translation system (AA 16 departure).
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
   layout of wrapped text inside fixed-size boxes.
+
+- **A new project's objects get their own IDs.** The starter scene is written from a template with
+  fixed IDs (`crates/engine/src/project_cmds.rs`) that differ only in their last characters, so the
+  Inspector's short ID is the same for every object, and every new project shares the same IDs.
+  Each object gets a fresh ID when the project is made. The command batches and tests that name
+  these IDs (`tests/commands/`) find the objects by name or by an earlier step's result instead.
+
+- **Cameras show what they see in the Scene view.** Today a camera is an icon with, when selected, a
+  line toward where it looks. Instead, thin lines draw its view: for a perspective camera the
+  four edges from its near plane out to its far plane (cut at a distance that keeps a far plane of
+  thousands of units from filling the view) with both planes' outlines, for an orthographic camera
+  the box it sees, and for a 2D camera the rectangle the game shows, at the size its pixels per unit
+  give. The shape follows the Game view's proportions. Unselected cameras draw it faintly, the
+  selected one in the accent colour; both from theme tokens, and hidden with the other helpers.
+
+- **Add Component finds by typing.** Today it is a menu of folders to open one by one. A search field
+  heads it, focused as it opens, so typing starts there at once (as does typing anywhere in the open
+  menu); the list below narrows to components and scripts whose name or folder holds the words,
+  shown with their folder, the best matches first. Arrows move through the results, Enter adds the
+  chosen one and Escape clears the field, then closes. With the field empty the folders are as
+  today; recently added components come first. Screen readers hear how many results there are.
 
 ## M13 Working with Blender
 
@@ -188,7 +227,7 @@ What a larger 3D scene needs to stay fast and look finished.
   - *Objects from the hierarchy*: Find Object Named with the object's name, or an object property
     set to it.
 - **Scripts that draw in the Scene view.** Today only the editor draws helpers over the scene
-  (handles, collider outlines, a camera's frame); a script cannot show its own, such as a patrol
+  (handles, collider outlines, which way a camera looks); a script cannot show its own, such as a patrol
   route, a sight cone or a trigger's reach. Two new built-in events a script may add, in Rust
   scripts and as event nodes of visual scripts: one called for every object with the script each
   time the Scene view draws, and one only while the object is selected. Both run in the editor,
@@ -207,6 +246,14 @@ What a larger 3D scene needs to stay fast and look finished.
   by discipline), each saved to its own file.
 - **Placing comfort.** Snapping to the grid, to surfaces and to vertices while moving; aligning and
   spreading selected objects; saved Scene view cameras.
+- **A view palette in the Scene view.** Beside the tool palette, a second palette of the same kind
+  (on an edge of the view, dragged by its grip to any place on any edge) holds how the view draws,
+  instead of the checkboxes in the toolbar: a drawing mode (Lit, Unlit, Wireframe, Lit with
+  wireframe, Normals, Lighting only), and what shows over the scene (Grid, Colliders, Skeletons,
+  Effects, light and camera icons, cameras' view lines, what scripts draw). A toolbar button shows or
+  hides the palette, remembered with the layout. Each option has a key while the view has focus and
+  says its state to screen readers; `scene.render` takes the same drawing mode, so agents see what
+  the palette shows.
 - **Game view sizes.** The Game view at chosen resolutions and aspect ratios, to check interfaces and
   cameras.
 - **Third-party plugins.** The plugin model `docs/modules.md` leaves open: what a plugin may touch, how
@@ -229,6 +276,51 @@ What a larger 3D scene needs to stay fast and look finished.
   languages first, and how their SDKs are shipped.
 - **Native visual scripts.** The second back end of the visual script compiler planned in M8, if the
   profiler shows scripts still weigh on a frame.
+
+## M19 Large games and content packs
+
+A game of tens or hundreds of gigabytes cannot ship today: an exported game's files are one pack
+(`game.pack`) read whole into memory, or built into the program, and an image or model once loaded
+stays until the game ends. A game needs to choose what is loaded when, by what a scene needs rather
+than by where its files lie: one map wants character A and sound X, another character B and sound
+Y, while the characters share a folder and the sounds another.
+
+- **Content packs.** The project names its packs (Project Settings), and any file is tagged with the
+  packs it belongs to: in the Inspector and the Project panel, on several files at once, a file in
+  as many packs as need it. A file brings what it uses into its packs (a prefab its model, the
+  model's materials, their images) unless another pack the pack builds on already has it. One base
+  pack holds what the main scene needs and every file no pack names, and is always there. The
+  Project panel filters by pack and shows a file's packs; `pack.*` commands do the same for agents.
+- **A scene's packs.** A scene lists the packs it needs (its settings, saved in the scene file).
+  Loading it (as the game starts, from a script, by a Streamed Area) first loads those of them not
+  yet there, on worker threads, and the scene starts when they have arrived; its progress can be
+  read for a loading screen. Unloading the scene lets them go.
+- **Loading and unloading by hand.** Scripts (SDK calls and visual script nodes) and agents load a
+  pack ahead (before a level, behind a menu), read its progress, wait for it, and unload it. A pack
+  stays while anything holds it (a scene, a script's load); when the last lets go, its files are
+  freed unless another loaded pack has them too. Unloading a pack that a loaded scene still uses is
+  refused, saying which scene. Within a loaded pack, files still load when first needed and are freed
+  when nothing uses them, within memory budgets for images, models and sounds, the profiler showing
+  what is loaded, by pack, and its size.
+- **Checking what scenes use.** The editor works out every file a scene uses: through its objects,
+  prefabs, materials, models, interfaces, animations, data files, script properties and visual
+  script nodes that name a file. A check (a panel, `pack.check` for agents, and part of the export
+  check) lists the files a scene uses that none of its packs nor the base has, each with a way to
+  add it to a pack, and packs no scene uses. A file a script names only while playing cannot be
+  seen ahead: playing in the editor with packs as exported (a toggle) loads only what the scene's
+  packs hold, and a file asked for from a pack not loaded is an error in the console that names the
+  file and the packs that have it.
+- **Packs on disk.** Each pack exports to its own file, with a table of contents at its start and
+  each file compressed on its own, read in parts and never whole (the web reads them by range). A
+  file in several packs goes once into a shared pack that they build on, or is copied into each,
+  as the project chooses; the export report lists every pack's size and what it holds, largest
+  first.
+- **Packs added later.** Packs installed after the game (extra content) that it finds and opens,
+  their scenes then listed; updates that replace only the packs that changed, each pack carrying a
+  version and a hash of its contents so the game refuses one that does not match.
+
+The feature's user-visible names are checked and recorded in `docs/feature-names.md` before it is
+built.
 
 ## Later
 
