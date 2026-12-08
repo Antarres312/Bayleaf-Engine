@@ -578,10 +578,9 @@ impl Renderer {
         for path in &self.paths {
             path.globals(frame, &mut globals);
         }
-        let clusters = crate::clusters::build(&frame.lights, &frame.camera);
+        let clusters = self.cluster_textures.update(queue, &frame.lights, &frame.camera);
         globals.clusters = clusters.params;
         globals.depth_row = clusters.depth_row;
-        self.cluster_textures.write(queue, &clusters);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame);
 
@@ -1143,6 +1142,9 @@ fn joint_texture(device: &wgpu::Device, rows: u32) -> wgpu::Texture {
 struct ClusterTextures {
     lights: wgpu::Texture,
     table: wgpu::Texture,
+    /// The lights and camera the textures were last filled for, and their clusters.
+    made_for: Option<(Vec<crate::extract::LightItem>, crate::extract::CameraView)>,
+    clusters: crate::clusters::Clusters,
 }
 
 impl ClusterTextures {
@@ -1162,10 +1164,23 @@ impl ClusterTextures {
         Self {
             lights: texture("bayleaf cluster lights", 4, crate::clusters::MAX_EXTRA_LIGHTS as u32, wgpu::TextureFormat::Rgba32Float),
             table: texture("bayleaf cluster table", crate::clusters::TABLE_WIDTH, crate::clusters::TABLE_ROWS, wgpu::TextureFormat::R32Uint),
+            made_for: None,
+            clusters: crate::clusters::Clusters::default(),
         }
     }
 
-    /// Uploads `clusters`; with no lights past the first, the shaders read neither texture.
+    /// The clusters of `lights` seen by `camera`, found and uploaded again only when either changed.
+    fn update(&mut self, queue: &wgpu::Queue, lights: &[crate::extract::LightItem], camera: &crate::extract::CameraView) -> &crate::clusters::Clusters {
+        if !self.made_for.as_ref().is_some_and(|(l, c)| l.as_slice() == lights && c == camera) {
+            self.clusters = crate::clusters::build(lights, camera);
+            self.write(queue, &self.clusters);
+            self.made_for = Some((lights.to_vec(), *camera));
+        }
+        &self.clusters
+    }
+
+    /// Uploads `clusters`, the table's rows they fill; with no lights past the first, the shaders
+    /// read neither texture.
     fn write(&self, queue: &wgpu::Queue, clusters: &crate::clusters::Clusters) {
         if clusters.lights.is_empty() {
             return;
@@ -1178,12 +1193,10 @@ impl ClusterTextures {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * 16), rows_per_image: Some(rows) },
             wgpu::Extent3d { width: 4, height: rows, depth_or_array_layers: 1 },
         );
-        let (width, height) = (crate::clusters::TABLE_WIDTH, crate::clusters::TABLE_ROWS);
-        let mut table = clusters.table.clone();
-        table.resize((width * height) as usize, 0);
+        let (width, height) = (crate::clusters::TABLE_WIDTH, clusters.rows());
         queue.write_texture(
             at(&self.table),
-            bytemuck::cast_slice(&table),
+            bytemuck::cast_slice(&clusters.table),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );

@@ -4,12 +4,13 @@
 const MAX_LIGHTS: u32 = 8u;
 const MAX_LIGHTS_2D: u32 = 32u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
-// cluster takes in its table (its count, then the lights in it).
+// table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
 const CLUSTER_TILES_Y: u32 = 9u;
 const CLUSTER_SLICES: u32 = 24u;
-const CLUSTER_SLOTS: u32 = 32u;
+const CLUSTER_MAX_LIGHTS: u32 = 31u;
 const CLUSTER_TABLE_WIDTH: u32 = 1024u;
+const CLUSTER_HEADER: u32 = 4096u;
 
 struct Light {
     // xyz: direction the light travels (directional and spot lights); w: 0 directional, 1 point, 2 spot
@@ -90,34 +91,36 @@ struct Globals {
 
 // Point and spot lights past `globals.lights`, four texels (a Light) a row.
 @group(0) @binding(2) var cluster_lights: texture_2d<f32>;
-// For each cluster, CLUSTER_SLOTS texels: how many of those lights reach it, then which.
+// First a texel a cluster: where its lights start after CLUSTER_HEADER (shifted up by 8 bits) and
+// how many of those lights reach it (the low 8 bits); then the clusters' lights, one after another.
 @group(0) @binding(3) var cluster_table: texture_2d<u32>;
 
-// The first table texel of the cluster holding `pos`, seen at `screen` (0 to 1 from the top left).
+// The cluster holding `pos`, seen at `screen` (0 to 1 from the top left): its texel at the table's
+// start, 0 (no lights) when there are no lights past the first.
 fn bl_cluster(pos: vec3<f32>, screen: vec2<f32>) -> u32 {
+    if (globals.clusters.x < 0.5) {
+        return 0u;
+    }
     let near = globals.clusters.y;
     let depth = dot(globals.depth_row.xyz, pos) + globals.depth_row.w;
     let z = min(u32(max(log(max(depth, near) / near) * globals.clusters.z, 0.0)), CLUSTER_SLICES - 1u);
     let x = min(u32(clamp(screen.x, 0.0, 1.0) * f32(CLUSTER_TILES_X)), CLUSTER_TILES_X - 1u);
     let y = min(u32(clamp(screen.y, 0.0, 1.0) * f32(CLUSTER_TILES_Y)), CLUSTER_TILES_Y - 1u);
-    return ((z * CLUSTER_TILES_Y + y) * CLUSTER_TILES_X + x) * CLUSTER_SLOTS;
+    return bl_cluster_texel((z * CLUSTER_TILES_Y + y) * CLUSTER_TILES_X + x);
 }
 
 fn bl_cluster_texel(at: u32) -> u32 {
     return textureLoad(cluster_table, vec2<i32>(i32(at % CLUSTER_TABLE_WIDTH), i32(at / CLUSTER_TABLE_WIDTH)), 0).x;
 }
 
-// How many lights the cluster starting at texel `cluster` holds.
+// How many lights `cluster` (from bl_cluster) holds.
 fn bl_cluster_count(cluster: u32) -> u32 {
-    if (globals.clusters.x < 0.5) {
-        return 0u;
-    }
-    return min(bl_cluster_texel(cluster), CLUSTER_SLOTS - 1u);
+    return min(cluster & 0xffu, CLUSTER_MAX_LIGHTS);
 }
 
-// The `i`th light the cluster starting at texel `cluster` holds.
+// The `i`th light `cluster` (from bl_cluster) holds.
 fn bl_cluster_light(cluster: u32, i: u32) -> Light {
-    let y = i32(bl_cluster_texel(cluster + 1u + i));
+    let y = i32(bl_cluster_texel(CLUSTER_HEADER + (cluster >> 8u) + i));
     return Light(
         textureLoad(cluster_lights, vec2<i32>(0, y), 0),
         textureLoad(cluster_lights, vec2<i32>(1, y), 0),

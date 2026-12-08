@@ -1533,18 +1533,24 @@ fn copies_of_one_shape_and_look_draw_in_one_call() {
 #[test]
 fn every_one_of_many_small_lights_lights_the_floor_it_reaches_and_not_between() {
     let Some(gpu) = gpu() else { return };
-    // Seven rows of seven small lights low over the floor, far more than light every point.
-    let spots: Vec<Vec3> = (0..49).map(|i| Vec3::new((i % 7) as f32 * 2.0 - 6.0, 0.5, (i / 7) as f32 * 2.0 - 6.0)).collect();
-    let lights: Vec<_> = spots.iter().map(|p| ("pointLight", json!({"color": [1, 1, 1], "intensity": 5, "range": 0.9}), p.to_array(), [0.0; 3])).collect();
-    let frame = extract(&floor_scene(&lights), top_down(), OPTIONS);
-    assert_eq!(frame.lights.len(), 49, "every light reaches the frame");
-    let image = gpu.render(&frame, 128, 128).unwrap();
-    let at = |p: Vec3| {
-        let (x, y) = camera_pixel(&frame.camera, p, 128);
-        brightness(image.pixel(x, y).unwrap())
-    };
-    for spot in &spots {
-        let (under, between) = (at(spot.with_y(0.0)), at(Vec3::new(spot.x + 1.0, 0.0, spot.z + 1.0)));
-        assert!(under > between + 60, "the light at {spot} lights the floor under it ({under}), not between ({between})");
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 128, 128);
+    // Seven rows of seven small lights low over the floor, far more than light every point; then
+    // the same lights moved to between where they were, drawn by the same renderer.
+    for shift in [0.0, 1.0] {
+        let spots: Vec<Vec3> = (0..49).map(|i| Vec3::new((i % 7) as f32 * 2.0 - 6.0 + shift, 0.5, (i / 7) as f32 * 2.0 - 6.0 + shift)).collect();
+        let lights: Vec<_> = spots.iter().map(|p| ("pointLight", json!({"color": [1, 1, 1], "intensity": 5, "range": 0.9}), p.to_array(), [0.0; 3])).collect();
+        let frame = extract(&floor_scene(&lights), top_down(), OPTIONS);
+        assert_eq!(frame.lights.len(), 49, "every light reaches the frame");
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        let image = gpu.read_back(&target).unwrap();
+        let at = |p: Vec3| {
+            let (x, y) = camera_pixel(&frame.camera, p, 128);
+            brightness(image.pixel(x, y).unwrap())
+        };
+        for spot in &spots {
+            let (under, between) = (at(spot.with_y(0.0)), at(Vec3::new(spot.x - 1.0, 0.0, spot.z - 1.0)));
+            assert!(under > between + 60, "the light at {spot} lights the floor under it ({under}), not where it was or between ({between})");
+        }
     }
 }

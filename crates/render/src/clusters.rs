@@ -2,8 +2,10 @@
 //! point and spot lights are sorted into clusters, the view cut into tiles across the screen and
 //! slices of depth, so each pixel works out only the lights that can reach its cluster. The
 //! clusters are found here, on the CPU, and handed to the shaders in two textures (which every
-//! device reads, the web's included): the lights, four texels each, and each cluster's count and
-//! the lights in it.
+//! device reads, the web's included): the lights, four texels each, and a table of each cluster's
+//! lights. The table starts with one texel a cluster (where its lights start in the list after,
+//! and how many), so a frame uploads only the rows its lights fill, and nothing when they and the
+//! camera stay as they were.
 
 use bayleaf_core::math::{Vec3, Vec4};
 
@@ -14,14 +16,19 @@ pub const TILES_X: u32 = 16;
 pub const TILES_Y: u32 = 9;
 pub const SLICES: u32 = 24;
 pub const CLUSTERS: usize = (TILES_X * TILES_Y * SLICES) as usize;
-/// Texels a cluster takes in the table: its count, then up to one less lights.
-pub const SLOTS: usize = 32;
+/// Most lights a cluster holds: those nearest the camera.
+pub const MAX_PER_CLUSTER: usize = 31;
 /// Lights past the first [`MAX_LIGHTS`] a frame draws.
 pub const MAX_EXTRA_LIGHTS: usize = 1016;
 /// Texels across a row of the cluster table.
 pub const TABLE_WIDTH: u32 = 1024;
-/// Rows of the cluster table.
-pub const TABLE_ROWS: u32 = (CLUSTERS * SLOTS).div_ceil(TABLE_WIDTH as usize) as u32;
+/// Rows of the table's start, one texel a cluster: where its lights start after the start's rows
+/// (shifted up by 8 bits), and how many there are (the low 8 bits).
+pub const HEADER_ROWS: u32 = CLUSTERS.div_ceil(TABLE_WIDTH as usize) as u32;
+/// Rows of the whole cluster table, the start's and room for every cluster full.
+pub const TABLE_ROWS: u32 = HEADER_ROWS + (CLUSTERS * MAX_PER_CLUSTER).div_ceil(TABLE_WIDTH as usize) as u32;
+/// Texels of the table's start.
+const HEADER: usize = HEADER_ROWS as usize * TABLE_WIDTH as usize;
 /// The nearest depth the slices start from, in world units.
 const NEAR: f32 = 0.1;
 
@@ -30,7 +37,8 @@ const NEAR: f32 = 0.1;
 pub struct Clusters {
     /// The lights past the first [`MAX_LIGHTS`], four texels each, as the shaders read them.
     pub lights: Vec<[f32; 4]>,
-    /// For each cluster, [`SLOTS`] texels: how many lights it holds, then their indices in `lights`.
+    /// The table: its start (a texel a cluster, see [`HEADER_ROWS`]), then the clusters' lights
+    /// (indices in `lights`) one after another, filled out to whole rows of [`TABLE_WIDTH`].
     pub table: Vec<u32>,
     /// x: lights in `lights`, y: where the slices start, z: slices per unit of the depth's
     /// logarithm, w: 0.
@@ -42,13 +50,18 @@ pub struct Clusters {
 impl Clusters {
     /// How many lights cluster `index` holds.
     pub fn count(&self, index: usize) -> usize {
-        self.table.get(index * SLOTS).map_or(0, |c| *c as usize)
+        self.table.get(index).map_or(0, |c| (*c & 0xff) as usize)
     }
 
     /// The lights (indices into all of the frame's lights) cluster `index` holds.
     pub fn lights_in(&self, index: usize) -> Vec<usize> {
-        let count = self.count(index);
-        self.table[index * SLOTS + 1..index * SLOTS + 1 + count].iter().map(|i| *i as usize + MAX_LIGHTS).collect()
+        let first = HEADER + self.table.get(index).map_or(0, |c| (*c >> 8) as usize);
+        self.table[first..first + self.count(index)].iter().map(|i| *i as usize + MAX_LIGHTS).collect()
+    }
+
+    /// The table's rows with something in them, the ones to upload.
+    pub fn rows(&self) -> u32 {
+        (self.table.len() / TABLE_WIDTH as usize) as u32
     }
 
     /// The cluster a point `depth` units into the view, at `screen` (0 to 1 across, and down), is in.
@@ -68,7 +81,7 @@ fn slice(depth: f32, near: f32, per_log: f32) -> u32 {
 }
 
 /// The clusters of `lights` (the frame's, sun-like first) past the first [`MAX_LIGHTS`], seen by
-/// `camera`. A cluster holds at most [`SLOTS`] - 1 lights, the nearest the camera first.
+/// `camera`. A cluster holds at most [`MAX_PER_CLUSTER`] lights, the nearest the camera first.
 pub fn build(lights: &[LightItem], camera: &CameraView) -> Clusters {
     let view = camera.view;
     let row = view.row(2);
@@ -80,7 +93,10 @@ pub fn build(lights: &[LightItem], camera: &CameraView) -> Clusters {
     // The slices reach from near the eye to the farthest any light reaches.
     let far = extra.iter().map(|l| -view.transform_point3(l.position).z + l.range.max(0.0)).fold(NEAR * 2.0, f32::max);
     let per_log = SLICES as f32 / (far / NEAR).ln().max(1e-3);
-    let mut table = vec![0u32; CLUSTERS * SLOTS];
+    // Each cluster's lights, in the lights' order (the nearest first), with room for as many as
+    // it holds, and their count.
+    let mut held = vec![0u32; CLUSTERS * MAX_PER_CLUSTER];
+    let mut counts = vec![0u32; CLUSTERS];
     let mut texels = Vec::with_capacity(extra.len() * 4);
     let perspective = camera.proj.w_axis.w == 0.0;
     for (index, light) in extra.iter().enumerate() {
@@ -119,16 +135,29 @@ pub fn build(lights: &[LightItem], camera: &CameraView) -> Clusters {
         for z in first_slice..=last_slice {
             for y in tile(lo[1], TILES_Y)..=tile(hi[1], TILES_Y) {
                 for x in tile(lo[0], TILES_X)..=tile(hi[0], TILES_X) {
-                    let at = ((z * TILES_Y + y) * TILES_X + x) as usize * SLOTS;
-                    let count = table[at] as usize;
-                    if count < SLOTS - 1 {
-                        table[at + 1 + count] = index as u32;
-                        table[at] += 1;
+                    let cluster = ((z * TILES_Y + y) * TILES_X + x) as usize;
+                    let count = counts[cluster] as usize;
+                    if count < MAX_PER_CLUSTER {
+                        held[cluster * MAX_PER_CLUSTER + count] = index as u32;
+                        counts[cluster] += 1;
                     }
                 }
             }
         }
     }
+    // The start: where each cluster's lights begin, and how many; then the lights, cluster by cluster.
+    let total = counts.iter().sum::<u32>() as usize;
+    let mut table = Vec::with_capacity(HEADER + total.div_ceil(TABLE_WIDTH as usize) * TABLE_WIDTH as usize);
+    let mut first = 0u32;
+    for count in &counts {
+        table.push((first << 8) | count);
+        first += count;
+    }
+    table.resize(HEADER, 0);
+    for (cluster, count) in counts.iter().enumerate() {
+        table.extend_from_slice(&held[cluster * MAX_PER_CLUSTER..cluster * MAX_PER_CLUSTER + *count as usize]);
+    }
+    table.resize(table.capacity(), 0);
     Clusters { lights: texels, table, params: [extra.len() as f32, NEAR, per_log, 0.0], depth_row }
 }
 
@@ -169,6 +198,7 @@ mod tests {
         assert!(away.is_empty(), "{away:?}");
         let busiest = (0..CLUSTERS).map(|c| clusters.count(c)).max().unwrap_or(0);
         assert!(busiest < 12, "a cluster holds only the few lights near it: {busiest}");
+        assert!(clusters.rows() < TABLE_ROWS / 4, "a few small lights fill only a few of the table's rows: {}", clusters.rows());
     }
 
     #[test]

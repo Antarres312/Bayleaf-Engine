@@ -498,7 +498,7 @@ pub enum LightKind {
     Spot,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightItem {
     pub kind: LightKind,
     /// World-space position (point and spot lights).
