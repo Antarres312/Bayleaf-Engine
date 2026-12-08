@@ -425,8 +425,9 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         let (color, alpha) = (fields[0].clone(), fields[1].clone());
         fields = vec!["vec3<f32>(0.0)".to_owned(), "0.0".to_owned(), "1.0".to_owned(), color, alpha];
     }
-    // Material graphs keep the surface's own normal.
+    // Material graphs keep the surface's own normal, and all the light from around.
     fields.push("s.normal".to_owned());
+    fields.push("1.0".to_owned());
     let opacity = if custom { "alpha" } else { "opacity" };
     let transparent = graph.link_into(output.id, opacity).is_some() || graph.value(output.id, opacity).and_then(bayleaf_graph::as_f32).is_some_and(|v| v < 1.0);
     let width = graph.value(output.id, "outlineWidth").and_then(bayleaf_graph::as_f32).filter(|w| w.is_finite() && *w > 0.0);

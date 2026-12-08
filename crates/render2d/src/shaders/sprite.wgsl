@@ -7,7 +7,8 @@
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
-    @location(11) uv: vec2<f32>,
+    // xy: the texture coordinates (zw, a model's second set, is not read here).
+    @location(11) uv: vec4<f32>,
 };
 
 struct InstanceIn {
@@ -37,7 +38,7 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     out.clip = globals.view_proj * world;
     out.world_pos = world.xyz;
     out.color = i.color;
-    out.uv = v.uv * i.uv_rect.zw + i.uv_rect.xy;
+    out.uv = v.uv.xy * i.uv_rect.zw + i.uv_rect.xy;
     let far = i.uv_rect.xy + i.uv_rect.zw;
     out.frame = vec4<f32>(min(i.uv_rect.xy, far), max(i.uv_rect.xy, far));
     return out;

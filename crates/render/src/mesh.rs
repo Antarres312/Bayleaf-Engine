@@ -10,16 +10,20 @@ pub struct Vertex {
     pub normal: [f32; 3],
     /// Texture coordinates: 0..1 across a face, (0, 0) at the top left of an image.
     pub uv: [f32; 2],
+    /// The second set of texture coordinates: the first again when the model has none.
+    pub uv2: [f32; 2],
     /// A skinned model's vertex: the four bindings it follows (indices into its skin's matrices)
     /// and their weights. Unused (zero weights) for shapes and models drawn as they are.
     pub joints: [u16; 4],
     pub weights: [f32; 4],
+    /// Times the item's colour (linear RGBA): white unless the model has vertex colours.
+    pub color: [f32; 4],
 }
 
 impl Vertex {
-    /// A vertex that follows no joints.
+    /// A white vertex that follows no joints, with one set of texture coordinates.
     pub fn new(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> Self {
-        Self { position, normal, uv, joints: [0; 4], weights: [0.0; 4] }
+        Self { position, normal, uv, uv2: uv, joints: [0; 4], weights: [0.0; 4], color: [1.0; 4] }
     }
 }
 
@@ -53,6 +57,8 @@ pub(crate) fn shape_mesh(shape: Shape) -> std::sync::Arc<bayleaf_assets::MeshDat
                     id: 0x5a4e_0000_0000_0000 | ((index as u64) << 1) | 1,
                     normals: built.vertices.iter().map(|v| v.normal).collect(),
                     uvs: built.vertices.iter().map(|v| v.uv).collect(),
+                    uvs2: Vec::new(),
+                    colors: Vec::new(),
                     min: positions.iter().fold([f32::MAX; 3], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].min(p[2])]),
                     max: positions.iter().fold([f32::MIN; 3], |m, p| [m[0].max(p[0]), m[1].max(p[1]), m[2].max(p[2])]),
                     positions,

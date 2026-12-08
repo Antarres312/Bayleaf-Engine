@@ -4260,3 +4260,66 @@ fn settings_with(settings: &Value, import: Value) -> Value {
     settings["import"] = import;
     settings
 }
+
+#[test]
+fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leaves_out() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-material-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    // Two parts: a masked, glowing, occluded leaf with a moved image, and unlit blended glass.
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets/gltf-material.gltf");
+    std::fs::copy(source, dir.join("models/leaf.gltf")).unwrap();
+    let placed = registry.execute(&mut session, "scene.file.place", &json!({"path": "models/leaf.gltf"})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+
+    let made = registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id})).unwrap();
+    let material = made["material"].as_str().unwrap().to_owned();
+    assert!(material.starts_with("models/") && material.ends_with(".bmaterial"), "beside the model: {made}");
+    assert_eq!(session.scene().component(id, "mesh").unwrap()["material"], material.as_str(), "the mesh uses it");
+    // The image inside the file is now a file of the project the graph reads.
+    let images: Vec<String> = made["images"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
+    assert_eq!(images.len(), 1, "{made}");
+    let image = bayleaf_render::assets::load_image(&dir.join(&images[0])).unwrap();
+    assert_eq!((image.width, image.height), (2, 2));
+    let opened = registry.execute(&mut session, "graph.open", &json!({"path": dir.join(&material)})).unwrap();
+    assert!(opened["problems"].as_array().unwrap().is_empty(), "{opened}");
+    assert!(opened.to_string().contains(&images[0]), "the graph reads the image");
+    let left_out = made["leftOut"].to_string();
+    for what in ["occlusion", "cutting out", "back faces", "second texture coordinates"] {
+        assert!(left_out.contains(what), "{what} is named as left out: {left_out}");
+    }
+    // One undo step puts the mesh back on the model's own material.
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert!(session.scene().component(id, "mesh").unwrap()["material"].as_str().unwrap_or_default().is_empty());
+
+    // The second part: unlit and blended, without images.
+    let glass = registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id, "part": 1})).unwrap();
+    assert!(glass["images"].as_array().unwrap().is_empty());
+    assert!(glass["leftOut"].to_string().contains("unlit"), "{glass}");
+    assert_ne!(glass["material"], made["material"], "a file of its own");
+
+    // A part the model does not have, and a mesh without a model, are refused.
+    assert!(registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id, "part": 9})).is_err());
+    let cube = registry
+        .execute(
+            &mut session,
+            "scene.object.create",
+            &json!({"name": "Cube", "components": {"mesh": {"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
+        )
+        .unwrap();
+    let cube = bayleaf_core::StableId::parse_hex(cube["id"].as_str().unwrap()).unwrap();
+    assert!(registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": cube})).is_err());
+
+    // Confined to read the project but write elsewhere: refused, and nothing is written.
+    let before = std::fs::read_dir(dir.join("models")).unwrap().count();
+    let elsewhere = std::env::temp_dir().join(format!("bayleaf-model-material-elsewhere-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&elsewhere)).unwrap()));
+    assert!(registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id})).is_err());
+    assert_eq!(std::fs::read_dir(dir.join("models")).unwrap().count(), before);
+    std::fs::remove_dir_all(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}

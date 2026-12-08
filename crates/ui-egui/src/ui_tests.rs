@@ -5241,3 +5241,22 @@ fn with_a_gpu_the_frame_readout_shows_over_the_game_with_the_rows_chosen_and_hid
     assert!(readout(&harness).is_none() && !harness.state().session.profiler().is_watching(), "hidden again, and nothing is gathered");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_mesh_drawing_a_model_by_its_own_material_offers_that_material_as_a_graph() {
+    let (mut harness, dir) = project_harness("model-material");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets/gltf-material.gltf");
+    std::fs::copy(source, dir.join("leaf.gltf")).unwrap();
+    let placed = harness.state_mut().dispatch("scene.file.place", &json!({ "path": "leaf.gltf" }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    harness.get_by_label("Material Graph from Model").click();
+    harness.run();
+    let material = harness.state().session.scene().component(id, "mesh").unwrap()["material"].as_str().unwrap_or_default().to_owned();
+    assert!(material.ends_with(".bmaterial") && dir.join(&material).is_file(), "the mesh uses the new graph: {material:?}");
+    // With a material of its own chosen, the button is gone; the Edit button opens it instead.
+    assert!(harness.query_by_label("Material Graph from Model").is_none());
+    assert!(harness.query_by_label("Edit material").is_some());
+    std::fs::remove_dir_all(&dir).ok();
+}

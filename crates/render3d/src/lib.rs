@@ -605,15 +605,24 @@ fn mesh_pipeline_build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, sha
     })
 }
 
-/// The built-in surface: the mesh component's colour, metallic and roughness.
-const DEFAULT_SURFACE: &str = "fn surface(s: SurfaceIn) -> Surface {
-    let image = textureSample(t0, material_sampler, s.uv);
-    // glTF images: roughness in green and metallic in blue (t1), a tangent-space normal map (t2).
-    // Both hold plain numbers, not colours, and are bound to be read as stored.
-    let metal_rough = textureSample(t1, material_sampler, s.uv).rgb;
-    let mapped = textureSample(t2, material_sampler, s.uv).rgb * 2.0 - vec3<f32>(1.0);
-    let normal = bl_normal_map(s.normal, s.position, s.uv, mapped);
-    return Surface(s.color.rgb * image.rgb, s.params.x * metal_rough.b, s.params.y * metal_rough.g, vec3<f32>(0.0), s.color.a * image.a, normal);
+/// The built-in surface: the mesh component's colour, metallic and roughness, and a model's own
+/// material's images.
+const DEFAULT_SURFACE: &str = "// The texture coordinates image slot `slot` reads: the second set when its bit says so.
+fn bl_slot_uv(s: SurfaceIn, slot: u32) -> vec2<f32> {
+    return select(s.uv, s.uv2, ((u32(s.look.x) >> slot) & 1u) == 1u);
+}
+fn surface(s: SurfaceIn) -> Surface {
+    let image = textureSample(t0, material_sampler, bl_slot_uv(s, 0u));
+    // glTF images: roughness in green and metallic in blue (t1), a tangent-space normal map (t2),
+    // occlusion in red (t3). They hold plain numbers, not colours, and are bound to be read as
+    // stored. The light given off is a colour (t4).
+    let metal_rough = textureSample(t1, material_sampler, bl_slot_uv(s, 1u)).rgb;
+    let normal_uv = bl_slot_uv(s, 2u);
+    let mapped = textureSample(t2, material_sampler, normal_uv).rgb * 2.0 - vec3<f32>(1.0);
+    let normal = bl_normal_map(s.normal, s.position, normal_uv, mapped);
+    let occluded = textureSample(t3, material_sampler, bl_slot_uv(s, 3u)).r;
+    let glow = s.glow.rgb * textureSample(t4, material_sampler, bl_slot_uv(s, 4u)).rgb;
+    return Surface(s.color.rgb * image.rgb, s.params.x * metal_rough.b, s.params.y * metal_rough.g, glow, s.color.a * image.a, normal, 1.0 + s.glow.a * (occluded - 1.0));
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;

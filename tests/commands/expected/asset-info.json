@@ -288,7 +288,7 @@
         ],
         [
           "Material",
-          "its own colour, a 4 × 2 image, metallic 1.00, roughness 1.00"
+          "its own colour, a 4 × 2 image, a normal map, metallic 1.00, roughness 1.00"
         ]
       ],
       "text": null

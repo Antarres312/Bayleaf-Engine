@@ -430,6 +430,7 @@ impl Particles {
                     textures: if unlit || material.is_none() { vec![image.clone()] } else { Vec::new() },
                     part: None,
                     additive: e.blend == "additive",
+                    look: bayleaf_render::Look::PLAIN,
                     uv_rect,
                     skin: None,
                     sprite,

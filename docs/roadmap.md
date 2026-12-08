@@ -265,6 +265,12 @@ the model loads again when the file is exported over. What is missing:
   threshold, or blended) and double sides, the occlusion image, vertex colours, a second set of
   texture coordinates, moved and scaled textures, and unlit materials. A command turns a model's
   material into a `.bmaterial` graph to edit further.
+  (Done: all of these are read and drawn; one-sided materials hide their back faces and mirrored
+  nodes keep their fronts. A material moves its texture coordinates once, by its first moved
+  image, and names any other image moved differently. `scene.mesh.materialGraph`, the Mesh card's
+  Material Graph from Model, writes the graph and the images; it names what a graph cannot do yet:
+  normal maps, occlusion, cutting out by alpha, hidden back faces, unlit, the second texture
+  coordinates. Left: shadows of a material cut out by alpha are still whole.)
 - **Lights and cameras from the file.** Point, spot and sun lights (with Blender's watts turned into
   the engine's units, documented) and cameras, when a model is placed as objects.
 - **Shape keys.** glTF morph targets (faces, correctives), weighted by animations and by scripts.

@@ -1,7 +1,7 @@
 //! CPU side of a frame: what to draw, from where, and which object a screen point hits.
 
 use bayleaf_core::StableId;
-use bayleaf_core::math::{DMat4, DVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
+use bayleaf_core::math::{DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
 use bayleaf_scene::Scene;
 use std::sync::Arc;
 
@@ -326,6 +326,33 @@ pub struct DrawItem {
     pub skin: Option<Arc<Skin>>,
     /// A sprite: drawn by the 2D path, in this order; `None` for 3D shapes.
     pub sprite: Option<SpriteOrder>,
+    /// What a model's own material adds; [`Look::PLAIN`] for everything else.
+    pub look: Look,
+}
+
+/// What a model's own material adds to an item: light given off, ambient occlusion (its image in
+/// texture slot 3, the light given off's in slot 4), how alpha is used, sides, and which texture
+/// coordinates its images read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Light given off (linear RGB, may pass 1).
+    pub emissive: Vec3,
+    /// How much of the occlusion image applies: 0 none, 1 all.
+    pub occlusion: f32,
+    /// How alpha is used; `None` blends when the colour or material is see-through.
+    pub alpha: Option<bayleaf_assets::AlphaMode>,
+    /// Both sides of its triangles show; else only the front.
+    pub double_sided: bool,
+    /// A bit for each texture slot that reads the second set of texture coordinates, and bit 5
+    /// when `uv_rect` and `uv_rotation` move the second set instead of the first.
+    pub second_uvs: u8,
+    /// Radians the texture coordinates turn (counter-clockwise) after `uv_rect`'s scale.
+    pub uv_rotation: f32,
+}
+
+impl Look {
+    /// Nothing added: both sides show, alpha as the colour says.
+    pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0 };
 }
 
 /// Where a sprite draws among the others (see the Sprite component).
@@ -369,6 +396,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         textures: image.clone().map(|i| vec![Some(i)]).unwrap_or_default(),
         part: None,
         additive: false,
+        look: Look::PLAIN,
         uv_rect: WHOLE_IMAGE,
         skin: None,
         sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
@@ -410,11 +438,18 @@ impl DrawItem {
     }
 
     pub fn is_transparent(&self) -> bool {
-        self.unlit
-            || match &self.material {
-                Some(material) => material.transparent,
-                None => self.color.w < 1.0,
+        use bayleaf_assets::AlphaMode;
+        match self.look.alpha {
+            Some(AlphaMode::Opaque | AlphaMode::Mask(_)) => false,
+            Some(AlphaMode::Blend) => true,
+            None => {
+                self.unlit
+                    || match &self.material {
+                        Some(material) => material.transparent,
+                        None => self.color.w < 1.0,
+                    }
             }
+        }
     }
 }
 
@@ -830,6 +865,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 mesh: model.clone(),
                 part: None,
                 additive: false,
+                look: Look::PLAIN,
                 uv_rect: WHOLE_IMAGE,
                 skin,
                 sprite: None,
@@ -883,6 +919,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 textures,
                 part: None,
                 additive: false,
+                look: Look::PLAIN,
                 uv_rect,
                 skin: None,
                 sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
@@ -998,7 +1035,21 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
     item.color *= Vec4::from(own.base_color);
     item.metallic = own.metallic;
     item.roughness = own.roughness;
-    item.textures = vec![own.image.clone(), own.metal_roughness.clone(), own.normal.clone()];
+    item.unlit = own.unlit;
+    item.textures = vec![own.image.clone(), own.metal_roughness.clone(), own.normal.clone(), own.occlusion.clone(), own.emissive_image.clone()];
+    let mut second_uvs = own.second_uvs & 0b1_1111;
+    if let Some(t) = own.uv_transform {
+        item.uv_rect = [t.offset[0], t.offset[1], t.scale[0], t.scale[1]];
+        second_uvs |= t.set.min(1) << 5;
+    }
+    item.look = Look {
+        emissive: Vec3::from(own.emissive),
+        occlusion: if own.occlusion.is_some() { own.occlusion_strength } else { 0.0 },
+        alpha: Some(own.alpha),
+        double_sided: own.double_sided,
+        second_uvs,
+        uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
+    };
 }
 
 /// Ambient light from above and below, the background colour and the sky of an environment.
@@ -1028,6 +1079,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         textures,
         part: None,
         additive: false,
+        look: Look::PLAIN,
         uv_rect: WHOLE_IMAGE,
         skin: None,
         sprite: None,
@@ -1187,10 +1239,4 @@ fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
         }
     }
     Some(t_min)
-}
-
-/// Inverse transpose of the upper 3×3 of `model`, for transforming normals.
-pub(crate) fn normal_matrix(model: Mat4) -> Mat3 {
-    let m = Mat3::from_mat4(model);
-    if m.determinant().abs() < 1e-12 { m } else { m.inverse().transpose() }
 }

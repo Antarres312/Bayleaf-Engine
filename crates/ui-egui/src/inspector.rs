@@ -109,6 +109,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
     let player_problems = player_problems(ui, editor, id);
+    // A mesh drawing a model by its own material may turn that material into a graph to edit.
+    let model_material = editor.session.scene().get::<bayleaf_engine::scene::components::Mesh>(id).cloned().is_some_and(|mesh| {
+        mesh.material.is_empty()
+            && !mesh.model.is_empty()
+            && editor.scene_view.assets.model(&script_dir.join(&mesh.model)).is_ok_and(|model| model.parts.iter().any(|p| p.material.is_some()))
+    });
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
@@ -282,6 +288,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                             object.insert(field.field.to_owned(), Value::String(chosen));
                         }
                         pending = Some(Pending::Set { component: kind.name, value });
+                    }
+                }
+                if *name == "mesh" && model_material {
+                    let make = ui
+                        .add(egui::Button::new(tl("Material Graph from Model")))
+                        .on_hover_text(tl("Writes the model's own material as a material graph beside the model, with its images, and uses it here"));
+                    if make.clicked() {
+                        pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
                 if *name == "spriteAnimation"

@@ -10,7 +10,7 @@ fn surface(s: SurfaceIn) -> Surface {
     let n6_result = (n5_result + n4_vector);
     let n11_vector = vec3<f32>(1e16f, (-1e-5f), 65504.5f);
     let n12_result = (n6_result - n11_vector);
-    return Surface(vec3<f32>(0.12345679f, 1e-10f, 2.5e17f), n10_value, n9_result, n12_result, 1.0f, s.normal);
+    return Surface(vec3<f32>(0.12345679f, 1e-10f, 2.5e17f), n10_value, n9_result, n12_result, 1.0f, s.normal, 1.0);
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;

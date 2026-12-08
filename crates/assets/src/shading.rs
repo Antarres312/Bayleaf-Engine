@@ -52,6 +52,8 @@ pub fn shaded(mesh: &MeshData, normals: Normals) -> MeshData {
                 id,
                 normals: face_normals(&positions),
                 uvs: corners.iter().map(|&i| mesh.uvs.get(i).copied().unwrap_or_default()).collect(),
+                uvs2: if mesh.uvs2.is_empty() { Vec::new() } else { corners.iter().map(|&i| mesh.uvs2.get(i).copied().unwrap_or_default()).collect() },
+                colors: if mesh.colors.is_empty() { Vec::new() } else { corners.iter().map(|&i| mesh.colors.get(i).copied().unwrap_or([1.0; 4])).collect() },
                 positions,
                 indices: (0..corners.len() as u32).collect(),
                 skeleton,
@@ -110,6 +112,8 @@ mod tests {
         MeshData {
             id: 7,
             uvs: vec![[0.0; 2]; positions.len()],
+            uvs2: Vec::new(),
+            colors: Vec::new(),
             positions,
             normals,
             indices,

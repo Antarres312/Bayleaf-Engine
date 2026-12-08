@@ -90,6 +90,8 @@ pub fn load_model(path: &Path) -> Result<MeshData, String> {
         positions: Vec::new(),
         normals: Vec::new(),
         uvs: Vec::new(),
+        uvs2: Vec::new(),
+        colors: Vec::new(),
         indices: Vec::new(),
         min: [0.0; 3],
         max: [0.0; 3],
@@ -207,6 +209,9 @@ fn material_of(
         image: image(m.base_color_texture),
         metal_roughness: image(m.metallic_roughness_texture).map(crate::as_data),
         normal: image(m.normal_texture).map(crate::as_data),
+        // Blended where its colour is see-through, as before materials said how.
+        alpha: if m.base_color[3] < 1.0 { crate::AlphaMode::Blend } else { crate::AlphaMode::Opaque },
+        ..ModelMaterial::default()
     }
 }
 

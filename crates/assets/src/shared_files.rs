@@ -62,13 +62,29 @@ fn material(m: Option<&ModelMaterial>) -> String {
     match m {
         None => "none".to_owned(),
         Some(m) => format!(
-            "base {} metallic {} roughness {} image {} metal-roughness {} normal {}",
+            "base {} metallic {} roughness {} image {} metal-roughness {} normal {} occlusion {} strength {} emissive {} emission {} alpha {} sides {} unlit {} uv2 {:05b} transform {}",
             nums(&m.base_color),
             num(m.metallic),
             num(m.roughness),
             picture(m.image.as_ref()),
             picture(m.metal_roughness.as_ref()),
-            picture(m.normal.as_ref())
+            picture(m.normal.as_ref()),
+            picture(m.occlusion.as_ref()),
+            num(m.occlusion_strength),
+            nums(&m.emissive),
+            picture(m.emissive_image.as_ref()),
+            match m.alpha {
+                crate::AlphaMode::Opaque => "opaque".to_owned(),
+                crate::AlphaMode::Mask(cutoff) => format!("mask {}", num(cutoff)),
+                crate::AlphaMode::Blend => "blend".to_owned(),
+            },
+            if m.double_sided { "two" } else { "one" },
+            m.unlit,
+            m.second_uvs,
+            match m.uv_transform {
+                None => "none".to_owned(),
+                Some(t) => format!("offset {} rotation {} scale {} set {}", nums(&t.offset), num(t.rotation), nums(&t.scale), t.set),
+            }
         ),
     }
 }
@@ -178,7 +194,14 @@ fn model_summary(path: &Path) -> String {
     for (i, p) in mesh.positions.iter().enumerate() {
         let n = mesh.normals.get(i).copied().unwrap_or_default();
         let uv = mesh.uvs.get(i).copied().unwrap_or_default();
-        let _ = writeln!(s, "v {i} {} {} {}", nums(p), nums(&n), nums(&uv));
+        let mut line = format!("v {i} {} {} {}", nums(p), nums(&n), nums(&uv));
+        if let Some(uv2) = mesh.uvs2.get(i) {
+            let _ = write!(line, " uv2 {}", nums(uv2));
+        }
+        if let Some(color) = mesh.colors.get(i) {
+            let _ = write!(line, " color {}", nums(color));
+        }
+        let _ = writeln!(s, "{line}");
     }
     let _ = writeln!(s, "parts {}", mesh.parts.len());
     for p in &mesh.parts {

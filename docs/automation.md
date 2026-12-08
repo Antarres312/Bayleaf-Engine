@@ -349,6 +349,12 @@ stream stays loaded whole, each with a note. Then
 `scene.file.place` (`{path, parent?, index?, position?}`) puts a model or a sound in the scene as an
 object, and `scene.image.apply` (`{id, image}`) shows an image on a sprite, or on a mesh through a
 new material made beside the image. Dropping files on the editor runs the same commands.
+`scene.mesh.materialGraph` (`{id, part?}`) turns the own material of the model a mesh draws into a
+material graph beside the model, writes the images it reads as PNG files beside it (an image that
+holds plain numbers gets import settings saying so), and makes the mesh use it; it returns
+`{material, images, leftOut}`, where `leftOut` names what a material graph cannot do yet (a normal
+map, occlusion, cutting out by alpha, hidden back faces, unlit, the second texture coordinates) and
+the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
 version 1: `{format, version, image, tileSize, columns, rows, solid}`) cuts its image, relative to

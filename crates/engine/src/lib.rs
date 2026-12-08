@@ -20,6 +20,7 @@ pub mod input_cmds;
 pub mod interface;
 pub mod layers;
 mod lighting_cmds;
+mod model_material;
 pub mod modules;
 pub mod native_export;
 pub mod pack;

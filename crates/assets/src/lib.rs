@@ -105,6 +105,10 @@ pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// The second set of texture coordinates, one for each position; empty when no part has one.
+    pub uvs2: Vec<[f32; 2]>,
+    /// Vertex colours (linear RGBA), one for each position; empty when no part has them.
+    pub colors: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     /// Smallest and largest corner of the box around every position.
     pub min: [f32; 3],
@@ -130,18 +134,86 @@ pub struct MeshPart {
 }
 
 /// The parts of a glTF material the engine draws: base colour (linear RGBA, times the image when
-/// there is one), metallic and roughness (times their image), and a normal map.
+/// there is one), metallic and roughness (times their image), a normal map, light given off,
+/// ambient occlusion, how its alpha is used, and whether its back faces show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelMaterial {
     pub base_color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
-    /// The base colour image, read by the first texture coordinates.
+    /// The base colour image.
     pub image: Option<Arc<Image>>,
     /// Roughness in green and metallic in blue, times the numbers above.
     pub metal_roughness: Option<Arc<Image>>,
     /// A tangent-space normal map.
     pub normal: Option<Arc<Image>>,
+    /// How much light from all around reaches each point, in red (1 all of it).
+    pub occlusion: Option<Arc<Image>>,
+    /// How much of the occlusion image applies: 0 none, 1 all.
+    pub occlusion_strength: f32,
+    /// Light given off (linear RGB), times its strength: it may pass 1.
+    pub emissive: [f32; 3],
+    /// Times the light given off.
+    pub emissive_image: Option<Arc<Image>>,
+    pub alpha: AlphaMode,
+    /// Both sides of its triangles show; else only the front (counter-clockwise) side.
+    pub double_sided: bool,
+    /// Shown in its colour as it is, without light.
+    pub unlit: bool,
+    /// Which images read the second set of texture coordinates: a bit for each of
+    /// [`ModelMaterial::IMAGE_ORDER`], in that order.
+    pub second_uvs: u8,
+    /// How its texture coordinates are moved, turned and scaled before images are read.
+    pub uv_transform: Option<UvTransform>,
+}
+
+impl ModelMaterial {
+    /// The images' order in [`ModelMaterial::second_uvs`] (and in the renderer's texture slots).
+    pub const IMAGE_ORDER: [&str; 5] = ["base colour", "metallic and roughness", "normal", "occlusion", "emission"];
+}
+
+impl Default for ModelMaterial {
+    fn default() -> Self {
+        Self {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            image: None,
+            metal_roughness: None,
+            normal: None,
+            occlusion: None,
+            occlusion_strength: 1.0,
+            emissive: [0.0; 3],
+            emissive_image: None,
+            alpha: AlphaMode::Opaque,
+            double_sided: true,
+            unlit: false,
+            second_uvs: 0,
+            uv_transform: None,
+        }
+    }
+}
+
+/// How a material's alpha is used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AlphaMode {
+    /// Alpha is ignored: fully covering.
+    Opaque,
+    /// Fully covering where alpha is at least this, left out elsewhere (leaves, fences).
+    Mask(f32),
+    /// Blended over what is behind by its alpha (glass).
+    Blend,
+}
+
+/// Texture coordinates moved, turned and scaled: offset + turn(rotation) * (scale * uv).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UvTransform {
+    pub offset: [f32; 2],
+    /// Radians, counter-clockwise in texture space.
+    pub rotation: f32,
+    pub scale: [f32; 2],
+    /// The set of texture coordinates it applies to (0 or 1).
+    pub set: u8,
 }
 
 /// When the import settings beside `path` last changed, if it has them.
@@ -444,6 +516,8 @@ fn load_gltf(path: &Path) -> Result<MeshData, String> {
         positions: Vec::new(),
         normals: Vec::new(),
         uvs: Vec::new(),
+        uvs2: Vec::new(),
+        colors: Vec::new(),
         indices: Vec::new(),
         min: [0.0; 3],
         max: [0.0; 3],
@@ -480,7 +554,7 @@ fn load_gltf(path: &Path) -> Result<MeshData, String> {
         let material = match index.and_then(|i| gltf.materials().nth(i).map(|m| (i, m))) {
             Some((i, m)) => {
                 if let std::collections::hash_map::Entry::Vacant(slot) = materials.entry(i) {
-                    slot.insert(model_material(&m, &buffers, folder, mesh.id).map_err(|e| format!("{}: {e}", path.display()))?);
+                    slot.insert(model_material(&m, &buffers, folder, mesh.id, &mut mesh.warnings).map_err(|e| format!("{}: {e}", path.display()))?);
                 }
                 materials.get(&i).cloned()
             }
@@ -536,18 +610,53 @@ fn buffer_path(folder: &Path, uri: &str) -> Option<PathBuf> {
     Some(folder.join(relative))
 }
 
-/// The base colour, metallic, roughness and images of a glTF material.
-fn model_material(material: &gltf::Material<'_>, buffers: &[Vec<u8>], folder: &Path, model_id: u64) -> Result<ModelMaterial, String> {
+/// The base colour, metallic, roughness, images, emission, alpha and sides of a glTF material.
+fn model_material(
+    material: &gltf::Material<'_>,
+    buffers: &[Vec<u8>],
+    folder: &Path,
+    model_id: u64,
+    warnings: &mut Vec<String>,
+) -> Result<ModelMaterial, String> {
     let pbr = material.pbr_metallic_roughness();
-    let read = |texture: Option<(gltf::Texture<'_>, u32)>, what: &str| match texture {
-        Some((texture, 0)) => texture_image(&texture, buffers, folder, model_id).map(Some).map_err(|e| format!("{what} image: {e}")),
-        // Images read by a second set of texture coordinates are left out.
-        _ => Ok(None),
+    let name = material.name().unwrap_or("unnamed");
+    let mut second_uvs = 0u8;
+    let mut transforms: Vec<UvTransform> = Vec::new();
+    // Each image with the set of texture coordinates it reads (its transform may name another).
+    let mut read = |slot: usize, found: Option<(gltf::Texture<'_>, u32, Option<gltf::texture::TextureTransform<'_>>)>| -> Result<Option<Arc<Image>>, String> {
+        let Some((texture, tex_coord, transform)) = found else { return Ok(None) };
+        let what = ModelMaterial::IMAGE_ORDER[slot];
+        let set = transform.as_ref().and_then(|t| t.tex_coord()).unwrap_or(tex_coord);
+        match set {
+            0 => {}
+            1 => second_uvs |= 1 << slot,
+            _ => warnings
+                .push(format!("material {name}: the {what} image reads texture coordinates {set}; only the first two sets are read, so it reads the first")),
+        }
+        if let Some(t) = transform {
+            transforms.push(UvTransform { offset: t.offset(), rotation: t.rotation(), scale: t.scale(), set: u8::from(set == 1) });
+        }
+        texture_image(&texture, buffers, folder, model_id).map(Some).map_err(|e| format!("{what} image: {e}"))
     };
-    let image = read(pbr.base_color_texture().map(|i| (i.texture(), i.tex_coord())), "base colour")?;
-    let metal_roughness = read(pbr.metallic_roughness_texture().map(|i| (i.texture(), i.tex_coord())), "metallic and roughness")?.map(as_data);
-    let normal = read(material.normal_texture().map(|i| (i.texture(), i.tex_coord())), "normal")?.map(as_data);
+    let image = read(0, pbr.base_color_texture().map(|i| (i.texture(), i.tex_coord(), i.texture_transform())))?;
+    let metal_roughness = read(1, pbr.metallic_roughness_texture().map(|i| (i.texture(), i.tex_coord(), i.texture_transform())))?.map(as_data);
+    let normal = read(2, material.normal_texture().map(|i| (i.texture(), i.tex_coord(), None)))?.map(as_data);
+    let occlusion_texture = material.occlusion_texture();
+    let occlusion_strength = occlusion_texture.as_ref().map_or(1.0, |o| o.strength());
+    let occlusion = read(3, occlusion_texture.map(|i| (i.texture(), i.tex_coord(), None)))?.map(as_data);
+    let emissive_image = read(4, material.emissive_texture().map(|i| (i.texture(), i.tex_coord(), i.texture_transform())))?;
+    // One transform for the material: the first image's. Others that differ are named.
+    let uv_transform = transforms.first().copied().filter(|t| t.offset.iter().chain(&t.scale).chain([&t.rotation]).all(|v| v.is_finite()));
+    if transforms.iter().any(|t| Some(*t) != uv_transform) {
+        warnings.push(format!("material {name}: its images move their texture coordinates differently; all of them use the base colour image's"));
+    }
     let finite = |v: f32, fallback: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { fallback };
+    let strength = material.emissive_strength().filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(1.0);
+    let alpha = match material.alpha_mode() {
+        gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+        gltf::material::AlphaMode::Mask => AlphaMode::Mask(finite(material.alpha_cutoff().unwrap_or(0.5), 0.5)),
+        gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+    };
     Ok(ModelMaterial {
         base_color: pbr.base_color_factor().map(|c| finite(c, 1.0)),
         metallic: finite(pbr.metallic_factor(), 1.0),
@@ -555,6 +664,15 @@ fn model_material(material: &gltf::Material<'_>, buffers: &[Vec<u8>], folder: &P
         image,
         metal_roughness,
         normal,
+        occlusion,
+        occlusion_strength: finite(occlusion_strength, 1.0),
+        emissive: material.emissive_factor().map(|c| finite(c, 0.0) * strength),
+        emissive_image,
+        alpha,
+        double_sided: material.double_sided(),
+        unlit: material.unlit(),
+        second_uvs,
+        uv_transform,
     })
 }
 
@@ -774,14 +892,36 @@ fn add_node(node: &gltf::Node<'_>, parent: glam::Mat4, gathered: &mut Gathered<'
                 Some(uvs) => uvs.into_f32().collect(),
                 None => vec![[0.0, 0.0]; count],
             };
-            if normals.len() != count || uvs.len() != count {
-                return Err("a mesh part has a different number of normals or texture coordinates than positions".to_owned());
+            let uvs2: Option<Vec<[f32; 2]>> = reader.read_tex_coords(1).map(|uvs| uvs.into_f32().collect());
+            let colors: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|colors| colors.into_rgba_f32().collect());
+            if normals.len() != count
+                || uvs.len() != count
+                || uvs2.as_ref().is_some_and(|u| u.len() != count)
+                || colors.as_ref().is_some_and(|c| c.len() != count)
+            {
+                return Err("a mesh part has a different number of normals, texture coordinates or colours than positions".to_owned());
             }
             mesh.positions.extend(positions.iter().map(|p| world.transform_point3(glam::Vec3::from(*p)).to_array()));
             mesh.normals.extend(normals.iter().map(|n| (normal_matrix * glam::Vec3::from(*n)).normalize_or_zero().to_array()));
+            // Parts without a second set read the first; parts without colours are white.
+            if uvs2.is_some() || !mesh.uvs2.is_empty() {
+                let pad = mesh.uvs[mesh.uvs2.len()..].to_vec();
+                mesh.uvs2.extend(pad);
+                mesh.uvs2.extend(uvs2.unwrap_or_else(|| uvs.clone()));
+            }
             mesh.uvs.extend(uvs);
+            if colors.is_some() || !mesh.colors.is_empty() {
+                mesh.colors.resize(base as usize, [1.0; 4]);
+                mesh.colors.extend(colors.unwrap_or_else(|| vec![[1.0; 4]; count]));
+            }
             let (first, index_count) = (mesh.indices.len() as u32, indices.len() as u32);
-            mesh.indices.extend(indices.into_iter().map(|i| base + i));
+            // A mirrored node turns its triangles inside out; their corners go the other way round
+            // so their front stays their front.
+            let mirrored = world.determinant() < 0.0;
+            mesh.indices.extend(indices.chunks(3).flat_map(|t| match *t {
+                [a, b, c] if mirrored => vec![base + a, base + c, base + b],
+                _ => t.iter().map(|i| base + i).collect(),
+            }));
             // Neighbouring parts with the same material draw as one.
             let material = primitive.material().index();
             match gathered.runs.last_mut() {

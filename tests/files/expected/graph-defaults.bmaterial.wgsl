@@ -1,5 +1,5 @@
 fn surface(s: SurfaceIn) -> Surface {
-    return Surface(vec3<f32>(0.8f, 0.8f, 0.8f), 0.0f, 0.5f, vec3<f32>(0.0f, 0.0f, 0.0f), 1.0f, s.normal);
+    return Surface(vec3<f32>(0.8f, 0.8f, 0.8f), 0.0f, 0.5f, vec3<f32>(0.0f, 0.0f, 0.0f), 1.0f, s.normal, 1.0);
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;

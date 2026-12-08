@@ -1266,6 +1266,15 @@
     "enabled": true
   },
   {
+    "id": "scene.mesh.materialGraph",
+    "label": "Material Graph from Model",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "ui.layout.get",
     "label": "Read Interface",
     "menu": "",

@@ -1275,3 +1275,153 @@ fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     assert!(sword_at(&scene, 0.9).0.x.abs() < 1e-3);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A 2 x 2 square facing +Z named `name` in `dir`, with normals, both sets of texture coordinates,
+/// vertex colours `color` and `material`; `images` are PNG files of one colour each beside it.
+fn material_square(dir: &std::path::Path, name: &str, color: [f32; 4], material: serde_json::Value, images: &[(&str, [u8; 4])]) {
+    for (file, pixel) in images {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(pixel).unwrap();
+        }
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend([[0.0f32, 0.0, 1.0]; 4].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend([[0.0f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend([color; 4].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(dir.join(format!("{name}.bin")), &bin).unwrap();
+    let textures: Vec<serde_json::Value> = (0..images.len()).map(|i| json!({"source": i})).collect();
+    let sources: Vec<serde_json::Value> = images.iter().map(|(file, _)| json!({"uri": file})).collect();
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "extensionsUsed": ["KHR_materials_emissive_strength", "KHR_materials_unlit"],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 2, "COLOR_0": 3}, "indices": 4, "material": 0}]}],
+        "materials": [material],
+        "textures": textures,
+        "images": sources,
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 128, "byteLength": 64},
+            {"buffer": 0, "byteOffset": 192, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(dir.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+#[test]
+fn a_model_s_material_hides_its_back_cuts_by_alpha_glows_and_darkens_where_occluded() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-model-material-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let grey = |extra: serde_json::Value| {
+        let mut material = json!({"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.6, 0.6, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}});
+        material.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        material
+    };
+    let white = [1.0; 4];
+    material_square(&dir, "two-sided", white, grey(json!({"doubleSided": true})), &[]);
+    material_square(&dir, "one-sided", white, grey(json!({})), &[]);
+    let see_through = |cutoff: f32| json!({"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.6, 0.6, 0.4], "metallicFactor": 0.0, "roughnessFactor": 0.9}, "alphaMode": "MASK", "alphaCutoff": cutoff});
+    material_square(&dir, "cut", white, see_through(0.5), &[]);
+    material_square(&dir, "kept", white, see_through(0.2), &[]);
+    material_square(
+        &dir,
+        "glowing",
+        white,
+        grey(json!({"emissiveFactor": [1.0, 0.0, 0.0], "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 3.0}}})),
+        &[],
+    );
+    material_square(&dir, "blue", [0.1, 0.2, 1.0, 1.0], grey(json!({})), &[]);
+    material_square(&dir, "occluded", white, grey(json!({"occlusionTexture": {"index": 0, "texCoord": 1}})), &[("dark.png", [0, 0, 0, 255])]);
+    material_square(&dir, "unlit", white, grey(json!({"extensions": {"KHR_materials_unlit": {}}})), &[]);
+
+    let front = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    let behind = CameraView::look_at(Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO, 40.0, 1.0);
+    let draw = |model: Option<&str>, camera: &CameraView, lit: bool| {
+        let mut scene = Scene::new();
+        if let Some(model) = model {
+            object(
+                &mut scene,
+                "mesh",
+                json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": format!("{model}.gltf")}),
+                [0.0; 3],
+                [0.0; 3],
+            );
+        }
+        if lit {
+            object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2, "shadows": false}), [0.0; 3], [0.0; 3]);
+        }
+        render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), *camera).pixel(32, 32).unwrap()
+    };
+    let (empty_front, empty_behind) = (draw(None, &front, true), draw(None, &behind, true));
+
+    assert_ne!(draw(Some("two-sided"), &behind, true), empty_behind, "a two-sided material shows from behind");
+    assert_eq!(draw(Some("one-sided"), &behind, true), empty_behind, "a one-sided material hides its back");
+    assert_ne!(draw(Some("one-sided"), &front, true), empty_front, "and shows its front");
+
+    assert_eq!(draw(Some("cut"), &front, true), empty_front, "alpha below the cutoff leaves the pixel out");
+    let (kept, opaque) = (draw(Some("kept"), &front, true), draw(Some("one-sided"), &front, true));
+    assert!(kept.iter().zip(opaque).all(|(a, b)| a.abs_diff(b) <= 2), "alpha at the cutoff or above covers fully, as opaque: {kept:?} against {opaque:?}");
+
+    let (plain, glowing) = (draw(Some("one-sided"), &front, false), draw(Some("glowing"), &front, false));
+    assert!(glowing[0] > plain[0] + 60 && glowing[0] > glowing[1] + 60, "light given off shows in its colour without lights: {glowing:?} from {plain:?}");
+
+    let blue = draw(Some("blue"), &front, true);
+    assert!(blue[2] > blue[0] + 40, "vertex colours tint the surface: {blue:?}");
+
+    let occluded = draw(Some("occluded"), &front, false);
+    assert!(brightness(occluded) + 30 < brightness(plain), "occlusion darkens the light from all around: {occluded:?} against {plain:?}");
+
+    let (unlit_dark, unlit_lit) = (draw(Some("unlit"), &front, false), draw(Some("unlit"), &front, true));
+    assert_eq!(unlit_dark, unlit_lit, "an unlit material does not change with the light");
+    assert!(brightness(unlit_dark) > brightness(plain), "and shows its colour as it is: {unlit_dark:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_texture_transform_turns_a_model_s_image_counter_clockwise() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("texture-transform");
+    // A quarter turn, then moved right by one: u' = 1 - v, v' = u. The red and blue halves of the
+    // image (left and right) land on the bottom and top of the square.
+    let material = json!({
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0, "extensions": {"KHR_texture_transform": {"rotation": std::f32::consts::FRAC_PI_2, "offset": [1.0, 0.0]}}},
+            "metallicFactor": 0.0
+        },
+        "extensions": {"KHR_materials_unlit": {}}
+    });
+    material_square(&dir, "turned", [1.0; 4], material, &[]);
+    let path = dir.join("turned.gltf");
+    let mut gltf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    gltf["textures"] = json!([{"source": 0}]);
+    gltf["images"] = json!([{"uri": "stripes.png"}]);
+    gltf["extensionsUsed"] = json!(["KHR_materials_unlit", "KHR_texture_transform"]);
+    std::fs::write(&path, gltf.to_string()).unwrap();
+    let mut scene = Scene::new();
+    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "turned.gltf"}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let (top, bottom) = (image.pixel(24, 24).unwrap(), image.pixel(24, 40).unwrap());
+    assert!(top[2] > top[0] + 100, "the image's right half is on top: {top:?}");
+    assert!(bottom[0] > bottom[2] + 100, "and its left half at the bottom: {bottom:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

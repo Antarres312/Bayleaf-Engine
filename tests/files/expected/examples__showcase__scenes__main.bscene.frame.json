@@ -187,6 +187,8 @@
       "textures": [
         null,
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -264,6 +266,8 @@
       "textures": [
         null,
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -328,6 +332,8 @@
           128,
           128
         ],
+        null,
+        null,
         null,
         null
       ],
@@ -394,6 +400,8 @@
           128
         ],
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -458,6 +466,8 @@
           128,
           128
         ],
+        null,
+        null,
         null,
         null
       ],

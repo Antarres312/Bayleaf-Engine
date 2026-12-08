@@ -7,7 +7,7 @@ use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D, normal_matrix};
+use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
@@ -117,7 +117,12 @@ pub const MAX_SHADOW_LAYERS: usize = MAX_SHADOW_LIGHTS * SHADOW_FACES;
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct InstanceRaw {
     model: [[f32; 4]; 4],
-    normal: [[f32; 4]; 3],
+    // rgb: light given off, a: how much of the occlusion image applies.
+    glow: [f32; 4],
+    // x: which slots read the second texture coordinates (bits, see `Look::second_uvs`),
+    // y: the texture coordinates' turn, z: alpha (-1 ignored, 0 blended, else the cutoff below
+    // which pixels are left out), w: 1 when only the front shows, plus 2 when mirrored.
+    look: [f32; 4],
     color: [f32; 4],
     params: [f32; 4],
     uv_rect: [f32; 4],
@@ -127,10 +132,18 @@ pub struct InstanceRaw {
 
 impl InstanceRaw {
     fn new(item: &DrawItem, selected: bool, skin: Option<u32>) -> Self {
-        let n = normal_matrix(item.model);
+        let look = &item.look;
+        let alpha = match look.alpha {
+            Some(bayleaf_assets::AlphaMode::Opaque) => -1.0,
+            Some(bayleaf_assets::AlphaMode::Mask(cutoff)) => cutoff.max(1e-6),
+            Some(bayleaf_assets::AlphaMode::Blend) | None => 0.0,
+        };
+        let mirrored = bayleaf_core::math::Mat3::from_mat4(item.model).determinant() < 0.0;
+        let sides = f32::from(u8::from(!look.double_sided)) + if mirrored { 2.0 } else { 0.0 };
         Self {
             model: item.model.to_cols_array_2d(),
-            normal: [n.x_axis.extend(0.0).to_array(), n.y_axis.extend(0.0).to_array(), n.z_axis.extend(0.0).to_array()],
+            glow: look.emissive.extend(look.occlusion).to_array(),
+            look: [f32::from(look.second_uvs), look.uv_rotation, alpha, sides],
             color: item.color.to_array(),
             params: [item.metallic, item.roughness, f32::from(u8::from(selected)), f32::from(u8::from(item.unlit))],
             uv_rect: item.uv_rect,
@@ -317,7 +330,7 @@ pub struct Renderer {
     sharp_sampler: wgpu::Sampler,
     /// Uploaded images by id; 0 is a white pixel.
     textures: HashMap<u64, GpuImage>,
-    /// Texture bind groups by the images in their four slots and which slots read plain numbers.
+    /// Texture bind groups by the images in their slots and which slots read plain numbers.
     texture_groups: HashMap<TextureKey, wgpu::BindGroup>,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
@@ -405,6 +418,7 @@ impl Renderer {
                 texture_entry(1),
                 texture_entry(2),
                 texture_entry(3),
+                texture_entry(5),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -605,7 +619,7 @@ impl Renderer {
             pass.set_bind_group(1, self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group), &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // Every pipeline takes the image group; start with white images.
-            if let Some(group) = self.texture_groups.get(&([0; 4], 0)) {
+            if let Some(group) = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0)) {
                 pass.set_bind_group(2, group, &[]);
             }
             for stage in Stage::ALL {
@@ -682,7 +696,7 @@ impl Renderer {
         self.textures.entry(FLAT_NORMAL).or_insert_with(|| {
             upload_image(device, queue, &bayleaf_assets::Image { data: true, ..bayleaf_assets::Image::new(FLAT_NORMAL, 1, 1, vec![128, 128, 255, 255]) })
         });
-        let mut keys = vec![([0u64; 4], 0u8)];
+        let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
                 self.textures.entry(image.id).or_insert_with(|| upload_image(device, queue, image));
@@ -710,7 +724,7 @@ impl Renderer {
                 let image = self.textures.get(&key.0[slot]).or_else(|| self.textures.get(&0))?;
                 Some(if key.1 & (1 << slot) == 0 { &image.color } else { &image.raw })
             };
-            let (Some(v0), Some(v1), Some(v2), Some(v3)) = (view(0), view(1), view(2), view(3)) else { continue };
+            let (Some(v0), Some(v1), Some(v2), Some(v3), Some(v4)) = (view(0), view(1), view(2), view(3), view(4)) else { continue };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bayleaf images"),
                 layout: &self.texture_layout,
@@ -719,6 +733,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(v1) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(v2) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(v3) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(v4) },
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(if key.1 & SHARP != 0 { &self.sharp_sampler } else { &self.texture_sampler }),
@@ -1062,11 +1077,13 @@ fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
-pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x2, 13 => Uint16x4, 14 => Float32x4];
-pub const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
+/// Both sets of texture coordinates share location 11 (xy the first, zw the second); every one of
+/// the sixteen locations a device must offer is used.
+pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x4, 13 => Uint16x4, 14 => Float32x4, 8 => Float32x4];
+pub const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-    6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
+    6 => Float32x4, 7 => Float32x4,
     9 => Float32x4, 10 => Float32x4, 12 => Float32x4, 15 => Float32x4,
 ];
 
@@ -1229,18 +1246,21 @@ fn upload_model(device: &wgpu::Device, mesh: &bayleaf_assets::MeshData) -> GpuMe
 /// else as the model holds them.
 fn model_vertices(mesh: &bayleaf_assets::MeshData) -> Vec<Vertex> {
     let uv = |i: usize| mesh.uvs.get(i).copied().unwrap_or([0.0; 2]);
+    let own = |i: usize, position: [f32; 3], normal: [f32; 3]| Vertex {
+        uv2: mesh.uvs2.get(i).copied().unwrap_or(uv(i)),
+        color: mesh.colors.get(i).copied().unwrap_or([1.0; 4]),
+        ..Vertex::new(position, normal, uv(i))
+    };
     if let Some(skeleton) = gpu_skeleton(mesh) {
         return (0..mesh.positions.len())
             .map(|i| Vertex {
-                position: skeleton.positions[i],
-                normal: skeleton.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
-                uv: uv(i),
                 joints: skeleton.vertex_bindings.get(i).copied().unwrap_or_default(),
                 weights: skeleton.vertex_weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]),
+                ..own(i, skeleton.positions[i], skeleton.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))
             })
             .collect();
     }
-    (0..mesh.positions.len()).map(|i| Vertex::new(mesh.positions[i], mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]), uv(i))).collect()
+    (0..mesh.positions.len()).map(|i| own(i, mesh.positions[i], mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))).collect()
 }
 
 /// The skeleton a model is skinned by on the GPU: one whose bound-pose vertices match the model's.
@@ -1256,12 +1276,12 @@ pub fn mesh_key(item: &DrawItem) -> u64 {
     }
 }
 
-/// The images in an item's four texture slots; 0 for an empty or missing slot.
+/// The images in an item's texture slots; 0 for an empty or missing slot.
 pub fn texture_key(item: &DrawItem) -> TextureKey {
     // The built-in surface reads a normal map in slot 2, so an empty one there is flat, not white;
     // its slots 1 and 2 (metallic and roughness, normals) hold plain numbers whatever the image says.
     let built_in = item.material.is_none();
-    let (mut ids, mut raw) = if built_in { ([0, 0, FLAT_NORMAL, 0], 0b0110) } else { ([0; 4], 0) };
+    let (mut ids, mut raw) = if built_in { ([0, 0, FLAT_NORMAL, 0, 0], 0b0_1110) } else { ([0; TEXTURE_SLOTS], 0) };
     for (slot, (id, image)) in ids.iter_mut().zip(&item.textures).enumerate() {
         if let Some(image) = image {
             *id = image.id;
@@ -1277,9 +1297,13 @@ pub fn texture_key(item: &DrawItem) -> TextureKey {
     (ids, raw)
 }
 
-/// The images in a bind group's four slots, and a bit for each slot read as plain numbers, and
+/// The images in a bind group's slots, and a bit for each slot read as plain numbers, and
 /// [`SHARP`].
-pub type TextureKey = ([u64; 4], u8);
+pub type TextureKey = ([u64; TEXTURE_SLOTS], u8);
+
+/// Texture slots each item binds: a material graph's four images, or a model's base colour,
+/// metallic and roughness, normal, occlusion and emission images.
+pub const TEXTURE_SLOTS: usize = 5;
 
 /// The bit of a [`TextureKey`] set when its images are sampled sharp (the first image says so).
 const SHARP: u8 = 1 << 7;

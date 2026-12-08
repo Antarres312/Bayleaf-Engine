@@ -332,6 +332,7 @@ pub(crate) fn panel_item(object: StableId, model: bayleaf_core::math::Mat4, pict
         textures: vec![Some(picture)],
         part: None,
         additive: false,
+        look: bayleaf_render::Look::PLAIN,
         uv_rect: bayleaf_render::WHOLE_IMAGE,
         skin: None,
         sprite: None,

@@ -153,11 +153,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::Scene,
             image_apply,
         ),
+        spec(
+            "scene.mesh.materialGraph",
+            "Material Graph from Model",
+            "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
+            Mutates::Scene,
+            crate::model_material::mesh_material_graph,
+        ),
     ]
 }
 
 /// `path` as scenes name it: relative to the project folder, with `/`.
-fn relative(session: &Session, path: &Path) -> String {
+pub(crate) fn relative(session: &Session, path: &Path) -> String {
     let base = session.script_dir();
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let (base, path) = (canonical(&base), canonical(path));
@@ -172,7 +179,7 @@ fn in_project(session: &Session, path: &Path) -> bool {
 
 /// A path in `folder` named `stem` (and `extension`, if any) that is not taken: "Crate", then
 /// "Crate 2", "Crate 3"...
-fn free_path(folder: &Path, stem: &str, extension: Option<&str>) -> Result<PathBuf, CommandError> {
+pub(crate) fn free_path(folder: &Path, stem: &str, extension: Option<&str>) -> Result<PathBuf, CommandError> {
     let name = |n: usize| {
         let stem = if n == 1 { stem.to_owned() } else { format!("{stem} {n}") };
         match extension {
