@@ -390,7 +390,7 @@ fn gpu_view<'a>(
 ) -> &'a mut GpuView {
     let gpu_view = slot.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
+        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
         GpuView { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture, preview: None }
     });
     if gpu_view.paths != paths {
@@ -402,7 +402,7 @@ fn gpu_view<'a>(
         gpu.renderer.write().update_egui_texture_from_wgpu_texture(
             &gpu.device,
             gpu_view.target.view(),
-            bayleaf_render::wgpu::FilterMode::Linear,
+            bayleaf_render::wgpu::FilterMode::Nearest,
             gpu_view.texture,
         );
     }
@@ -414,9 +414,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let shadows = graphics.shadows();
     // The scene's post-processing, unless the view's Effects switch is off.
     let effects = bayleaf_render::Effects { show: view.show_effects, allowed: graphics.effects.render(), camera: None };
-    let size = ui.available_size().max(egui::vec2(16.0, 16.0));
+    let (picture, (width, height)) = crate::picture_rect(ui);
+    let size = picture.size();
     let ppp = ui.ctx().pixels_per_point();
-    let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
     let aspect = size.x / size.y;
 
     let samples = editor.view_samples();
@@ -451,8 +451,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     repaint_while_moving(ui.ctx(), &frame, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
     let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new() };
-    let rect = egui::Rect::from_min_size(ui.cursor().min, ui.available_size());
-    let parts = crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect };
+    let parts =
+        crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
     gpu_view.renderer.render(&gpu.device, &gpu.queue, &gpu_view.target, &frame);
 
@@ -485,7 +485,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     });
 
     let image = egui::Image::new(egui::load::SizedTexture::new(gpu_view.texture, size)).sense(egui::Sense::click_and_drag());
-    let response = ui.add(image);
+    let response = ui.put(picture, image);
     if editor.session.is_playing() {
         // A frame in the accent colour, plus the toolbar text, shows play mode is on.
         let t = crate::theme::tokens(ui);

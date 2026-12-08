@@ -76,15 +76,26 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     editor.game_view = view;
 }
 
-fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
-    let size = ui.available_size().max(egui::vec2(16.0, 16.0));
+/// Where a game's picture goes in the room `ui` has left, and its size in screen pixels. It starts
+/// on a whole screen pixel and has as many pixels as it covers, so it shows one to one: between
+/// pixels (as at 150% scaling) every edge of the game would blur.
+pub fn picture_rect(ui: &egui::Ui) -> (egui::Rect, (u32, u32)) {
     let ppp = ui.ctx().pixels_per_point();
-    let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
+    let start = ui.cursor().min;
+    let min = egui::pos2((start.x * ppp).ceil() / ppp, (start.y * ppp).ceil() / ppp);
+    let room = (ui.available_size() - (min - start)).max(egui::vec2(16.0, 16.0));
+    let (width, height) = ((room.x * ppp).floor().max(1.0) as u32, (room.y * ppp).floor().max(1.0) as u32);
+    (egui::Rect::from_min_size(min, egui::vec2(width as f32, height as f32) / ppp), (width, height))
+}
+
+fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
+    let (rect, (width, height)) = picture_rect(ui);
+    let size = rect.size();
     let samples = editor.view_samples();
     let paths = bayleaf_engine::draw_paths(&editor.session);
     let target = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
+        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
         Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture }
     });
     // Turning a drawing module on or off in Project Settings remakes the renderer with its paths.
@@ -94,7 +105,12 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     }
     if target.target.size() != (width, height) || target.target.samples() != samples {
         target.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, target.target.view(), bayleaf_render::wgpu::FilterMode::Linear, target.texture);
+        gpu.renderer.write().update_egui_texture_from_wgpu_texture(
+            &gpu.device,
+            target.target.view(),
+            bayleaf_render::wgpu::FilterMode::Nearest,
+            target.texture,
+        );
     }
     let graphics = crate::project_settings::current(editor).graphics;
     let shadows = graphics.shadows();
@@ -119,7 +135,6 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     // Interfaces standing in the world: drawn into their pictures, then on their panels. Where the
     // pointer meets one, its clicks are the panel's.
     let playing = editor.session.is_playing();
-    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
     let pointer = crate::world_interface::PointerInput::of(ui, rect);
     let view_parts = crate::world_interface::View { gpu, renderer: &mut target.renderer, camera: &frame.camera, pointer: &pointer, interactive: playing, rect };
     let over_world_panel = editor.world_game.prepare(view_parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
@@ -139,7 +154,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     });
 
     let image = egui::Image::new(egui::load::SizedTexture::new(target.texture, size)).sense(egui::Sense::click_and_drag());
-    let response = ui.add(image);
+    let response = ui.put(rect, image);
     // The world panels' elements, for assistive technology, where they show.
     editor.world_game.expose(ui);
     // The game's interfaces over it: answering the player while it plays, a preview before. Where

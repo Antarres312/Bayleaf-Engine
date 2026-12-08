@@ -94,9 +94,8 @@ impl Player {
             ui.centered_and_justified(|ui| ui.label("The player needs a graphics adapter that wgpu can use, and none was found."));
             return;
         };
-        let size = ui.available_size().max(egui::vec2(16.0, 16.0));
-        let ppp = ctx.pixels_per_point();
-        let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
+        let (rect, (width, height)) = bayleaf_ui_egui::picture_rect(ui);
+        let size = rect.size();
 
         // Input, then one step of the game.
         let keys = ctx.input(|i| i.keys_down.iter().filter(|k| **k != egui::Key::F11).map(|k| k.name().to_owned()).collect());
@@ -118,12 +117,12 @@ impl Player {
         let samples = self.samples;
         let view = self.gpu.get_or_insert_with(|| {
             let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-            let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), render::wgpu::FilterMode::Linear);
+            let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), render::wgpu::FilterMode::Nearest);
             Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &bayleaf_engine::draw_paths(&self.session).makers()), target, texture }
         });
         if view.target.size() != (width, height) {
             view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-            gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, view.target.view(), render::wgpu::FilterMode::Linear, view.texture);
+            gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, view.target.view(), render::wgpu::FilterMode::Nearest, view.texture);
         }
         let scene = self.session.scene();
         let camera = render::game_camera(scene, render::Viewport::new(width as f32, height as f32));
@@ -148,7 +147,6 @@ impl Player {
         }
         let extract = gathering.elapsed();
         // Interfaces standing in the world, answering the pointer where it meets them.
-        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
         let pointer = bayleaf_ui_egui::world_interface::PointerInput::of(ui, rect);
         let parts =
             bayleaf_ui_egui::world_interface::View { gpu, renderer: &mut view.renderer, camera: &frame.camera, pointer: &pointer, interactive: true, rect };
@@ -168,7 +166,7 @@ impl Player {
         });
 
         let image = egui::Image::new(egui::load::SizedTexture::new(view.texture, size)).sense(egui::Sense::click_and_drag());
-        let response = ui.add(image);
+        let response = ui.put(rect, image);
         self.world.expose(ui);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Game view"));
         // The screen's interface follows the gamepad unless a world panel has it.

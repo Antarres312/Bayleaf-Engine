@@ -19,6 +19,7 @@ mod file_inspector;
 mod fonts;
 pub mod game_interface;
 mod game_view;
+pub use game_view::picture_rect;
 pub mod gamepad;
 mod gizmo;
 mod graph_view;
