@@ -1098,6 +1098,24 @@ fn areas_and_every_ray_hit_find_colliders_only() {
 }
 
 #[test]
+fn set_component_on_an_object_without_it_says_so_once() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let brighten = b.node("setComponent", json!({ "component": "Point Light" }));
+    b.link(update, "then", brighten, "run");
+    let bright = b.node("number", json!({ "value": 5.0 }));
+    b.link(bright, "value", brighten, "intensity");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    for _ in 0..3 {
+        host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    }
+    assert!(host.take_requests().is_empty(), "nothing to set");
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).filter(|l| l.contains("did nothing")).collect();
+    assert_eq!(lines.len(), 1, "said once, not every step: {lines:?}");
+    assert!(lines[0].contains("has no Point Light"), "{lines:?}");
+}
+
+#[test]
 fn set_lighting_asks_for_the_values_it_has_links_for() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));

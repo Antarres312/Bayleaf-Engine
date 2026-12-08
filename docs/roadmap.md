@@ -88,6 +88,8 @@ Items earlier milestones left open, and gaps found while building the sample gam
   play stops, and the views, the player and `scene.render` draw it.)
 - **Set Component says when it does nothing.** Setting a component an object does not have is
   silently ignored; it should warn in the console, as other refused calls do.
+  (Done: `component_set`, and so Set Component and the SDK's `set_field`, says once per object,
+  component and field why it did nothing: no such component, no such field, or read only in play.)
 - **Rays and casts against model colliders** (M3). Rays meet colliders only, on purpose; what is
   missing is colliders shaped by a model (a mesh from a glTF or FBX file, as it is or as its convex
   hull), so a ray meets a custom collider as well as a box, sphere or capsule. Scripts' rays still

@@ -1754,6 +1754,13 @@ fn read_text(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usiz
 }
 
 /// Records a guest error so the trap message explains it, and returns the trap.
+/// Says once, in the console, that setting `component`'s `field` on `object` did nothing and why.
+fn nothing_done(state: &mut HostState, object: StableId, component: &str, field: &str, reason: String) {
+    if state.told.insert(format!("{}:{component}:{field}", object.as_u128())) {
+        state.logs.push(format!("Warning: setting {component} {field} did nothing: {reason}"));
+    }
+}
+
 /// Writes `bytes` into the guest's memory at `ptr`.
 fn write_guest(caller: &mut Caller<'_, HostState>, ptr: i32, bytes: &[u8], what: &str) -> Result<(), Error> {
     let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or_else(|| error("no memory"))?;
@@ -2546,6 +2553,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 }
                 let world = Arc::clone(&caller.data().world);
                 let Some((object, index)) = world.object(handle) else { return Ok(0) };
+                let who = world.get(handle).map(|(_, name)| name.clone()).unwrap_or_default();
                 let Some(name) = readable_component(&component) else {
                     // A script on the object, by its name: set one of its properties after the step.
                     let key = kind_key(&component);
@@ -2556,23 +2564,32 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                         })
                     });
                     let state = caller.data_mut();
-                    if !declares || state.property_writes.len() >= MAX_REQUESTS_PER_CALL {
+                    if !declares {
+                        nothing_done(state, object, &component, &field, format!("{who} has no script {component} with a number property {field}"));
+                        return Ok(0);
+                    }
+                    if state.property_writes.len() >= MAX_REQUESTS_PER_CALL {
                         return Ok(0);
                     }
                     state.property_writes.push(PropertyWrite { object, key, name: field, value: [x, y, z] });
                     return Ok(1);
                 };
-                if !visual::COMPONENTS.iter().any(|c| c.name == name && c.settable()) {
+                let Some(def) = visual::COMPONENTS.iter().find(|c| c.name == name) else { return Ok(0) };
+                if !def.settable() {
+                    let label = def.label;
+                    nothing_done(caller.data_mut(), object, name, &field, format!("{label} is read only while playing: physics reads it when play starts"));
                     return Ok(0);
                 }
-                let settable = world
-                    .fields
-                    .get(index)
-                    .and_then(|fields| fields.iter().find(|(n, _)| *n == name))
-                    .and_then(|(_, v)| v.get(&field))
-                    .is_some_and(|v| field_numbers(v).is_some());
+                let fields = world.fields.get(index).and_then(|fields| fields.iter().find(|(n, _)| *n == name));
+                let settable = fields.and_then(|(_, v)| v.get(&field)).is_some_and(|v| field_numbers(v).is_some());
                 let state = caller.data_mut();
-                if !settable || state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                if !settable {
+                    let label = def.label;
+                    let reason = if fields.is_none() { format!("{who} has no {label}") } else { format!("{label} has no number field {field}") };
+                    nothing_done(state, object, name, &field, reason);
+                    return Ok(0);
+                }
+                if state.requests.len() >= MAX_REQUESTS_PER_CALL {
                     return Ok(0);
                 }
                 let by = state.object;

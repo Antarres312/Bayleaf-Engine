@@ -538,7 +538,7 @@ impl Object {
 
     /// Sets a field of one of its components after this step, the way `field` reads it. False when
     /// it has no such field, the component is read only in play (Rigid Body, Collider, Character and the 2D ones),
-    /// or this call asked too often.
+    /// or this call asked too often; the console says once why, except for the last.
     pub fn set_field(self, component: &str, field: &str, value: [f32; 3]) -> bool {
         abi::component_set(self.0, component, field, value)
     }

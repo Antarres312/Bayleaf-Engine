@@ -967,6 +967,8 @@ struct HostState<L> {
     time: f64,
     input: Arc<Input>,
     logs: Vec<String>,
+    /// The calls that did nothing this script was already told about, once each.
+    told: HashSet<String>,
     /// Set by a host function that detected a guest error, so the trap message says why.
     fault: Option<String>,
     /// This object's value of a native script, when the module is one built into the game.
@@ -1258,6 +1260,7 @@ impl<L> HostState<L> {
             time,
             input: Arc::clone(input),
             logs: Vec::new(),
+            told: HashSet::new(),
             fault: None,
             native: None,
             limits,
