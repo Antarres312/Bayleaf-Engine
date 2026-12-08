@@ -29,6 +29,42 @@ impl ThemeChoice {
     }
 }
 
+/// The edge of the Scene view its tool palette sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edge {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Edge {
+    /// Top and bottom lay the palette out in a row.
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Edge::Top | Edge::Bottom)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Edge::Left => "Left edge",
+            Edge::Right => "Right edge",
+            Edge::Top => "Top edge",
+            Edge::Bottom => "Bottom edge",
+        }
+    }
+}
+
+/// Where the Scene view's tool palette sits: an edge, and how far along it, from 0 at its start
+/// (the top or the left) to 1 at its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PalettePlace {
+    pub edge: Edge,
+    pub along: f32,
+}
+
 /// The look's switches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -41,11 +77,13 @@ pub struct Personalization {
     pub stripes: bool,
     /// The Project panel's icon view with files closer together; off until turned on.
     pub compact: bool,
+    /// Where the Scene view's tool palette sits, as last dragged there.
+    pub palette: PalettePlace,
 }
 
 impl Default for Personalization {
     fn default() -> Self {
-        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false }
+        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false, palette: PalettePlace::default() }
     }
 }
 

@@ -4516,6 +4516,39 @@ fn with_a_gpu_the_scene_palette_offers_the_selections_tools_and_edit_collider_mo
 }
 
 #[test]
+fn with_a_gpu_the_scene_palette_is_dragged_to_the_top_edge_and_lays_its_tools_in_a_row() {
+    use crate::personalization::Edge;
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    harness.run_steps(2);
+    let tool = |harness: &Harness<'static, Editor>, name: &str| harness.get_by_label(name).rect();
+    let (moving, turning) = (tool(&harness, "Move Tool"), tool(&harness, "Rotate Tool"));
+    assert!(turning.top() > moving.bottom() - 1.0, "a column on the left edge");
+    let view = harness.get_by_label("Scene view").rect();
+    let from = harness.get_by_label("Move Palette").rect().center();
+    let to = egui::pos2(view.center().x, view.top() + 12.0);
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run_steps(2);
+    assert_eq!(harness.state().personalization.palette.edge, Edge::Top);
+    keep_for_review(&picture(&mut harness), "scene-palette-top");
+    let (moving, turning) = (tool(&harness, "Move Tool"), tool(&harness, "Rotate Tool"));
+    assert!(turning.left() > moving.right() - 1.0 && (turning.center().y - moving.center().y).abs() < 1.0, "a row on the top edge");
+    assert!(view.contains_rect(moving) && moving.top() < view.top() + 60.0, "at the top of the view: {moving:?} in {view:?}");
+    assert!((harness.get_by_label("Move Palette").rect().center().x - to.x).abs() < 4.0, "its grip where it was let go");
+    // Kept with the editor's settings.
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert_eq!(again.personalization.palette.edge, Edge::Top);
+}
+
+#[test]
 fn the_theme_follows_the_system_unless_light_or_dark_is_chosen_in_preferences() {
     let mut harness = harness();
     assert_eq!(harness.state().personalization.theme, crate::personalization::ThemeChoice::Auto, "Auto unless chosen");

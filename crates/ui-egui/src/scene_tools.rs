@@ -1,4 +1,5 @@
-//! The Scene view's tool palette: a column of tool buttons that sits on the view's left edge.
+//! The Scene view's tool palette: tool buttons on an edge of the view, a column on the sides and
+//! a row on the top and bottom, dragged by its grip to any place on any edge.
 //!
 //! Move, Rotate and Scale are always there; tools for what the selected object has join them:
 //! Edit Collider for a Collider or Collider 2D, and Paint, Erase and Pick Tile for a Tile Map.
@@ -14,6 +15,7 @@ use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use crate::Editor;
 use crate::gizmo::{self, Projector};
 use crate::i18n::{tf, tl};
+use crate::personalization::{Edge, PalettePlace};
 use crate::scene_view::SceneView;
 use crate::theme;
 
@@ -268,27 +270,164 @@ const BUTTON: f32 = 30.0;
 const MARGIN: f32 = 8.0;
 const PADDING: f32 = 4.0;
 
-/// The palette on the left edge of `view_rect`, under its top; returns the area it covers.
+/// Length of the grip the palette is dragged by, in points.
+const GRIP: f32 = 12.0;
+/// Room between buttons, and what a gap between groups of tools adds.
+const SPACING: f32 = 2.0;
+const GAP: f32 = 5.0;
+
+/// The palette's size with `tools` tools in `gaps` groups past the first, in a row when `horizontal`.
+fn palette_size(tools: usize, gaps: usize, horizontal: bool) -> egui::Vec2 {
+    let main = PADDING * 2.0 + GRIP + tools as f32 * BUTTON + gaps as f32 * GAP + (tools + gaps) as f32 * SPACING;
+    let across = BUTTON + PADDING * 2.0;
+    if horizontal { vec2(main, across) } else { vec2(across, main) }
+}
+
+/// Where a palette of `size` sits in `view` at `place`.
+pub(crate) fn placed(view: Rect, size: egui::Vec2, place: PalettePlace) -> Rect {
+    let along = if place.along.is_finite() { place.along.clamp(0.0, 1.0) } else { 0.0 };
+    let inner = view.shrink(MARGIN);
+    let room = (inner.size() - size).max(egui::Vec2::ZERO);
+    let min = match place.edge {
+        Edge::Left => pos2(inner.left(), inner.top() + room.y * along),
+        Edge::Right => pos2(inner.right() - size.x, inner.top() + room.y * along),
+        Edge::Top => pos2(inner.left() + room.x * along, inner.top()),
+        Edge::Bottom => pos2(inner.left() + room.x * along, inner.bottom() - size.y),
+    };
+    Rect::from_min_size(min, size)
+}
+
+/// The place that puts the palette's grip under `pointer`, on the edge of `view` nearest to it.
+/// `size` gives the palette's size for an edge (its row or column).
+pub(crate) fn place_at(view: Rect, pointer: Pos2, size: impl Fn(bool) -> egui::Vec2) -> PalettePlace {
+    let distances = [
+        (Edge::Left, pointer.x - view.left()),
+        (Edge::Right, view.right() - pointer.x),
+        (Edge::Top, pointer.y - view.top()),
+        (Edge::Bottom, view.bottom() - pointer.y),
+    ];
+    let edge = distances.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map_or(Edge::Left, |d| d.0);
+    let size = size(edge.is_horizontal());
+    let inner = view.shrink(MARGIN);
+    let room = inner.size() - size;
+    // The grip's middle under the pointer.
+    let to_grip = PADDING + GRIP / 2.0;
+    let along = if edge.is_horizontal() { (pointer.x - to_grip - inner.left()) / room.x } else { (pointer.y - to_grip - inner.top()) / room.y };
+    PalettePlace { edge, along: if along.is_finite() { along.clamp(0.0, 1.0) } else { 0.0 } }
+}
+
+/// The place an arrow key moves the palette to: along its edge in tenths, round a corner onto the
+/// next edge at either end, or across the view to the edge the arrow points at.
+pub(crate) fn nudged(place: PalettePlace, key: egui::Key) -> PalettePlace {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let along = place.along.clamp(0.0, 1.0);
+    let at_start = along <= 1e-3;
+    let at_end = along >= 1.0 - 1e-3;
+    let at = |edge, along| PalettePlace { edge, along };
+    let step = |by: f32| ((along + by) * 10.0).round() / 10.0;
+    match (place.edge.is_horizontal(), key) {
+        // Along a side: up and down move, and at an end go round the corner.
+        (false, ArrowUp) if at_start => at(Edge::Top, if place.edge == Edge::Left { 0.0 } else { 1.0 }),
+        (false, ArrowDown) if at_end => at(Edge::Bottom, if place.edge == Edge::Left { 0.0 } else { 1.0 }),
+        (false, ArrowUp) => at(place.edge, step(-0.1).max(0.0)),
+        (false, ArrowDown) => at(place.edge, step(0.1).min(1.0)),
+        (false, ArrowLeft) => at(Edge::Left, along),
+        (false, ArrowRight) => at(Edge::Right, along),
+        // Along the top or bottom: left and right move, and at an end go round the corner.
+        (true, ArrowLeft) if at_start => at(Edge::Left, if place.edge == Edge::Top { 0.0 } else { 1.0 }),
+        (true, ArrowRight) if at_end => at(Edge::Right, if place.edge == Edge::Top { 0.0 } else { 1.0 }),
+        (true, ArrowLeft) => at(place.edge, step(-0.1).max(0.0)),
+        (true, ArrowRight) => at(place.edge, step(0.1).min(1.0)),
+        (true, ArrowUp) => at(Edge::Top, along),
+        (true, ArrowDown) => at(Edge::Bottom, along),
+        _ => place,
+    }
+}
+
+/// Whether a gap separates `a` from the next tool `b`: between the handles, the collider's tool
+/// and the tile tools.
+fn gap_between(a: Tool, b: Tool) -> bool {
+    matches!(a, Tool::Handles(_)) != matches!(b, Tool::Handles(_)) || is_tile(a) != is_tile(b)
+}
+
+/// The palette at its place on an edge of `view_rect` (a row on the top or bottom edge, a column
+/// on the sides), with a grip that drags it to another place; returns the area it covers.
 pub(crate) fn palette(ui: &mut egui::Ui, view: &mut SceneView, editor: &mut Editor, view_rect: Rect) -> Rect {
     let tools = offered(editor);
     let now = current(view, editor);
     let t = theme::tokens(ui);
-    // A gap between the handle tools and the selection's.
-    let gaps = tools.windows(2).filter(|w| matches!(w[0], Tool::Handles(_)) != matches!(w[1], Tool::Handles(_)) || is_tile(w[0]) != is_tile(w[1])).count();
-    let height = tools.len() as f32 * BUTTON + (tools.len().saturating_sub(1)) as f32 * 2.0 + gaps as f32 * 7.0 + PADDING * 2.0;
-    let area = Rect::from_min_size(view_rect.min + vec2(MARGIN, MARGIN), vec2(BUTTON + PADDING * 2.0, height));
+    let gaps = tools.windows(2).filter(|w| gap_between(w[0], w[1])).count();
+    let size = |horizontal: bool| palette_size(tools.len(), gaps, horizontal);
+    let place = editor.personalization.palette;
+    let horizontal = place.edge.is_horizontal();
+    let area = placed(view_rect, size(horizontal), place);
     let painter = ui.painter_at(view_rect);
     painter.rect(area, theme::RADIUS, t.panel, Stroke::new(1.0, t.divider), egui::StrokeKind::Inside);
+
+    // The grip: dragged, the palette follows to the nearest edge; arrows move it by keyboard.
+    let inner = area.shrink(PADDING);
+    let grip_rect = if horizontal { Rect::from_min_size(inner.min, vec2(GRIP, BUTTON)) } else { Rect::from_min_size(inner.min, vec2(BUTTON, GRIP)) };
+    let grip = ui.interact(grip_rect, egui::Id::unique("bayleaf scene palette grip"), egui::Sense::click_and_drag());
+    let name = tl("Move Palette");
+    grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let where_now = tl(place.edge.label());
+    ui.ctx().accesskit_node_builder(grip.id, |node| node.set_value(where_now));
+    let mut moved = None;
+    if grip.dragged()
+        && let Some(pointer) = grip.interact_pointer_pos()
+    {
+        moved = Some(place_at(view_rect, pointer, size));
+    }
+    if grip.has_focus() {
+        for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+            if ui.input(|i| i.key_pressed(key)) {
+                moved = Some(nudged(moved.unwrap_or(place), key));
+            }
+        }
+        ui.memory_mut(|m| m.set_focus_lock_filter(grip.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: false }));
+    }
+    if grip.hovered() || grip.dragged() {
+        ui.ctx().set_cursor_icon(if grip.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+    }
+    let dots = if grip.hovered() || grip.dragged() || grip.has_focus() { t.text } else { t.text_muted };
+    for i in 0..3 {
+        for j in 0..2 {
+            let (a, b) = ((i as f32 - 1.0) * 5.0, (j as f32 - 0.5) * 4.0);
+            let offset = if horizontal { vec2(b, a) } else { vec2(a, b) };
+            painter.circle_filled(grip_rect.center() + offset, 1.2, dots);
+        }
+    }
+    if grip.has_focus() {
+        painter.rect_stroke(grip_rect.expand(1.0), theme::RADIUS, Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
+    }
+    let grip = grip.on_hover_text(tl("Drag to another place on any edge of the view; with the keyboard, the arrows move it along an edge and onto the others"));
+    if let Some(moved) = moved.filter(|m| *m != place) {
+        editor.personalization.palette = moved;
+        grip.ctx.request_repaint();
+    }
+
     let mut chosen = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink(PADDING)).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+    let (layout, spacing) = if horizontal {
+        (egui::Layout::left_to_right(egui::Align::Center), vec2(SPACING, 0.0))
+    } else {
+        (egui::Layout::top_down(egui::Align::Center), vec2(0.0, SPACING))
+    };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(layout), |ui| {
+        ui.spacing_mut().item_spacing = spacing;
+        // Room for the grip, drawn above.
+        ui.allocate_exact_size(grip_rect.size(), egui::Sense::hover());
         let mut last: Option<Tool> = None;
         for tool in &tools {
             if let Some(last) = last
-                && (matches!(last, Tool::Handles(_)) != matches!(tool, Tool::Handles(_)) || is_tile(last) != is_tile(*tool))
+                && gap_between(last, *tool)
             {
-                let (gap, _) = ui.allocate_exact_size(vec2(BUTTON, 5.0), egui::Sense::hover());
-                ui.painter().hline(gap.x_range().shrink(4.0), gap.center().y, Stroke::new(1.0, t.divider));
+                let (gap, _) = ui.allocate_exact_size(if horizontal { vec2(GAP, BUTTON) } else { vec2(BUTTON, GAP) }, egui::Sense::hover());
+                let line = Stroke::new(1.0, t.divider);
+                if horizontal {
+                    ui.painter().vline(gap.center().x, gap.y_range().shrink(4.0), line);
+                } else {
+                    ui.painter().hline(gap.x_range().shrink(4.0), gap.center().y, line);
+                }
             }
             last = Some(*tool);
             if tool_button(ui, *tool, now == *tool).clicked() {
@@ -505,6 +644,46 @@ mod tests {
         assert_eq!(wider.size[1], 1.0, "the other axis keeps its size");
         let Shape::Two(flipped) = dragged(&start, right, Vec3::new(-5.0, 0.0, 0.0), false) else { panic!() };
         assert!(flipped.size[0] > 0.0 && flipped.offset[0] - flipped.size[0] / 2.0 > -1.0 - 1e-5, "it stops at the other side: {flipped:?}");
+    }
+
+    #[test]
+    fn the_palette_goes_to_the_edge_nearest_the_pointer_and_lies_along_it() {
+        let view = Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0));
+        let size = |horizontal: bool| palette_size(5, 1, horizontal);
+        for (pointer, edge) in
+            [(pos2(110.0, 300.0), Edge::Left), (pos2(890.0, 400.0), Edge::Right), (pos2(500.0, 60.0), Edge::Top), (pos2(300.0, 640.0), Edge::Bottom)]
+        {
+            let place = place_at(view, pointer, size);
+            assert_eq!(place.edge, edge, "{pointer:?}");
+            let shown = placed(view, size(edge.is_horizontal()), place);
+            assert!(view.contains_rect(shown), "inside the view: {shown:?}");
+            assert_eq!(shown.width() > shown.height(), edge.is_horizontal(), "a row on the top and bottom, a column on the sides");
+            // Its grip, at its start, is where the pointer let go along the edge.
+            let grip = if edge.is_horizontal() { shown.left() + PADDING + GRIP / 2.0 - pointer.x } else { shown.top() + PADDING + GRIP / 2.0 - pointer.y };
+            assert!(grip.abs() < 1.0, "the grip stays under the pointer: {grip}");
+        }
+    }
+
+    #[test]
+    fn arrows_move_the_palette_along_its_edge_round_the_corners_and_across() {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        let start = PalettePlace { edge: Edge::Left, along: 0.0 };
+        let down = nudged(start, ArrowDown);
+        assert!(down.edge == Edge::Left && down.along > 0.0, "{down:?}");
+        assert_eq!(nudged(start, ArrowRight).edge, Edge::Right, "across to the other side");
+        let top = nudged(start, ArrowUp);
+        assert_eq!(top, PalettePlace { edge: Edge::Top, along: 0.0 }, "round the corner it was at");
+        // Round the view by arrows alone: along the top, down the right, back along the bottom and
+        // up the left side.
+        let mut place = top;
+        let mut seen = vec![place.edge];
+        for key in [ArrowRight, ArrowDown, ArrowLeft, ArrowUp] {
+            for _ in 0..11 {
+                place = nudged(place, key);
+            }
+            seen.push(place.edge);
+        }
+        assert_eq!(seen, [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left, Edge::Top], "every edge in turn");
     }
 
     #[test]
