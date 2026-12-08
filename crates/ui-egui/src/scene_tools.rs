@@ -125,6 +125,11 @@ pub(crate) fn grips(shape: &Shape) -> Vec<Grip> {
                 ColliderShape::Sphere => Vec3::splat(c.size[0] * 0.5),
                 ColliderShape::Capsule => Vec3::new(c.size[0], c.size[1], c.size[0]) * 0.5,
                 // A model's shape is sized by the model, not by dragging.
+                // A plane's sides along its two axes; none along the axis it faces.
+                ColliderShape::Plane => {
+                    let normal = c.plane.normal();
+                    return sides(center, Vec3::from(c.extent()) * 0.5, 3).into_iter().filter(|g| g.axis != normal).collect();
+                }
                 ColliderShape::Mesh | ColliderShape::Convex => return Vec::new(),
             };
             sides(center, half, 3)
@@ -163,6 +168,8 @@ pub(crate) fn dragged(shape: &Shape, grip: Grip, to: Vec3, snap: bool) -> Shape 
             let a = grip.axis;
             match c.shape {
                 ColliderShape::Box => (c.offset[a], c.size[a]) = side(c.offset[a], c.size[a]),
+                ColliderShape::Plane if a != c.plane.normal() => (c.offset[a], c.size[a]) = side(c.offset[a], c.size[a]),
+                ColliderShape::Plane => {}
                 ColliderShape::Sphere => c.size = [across(c.offset[a]); 3],
                 ColliderShape::Capsule if a == 1 => c.size[1] = across(c.offset[1]),
                 ColliderShape::Capsule => {

@@ -1031,6 +1031,29 @@ fn a_raycast_meets_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
 }
 
 #[test]
+fn a_raycast_meets_a_plane_collider_at_its_face_whatever_its_size_across() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [1.0, 5.0, 1.0], "direction": [0.0, -1.0, 0.0], "distance": 20.0 }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log, "run");
+    b.link(ray, "distance", log, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    let floor = scene.create_object(None, "Floor").unwrap();
+    scene.add_component(floor, "collider").unwrap();
+    let input = Arc::new(Input::default());
+    let mut distance_as = |scene: &mut Scene, shape: &str| -> f32 {
+        let collider = json!({"shape": shape, "plane": "xz", "size": [4, 6, 4], "friction": 0.5, "restitution": 0, "trigger": false});
+        scene.set_component(floor, "collider", collider).unwrap();
+        host.update(scene, 0.1, 0.0, &input);
+        host.take_logs()[0].text.parse().unwrap()
+    };
+    let (plane, block) = (distance_as(&mut scene, "plane"), distance_as(&mut scene, "box"));
+    assert!((plane - 5.0).abs() < 1e-4, "the ray meets the plane's face, its size along Y not used: {plane}");
+    assert!(block < plane, "a box of the same size is met on its top: {block}");
+}
+
+#[test]
 fn a_raycast_meets_2d_colliders_at_any_depth_by_their_outline() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));

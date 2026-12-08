@@ -1382,6 +1382,33 @@ pub enum ColliderShape {
     Mesh,
     /// The smallest convex shape around a model's points, which a moving body can have.
     Convex,
+    /// A flat rectangle without thickness, across the object's own axes that `plane` names (`size`
+    /// along those two; the third is not used). It turns with the object.
+    Plane,
+}
+
+/// Which of the object's own planes a Plane collider lies in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaneAxes {
+    /// Across X and Z, facing up its Y: a floor.
+    #[default]
+    Xz,
+    /// Across X and Y, facing along its Z: a wall seen from the front.
+    Xy,
+    /// Across Y and Z, facing along its X: a wall seen from the side.
+    Yz,
+}
+
+impl PlaneAxes {
+    /// The axis the plane faces along (0 X, 1 Y, 2 Z), which it has no size along.
+    pub fn normal(self) -> usize {
+        match self {
+            Self::Xz => 1,
+            Self::Xy => 2,
+            Self::Yz => 0,
+        }
+    }
 }
 
 impl ColliderShape {
@@ -1392,6 +1419,16 @@ impl ColliderShape {
 }
 
 impl Collider {
+    /// The box the shape fills, in the object's own space before its scale: `size`, but none
+    /// along a plane's facing axis.
+    pub fn extent(&self) -> [f32; 3] {
+        let mut size = self.size;
+        if self.shape == ColliderShape::Plane {
+            size[self.plane.normal()] = 0.0;
+        }
+        size
+    }
+
     /// The model file a Mesh or Convex collider takes its shape from: its own `model`, else the
     /// object's Mesh's; `None` for the other shapes or when there is no model.
     pub fn model_path<'a>(&'a self, mesh: Option<&'a Mesh>) -> Option<&'a str> {
@@ -1412,7 +1449,7 @@ impl Collider {
 
 /// The shape physics uses for the object: what it collides with, or, as a trigger, what it notices
 /// entering and leaving it. Without a Rigid Body the object is a static obstacle.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Collider {
     pub shape: ColliderShape,
@@ -1420,6 +1457,9 @@ pub struct Collider {
     /// Where the shape's centre is, in the object's own space before its scale.
     #[serde(default)]
     pub offset: [f32; 3],
+    /// Which of the object's planes a Plane collider lies in; written only for that shape.
+    #[serde(default)]
+    pub plane: PlaneAxes,
     /// 0 slippery to 1 grippy (up to 10).
     pub friction: f32,
     /// Bounciness: 0 none, 1 keeps all its speed.
@@ -1434,7 +1474,48 @@ pub struct Collider {
 
 impl Default for Collider {
     fn default() -> Self {
-        Self { shape: ColliderShape::Box, size: [1.0, 1.0, 1.0], offset: [0.0; 3], friction: 0.5, restitution: 0.0, trigger: false, model: String::new() }
+        Self {
+            shape: ColliderShape::Box,
+            size: [1.0, 1.0, 1.0],
+            offset: [0.0; 3],
+            plane: PlaneAxes::Xz,
+            friction: 0.5,
+            restitution: 0.0,
+            trigger: false,
+            model: String::new(),
+        }
+    }
+}
+
+/// A collider is written with the fields its shape uses: `plane` only for a Plane, `model` only
+/// when one is named.
+impl Serialize for Collider {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Written<'a> {
+            shape: ColliderShape,
+            size: [f32; 3],
+            offset: [f32; 3],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            plane: Option<PlaneAxes>,
+            friction: f32,
+            restitution: f32,
+            trigger: bool,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            model: &'a str,
+        }
+        Written {
+            shape: self.shape,
+            size: self.size,
+            offset: self.offset,
+            plane: (self.shape == ColliderShape::Plane).then_some(self.plane),
+            friction: self.friction,
+            restitution: self.restitution,
+            trigger: self.trigger,
+            model: &self.model,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -1450,7 +1531,11 @@ impl SceneComponent for Collider {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "shape" { &["box", "sphere", "capsule", "mesh", "convex"] } else { &[] }
+        match field {
+            "shape" => &["box", "sphere", "capsule", "mesh", "convex", "plane"],
+            "plane" => &["xz", "xy", "yz"],
+            _ => &[],
+        }
     }
 }
 

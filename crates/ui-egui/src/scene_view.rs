@@ -1044,7 +1044,7 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
                 match c.shape.from_model().then(|| model_box(c, scene.get::<Mesh>(id))).flatten() {
                     Some((size, middle)) => Some((ColliderShape::Box, size * scale, offset + middle * scale)),
                     None if c.shape.from_model() => Some((ColliderShape::Box, Vec3::from(c.size) * scale, offset)),
-                    None => Some((c.shape, Vec3::from(c.size) * scale, offset)),
+                    None => Some((c.shape, Vec3::from(c.extent()) * scale, offset)),
                 }
             }
             (None, None) => None,
@@ -1052,7 +1052,8 @@ fn paint_colliders(ui: &egui::Ui, editor: &Editor, models: &mut bayleaf_render::
         if let Some((shape, size, center)) = shape {
             let start = lines.len();
             match shape {
-                ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex => {
+                // A plane is a box with no thickness: its outline, each edge drawn twice.
+                ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex | ColliderShape::Plane => {
                     let h = size * 0.5;
                     let corner =
                         |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });

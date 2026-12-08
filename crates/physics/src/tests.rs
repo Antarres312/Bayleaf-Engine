@@ -208,6 +208,28 @@ fn rays_hit_colliders_but_not_triggers_or_the_caster() {
 }
 
 #[test]
+fn a_plane_collider_turns_with_its_object_and_ends_at_its_edges() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        // An XY plane, 4 by 4, on an object turned to lie flat: a floor at y = 0.
+        let plane = json!({"collider": {"shape": "plane", "plane": "xy", "size": [4, 4, 9], "friction": 0.5, "restitution": 0, "trigger": false}});
+        let floor = object(&mut scene, "Floor", plane, [0.0; 3], [1.0; 3]);
+        scene.set(floor, Transform { position: [0.0; 3], rotation: [-90.0, 0.0, 0.0], scale: [1.0; 3] }).unwrap();
+        let on = crate_box(&mut scene, "On", 2.0);
+        let past = crate_box(&mut scene, "Past", 2.0);
+        scene.set(past, Transform { position: [3.0, 2.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, on) - 0.5).abs() < 0.05, "a crate rests on the plane: y = {}", y(&scene, on));
+        assert!(y(&scene, past) < -1.0, "one beside its edge falls past: y = {}", y(&scene, past));
+        let down = physics.raycast(bayleaf_core::math::DVec3::new(1.0, 5.0, 1.0), bayleaf_core::math::DVec3::NEG_Y, 100.0, super::Filter::ALL);
+        assert!(down.is_some_and(|hit| hit.object == floor && (hit.distance - 5.0).abs() < 1e-3), "a ray meets its face: {down:?}");
+    }
+}
+
+#[test]
 fn rays_meet_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
     use bayleaf_assets::collision::ColliderMesh;
     // A unit cube with the corner facing the ray pulled in to its middle.

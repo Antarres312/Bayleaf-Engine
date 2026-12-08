@@ -516,7 +516,7 @@ fn shared_shape(shape: CastShape) -> rp::SharedShape {
 /// from a model takes `model`'s triangles; without them (the model did not read) it is a box of
 /// the collider's size.
 fn collider_for(shape: &Collider, scale: DVec3, model: Option<&bayleaf_assets::collision::ColliderMesh>) -> rp::ColliderBuilder {
-    let size = DVec3::from(shape.size.map(f64::from)) * scale;
+    let size = DVec3::from(shape.extent().map(f64::from)) * scale;
     let offset = DVec3::from(shape.offset.map(f64::from)) * scale;
     let points = |m: &bayleaf_assets::collision::ColliderMesh| -> Vec<rp::Vector> {
         m.positions.iter().map(|p| vector(DVec3::from(p.map(f64::from)) * scale)).collect()
@@ -527,7 +527,8 @@ fn collider_for(shape: &Collider, scale: DVec3, model: Option<&bayleaf_assets::c
         _ => None,
     };
     let builder = from_model.unwrap_or_else(|| match shape.shape {
-        ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex => {
+        // A plane is a box with no thickness along the axis it faces.
+        ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex | ColliderShape::Plane => {
             rp::ColliderBuilder::cuboid(real(size.x * 0.5), real(size.y * 0.5), real(size.z * 0.5))
         }
         ColliderShape::Sphere => rp::ColliderBuilder::ball(real(size.x.max(size.y).max(size.z) * 0.5)),

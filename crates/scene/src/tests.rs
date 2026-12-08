@@ -547,6 +547,21 @@ fn file_properties_hold_paths_of_their_kind_or_nothing() {
 }
 
 #[test]
+fn a_plane_collider_writes_its_plane_and_other_shapes_do_not() {
+    use crate::components::{Collider, ColliderShape, PlaneAxes};
+    let wall = Collider { shape: ColliderShape::Plane, plane: PlaneAxes::Yz, size: [7.0, 2.0, 3.0], ..Collider::default() };
+    let written = serde_json::to_value(&wall).unwrap();
+    assert_eq!(written["plane"], "yz");
+    assert_eq!(serde_json::from_value::<Collider>(written).unwrap(), wall, "it reads back the same");
+    assert_eq!(wall.extent(), [0.0, 2.0, 3.0], "no size along the axis it faces");
+    let block = Collider { plane: PlaneAxes::Yz, ..Collider::default() };
+    assert!(serde_json::to_value(&block).unwrap().get("plane").is_none(), "a box leaves it out");
+    assert_eq!(block.extent(), block.size);
+    let older: Collider = serde_json::from_value(json!({"shape": "plane", "size": [2, 2, 2], "friction": 0.5, "restitution": 0, "trigger": false})).unwrap();
+    assert_eq!(older.plane, PlaneAxes::Xz, "without one it lies across X and Z");
+}
+
+#[test]
 fn a_polygon_collider_takes_only_an_outline_that_does_not_bend_inward() {
     use crate::components::{Collider2d, ColliderShape2d, SceneComponent, convex_outline};
     let polygon = |points: &[[f32; 2]]| Collider2d { shape: ColliderShape2d::Polygon, points: points.to_vec(), ..Collider2d::default() }.validate();

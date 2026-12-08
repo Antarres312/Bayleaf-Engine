@@ -1764,7 +1764,7 @@ fn shape_spec(scene: &Scene, id: StableId, files: &ShapeFiles) -> Option<ShapeSp
         return (!c.trigger).then(|| match model {
             Some(model) => ShapeSpec::Model(Arc::clone(model), offset),
             None if c.shape.from_model() => ShapeSpec::Collider(ColliderShape::Box, DVec3::from(c.size.map(f64::from)), offset),
-            None => ShapeSpec::Collider(c.shape, DVec3::from(c.size.map(f64::from)), offset),
+            None => ShapeSpec::Collider(c.shape, DVec3::from(c.extent().map(f64::from)), offset),
         });
     }
     if let Some(c) = scene.get::<Collider2d>(id) {
@@ -1791,7 +1791,7 @@ impl ShapeSpec {
                 let (pose, scale) = unscaled();
                 let (size, pose) = (size * scale, pose * DMat4::from_translation(offset * scale));
                 match shape {
-                    ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
+                    ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex | ColliderShape::Plane => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
                     ColliderShape::Sphere => (pose, RayShape::Sphere(size.max_element() * 0.5)),
                     ColliderShape::Capsule => {
                         let r = size.x.max(size.z) * 0.5;

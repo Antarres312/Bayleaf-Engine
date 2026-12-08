@@ -153,6 +153,7 @@ Finding nothing does not mean a name is free.
 | Layer, Layers, Set Layer, Layer Of, Layer Number, Which Layers Meet (Inspector field, Project Settings category and section, visual script nodes, command label) | 2026-12-08 | Pass: "layer" is the ordinary word for a group objects belong to in drawing and editing tools; the labels describe what they do and copy no other product's wording | Inspector, Project Settings, visual script nodes, command label |
 | Get Lighting, Set Lighting, Sky Color, Horizon Color, Ground Color, Ambient, Fog Distance, Show Sky, Sun, Sun Color, Sun Intensity, Sun Rotation (visual script nodes and pins), Change Lighting While Playing (command) | 2026-12-08 | Pass: generic words | The host functions (`lighting_get`, `lighting_set`) and `play.lighting` are not labels |
 | Mesh, Convex (Collider shapes), Model (the Collider's field), Layers (Cast Ray's setting) | 2026-12-08 | Pass: plain geometry words and the Model and Layers words already checked; other engines' class and option names for model colliders were not used | Inspector, `collider` in scene files, the visual script catalog |
+| Plane (Collider shape), Plane with XZ, XY, YZ (the Collider's field) | 2026-12-08 | Pass: the plain geometry word and axis names | Inspector, `collider` in scene files |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

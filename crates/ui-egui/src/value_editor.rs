@@ -307,9 +307,9 @@ fn edit_list(ui: &mut egui::Ui, items: &mut Vec<Value>, label: egui::Id, width: 
 
 fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str, label: egui::Id, width: f32) -> Outcome {
     let mut changed = false;
-    let response = craft_ui::ComboBox::from_id_salt(("choice", salt)).width(width).truncate().selected_text(title_case(current)).show_ui(ui, |ui| {
+    let response = craft_ui::ComboBox::from_id_salt(("choice", salt)).width(width).truncate().selected_text(choice_label(current)).show_ui(ui, |ui| {
         for choice in choices {
-            if ui.selectable_label(current == choice, title_case(choice)).clicked() && current != choice {
+            if ui.selectable_label(current == choice, choice_label(choice)).clicked() && current != choice {
                 *current = (*choice).to_owned();
                 changed = true;
             }
@@ -317,6 +317,11 @@ fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str,
     });
     response.response.labelled_by(label);
     Outcome { changed, ended: changed }
+}
+
+/// A choice as shown: a pair of axes in capitals (`xz` is XZ), other words title-cased.
+fn choice_label(choice: &str) -> String {
+    if (2..=3).contains(&choice.len()) && choice.chars().all(|c| matches!(c, 'x' | 'y' | 'z')) { choice.to_uppercase() } else { title_case(choice) }
 }
 
 /// A field named `color` or `…Color` with 3 or 4 numbers between 0 and 1 (linear RGB or RGBA).
