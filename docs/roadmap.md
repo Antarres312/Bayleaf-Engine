@@ -187,6 +187,18 @@ What a larger 3D scene needs to stay fast and look finished.
   - *Animation states*: a keyframe animation or a model's clip gives a state that plays it.
   - *Objects from the hierarchy*: Find Object Named with the object's name, or an object property
     set to it.
+- **Scripts that draw in the Scene view.** Today only the editor draws helpers over the scene
+  (handles, collider outlines, a camera's frame); a script cannot show its own, such as a patrol
+  route, a sight cone or a trigger's reach. Two new built-in events a script may add, in Rust
+  scripts and as event nodes of visual scripts: one called for every object with the script each
+  time the Scene view draws, and one only while the object is selected. Both run in the editor,
+  outside play too, and never change the scene. In them, drawing calls (a line, a ray, a wire box,
+  sphere and circle, an arrow, a point, a text label in the world, in a colour and for this frame
+  only) add to a list the Scene view draws over the scene, and while playing the Game view too,
+  where a toggle shows them. Drawing nodes for visual scripts, the same calls in the Rust SDK and
+  the ABI (`docs/script-abi.md`), and a limit on how much one script may draw a frame. Agents read
+  what scripts drew through a command, as the Scene view's picture does not reach them. Draws made
+  in an update (not only in the two events) show for that frame, for debugging while playing.
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
