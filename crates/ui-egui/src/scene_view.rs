@@ -131,6 +131,12 @@ pub(crate) struct SceneView {
     script_target: Option<bayleaf_core::StableId>,
     /// The last cell a paint stroke on a tile map reached.
     tile_stroke: Option<[i32; 2]>,
+    /// The palette's Edit Collider tool is chosen.
+    pub(crate) collider_edit: bool,
+    /// The palette's Pick Tile tool is chosen: a click on a cell takes its tile for the brush.
+    pub(crate) picking_tile: bool,
+    /// A collider grip being dragged.
+    pub(crate) collider_drag: Option<crate::scene_tools::ColliderDrag>,
 }
 
 impl SceneView {
@@ -330,17 +336,6 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui) -> Option<&
         ui.checkbox(&mut view.show_effects, tl("Effects"))
             .on_hover_text(tl("Show the scene's post-processing (its settings name the asset); off, the plain picture"));
         ui.separator();
-        for tool in gizmo::Tool::ALL {
-            let key = tool.key().name();
-            let button = ui.add(egui::Button::selectable(view.tool == tool, tool.label())).on_hover_text(crate::i18n::tf(
-                "Drag the handles on the selected object to {tool} it ({key})",
-                &[("tool", &tl(tool.label()).to_lowercase().to_string()), ("key", key)],
-            ));
-            if button.clicked() {
-                view.tool = tool;
-            }
-        }
-        ui.separator();
         // Shortened with an ellipsis when the view is narrow; hovering shows all of it.
         // While a handle is dragged: how to move it in steps.
         let hint = if view.gizmo_drag.is_some() {
@@ -539,7 +534,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     });
     // Painting the selected tile map takes the mouse from the handles and from selecting.
     let tiles = tile_target(view, editor);
-    let hovered = target.as_ref().filter(|_| tiles.is_none()).and_then(|(_, world, _, _)| {
+    // The palette's tool: the handles, or a tool for what the selection has.
+    let handles_on = matches!(crate::scene_tools::current(view, editor), crate::scene_tools::Tool::Handles(_));
+    let hovered = target.as_ref().filter(|_| tiles.is_none() && handles_on).and_then(|(_, world, _, _)| {
         // A drag starts once the pointer has moved, maybe off the handle: test where it was pressed.
         let pointer = if response.drag_started() { ui.input(|i| i.pointer.press_origin()) } else { response.hover_pos() }?;
         gizmo::hit(&projector, projector.relative(*world), view.tool, pointer, 7.0)
@@ -579,12 +576,20 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
     }
     paint_colliders(ui, editor, &projector, view.show_colliders, response.rect);
+    // Grips on the selected collider take the mouse from moving the view and selecting.
+    let gripping = match crate::scene_tools::collider_target(view, editor) {
+        Some(collider) => crate::scene_tools::edit_collider(view, editor, ui, &response, &projector, collider),
+        None => {
+            view.collider_drag = None;
+            false
+        }
+    };
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
     let icons = scene_icons(editor, &projector);
     paint_icons(ui, &icons, editor.selected, response.rect);
-    if let Some((_, world, _, _)) = target.as_ref().filter(|_| tiles.is_none()) {
+    if let Some((_, world, _, _)) = target.as_ref().filter(|_| tiles.is_none() && handles_on) {
         let active = view.gizmo_drag.as_ref().map(|d| d.handle).or(hovered);
         paint_handles(ui, &projector, projector.relative(*world), view.tool, active, response.rect);
     }
@@ -592,13 +597,13 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Mouse. The view stays the editor's in play mode too: the game's pointer comes from the Game
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged, the view stays put.
-    if view.gizmo_drag.is_none() {
-        move_view(view, ui, &response, size, tiles.is_some());
+    if view.gizmo_drag.is_none() && view.collider_drag.is_none() {
+        move_view(view, ui, &response, size, tiles.is_some() || gripping);
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.
     let tiny_drag = response.drag_stopped_by(egui::PointerButton::Primary)
         && ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).is_some_and(|(a, b)| a.distance(b) < 5.0));
-    if (response.clicked() || tiny_drag) && tiles.is_none() {
+    if (response.clicked() || tiny_drag) && tiles.is_none() && !gripping {
         response.request_focus();
         if let Some(pos) = response.interact_pointer_pos() {
             let local = (pos - response.rect.min) / response.rect.size();
@@ -637,11 +642,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         if ui.input(|i| i.key_pressed(egui::Key::F)) {
             view.frame_selection(editor);
         }
-        for tool in gizmo::Tool::ALL {
-            if ui.input(|i| i.modifiers.is_none() && i.key_pressed(tool.key())) {
-                view.tool = tool;
-            }
-        }
+        crate::scene_tools::keys(view, editor, ui);
         if ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k))) {
             ui.ctx().request_repaint();
         }
@@ -650,6 +651,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: false })
         });
     }
+    // The tool palette, over the view's left edge.
+    crate::scene_tools::palette(ui, view, editor, response.rect);
 }
 
 /// The selected tile map, its value and where it is, while the brush paints in the 2D view.
@@ -675,6 +678,20 @@ fn paint_tiles(
     use crate::tile_palette::{cell_under, line, paint_cell};
     let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
     let cell = pointer.and_then(|p| cell_under(projector, world, map.cell_size, p));
+    if view.picking_tile {
+        // A click takes the cell's tile for the brush, and painting goes on with it.
+        if response.clicked()
+            && let Some(tile) = cell.and_then(|c| map.tile(c[0], c[1]))
+        {
+            editor.tiles.brush.tile = tile;
+            crate::scene_tools::choose(view, editor, crate::scene_tools::Tool::Paint);
+        }
+        if let Some(cell) = cell.filter(|_| response.hovered()) {
+            let t = crate::theme::tokens(ui);
+            paint_cell(&ui.painter().with_clip_rect(response.rect), projector, world, map.cell_size, cell, egui::Stroke::new(2.0, t.focus));
+        }
+        return;
+    }
     let erases = response.dragged_by(egui::PointerButton::Secondary) || response.secondary_clicked();
     let paints = response.dragged_by(egui::PointerButton::Primary) || response.clicked();
     if (paints || erases)

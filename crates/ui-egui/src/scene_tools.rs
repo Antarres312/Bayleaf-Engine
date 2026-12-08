@@ -1,0 +1,522 @@
+//! The Scene view's tool palette: a column of tool buttons that sits on the view's left edge.
+//!
+//! Move, Rotate and Scale are always there; tools for what the selected object has join them:
+//! Edit Collider for a Collider or Collider 2D, and Paint, Erase and Pick Tile for a Tile Map.
+//! Each tool also has a key while the view has focus, and the Inspector edits the same values by
+//! keyboard. Edit Collider puts grips on the collider's sides (and a polygon's corners); dragging
+//! one changes the collider through `scene.component.set`, as one undo step per drag.
+
+use bayleaf_core::StableId;
+use bayleaf_core::math::{DMat4, Vec3};
+use bayleaf_engine::scene::components::{Collider, Collider2d, ColliderShape, ColliderShape2d, SceneComponent, TileMap};
+use egui::{Pos2, Rect, Stroke, pos2, vec2};
+
+use crate::Editor;
+use crate::gizmo::{self, Projector};
+use crate::i18n::{tf, tl};
+use crate::scene_view::SceneView;
+use crate::theme;
+
+/// A tool of the palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    /// Dragging the selected object's handles moves, turns or resizes it.
+    Handles(gizmo::Tool),
+    /// Grips on the selected object's collider resize it and move its sides.
+    Collider,
+    /// Dragging over the selected Tile Map in the 2D view paints the brush's tile.
+    Paint,
+    /// Dragging empties cells.
+    Erase,
+    /// A click on a cell makes its tile the brush's.
+    PickTile,
+}
+
+impl Tool {
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Handles(gizmo::Tool::Move) => "Move Tool",
+            Tool::Handles(gizmo::Tool::Rotate) => "Rotate Tool",
+            Tool::Handles(gizmo::Tool::Scale) => "Scale Tool",
+            Tool::Collider => "Edit Collider",
+            Tool::Paint => "Paint Tiles",
+            Tool::Erase => "Erase Tiles",
+            Tool::PickTile => "Pick Tile",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Tool::Handles(gizmo::Tool::Move) => "Drag the handles on the selected object to move it",
+            Tool::Handles(gizmo::Tool::Rotate) => "Drag the rings on the selected object to turn it",
+            Tool::Handles(gizmo::Tool::Scale) => "Drag the handles on the selected object to resize it",
+            Tool::Collider => "Drag the grips on the collider's sides to resize it; Ctrl goes in tenths",
+            Tool::Paint => "In the 2D view, drag over the tile map to paint the chosen tile; right-drag erases",
+            Tool::Erase => "In the 2D view, drag over the tile map to empty its cells",
+            Tool::PickTile => "Click a cell of the tile map to paint with its tile",
+        }
+    }
+
+    /// The key that picks the tool while the scene view has focus.
+    pub fn key(self) -> egui::Key {
+        match self {
+            Tool::Handles(tool) => tool.key(),
+            Tool::Collider => egui::Key::C,
+            Tool::Paint => egui::Key::B,
+            Tool::Erase => egui::Key::E,
+            Tool::PickTile => egui::Key::I,
+        }
+    }
+}
+
+/// The selected object's collider, 3D or 2D.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shape {
+    Three(Collider),
+    Two(Collider2d),
+}
+
+impl Shape {
+    fn of(editor: &Editor, id: StableId) -> Option<Self> {
+        let scene = editor.session.scene();
+        scene.get::<Collider2d>(id).cloned().map(Shape::Two).or_else(|| scene.get::<Collider>(id).cloned().map(Shape::Three))
+    }
+
+    fn component(&self) -> &'static str {
+        match self {
+            Shape::Three(_) => Collider::NAME,
+            Shape::Two(_) => Collider2d::NAME,
+        }
+    }
+
+    fn value(&self) -> serde_json::Value {
+        match self {
+            Shape::Three(c) => serde_json::to_value(c),
+            Shape::Two(c) => serde_json::to_value(c),
+        }
+        .unwrap_or_default()
+    }
+}
+
+/// A grip on a collider: on the side along `axis` that `sign` faces, or on a polygon's corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Grip {
+    pub axis: usize,
+    pub sign: f32,
+    pub corner: Option<usize>,
+    /// Where it is, in the object's own space before its scale.
+    pub at: Vec3,
+}
+
+/// The grips of a collider.
+pub(crate) fn grips(shape: &Shape) -> Vec<Grip> {
+    let sides = |center: Vec3, half: Vec3, axes: usize| {
+        (0..axes)
+            .flat_map(|axis| [1.0, -1.0].map(|sign| Grip { axis, sign, corner: None, at: center + Vec3::AXES[axis] * half[axis] * sign }))
+            .collect::<Vec<_>>()
+    };
+    match shape {
+        Shape::Three(c) => {
+            let center = Vec3::from(c.offset);
+            let half = match c.shape {
+                ColliderShape::Box => Vec3::from(c.size) * 0.5,
+                ColliderShape::Sphere => Vec3::splat(c.size[0] * 0.5),
+                ColliderShape::Capsule => Vec3::new(c.size[0], c.size[1], c.size[0]) * 0.5,
+            };
+            sides(center, half, 3)
+        }
+        Shape::Two(c) => {
+            let center = Vec3::new(c.offset[0], c.offset[1], 0.0);
+            match c.shape {
+                ColliderShape2d::Polygon => {
+                    c.points.iter().enumerate().map(|(i, p)| Grip { axis: 0, sign: 1.0, corner: Some(i), at: center + Vec3::new(p[0], p[1], 0.0) }).collect()
+                }
+                ColliderShape2d::Circle => sides(center, Vec3::splat(c.size[0] * 0.5), 2),
+                ColliderShape2d::Box | ColliderShape2d::Capsule => sides(center, Vec3::new(c.size[0], c.size[1], 0.0) * 0.5, 2),
+            }
+        }
+    }
+}
+
+/// The smallest side a collider is dragged down to.
+const SMALLEST: f32 = 0.01;
+
+/// `shape` with `grip` dragged to `to` (in the object's own space before its scale). A box's
+/// other side stays where it is; circles, spheres and capsules keep their centre. With `snap`,
+/// sizes and corners go by tenths.
+pub(crate) fn dragged(shape: &Shape, grip: Grip, to: Vec3, snap: bool) -> Shape {
+    let tenths = |v: f32| if snap { (v * 10.0).round() / 10.0 } else { v };
+    // A box's side: the other side stays, and the side never passes it.
+    let side = |offset: f32, size: f32| -> (f32, f32) {
+        let fixed = offset - grip.sign * size * 0.5;
+        let length = tenths(grip.sign * (to[grip.axis] - fixed)).max(SMALLEST);
+        (fixed + grip.sign * length * 0.5, length)
+    };
+    let across = |offset: f32| tenths(2.0 * (to[grip.axis] - offset).abs()).max(SMALLEST);
+    match shape {
+        Shape::Three(c) => {
+            let mut c = c.clone();
+            let a = grip.axis;
+            match c.shape {
+                ColliderShape::Box => (c.offset[a], c.size[a]) = side(c.offset[a], c.size[a]),
+                ColliderShape::Sphere => c.size = [across(c.offset[a]); 3],
+                ColliderShape::Capsule if a == 1 => c.size[1] = across(c.offset[1]),
+                ColliderShape::Capsule => {
+                    let width = across(c.offset[a]);
+                    (c.size[0], c.size[2]) = (width, width);
+                }
+            }
+            Shape::Three(c)
+        }
+        Shape::Two(c) => {
+            let mut c = c.clone();
+            let a = grip.axis.min(1);
+            match (c.shape, grip.corner) {
+                (ColliderShape2d::Polygon, Some(i)) => {
+                    if let Some(point) = c.points.get_mut(i) {
+                        *point = [tenths(to.x - c.offset[0]), tenths(to.y - c.offset[1])];
+                    }
+                }
+                (ColliderShape2d::Box, _) => (c.offset[a], c.size[a]) = side(c.offset[a], c.size[a]),
+                (ColliderShape2d::Circle, _) => {
+                    let width = across(c.offset[a]);
+                    c.size = [width, width];
+                }
+                _ => c.size[a] = across(c.offset[a]),
+            }
+            Shape::Two(c)
+        }
+    }
+}
+
+/// A collider grip being dragged.
+#[derive(Clone, Debug)]
+pub(crate) struct ColliderDrag {
+    object: StableId,
+    grip: Grip,
+    start: Shape,
+}
+
+/// How near the pointer must be to a grip to take it, in points.
+const GRIP_REACH: f32 = 9.0;
+
+/// The tools the palette offers now: the handles always, and what the selection has.
+pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
+    let mut tools: Vec<Tool> = gizmo::Tool::ALL.iter().map(|t| Tool::Handles(*t)).collect();
+    if editor.session.is_playing() {
+        return tools;
+    }
+    if let Some(id) = editor.selected {
+        if Shape::of(editor, id).is_some() {
+            tools.push(Tool::Collider);
+        }
+        if editor.session.scene().get::<TileMap>(id).is_some() {
+            tools.extend([Tool::Paint, Tool::Erase, Tool::PickTile]);
+        }
+    }
+    tools
+}
+
+/// The tool in use: a collider or tile tool while it is on and the selection has what it works
+/// on, else the handles.
+pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
+    let offered = offered(editor);
+    let brush = &editor.tiles.brush;
+    let chosen = if view.collider_edit {
+        Tool::Collider
+    } else if brush.painting && view.picking_tile {
+        Tool::PickTile
+    } else if brush.painting && brush.erase {
+        Tool::Erase
+    } else if brush.painting {
+        Tool::Paint
+    } else {
+        Tool::Handles(view.tool)
+    };
+    if offered.contains(&chosen) { chosen } else { Tool::Handles(view.tool) }
+}
+
+/// Makes `tool` the one in use. The tile tools look at the map straight on, in the 2D view.
+pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
+    let brush = &mut editor.tiles.brush;
+    view.collider_edit = tool == Tool::Collider;
+    view.picking_tile = tool == Tool::PickTile;
+    brush.painting = matches!(tool, Tool::Paint | Tool::Erase | Tool::PickTile);
+    match tool {
+        Tool::Handles(t) => view.tool = t,
+        Tool::Paint => brush.erase = false,
+        Tool::Erase => brush.erase = true,
+        Tool::Collider | Tool::PickTile => {}
+    }
+    if brush.painting {
+        view.orbit.flat = true;
+    }
+}
+
+/// The keys of the offered tools, while the view has focus.
+pub(crate) fn keys(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui) {
+    for tool in offered(editor) {
+        if ui.input(|i| i.modifiers.is_none() && i.key_pressed(tool.key())) {
+            choose(view, editor, tool);
+        }
+    }
+}
+
+/// Size of a palette button, in points.
+const BUTTON: f32 = 30.0;
+/// Room between the palette and the view's edges, and around its buttons.
+const MARGIN: f32 = 8.0;
+const PADDING: f32 = 4.0;
+
+/// The palette on the left edge of `view_rect`, under its top; returns the area it covers.
+pub(crate) fn palette(ui: &mut egui::Ui, view: &mut SceneView, editor: &mut Editor, view_rect: Rect) -> Rect {
+    let tools = offered(editor);
+    let now = current(view, editor);
+    let t = theme::tokens(ui);
+    // A gap between the handle tools and the selection's.
+    let gaps = tools.windows(2).filter(|w| matches!(w[0], Tool::Handles(_)) != matches!(w[1], Tool::Handles(_)) || is_tile(w[0]) != is_tile(w[1])).count();
+    let height = tools.len() as f32 * BUTTON + (tools.len().saturating_sub(1)) as f32 * 2.0 + gaps as f32 * 7.0 + PADDING * 2.0;
+    let area = Rect::from_min_size(view_rect.min + vec2(MARGIN, MARGIN), vec2(BUTTON + PADDING * 2.0, height));
+    let painter = ui.painter_at(view_rect);
+    painter.rect(area, theme::RADIUS, t.panel, Stroke::new(1.0, t.divider), egui::StrokeKind::Inside);
+    let mut chosen = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink(PADDING)).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        let mut last: Option<Tool> = None;
+        for tool in &tools {
+            if let Some(last) = last
+                && (matches!(last, Tool::Handles(_)) != matches!(tool, Tool::Handles(_)) || is_tile(last) != is_tile(*tool))
+            {
+                let (gap, _) = ui.allocate_exact_size(vec2(BUTTON, 5.0), egui::Sense::hover());
+                ui.painter().hline(gap.x_range().shrink(4.0), gap.center().y, Stroke::new(1.0, t.divider));
+            }
+            last = Some(*tool);
+            if tool_button(ui, *tool, now == *tool).clicked() {
+                chosen = Some(*tool);
+            }
+        }
+    });
+    if let Some(tool) = chosen {
+        choose(view, editor, tool);
+    }
+    area
+}
+
+fn is_tile(tool: Tool) -> bool {
+    matches!(tool, Tool::Paint | Tool::Erase | Tool::PickTile)
+}
+
+/// One tool's button: its picture, filled in the accent colour while it is in use.
+fn tool_button(ui: &mut egui::Ui, tool: Tool, on: bool) -> egui::Response {
+    let t = theme::tokens(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), egui::Sense::click());
+    let label = tl(tool.label());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let fill = if on {
+        t.accent
+    } else if response.is_pointer_button_down_on() {
+        t.control_active
+    } else if response.hovered() {
+        t.control_hover
+    } else {
+        t.panel
+    };
+    let ink = if on { t.on_accent } else { t.text };
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::RADIUS, fill);
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(1.0), theme::RADIUS, Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
+    }
+    draw_icon(painter, tool, rect.shrink(7.0), Stroke::new(1.6, ink));
+    let key = tool.key().name();
+    response.on_hover_text(tf("{tool} ({key}): {hint}", &[("tool", label), ("key", key), ("hint", tl(tool.hint()))]))
+}
+
+/// The tool's picture, drawn in `r`.
+fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
+    let c = r.center();
+    let (w, h) = (r.width() * 0.5, r.height() * 0.5);
+    let arrow_head = |tip: Pos2, dir: egui::Vec2| {
+        let side = vec2(-dir.y, dir.x);
+        painter.line_segment([tip, tip - dir * 3.5 + side * 3.0], stroke);
+        painter.line_segment([tip, tip - dir * 3.5 - side * 3.0], stroke);
+    };
+    match tool {
+        Tool::Handles(gizmo::Tool::Move) => {
+            painter.line_segment([pos2(r.left(), c.y), pos2(r.right(), c.y)], stroke);
+            painter.line_segment([pos2(c.x, r.top()), pos2(c.x, r.bottom())], stroke);
+            for dir in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                arrow_head(c + vec2(dir.x * w, dir.y * h), dir);
+            }
+        }
+        Tool::Handles(gizmo::Tool::Rotate) => {
+            let points: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = -0.6 + i as f32 / 20.0 * 5.0;
+                    c + vec2(a.cos(), a.sin()) * w * 0.9
+                })
+                .collect();
+            let (end, before) = (points[points.len() - 1], points[points.len() - 2]);
+            painter.add(egui::Shape::line(points, stroke));
+            arrow_head(end, (end - before).normalized());
+        }
+        Tool::Handles(gizmo::Tool::Scale) => {
+            let small = Rect::from_min_size(pos2(r.left(), r.bottom() - h), vec2(w, h));
+            painter.rect_stroke(small, 1.0, stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(r, 1.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.6)), egui::StrokeKind::Middle);
+            painter.line_segment([small.right_top(), r.right_top()], stroke);
+            arrow_head(r.right_top(), vec2(1.0, -1.0).normalized());
+        }
+        Tool::Collider => {
+            let shape = r.shrink(2.0);
+            painter.rect_stroke(shape, 2.0, stroke, egui::StrokeKind::Middle);
+            for at in [shape.left_center(), shape.right_center(), shape.center_top(), shape.center_bottom()] {
+                painter.rect_filled(Rect::from_center_size(at, vec2(4.5, 4.5)), 0.0, stroke.color);
+            }
+        }
+        Tool::Paint => {
+            let cell = Rect::from_min_size(r.min, vec2(w, h));
+            painter.rect_filled(cell, 1.0, stroke.color);
+            for (x, y) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                painter.rect_stroke(cell.translate(vec2(w * x, h * y)), 1.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            }
+        }
+        Tool::Erase => {
+            let cell = Rect::from_center_size(c, vec2(w * 1.6, h * 1.6));
+            painter.rect_stroke(cell, 1.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            let x = cell.shrink(3.0);
+            painter.line_segment([x.left_top(), x.right_bottom()], stroke);
+            painter.line_segment([x.right_top(), x.left_bottom()], stroke);
+        }
+        Tool::PickTile => {
+            painter.circle_stroke(c, w * 0.6, stroke);
+            for dir in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                painter.line_segment([c + dir * w * 0.3, c + dir * w], stroke);
+            }
+        }
+    }
+}
+
+/// The selected object's collider and where it is, while Edit Collider is in use.
+pub(crate) fn collider_target(view: &SceneView, editor: &Editor) -> Option<(StableId, Shape, DMat4)> {
+    if current(view, editor) != Tool::Collider {
+        return None;
+    }
+    let id = editor.selected?;
+    Some((id, Shape::of(editor, id)?, editor.session.scene().world_matrix(id)?))
+}
+
+/// The grips of the collider, as `(grip, screen point)`.
+fn shown_grips(projector: &Projector, shape: &Shape, world: DMat4) -> Vec<(Grip, Pos2)> {
+    let m = projector.relative(world);
+    grips(shape).into_iter().filter_map(|g| Some((g, projector.project(m.transform_point3(g.at))?))).collect()
+}
+
+/// Where the pointer drags `grip` to, in the object's own space before its scale: on the object's
+/// plane for a 2D collider, along the grip's axis for a 3D one.
+fn grip_target(projector: &Projector, shape: &Shape, world: DMat4, grip: Grip, pointer: Pos2) -> Option<Vec3> {
+    let m = projector.relative(world);
+    let at = m.transform_point3(grip.at);
+    let normal = match shape {
+        Shape::Two(_) => m.transform_vector3(Vec3::Z),
+        Shape::Three(_) => {
+            // The plane along the axis that faces the camera most.
+            let axis = m.transform_vector3(Vec3::AXES[grip.axis]).normalize_or_zero();
+            let to_eye = (projector.eye - at).normalize_or_zero();
+            let across = axis.cross(to_eye);
+            if across.length_squared() < 1e-8 {
+                return None;
+            }
+            axis.cross(across)
+        }
+    };
+    let hit = projector.on_plane(pointer, at, normal.normalize_or_zero())?;
+    let local = m.inverse().transform_point3(hit);
+    local.is_finite().then_some(local)
+}
+
+/// Grips on the collider; dragging one resizes it, as one undo step. Returns whether a grip is
+/// held or under the pointer, so the view neither moves nor selects.
+pub(crate) fn edit_collider(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    projector: &Projector,
+    (id, shape, world): (StableId, Shape, DMat4),
+) -> bool {
+    let grips = shown_grips(projector, &shape, world);
+    let pointer = if response.drag_started() { ui.input(|i| i.pointer.press_origin()) } else { response.hover_pos() };
+    let near = pointer
+        .and_then(|p| grips.iter().filter(|(_, at)| at.distance(p) <= GRIP_REACH).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p))).map(|(g, _)| *g));
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(grip) = near
+    {
+        view.collider_drag = Some(ColliderDrag { object: id, grip, start: shape.clone() });
+    }
+    if let Some(drag) = view.collider_drag.clone() {
+        if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos())
+            && drag.object == id
+            && let Some(to) = grip_target(projector, &drag.start, world, drag.grip, pointer)
+        {
+            let moved = dragged(&drag.start, drag.grip, to, ui.input(|i| i.modifiers.command));
+            if moved != shape {
+                let key = format!("collider {}", editor.gesture);
+                editor.dispatch("scene.component.set", &serde_json::json!({ "id": id, "component": moved.component(), "value": moved.value() }), Some(&key));
+            }
+        }
+        if !response.dragged() {
+            view.collider_drag = None;
+            editor.gesture += 1;
+        }
+    }
+    let t = theme::tokens(ui);
+    let painter = ui.painter().with_clip_rect(response.rect);
+    let held = view.collider_drag.as_ref().map(|d| d.grip);
+    for (grip, at) in shown_grips(projector, Shape::of(editor, id).as_ref().unwrap_or(&shape), world) {
+        let lit = held.is_some_and(|h| h.axis == grip.axis && h.sign == grip.sign && h.corner == grip.corner) || (held.is_none() && near == Some(grip));
+        let size = if lit { 10.0 } else { 8.0 };
+        painter.rect(
+            Rect::from_center_size(at, vec2(size, size)),
+            1.0,
+            if lit { t.accent } else { t.axis_y },
+            Stroke::new(1.0, t.backdrop),
+            egui::StrokeKind::Outside,
+        );
+    }
+    view.collider_drag.is_some() || near.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grip(shape: &Shape, axis: usize, sign: f32) -> Grip {
+        grips(shape).into_iter().find(|g| g.axis == axis && g.sign == sign).unwrap()
+    }
+
+    #[test]
+    fn dragging_a_boxs_side_moves_that_side_alone_and_never_past_the_other() {
+        let start = Shape::Two(Collider2d { size: [2.0, 1.0], offset: [0.0, 0.0], ..Collider2d::default() });
+        let right = grip(&start, 0, 1.0);
+        let Shape::Two(wider) = dragged(&start, right, Vec3::new(2.0, 0.3, 0.0), false) else { panic!() };
+        let (left, new_right) = (wider.offset[0] - wider.size[0] / 2.0, wider.offset[0] + wider.size[0] / 2.0);
+        assert!((left - -1.0).abs() < 1e-5 && (new_right - 2.0).abs() < 1e-5, "the left side stays: {wider:?}");
+        assert_eq!(wider.size[1], 1.0, "the other axis keeps its size");
+        let Shape::Two(flipped) = dragged(&start, right, Vec3::new(-5.0, 0.0, 0.0), false) else { panic!() };
+        assert!(flipped.size[0] > 0.0 && flipped.offset[0] - flipped.size[0] / 2.0 > -1.0 - 1e-5, "it stops at the other side: {flipped:?}");
+    }
+
+    #[test]
+    fn a_sphere_keeps_its_centre_and_a_polygon_corner_goes_where_it_is_dragged() {
+        let ball = Shape::Three(Collider { shape: ColliderShape::Sphere, size: [1.0; 3], offset: [0.0, 1.0, 0.0], ..Collider::default() });
+        let Shape::Three(bigger) = dragged(&ball, grip(&ball, 1, 1.0), Vec3::new(0.0, 2.5, 0.0), true) else { panic!() };
+        assert_eq!(bigger.offset, [0.0, 1.0, 0.0]);
+        assert!(bigger.size[0] > 1.0 && bigger.size.iter().all(|s| *s == bigger.size[0]), "{bigger:?}");
+        let triangle = Shape::Two(Collider2d { shape: ColliderShape2d::Polygon, offset: [1.0, 0.0], ..Collider2d::default() });
+        let corner = grips(&triangle).into_iter().find(|g| g.corner == Some(2)).unwrap();
+        let Shape::Two(moved) = dragged(&triangle, corner, Vec3::new(1.2, 0.9, 0.0), false) else { panic!() };
+        assert!((moved.points[2][0] - 0.2).abs() < 1e-5 && (moved.points[2][1] - 0.9).abs() < 1e-5, "{moved:?}");
+        assert_eq!(moved.points[0], [-0.5, -0.5], "the other corners stay");
+    }
+}

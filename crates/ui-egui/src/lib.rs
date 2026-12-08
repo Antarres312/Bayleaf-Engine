@@ -34,6 +34,7 @@ mod profiler_view;
 mod project;
 mod project_settings;
 mod scene_settings;
+mod scene_tools;
 mod scene_view;
 mod script_info;
 mod script_panel;

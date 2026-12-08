@@ -23,14 +23,6 @@ pub(crate) enum Tool {
 impl Tool {
     pub const ALL: [Tool; 3] = [Tool::Move, Tool::Rotate, Tool::Scale];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Tool::Move => "Move",
-            Tool::Rotate => "Rotate",
-            Tool::Scale => "Scale",
-        }
-    }
-
     /// Key that picks the tool while the scene view has focus.
     pub fn key(self) -> egui::Key {
         match self {

@@ -4451,6 +4451,71 @@ fn with_a_gpu_dragging_over_the_2d_scene_view_paints_the_selected_tile_map_in_on
 }
 
 #[test]
+fn with_a_gpu_the_scene_palette_offers_the_selections_tools_and_edit_collider_moves_one_side() {
+    use bayleaf_engine::scene::components::{Collider2d, TileMap};
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    let wall = serde_json::to_value(Collider2d { size: [2.0, 2.0], ..Collider2d::default() }).unwrap();
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Wall", "components": { "collider2d": wall } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 2.0);
+    harness.run_steps(2);
+    let tool = |harness: &Harness<'static, Editor>, name: &str| harness.query_by_label(name).is_some();
+    assert!(["Move Tool", "Rotate Tool", "Scale Tool", "Edit Collider"].iter().all(|n| tool(&harness, n)), "the handles, and the collider's tool");
+    assert!(!tool(&harness, "Paint Tiles"), "no tile tools without a tile map");
+    harness.get_by_label("Edit Collider").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "scene-palette");
+
+    // The collider's right side, on screen.
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, 0.0, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let (from, to) = (on_screen(&harness, 1.0), on_screen(&harness, 2.0));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let shape = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Collider2d>(id).unwrap().clone();
+    let wider = shape(&harness);
+    let (left, right) = (wider.offset[0] - wider.size[0] / 2.0, wider.offset[0] + wider.size[0] / 2.0);
+    assert!(right > 1.5 && (left + 1.0).abs() < 0.05, "the right side followed the pointer and the left stayed: {wider:?}");
+    assert_eq!(harness.state().selected, Some(id), "dragging a grip does not change the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(shape(&harness).size, [2.0, 2.0], "the drag is one undo step");
+
+    // A tile map brings the tile tools, and Paint Tiles turns painting on in the 2D view.
+    let editor = harness.state_mut();
+    let map = serde_json::to_value(TileMap::default()).unwrap();
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None).unwrap();
+    let ground = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(ground));
+    editor.scene_view.orbit.flat = false;
+    harness.run_steps(2);
+    assert!(!tool(&harness, "Edit Collider") && tool(&harness, "Pick Tile"), "the tools follow the selection");
+    harness.get_by_label("Paint Tiles").click();
+    harness.run_steps(2);
+    let editor = harness.state();
+    assert!(editor.tiles.brush.painting && !editor.tiles.brush.erase && editor.scene_view.orbit.flat, "painting, in the 2D view");
+    harness.get_by_label("Move Tool").click();
+    harness.run_steps(2);
+    assert!(!harness.state().tiles.brush.painting, "a handle tool ends painting");
+}
+
+#[test]
 fn the_theme_follows_the_system_unless_light_or_dark_is_chosen_in_preferences() {
     let mut harness = harness();
     assert_eq!(harness.state().personalization.theme, crate::personalization::ThemeChoice::Auto, "Auto unless chosen");
