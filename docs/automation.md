@@ -524,3 +524,23 @@ its own, used in its place; `asset.create` makes them (kinds `interface` and `in
 shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
 element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
 moves a slider or types into a text field, as the player would; the object's scripts hear it.
+An element whose `bind` is `text:<key>` shows that game text in the language the game plays in.
+
+Game text (the game's own words, not the editor's) lives in text tables (`.btext`, format
+`bayleaf.text` version 1: `{texts: {key: {language: text}}}`); `asset.create` with kind `gameText`
+makes one with a key in the default language. The project's languages and its default language
+are its settings (`settings.text: {languages, defaultLanguage}`, project format 18); `text.language.add`,
+`text.language.remove` (not the default; tables keep their texts in it), `text.language.setDefault`
+(`{language}`) and `text.language.rename` (`{language, to}`, also in every table of the project)
+change them. `text.table.get` (`{path}`) reads a table with the keys missing a project language,
+`text.table.set` (`{path, table}`) writes one, `text.set` (`{path, key, language, text}`) one text
+(an empty text removes it; the language must be the project's), and `text.key.add`,
+`text.key.rename` (`{path, key, to}`) and `text.key.remove` change keys. `text.check` lists, over
+every table of the project, texts missing per language, keys two tables give and texts whose
+`{name}` placeholders differ from the default language's; `export.check` reports the same.
+`text.lookup` (`{key, language?, values?}`) gives what the game shows. For translators,
+`text.export` (`{path, to}`) writes a `.csv` or `.tsv` file (a `key` column, then a column per project
+language) and `text.import` (`{path, from}`) reads one back, its non-empty cells only; both stay
+inside the read and write roots. While the game plays, `play.language.get` gives the language it
+plays in and `play.language.set` (`{language}`) changes it as a script would: the choice is kept in
+the project's `saves/language.json` for the next plays. None of these records an undo step.

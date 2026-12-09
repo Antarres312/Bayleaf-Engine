@@ -134,6 +134,53 @@ fn log_writes_the_message_and_the_number() {
 }
 
 #[test]
+fn game_text_follows_the_language_a_script_sets() {
+    let mut table = bayleaf_scene::text::TextTable::default();
+    table.set("menu.quit", "en", "Quit");
+    table.set("menu.quit", "pl", "Wyjdź");
+    let mut texts = bayleaf_scene::text::GameTexts::new(vec!["en".to_owned(), "pl".to_owned()], "en".to_owned());
+    texts.add(&table);
+    let text = Arc::new(crate::GameText::new(texts, "en".to_owned()));
+
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let mut previous = start;
+    // Before, a code the project does not offer (no change), after Polish in another letter case.
+    for code in ["", "de", "PL"] {
+        if !code.is_empty() {
+            let set = b.node("setLanguage", json!({ "language": code }));
+            b.link(previous, "then", set, "run");
+            previous = set;
+        }
+        let worded = b.node("gameText", json!({ "key": "menu.quit" }));
+        let language = b.node("language", json!({}));
+        let joined = b.node("joinText", json!({}));
+        b.link(language, "code", joined, "a");
+        b.link(worded, "text", joined, "b");
+        let log = b.node("log", json!({ "message": "" }));
+        b.link(previous, "then", log, "run");
+        b.link(joined, "result", log, "text");
+        previous = log;
+    }
+    let unknown = b.node("gameText", json!({ "key": "menu.none" }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(previous, "then", log, "run");
+    b.link(unknown, "text", log, "text");
+
+    let mut scene = Scene::new();
+    let id = scene.create_object(None, "Scripted").unwrap();
+    let script = ScriptRef { module: "test.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.set_game_text(Arc::clone(&text));
+    host.load_bytes(id, 0, Path::new("test.bscript"), None, &b.bytes(), &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    host.update(&mut scene, 0.1, 1.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["enQuit", "enQuit", "plWyjdź", "menu.none"]);
+    assert!(text.take_changed(), "the engine hears that the language changed, to keep it");
+}
+
+#[test]
 fn branch_follows_the_key_and_sine_is_accurate() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));
@@ -798,6 +845,15 @@ fn every_node_kind_compiles_and_runs() {
     let named = b.node("log", json!({ "message": "" }));
     b.link(hp, "then", named, "run");
     b.link(data, "name", named, "text");
+    // Game text: the language the game plays in, a key's text (no tables here, so the key itself).
+    let language = b.node("language", json!({}));
+    let worded = b.node("gameText", json!({ "key": "menu.start" }));
+    let to_language = b.node("setLanguage", json!({}));
+    b.link(named, "then", to_language, "run");
+    b.link(language, "code", to_language, "language");
+    let said_text = b.node("log", json!({ "message": "" }));
+    b.link(to_language, "then", said_text, "run");
+    b.link(worded, "text", said_text, "text");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }

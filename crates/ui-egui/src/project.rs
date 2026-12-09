@@ -82,6 +82,8 @@ enum Kind {
     DataShape,
     /// A data file (`.bdata`): values of a shape's fields, shared by scripts and scenes.
     DataFile,
+    /// A game text table (`.btext`): keys, each with its text in the game's languages.
+    GameText,
     /// An enum (`.benum`): a named list of choices properties and fields take.
     Enum,
     /// Animation states (`.banim`).
@@ -117,6 +119,7 @@ impl Kind {
             Some(bayleaf_engine::scene::data::SHAPE_EXTENSION) => Kind::DataShape,
             Some(bayleaf_engine::scene::data::DATA_EXTENSION) => Kind::DataFile,
             Some(bayleaf_engine::scene::enums::EXTENSION) => Kind::Enum,
+            Some(bayleaf_engine::scene::text::TEXT_EXTENSION) => Kind::GameText,
             Some(bayleaf_engine::scene::timeline::EXTENSION) => Kind::KeyframeAnimation,
             Some(bayleaf_engine::scene::tiles::EXTENSION) => Kind::TileSet,
             Some("png" | "jpg" | "jpeg" | "exr" | "webp" | "ktx2") => Kind::Image,
@@ -147,6 +150,7 @@ impl Kind {
             Kind::DataShape => "Data Shape",
             Kind::DataFile => "Data File",
             Kind::Enum => "Enum",
+            Kind::GameText => "Game Text",
             Kind::Image => "Image",
             Kind::Sound => "Sound",
             Kind::KeyframeAnimation => "Keyframe Animation",
@@ -488,7 +492,7 @@ impl ProjectView {
 
 /// What the Create panel offers: the kind, its group (none: at the top, outside the groups), its
 /// name, what it is, and the name a new one starts with.
-const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
+const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 14] = [
     (AssetKind::Folder, None, "Folder", "A folder to sort files into", "New Folder"),
     (AssetKind::Scene, None, "Scene", "A level or screen, with a camera and a light", "New Scene"),
     (AssetKind::Material, Some("Rendering"), "Material", "How a surface looks, as a graph", "New Material"),
@@ -505,6 +509,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
     ),
     (AssetKind::Interface, Some("Interface"), "Interface", "A game's menu or display: panels, text, buttons and more", "New Interface"),
     (AssetKind::InterfaceStyle, Some("Interface"), "Interface Style", "How interfaces look: rules for kinds, classes and names", "New Interface Style"),
+    (AssetKind::GameText, Some("Interface"), "Game Text", "The game's own words in each of its languages, by key", "New Game Text"),
     (AssetKind::DataShape, Some("Data"), "Data Shape", "The fields data files have: names, types and defaults", "New Data Shape"),
     (AssetKind::DataFile, Some("Data"), "Data File", "Values that scripts and scenes share, such as an enemy type's settings", "New Data File"),
     (AssetKind::Enum, Some("Data"), "Enum", "A named list of choices, such as Easy, Normal and Hard", "New Enum"),
@@ -515,7 +520,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
 const CREATE_GROUPS: [(&str, &str); 4] = [
     ("Gameplay", "Scripts and input maps"),
     ("Rendering", "Materials, lighting and post-processing"),
-    ("Interface", "Menus and displays, and how they look"),
+    ("Interface", "Menus and displays, how they look, and the game's text in each language"),
     ("Data", "Data shapes and the data files that follow them"),
 ];
 
@@ -535,6 +540,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::DataShape => "data shape",
         AssetKind::DataFile => "data file",
         AssetKind::Enum => "enum",
+        AssetKind::GameText => "game text table",
     }
 }
 
@@ -554,6 +560,7 @@ fn kind_icon(kind: AssetKind) -> Kind {
         AssetKind::DataShape => Kind::DataShape,
         AssetKind::DataFile => Kind::DataFile,
         AssetKind::Enum => Kind::Enum,
+        AssetKind::GameText => Kind::GameText,
     }
 }
 
@@ -612,6 +619,8 @@ enum Action {
     AskDelete(PathBuf),
     /// Save this object (and its children) as a new prefab in this folder.
     MakePrefab(bayleaf_core::StableId, PathBuf),
+    /// Edit a game text table in the Game Text panel.
+    OpenGameText(PathBuf),
     /// Edit an interface layout in the Interface panel.
     OpenInterface(PathBuf),
     /// Bring files from the system into this folder.
@@ -760,6 +769,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
         Some(Action::OpenInterface(path)) => editor.open_interface(&path),
+        Some(Action::OpenGameText(path)) => editor.open_game_text(&path),
         Some(Action::Import(files, folder)) => {
             // Only into the project; a drop on the engine's folders goes to the open project folder.
             let folder = editor.project.is_in_project(&folder).then_some(folder);
@@ -999,6 +1009,7 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
             editor.inspect_file(path.clone());
         }
         AssetKind::Interface => editor.open_interface(&path),
+        AssetKind::GameText => editor.open_game_text(&path),
         AssetKind::Folder | AssetKind::Scene => {}
     }
     Ok(path)
@@ -1763,6 +1774,7 @@ fn default_action(entry: &Entry) -> Option<Action> {
         | Kind::Enum
         | Kind::TileSet => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
+        Kind::GameText => Some(Action::OpenGameText(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
         Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree => Some(Action::OpenGraph(path)),
         Kind::Prefab => Some(Action::OpenPrefab(path)),
@@ -1962,6 +1974,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::PostProcessing
         | Kind::Interface
         | Kind::InterfaceStyle
+        | Kind::GameText
         | Kind::Image
         | Kind::Sound
         | Kind::TileSet
@@ -1981,7 +1994,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
                 Kind::Image => t.axis_y,
                 Kind::TileSet => t.pin_int,
-                Kind::Sound => t.pin_text,
+                Kind::Sound | Kind::GameText => t.pin_text,
                 _ => t.text_muted,
             };
             painter.add(egui::Shape::convex_polygon(page, t.surface_active, stroke(accent)));
@@ -2019,6 +2032,16 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                             [egui::pos2(inner.left() + inner.width() * x, y), egui::pos2(inner.left() + inner.width() * (x + w), y)],
                             stroke(accent),
                         );
+                    }
+                }
+                Kind::GameText if s >= 24.0 => {
+                    // Two columns of lines side by side: a text and its translation.
+                    for column in [0.0, 0.56] {
+                        for (i, w) in [0.4, 0.3, 0.44].into_iter().enumerate() {
+                            let y = inner.top() + inner.height() * (0.2 + 0.3 * i as f32);
+                            let x = inner.left() + inner.width() * column;
+                            painter.line_segment([egui::pos2(x, y), egui::pos2(x + inner.width() * w, y)], stroke(accent));
+                        }
                     }
                 }
                 Kind::PostProcessing if s >= 24.0 => {

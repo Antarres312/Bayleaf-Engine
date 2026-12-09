@@ -16,6 +16,7 @@ pub mod lighting;
 pub mod post;
 pub mod registry;
 pub mod terrain;
+pub mod text;
 pub mod tiles;
 pub mod timeline;
 

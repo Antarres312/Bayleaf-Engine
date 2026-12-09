@@ -472,7 +472,19 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Save games.** Slots that save and load the state of a scene's objects (their components and
   script properties, chosen per object), beside today's saved values.
 - **Game text in many languages.** Text tables for the game's own text, chosen by the player's
-  language, read by interfaces and scripts; the editor edits and exports them.
+  language, read by interfaces and scripts; the editor edits and exports them. (Done: text tables
+  (`.btext`, keys with a text per language code) and the project's languages and default language
+  (project format 18); the game starts in the player's earlier choice, else the system's language
+  or one of its family, else the default, and keeps a choice in `saves/language.json`; lookups fall
+  back to the default language, then the key, and fill `{name}` placeholders; interface elements
+  bound to `text:<key>` follow the language at once; the script imports `text_get`, `language_get`,
+  `language_at`, `language_set` with the Rust SDK's `game_text`, `game_text_with`, `language`,
+  `languages`, `set_language`, and the nodes Game Text, Language and Set Language; the `text.*`
+  commands, a check of missing texts, clashing keys and differing placeholders (also in the
+  export check), and CSV/TSV for translators; the Game Text panel. Still to come: plural forms by
+  count, fonts chosen per language (scripts such as Chinese, Japanese and Korean need their own
+  faces in exported games), right-to-left text, pictures and sounds per language, and a language
+  menu the game gets without building one.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
   run by a component on the object, a few times a second or every step:

@@ -175,6 +175,7 @@ pub(crate) fn show_list(
     let mut blocked = false;
     let base = session.script_dir();
     let game = session.game_state();
+    let text = session.game_text();
     let mut inputs: Vec<(StableId, String, Input)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let painter = ui.painter_at(area);
@@ -192,7 +193,7 @@ pub(crate) fn show_list(
                 continue;
             }
         };
-        let mut root = bayleaf_engine::interface::shown(&loaded.root, state, game.as_ref());
+        let mut root = bayleaf_engine::interface::shown(&loaded.root, state, game.as_ref(), text.as_deref());
         // Lists show where the player scrolled them.
         {
             let mut index = 0;

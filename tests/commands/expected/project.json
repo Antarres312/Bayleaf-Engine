@@ -55,6 +55,12 @@
             0.0
           ],
           "precision": "single"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -128,6 +134,12 @@
             0.0
           ],
           "precision": "single"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -503,6 +515,12 @@
             0.0
           ],
           "precision": "double"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -564,6 +582,12 @@
             0.0
           ],
           "precision": "double"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },

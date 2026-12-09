@@ -51,6 +51,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
+        json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
         json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
         json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),
         json!({"id": real, "layer": -1, "points": [], "radius": 0, "count": 1_000_000_000_u64, "erase": "yes"}),
@@ -5682,5 +5683,24 @@ fn navigation_bake_gives_a_copy_pasted_before_the_original_its_own_file() {
     assert_ne!(named(&session, &copy), first, "the copy gets a file of its own");
     assert_eq!(named(&session, &original), first);
     assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Game text comes only from a project's tables: a scene outside any project does not search the
+/// folder it happens to be in (or the program's), so a broken table lying there is not read.
+#[test]
+fn a_scene_outside_a_project_reads_no_text_tables_around_it() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-no-project-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("broken.btext"), "{ not a table").unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("loose.bscene")})).unwrap();
+    assert!(session.project_dir().is_none(), "the folder has no project");
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let console = registry.execute(&mut session, "console.read", &Value::Null).unwrap().to_string();
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(!console.contains("broken.btext"), "the table beside the scene is not read: {console}");
     std::fs::remove_dir_all(&dir).ok();
 }

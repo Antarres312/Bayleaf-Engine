@@ -3740,6 +3740,68 @@
           "settings": []
         },
         {
+          "category": "Game",
+          "description": "The text of Key from the project's text tables, in the language the game plays in; else the default language's text, else the key itself. Placeholders such as {score} are left as written.",
+          "inputs": [
+            {
+              "label": "Key",
+              "name": "key",
+              "type": "text"
+            }
+          ],
+          "kind": "gameText",
+          "label": "Game Text",
+          "outputs": [
+            {
+              "label": "Text",
+              "name": "text",
+              "type": "text"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
+          "description": "The code of the language the game plays in, such as en or pt-BR.",
+          "inputs": [],
+          "kind": "language",
+          "label": "Language",
+          "outputs": [
+            {
+              "label": "Language",
+              "name": "code",
+              "type": "text"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
+          "description": "Plays in the language whose code is Language from now on, when the project offers it (any letter case); game text and interfaces follow at once, and the choice is kept for the next plays. A code the project does not offer changes nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Language",
+              "name": "language",
+              "type": "text"
+            }
+          ],
+          "kind": "setLanguage",
+          "label": "Set Language",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
           "category": "Effects",
           "description": "Starts the Particle Emitter of the linked object, else the first object named in Object Name, else this object's: a new cycle, with its burst. After this step.",
           "inputs": [

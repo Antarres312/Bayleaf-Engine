@@ -36,7 +36,7 @@ Each element has a `kind` and may have:
 | `value` | A toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1) |
 | `min`, `max` | A slider's range (0 and 1 when left out) |
 | `onClick` | The message the object's scripts get when the player clicks it, such as `openInventory`; any kind can have it (a panel, an image, a text), and it then answers the pointer and the keyboard as a button does |
-| `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value |
+| `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value. `text:<key>` shows a game text (below) instead of `text` |
 | `style` | Its own style properties, applied last |
 | `children` | The elements inside it; only panels, rows, columns and lists hold others |
 
@@ -189,6 +189,17 @@ Changed** (Value is the new value), **Set Interface Value** (a number or, when i
 Interface**, **Add Interface Element** (What is a kind or a `.bui` file; the new element is named by
 the Name input, so a list of slots can be built in a loop) and **Remove Interface Element**.
 Stopping play puts every interface back as its files say.
+
+## Game text in the player's language
+
+An element whose `bind` is `text:<key>` shows the game text of that key (from the project's text
+tables, `.btext`, edited in the Game Text panel) in the language the game plays in, instead of its
+own `text`; a key without text in that language shows the default language's, and an unknown key
+shows the key. Placeholders in the text (`Score: {score}`) are filled from the game's state values
+of that name (the game's, then the first player's), as `game:` binds show them. When a script, an
+agent (`play.language.set`) or the player's earlier choice changes the language, every such element
+follows at once. In the Interface panel, write `text:<key>` in the Bind field. Outside play the
+element shows its own `text`, so write the default language's text there too.
 
 ## Commands
 

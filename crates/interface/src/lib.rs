@@ -136,7 +136,8 @@ pub struct Element {
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub max: f64,
     /// Shows a game state value instead of `value` or `text`, with no script: `game:score`, or
-    /// `player:health` for the first player.
+    /// `player:health` for the first player; or `text:<key>`, a game text in the player's language
+    /// instead of `text`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bind: String,
     /// Its own style, applied last: property name to value.
@@ -339,7 +340,7 @@ fn check_element(element: &Element) -> Result<(), String> {
         return Err(format!("{what}: value, min and max are finite numbers, min at most max"));
     }
     if !element.bind.is_empty() && bind_target(&element.bind).is_none() {
-        return Err(format!("{what}: bind is game:<name> or player:<name>, not {:?}", element.bind));
+        return Err(format!("{what}: bind is game:<name>, player:<name> or text:<key>, not {:?}", element.bind));
     }
     for (property, value) in &element.style {
         style::check_property(property, value).map_err(|e| format!("{what}: {e}"))?;
@@ -446,22 +447,29 @@ pub fn blocks_pointer(element: &Element, style: &Style) -> bool {
     style.pointer.unwrap_or_else(|| element.kind.is_control() || !element.on_click.is_empty() || style.background.0[3] > 0)
 }
 
-/// Where a bound value comes from: the game's state or the first player's.
+/// Where a bound value comes from: the game's state, the first player's, or the game's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindScope {
     Game,
     Player,
+    /// A key of the game's text tables (`text:menu.start`): the element shows that text in the
+    /// player's language.
+    Text,
 }
 
-/// A `bind` text read: its scope and the value's name.
+/// Longest game text key, in bytes, as text tables allow.
+const MAX_TEXT_KEY: usize = 128;
+
+/// A `bind` text read: its scope and the value's name (or the text's key).
 pub fn bind_target(bind: &str) -> Option<(BindScope, &str)> {
     let (scope, name) = bind.split_once(':')?;
-    let scope = match scope {
-        "game" => BindScope::Game,
-        "player" => BindScope::Player,
+    let (scope, longest) = match scope {
+        "game" => (BindScope::Game, 64),
+        "player" => (BindScope::Player, 64),
+        "text" => (BindScope::Text, MAX_TEXT_KEY),
         _ => return None,
     };
-    (!name.is_empty() && name.len() <= 64).then_some((scope, name))
+    (!name.is_empty() && name.len() <= longest && !name.chars().any(char::is_control)).then_some((scope, name))
 }
 
 #[cfg(test)]

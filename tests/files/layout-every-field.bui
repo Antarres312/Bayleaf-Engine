@@ -17,6 +17,7 @@
       { "kind": "textField", "name": "Player", "text": "Anna" },
       { "kind": "progress", "name": "Health", "value": 0.25, "bind": "player:health" },
       { "kind": "text", "name": "Score", "bind": "game:score" },
+      { "kind": "button", "name": "Quit", "text": "Quit", "bind": "text:menu/quit-game_2.Label" },
       {
         "kind": "list",
         "name": "Scores",

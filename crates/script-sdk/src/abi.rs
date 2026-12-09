@@ -104,6 +104,10 @@ mod raw {
         pub fn layer_set(handle: i32, layer: i32) -> i32;
         pub fn layer_named(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn layer_name(layer: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn text_get(key_ptr: *const u8, key_len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn language_get(out: *mut u8, cap: usize) -> i32;
+        pub fn language_at(index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn language_set(ptr: *const u8, len: usize) -> i32;
         pub fn layer_mask(names_ptr: *const u8, names_len: usize) -> i32;
         pub fn pad_axis(index: i32) -> f32;
         pub fn pad_button(index: i32) -> i32;
@@ -912,6 +916,54 @@ mod raw {
         // SAFETY: callers pass `cap` writable bytes at `out`.
         unsafe { bytes_out(out, cap, &data) }
         full
+    }
+    pub unsafe fn text_get(key_ptr: *const u8, key_len: usize, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let key = unsafe { bytes(key_ptr, key_len) };
+        let (full, data) = run(|x| {
+            let at = x.put(key)?;
+            let room = x.room(cap)?;
+            let full = x.call("text_get", &[at, len(key.len()), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn language_get(out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("language_get", &[room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn language_at(index: i32, out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("language_at", &[I32(index), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn language_set(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let code = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(code)?;
+            x.call("language_set", &[at, len(code.len())])?.i32()
+        })
+        .unwrap_or(0)
     }
     pub unsafe fn layer_mask(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1782,6 +1834,61 @@ pub(crate) fn layer_named(name: &str) -> Option<u32> {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`, which the host only reads.
     u32::try_from(unsafe { raw::layer_named(name.as_ptr(), name.len()) }).ok()
+}
+
+/// A text the host writes into room the guest gives: asked with no room first for its length.
+fn host_text(mut call: impl FnMut(*mut u8, usize) -> i32) -> Option<String> {
+    crate::batch::sync();
+    let mut room = vec![0u8; 256];
+    let full = usize::try_from(call(room.as_mut_ptr(), room.len())).ok()?;
+    if full > room.len() {
+        room = vec![0u8; full];
+        call(room.as_mut_ptr(), room.len());
+    }
+    room.truncate(full);
+    Some(String::from_utf8_lossy(&room).into_owned())
+}
+
+/// `key`'s game text in the language the game plays in.
+pub(crate) fn text_get(key: &str) -> String {
+    host_text(|out, cap| {
+        // SAFETY: the pointer and length describe `key`, which the host only reads; `out` has
+        // `cap` writable bytes.
+        unsafe { raw::text_get(key.as_ptr(), key.len(), out, cap) }
+    })
+    .unwrap_or_else(|| key.to_owned())
+}
+
+/// The language the game plays in.
+pub(crate) fn language_get() -> String {
+    host_text(|out, cap| {
+        // SAFETY: `out` has `cap` writable bytes.
+        unsafe { raw::language_get(out, cap) }
+    })
+    .unwrap_or_default()
+}
+
+/// The project's languages, in order.
+pub(crate) fn languages() -> Vec<String> {
+    let mut out = Vec::new();
+    for at in 0..i32::try_from(MAX_LANGUAGES).unwrap_or(0) {
+        let language = host_text(|room, cap| {
+            // SAFETY: `room` has `cap` writable bytes.
+            unsafe { raw::language_at(at, room, cap) }
+        });
+        let Some(language) = language else { break };
+        out.push(language);
+    }
+    out
+}
+
+/// Most languages a project has.
+const MAX_LANGUAGES: usize = 64;
+
+pub(crate) fn language_set(code: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `code`, which the host only reads.
+    unsafe { raw::language_set(code.as_ptr(), code.len()) != 0 }
 }
 
 /// The name of `layer`, empty for one without a name.

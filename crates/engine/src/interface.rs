@@ -84,9 +84,10 @@ pub fn load(base: &Path, layout: &str) -> Result<Loaded, String> {
     load_with(base, layout, &|p| Ok(p.to_path_buf()))
 }
 
-/// The element tree as it shows now: the file's, with what scripts and the player changed, and
-/// bound values from the game's state.
-pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayleaf_script::GameState>) -> Element {
+/// The element tree as it shows now: the file's, with what scripts and the player changed, bound
+/// values from the game's state, and bound game texts in the language the game plays in (`text`,
+/// while it plays; without it an element shows its own text).
+pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayleaf_script::GameState>, text: Option<&bayleaf_script::GameText>) -> Element {
     let mut root = root.clone();
     if let Some(state) = state {
         for name in &state.removed {
@@ -115,19 +116,25 @@ pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayle
     }
     let mut pending = vec![&mut root];
     while let Some(element) = pending.pop() {
-        if let Some((scope, name)) = bind_target(&element.bind)
-            && let Some(game) = game
-        {
-            let value = match scope {
-                BindScope::Game => game.game.get(name).copied(),
-                BindScope::Player => game.players.values().next().and_then(|p| p.get(name)).copied(),
-            };
-            if let Some(value) = value {
-                match element.kind {
-                    Kind::Text | Kind::Button => element.text = if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.2}") },
-                    _ => element.value = value,
+        match bind_target(&element.bind) {
+            Some((BindScope::Text, key)) => {
+                if let Some(text) = text {
+                    element.text = crate::game_text::shown_text(text, key, game);
                 }
             }
+            Some((scope, name)) => {
+                let value = game.and_then(|game| match scope {
+                    BindScope::Player => game.players.values().next().and_then(|p| p.get(name)).copied(),
+                    BindScope::Game | BindScope::Text => game.game.get(name).copied(),
+                });
+                if let Some(value) = value {
+                    match element.kind {
+                        Kind::Text | Kind::Button => element.text = crate::game_text::number_text(value),
+                        _ => element.value = value,
+                    }
+                }
+            }
+            None => {}
         }
         if let Some(changed) = state.and_then(|s| s.elements.get(&element.name)).filter(|_| !element.name.is_empty()) {
             if let Some(text) = &changed.text {
@@ -209,6 +216,7 @@ pub(crate) fn refresh_values(session: &mut Session) {
         .collect();
     let base = session.script_dir();
     let game = session.game_state();
+    let text = session.game_text();
     let mut values = bayleaf_script::InterfaceValues::new();
     for (id, layout) in objects {
         let cached = session.play.as_ref().and_then(|p| p.interface_roots.get(&id)).filter(|(path, _)| *path == layout).map(|(_, root)| root.clone());
@@ -224,7 +232,7 @@ pub(crate) fn refresh_values(session: &mut Session) {
             }
         };
         let Some(root) = root else { continue };
-        let now = shown(&root, session.interface_state(id), game.as_ref());
+        let now = shown(&root, session.interface_state(id), game.as_ref(), text.as_deref());
         for element in now.walk().into_iter().filter(|e| !e.name.is_empty()) {
             values.insert((id, element.name.clone()), (element.value, element.text.clone()));
         }
@@ -634,7 +642,7 @@ fn playing_interface(session: &Session, id: StableId) -> Result<(Element, bool, 
     let loaded = load_with(&session.script_dir(), &component.layout, &allow).map_err(CommandError::Failed)?;
     let state = session.interface_state(id);
     let visible = state.and_then(|s| s.visible).unwrap_or(component.visible);
-    Ok((shown(&loaded.root, state, session.game_state().as_ref()), visible, loaded.styles))
+    Ok((shown(&loaded.root, state, session.game_state().as_ref(), session.game_text().as_deref()), visible, loaded.styles))
 }
 
 #[derive(Deserialize)]

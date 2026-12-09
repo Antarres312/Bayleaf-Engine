@@ -26,6 +26,8 @@ pub enum Panel {
     Profiler,
     /// A game interface layout edited visually, a tab beside the scene view.
     Interface,
+    /// The project's languages and a game text table's keys by language, a tab beside the scene view.
+    GameText,
     /// The open keyframe animation's tracks under a time ruler, below the scene view.
     Keyframes,
     /// How to work the editor (Help > Editor Guide, F1), below the scene view.
@@ -33,12 +35,13 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: [Panel; 12] = [
+    pub const ALL: [Panel; 13] = [
         Panel::Hierarchy,
         Panel::Scene,
         Panel::Game,
         Panel::Graph(0),
         Panel::Interface,
+        Panel::GameText,
         Panel::Inspector,
         Panel::Project,
         Panel::Console,
@@ -60,6 +63,7 @@ impl Panel {
             Panel::Game => tl("Game"),
             Panel::Profiler => tl("Profiler"),
             Panel::Interface => tl("Interface"),
+            Panel::GameText => tl("Game Text"),
             Panel::Keyframes => tl("Keyframes"),
             Panel::Guide => tl("Editor Guide"),
         }
@@ -94,7 +98,7 @@ impl Layout {
     }
 
     pub fn build(self) -> DockState<Panel> {
-        let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::ProjectSettings]);
+        let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::GameText, Panel::ProjectSettings]);
         let surface = state.main_surface_mut();
         match self {
             Layout::Standard => {
@@ -170,7 +174,7 @@ pub(crate) fn set_open(dock: &mut DockState<Panel>, panel: Panel, open: bool) {
                 let node = scene.node_path().node;
                 match panel {
                     // The graph editor shares the scene view's area, as another tab.
-                    Panel::Graph(_) | Panel::ProjectSettings | Panel::Game | Panel::Interface => {
+                    Panel::Graph(_) | Panel::ProjectSettings | Panel::Game | Panel::Interface | Panel::GameText => {
                         surface[node].append_tab(panel);
                     }
                     Panel::Hierarchy => {
@@ -240,6 +244,7 @@ impl TabViewer for Panels<'_> {
             Panel::Game => game_view::show(self.editor, ui, self.gpu),
             Panel::Profiler => profiler_view::show(self.editor, ui),
             Panel::Interface => crate::interface_view::show(self.editor, ui),
+            Panel::GameText => crate::game_text_view::show(self.editor, ui),
             Panel::Keyframes => crate::timeline_view::show(self.editor, ui),
             Panel::Guide => crate::guide::show(ui),
         }
