@@ -199,7 +199,7 @@ pub const CATALOG: Catalog = Catalog {
             kind: "moveTo",
             label: "Move To",
             category: "Tasks",
-            description: "Moves the object towards Target (when linked, else Position) at Speed, and succeeds within Arrive Within of it; fails when the target is gone. It walks the object's Character when it has one, else moves the object. It goes in a straight line: it does not find a way around walls yet.",
+            description: "Moves the object towards Target (when linked, else Position) at Speed, and succeeds within Arrive Within of it; fails when the target is gone. It walks the object's Character when it has one, else moves the object. On baked navigation ground it follows a path around walls (an object's Navigation Agent takes it there); without, it goes straight.",
             inputs: &[
                 PARENT,
                 pin("target", "Target", PinType::Object),
@@ -285,7 +285,7 @@ pub const CATALOG: Catalog = Catalog {
             kind: "runFunction",
             label: "Run Function",
             category: "Tasks",
-            description: "Calls the function named in Function of the object's scripts: a visual script's function without inputs, or a Rust script's answer to the message \"call:\" and the name. With Finishes at At Once it then succeeds; at When the Script Says it runs until a script finishes it (Finish Task), with success or failure.",
+            description: "Calls the function named in Function of the object's scripts: a visual script's function, which takes its inputs from the tree values of the same names and keeps its outputs in them, or a Rust script's answer to the message \"call:\" and the name. With Finishes at At Once it then succeeds; at When the Script Says it runs until a script finishes it (Finish Task), with success or failure.",
             inputs: PARENT_IN,
             outputs: &[],
             settings: &[

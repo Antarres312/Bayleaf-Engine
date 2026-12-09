@@ -5,12 +5,15 @@
 //! The tree decides; this module is its [`World`]: where objects are, what the senses find (sight
 //! looks over the scene's objects, and physics rays, when physics runs, decide what blocks the view; hearing by the
 //! sounds and events made since the tree's last tick), and what its tasks do. Move To and Look At
-//! steer every step, between ticks: a Character walks, any other object is moved.
+//! steer every step, between ticks: a Character walks, any other object is moved. On baked
+//! navigation ground Move To follows a path ([`crate::navigation::route`]): an object with a
+//! Navigation Agent is taken by its agent, any other walks the path's corners; it finds a new way
+//! when its target moves far enough. Without navigation ground it goes straight.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use bayleaf_behaviour::{Action, Face, Find, HearingSpec, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
+use bayleaf_behaviour::{Action, Answer, Face, Find, HearingSpec, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Vec3};
 use bayleaf_scene::components::{BehaviourTree, CharacterBody, CharacterBody2d, Tags, Transform};
@@ -27,6 +30,19 @@ const NOISE_SECONDS: f64 = 2.0;
 const MAX_NOISES: usize = 1024;
 /// How fast Move To turns its object to face the way it goes, in degrees a second.
 const WALK_TURN: f32 = 540.0;
+/// Move To finds a new way when its goal moved this share of the way left, and at least
+/// [`REPLAN_LEAST`] world units.
+const REPLAN_SHARE: f32 = 0.25;
+const REPLAN_LEAST: f32 = 0.5;
+
+/// The way Move To found for one object, and how far along it the object is.
+struct Route {
+    /// The goal it was found for.
+    goal: [f32; 3],
+    way: crate::navigation::Route,
+    /// The corner it heads for.
+    next: usize,
+}
 
 /// A sound or event made in play, for hearing.
 #[derive(Clone, Debug)]
@@ -62,9 +78,13 @@ pub(crate) struct Behaviours {
     trees: HashMap<String, Result<Arc<Tree>, String>>,
     noises: Vec<Noise>,
     steer: HashMap<StableId, Steer>,
+    /// The way each object Move To steers goes, as found for its goal.
+    routes: HashMap<StableId, Route>,
     face: HashMap<StableId, Face>,
     /// Trees whose problem the console already shows.
     told: HashSet<String>,
+    /// What the scripts read of the trees, as last given to them.
+    view: bayleaf_script::BehaviourView,
     /// The number the next sound or event gets.
     next_noise: u64,
     /// The first sound or event (by [`Noise::seq`]) a tree with Hearing has yet to listen for:
@@ -86,6 +106,7 @@ impl Behaviours {
         self.agents.clear();
         self.noises.clear();
         self.steer.clear();
+        self.routes.clear();
         self.face.clear();
         self.requests.clear();
         self.listening = None;
@@ -215,6 +236,10 @@ fn sync(session: &mut Session, b: &mut Behaviours) {
         b.steer.remove(&id);
         walk(session, id, [0.0; 3]);
     }
+    let ended: Vec<StableId> = b.routes.keys().filter(|id| !b.agents.contains_key(id)).copied().collect();
+    for id in ended {
+        end_route(session, &mut b.routes, id);
+    }
     b.face.retain(|id, _| b.agents.contains_key(id));
     for (id, component) in wanted {
         if b.agents.contains_key(&id) {
@@ -263,10 +288,10 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
             continue;
         }
         // Marks only move on while trees tick, so `listening` from before keeps all they wait for.
-        let Behaviours { agents, noises, next_noise, steer, face, listening, .. } = &mut b;
+        let Behaviours { agents, noises, next_noise, steer, routes, face, view, listening, .. } = &mut b;
         let Some(agent) = agents.get_mut(&id) else { continue };
         let heard_from = agent.heard_from.replace(*next_noise);
-        let mut world = PlayWorld { session, noises, next_noise, steer, face, now, heard_from, listening: *listening };
+        let mut world = PlayWorld { session, noises, next_noise, steer, routes, face, view, now, heard_from, listening: *listening };
         agent.runner.tick(id, &mut world, now);
         messages.extend(agent.runner.take_messages().into_iter().map(|m| (id, m)));
         if !settle(session, &mut b) {
@@ -281,6 +306,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     }
     let view = script_view(session);
     if let Some(play) = session.play.as_mut() {
+        play.behaviours.view = view.clone();
         play.host.set_behaviour(view);
     }
     for (id, message) in messages {
@@ -315,11 +341,16 @@ fn move_agents(session: &mut Session, b: &mut Behaviours, dt: f32) {
     let steering: Vec<(StableId, Steer)> = b.steer.iter().map(|(id, s)| (*id, *s)).collect();
     for (id, steer) in steering {
         let Some(at) = position_of(session, id) else { continue };
-        let to = Vec3::new(steer.goal[0] - at[0], 0.0, steer.goal[2] - at[2]);
-        let distance = to.length();
-        if distance <= steer.within.max(1e-3) {
+        if ground_distance(at, steer.goal) <= steer.within.max(1e-3) {
             b.steer.remove(&id);
+            end_route(session, &mut b.routes, id);
             walk(session, id, [0.0; 3]);
+            continue;
+        }
+        let Some(towards) = heading(session, &mut b.routes, id, steer, at) else { continue };
+        let to = Vec3::new(towards[0] - at[0], 0.0, towards[2] - at[2]);
+        let distance = to.length();
+        if distance <= 1e-6 {
             continue;
         }
         let direction = to / distance;
@@ -338,6 +369,48 @@ fn move_agents(session: &mut Session, b: &mut Behaviours, dt: f32) {
         if turn_by(session, id, face.yaw, by) {
             b.face.remove(&id);
         }
+    }
+}
+
+/// How far apart two points are on the ground (across X and Z).
+fn ground_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[2] - b[2])
+}
+
+/// Where object `id`, at `at`, heads now for Move To: the next corner of its way, or the goal
+/// itself when its way goes straight or it has walked the way's corners; `None` while its
+/// Navigation Agent takes it. Finds a way when there is none yet or the goal moved far enough.
+fn heading(session: &mut Session, routes: &mut HashMap<StableId, Route>, id: StableId, steer: Steer, at: [f32; 3]) -> Option<[f32; 3]> {
+    let left = ground_distance(at, steer.goal);
+    let stale = routes.get(&id).is_none_or(|r| ground_distance(r.goal, steer.goal) > (left * REPLAN_SHARE).max(REPLAN_LEAST));
+    if stale {
+        let goal = DVec3::from(steer.goal.map(f64::from));
+        let way = crate::navigation::route(session, id, goal, f64::from(steer.speed));
+        routes.insert(id, Route { goal: steer.goal, way, next: 0 });
+    }
+    let route = routes.get_mut(&id)?;
+    match &route.way {
+        crate::navigation::Route::Straight => Some(steer.goal),
+        // The agent moves it while it is on its way; once it stops (at its stopping distance, or
+        // finding no way), the rest is straight.
+        crate::navigation::Route::Agent => (crate::navigation::status(session, id) != Some("moving")).then_some(steer.goal),
+        crate::navigation::Route::Corners { points, reach } => {
+            while let Some(corner) = points.get(route.next) {
+                let corner = corner.as_vec3().to_array();
+                if f64::from(ground_distance(at, corner)) > *reach {
+                    return Some(corner);
+                }
+                route.next += 1;
+            }
+            Some(steer.goal)
+        }
+    }
+}
+
+/// Forgets the way Move To found for object `id`, stopping its Navigation Agent when that took it.
+fn end_route(session: &mut Session, routes: &mut HashMap<StableId, Route>, id: StableId) {
+    if routes.remove(&id).is_some_and(|r| r.way == crate::navigation::Route::Agent) && session.scene.contains(id) {
+        let _ = crate::navigation::stop(session, id);
     }
 }
 
@@ -393,7 +466,9 @@ struct PlayWorld<'a> {
     noises: &'a mut Vec<Noise>,
     next_noise: &'a mut u64,
     steer: &'a mut HashMap<StableId, Steer>,
+    routes: &'a mut HashMap<StableId, Route>,
     face: &'a mut HashMap<StableId, Face>,
+    view: &'a mut bayleaf_script::BehaviourView,
     now: f64,
     /// See [`Agent::heard_from`].
     heard_from: Option<u64>,
@@ -496,6 +571,7 @@ impl World for PlayWorld<'_> {
                 self.steer.insert(me, steer);
             }
             Action::Steer(None) => {
+                end_route(session, self.routes, me);
                 if self.steer.remove(&me).is_some() {
                     walk(session, me, [0.0; 3]);
                 }
@@ -553,6 +629,51 @@ impl World for PlayWorld<'_> {
             Action::Call { function } => send(session, me, &format!("call:{function}"), 0.0),
         }
         Ok(None)
+    }
+
+    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+        if self.stopped() {
+            return Ok(Vec::new());
+        }
+        // The scripts read this tree's values as they are now: a function's inputs.
+        self.view.objects.insert(me, values.iter().map(|(name, value)| (name.clone(), tree_value(*value))).collect());
+        if let Some(play) = self.session.play.as_mut() {
+            play.host.set_behaviour(self.view.clone());
+        }
+        send(self.session, me, &format!("call:{function}"), 0.0);
+        if self.stopped() {
+            return Ok(Vec::new());
+        }
+        // What they asked of this tree while the function ran (its outputs, a finish) counts at
+        // once; what they asked of other trees waits for the end of this tick.
+        let Some(play) = self.session.play.as_mut() else { return Ok(Vec::new()) };
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut play.behaviours.requests).into_iter().partition(|(_, object, _)| *object == me);
+        play.behaviours.requests = rest;
+        Ok(mine
+            .into_iter()
+            .map(|(_, _, request)| match request {
+                bayleaf_script::BehaviourRequest::Set { name, value } => Answer::Set(name, tree_val(value)),
+                bayleaf_script::BehaviourRequest::Finish { succeeded } => Answer::Finish(succeeded),
+            })
+            .collect())
+    }
+}
+
+/// A tree value as scripts read it.
+fn tree_value(value: Val) -> bayleaf_script::TreeValue {
+    match value {
+        Val::Vector(v) => bayleaf_script::TreeValue::Vector(v),
+        Val::Object(o) => bayleaf_script::TreeValue::Object(o),
+        other => bayleaf_script::TreeValue::Number(other.number()),
+    }
+}
+
+/// A value a script set, as the tree holds it.
+fn tree_val(value: bayleaf_script::TreeValue) -> Val {
+    match value {
+        bayleaf_script::TreeValue::Number(n) => Val::Number(n),
+        bayleaf_script::TreeValue::Vector(v) => Val::Vector(v),
+        bayleaf_script::TreeValue::Object(o) => Val::Object(o),
     }
 }
 
@@ -704,7 +825,7 @@ fn finish(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
 
 /// Scripts' requests: set a tree value, or finish the Run Function waiting on them. While trees
 /// tick (a script a tree called, or sent an event to, asks), it is done right after that tree's
-/// tick.
+/// tick; what a script asks of the tree whose Run Function is calling it, at once.
 pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId, request: bayleaf_script::BehaviourRequest) {
     let Some(play) = session.play.as_mut() else { return };
     let b = &mut play.behaviours;
@@ -721,14 +842,7 @@ pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId
 fn change(b: &mut Behaviours, object: StableId, request: bayleaf_script::BehaviourRequest) -> Result<(), String> {
     let agent = b.agents.get_mut(&object).ok_or_else(|| format!("object {object} runs no behaviour tree"))?;
     match request {
-        bayleaf_script::BehaviourRequest::Set { name, value } => {
-            let value = match value {
-                bayleaf_script::TreeValue::Number(n) => Val::Number(n),
-                bayleaf_script::TreeValue::Vector(v) => Val::Vector(v),
-                bayleaf_script::TreeValue::Object(o) => Val::Object(o),
-            };
-            agent.runner.set_value(&name, value)
-        }
+        bayleaf_script::BehaviourRequest::Set { name, value } => agent.runner.set_value(&name, tree_val(value)),
         bayleaf_script::BehaviourRequest::Finish { succeeded } => {
             agent.runner.finish_task(succeeded);
             Ok(())
@@ -754,20 +868,7 @@ pub(crate) fn script_view(session: &Session) -> bayleaf_script::BehaviourView {
     let mut view = bayleaf_script::BehaviourView::default();
     let Some(play) = session.play.as_ref() else { return view };
     for (id, agent) in &play.behaviours.agents {
-        let values = agent
-            .runner
-            .tree()
-            .values
-            .iter()
-            .filter_map(|decl| {
-                let value = match agent.runner.value(&decl.name)? {
-                    Val::Vector(v) => bayleaf_script::TreeValue::Vector(v),
-                    Val::Object(o) => bayleaf_script::TreeValue::Object(o),
-                    other => bayleaf_script::TreeValue::Number(other.number()),
-                };
-                Some((decl.name.clone(), value))
-            })
-            .collect();
+        let values = agent.runner.tree().values.iter().filter_map(|decl| Some((decl.name.clone(), tree_value(agent.runner.value(&decl.name)?)))).collect();
         view.objects.insert(*id, values);
     }
     view

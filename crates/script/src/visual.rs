@@ -78,30 +78,88 @@ const fn contact(kind: &'static str, label: &'static str, description: &'static 
 }
 
 /// Whether an event node runs on a message: On Message, the interface's events and contacts.
-/// Has each compiled function without inputs answer the message `call:<name>` (a behaviour tree's
-/// Run Function), dropping what it gives back.
+/// Has each compiled function a tree can call answer the message `call:<name>` (a behaviour tree's
+/// Run Function): its inputs are the calling object's tree values of the same names, and what it
+/// gives back is kept in the tree values named as its outputs.
 fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
     let graph = c.graph;
-    for function in graph.functions.iter().filter(|f| answers_call(f)) {
+    for (index, function) in graph.functions.iter().enumerate().filter(|(_, f)| answers_call(f)) {
         let head = format!("(func $fn_{}", function.name);
         let compiled = functions.match_indices(&head).any(|(at, _)| functions[at + head.len()..].starts_with([' ', '\n']));
         if !compiled {
             continue;
         }
-        let results = function.outputs.iter().map(|p| wasm_types(p).len()).sum::<usize>();
+        let mut args = String::new();
+        for param in &function.inputs {
+            let key = tree_key(c, &param.name);
+            let read = match param.ty {
+                VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
+                VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
+                VariableType::Object => format!(" (call $tree_object {key})"),
+                VariableType::Vector | VariableType::Color => {
+                    let (out, _) = c.reserve(&[], 12);
+                    format!(
+                        " (block (result f32) (drop (call $tree_vector {key} (i32.const {out}))) (f32.load (i32.const {out}))) (f32.load (i32.const {})) (f32.load (i32.const {}))",
+                        out + 4,
+                        out + 8
+                    )
+                }
+                _ => format!(" (f32.demote_f64 (call $tree_number {key}))"),
+            };
+            args.push_str(&read);
+        }
+        // What it gives back goes into globals, last first; then each output into its tree value.
+        let mut kept: Vec<Vec<String>> = Vec::new();
+        for (k, param) in function.outputs.iter().enumerate() {
+            let mut parts = Vec::new();
+            for (j, ty) in wasm_types(param).iter().enumerate() {
+                let global = format!("$tree_ret_{index}_{k}_{j}");
+                c.global(format!("(global {global} (mut {ty}) ({ty}.const 0))"));
+                parts.push(global);
+            }
+            kept.push(parts);
+        }
+        let mut after = String::new();
+        for global in kept.iter().flatten().rev() {
+            let _ = writeln!(after, "        (global.set {global})");
+        }
+        for (param, parts) in function.outputs.iter().zip(&kept) {
+            let key = tree_key(c, &param.name);
+            let get = |j: usize| parts.get(j).map_or_else(String::new, |g| format!("(global.get {g})"));
+            let set = match param.ty {
+                VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
+                VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
+                VariableType::Object => format!("(call $tree_set_object {key} {})", get(0)),
+                VariableType::Vector | VariableType::Color => format!("(call $tree_set_vector {key} {} {} {})", get(0), get(1), get(2)),
+                _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", get(0)),
+            };
+            let _ = writeln!(after, "        (drop {set})");
+        }
         let (at, len) = c.text(format!("call:{}", function.name).as_bytes());
-        let drops = " (drop)".repeat(results);
         let _ = writeln!(
             message,
-            "    (if (call $message_is (i32.const {at}) (i32.const {len}))\n      (then\n        (call $fn_{}){drops}\n      ))",
+            "    (if (call $message_is (i32.const {at}) (i32.const {len}))\n      (then\n        (call $fn_{}{args})\n{after}      ))",
             function.name
         );
     }
 }
 
-/// Whether a script function answers a behaviour tree's Run Function: one without inputs.
+/// The arguments naming the calling object's tree value `name`: this object, and the name.
+fn tree_key(c: &mut Compiler<'_>, name: &str) -> String {
+    let (at, len) = c.text(name.as_bytes());
+    format!("(call $self_handle) (i32.const {at}) (i32.const {len})")
+}
+
+/// Whether a script function answers a behaviour tree's Run Function: one whose inputs and outputs
+/// are each a value a tree holds (a number, whole number, true/false, vector, colour or object).
 fn answers_call(function: &bayleaf_graph::Function) -> bool {
-    function.inputs.is_empty()
+    function.inputs.iter().chain(&function.outputs).all(|p| {
+        p.shape.is_single()
+            && matches!(
+                p.ty,
+                VariableType::Number | VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Vector | VariableType::Color | VariableType::Object
+            )
+    })
 }
 
 fn takes_messages(kind: &str) -> bool {
@@ -4100,6 +4158,12 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "destroy" (func $destroy (param i32) (result i32)))
   (import "bayleaf" "send" (func $send (param i32 i32 i32 f32) (result i32)))
   (import "bayleaf" "message_is" (func $message_is (param i32 i32) (result i32)))
+  (import "bayleaf" "tree_number" (func $tree_number (param i32 i32 i32) (result f64)))
+  (import "bayleaf" "tree_vector" (func $tree_vector (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_object" (func $tree_object (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_set_number" (func $tree_set_number (param i32 i32 i32 f64) (result i32)))
+  (import "bayleaf" "tree_set_vector" (func $tree_set_vector (param i32 i32 i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "tree_set_object" (func $tree_set_object (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))

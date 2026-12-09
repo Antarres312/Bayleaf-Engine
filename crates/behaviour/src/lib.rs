@@ -21,7 +21,7 @@ mod run;
 mod tree;
 
 pub use catalog::CATALOG;
-pub use run::{Action, Face, Runner, Status, Steer, World, turn_between};
+pub use run::{Action, Answer, Face, Runner, Status, Steer, World, turn_between};
 pub use tree::{
     Data, DataNode, Expr, Find, HearingSpec, Kind, MAX_RANGE, MAX_VALUES, SightSpec, Stops, Test, Tree, TreeNode, Val, ValueDecl, compile, ordered_children,
 };

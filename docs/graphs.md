@@ -164,19 +164,30 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   Branches (under a Selector: the branches after it, when When turns true, so it takes over), Both or
   Nothing (it is checked only when the tree comes to it).
 - *Tasks*: **Wait** (Seconds, plus up to Random Extra); **Move To** walks to an object (Target) or
-  a place (Position) at Speed and succeeds within Arrive Within; it fails when the target goes. It
-  goes straight there: it does not find a way around walls yet. An object with a Character walks
-  (gravity and collisions as when a script walks it), any other object moves; it turns to face the way
-  it goes. **Look At** turns the object about up to face a target or place at Turn Speed degrees a
-  second (0: at once). **Play Animation** plays a clip of the object's model or goes to a state of its
+  a place (Position) at Speed and succeeds within Arrive Within; it fails when the target goes. On
+  navigation ground (a build with navigation, the module on, and a Navigation Area in the scene,
+  baked or baked by play) it follows a path around walls: an object with a Navigation Agent is taken
+  by its agent, at Move To's Speed, going around other agents and across Navigation Links; any other
+  object walks the path's corners itself (it does not cross links). It finds a new way when the
+  target has moved a quarter of the distance left (at least half a unit). Without navigation ground,
+  on flat 2D ground, when there is no way, and for the last stretch after the path ends, it goes
+  straight. An object with a Character walks (gravity and collisions as when a script walks it), any
+  other object moves; it turns to face the way it goes. **Look At** turns the object about up to face
+  a target or place at Turn Speed degrees a second (0: at once). **Play Animation** plays a clip of the object's model or goes to a state of its
   animation states, with a fade; **Play Sound** plays the object's Audio Source or a Sound File from
   it, heard by trees within Heard Within; **Set Value** sets a tree value; **Send Event** sends a
   message (Event, with a number) to an object's scripts, heard within Heard Within when that is above
   0; **Spawn** places a prefab and keeps the new object in a value; **Run Function** asks the object's
-  scripts to run a function: a visual script's function without inputs of that name, or a Rust script's
-  answer to the message `call:` and the name. With Finishes At Once it succeeds then; with When the
-  Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
-  agent `behaviour.finish`. A script it calls (or one a Send Event reaches) that loads a scene in the playing scene's place stops
+  scripts to run a function: a visual script's function of that name, or a Rust script's answer to the
+  message `call:` and the name. A visual script's function takes its inputs from the tree values of
+  the same names (as the tree holds them when it calls; one the tree lacks is zero or none) and keeps
+  what it gives back in the tree values named as its outputs; a function with an input or output of a
+  kind a tree cannot hold (text, files, lists, maps) does not answer. A Rust script reads and sets the
+  tree's values itself. What a script sets or finishes while the tree calls it counts at once, so the
+  nodes after Run Function see it in the same tick. With Finishes At Once it succeeds then; with When
+  the Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
+  agent `behaviour.finish`.
+  A script it calls (or one a Send Event reaches) that loads a scene in the playing scene's place stops
   the tree at once: nothing after the call runs in the new scene, where every tree starts over.
 - *Senses*: **Sight** finds the nearest object it Looks For (by Tag, Name or Component, Named) within
   Range and Cone Angle in front of the object, from Eye Height, with nothing between: when physics
@@ -198,7 +209,8 @@ and set them (`tree_set_*`; Rust: `Object::set_tree_number`…) as of the last s
 **Watching it run.** While playing, the tree's panel shows the objects running the open file, the
 chosen one's values now, and the canvas marks each node it reached: Running (a thick outline), or
 what it gave the last time it ran (Succeeded, Failed), in words under the node and in its name for
-screen readers. Agents read the same with `behaviour.get {id?}` and change it with
+screen readers. The Inspector's Behaviour Tree card shows the selected object's own values while it
+plays. Agents read the same with `behaviour.get {id?}` and change it with
 `behaviour.value.set {id, name, value}` and `behaviour.finish {id, succeeded}` (play mode only).
 A tree that does not compile says why in the console when play starts, and its problems show on its
 nodes in the Graph panel. `cargo test -p bayleaf-behaviour` builds a tree with every node kind and
