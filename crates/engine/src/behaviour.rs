@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use crate::confine::Access;
 use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session, parse};
 
-/// How long a sound or event stays to be heard, in seconds of play.
+/// How long a sound or event stays to be heard, in seconds of play, once no tree with Hearing
+/// still waits to hear it.
 const NOISE_SECONDS: f64 = 2.0;
 /// Most sounds and events kept to be heard.
 const MAX_NOISES: usize = 1024;
@@ -66,6 +67,9 @@ pub(crate) struct Behaviours {
     told: HashSet<String>,
     /// The number the next sound or event gets.
     next_noise: u64,
+    /// The first sound or event (by [`Noise::seq`]) a tree with Hearing has yet to listen for:
+    /// it and those after it stay until that tree's next tick, however slow its Rate.
+    listening: Option<u64>,
     /// While trees tick, the trees are taken out and this stands in for them: what happens
     /// meanwhile is kept here and brought into the trees after each tick ([`settle`]).
     ticking: bool,
@@ -84,8 +88,20 @@ impl Behaviours {
         self.steer.clear();
         self.face.clear();
         self.requests.clear();
+        self.listening = None;
         self.reset = false;
     }
+
+    /// Works out again which sounds and events trees with Hearing have yet to listen for.
+    fn relisten(&mut self) {
+        self.listening = listening_from(&self.agents);
+    }
+}
+
+/// The first sound or event a tree with Hearing has yet to listen for: the oldest mark of the
+/// agents that hear and ticked before (one that has not ticked hears those of the last second).
+fn listening_from(agents: &HashMap<StableId, Agent>) -> Option<u64> {
+    agents.values().filter(|a| a.runner.tree().hears()).filter_map(|a| a.heard_from).min()
 }
 
 /// Another scene took the playing scene's place: every tree starts over on the next step, with its
@@ -101,13 +117,14 @@ pub(crate) fn reset(b: &mut Behaviours) {
     }
 }
 
-/// Keeps `noise` to be heard, numbered after those before it; sounds and events too old to be
-/// heard go, and the oldest past the most kept.
-fn keep_noise(noises: &mut Vec<Noise>, next: &mut u64, mut noise: Noise) {
+/// Keeps `noise` to be heard, numbered after those before it. Sounds and events go when older than
+/// [`NOISE_SECONDS`] unless a tree with Hearing has yet to listen for them (from `listening` on),
+/// and the oldest go past the most kept.
+fn keep_noise(noises: &mut Vec<Noise>, next: &mut u64, listening: Option<u64>, mut noise: Noise) {
     noise.seq = *next;
     *next = next.wrapping_add(1);
     let time = noise.time;
-    noises.retain(|n| time - n.time <= NOISE_SECONDS);
+    noises.retain(|n| time - n.time <= NOISE_SECONDS || listening.is_some_and(|from| n.seq >= from));
     if noises.len() >= MAX_NOISES {
         let extra = noises.len() + 1 - MAX_NOISES;
         noises.drain(..extra);
@@ -120,7 +137,7 @@ pub(crate) fn noise(session: &mut Session, by: Option<StableId>, at: [f32; 3], n
     let Some(play) = session.play.as_mut() else { return };
     let time = play.time;
     let b = &mut play.behaviours;
-    keep_noise(&mut b.noises, &mut b.next_noise, Noise { time, seq: 0, at, by, name: name.to_owned(), carries });
+    keep_noise(&mut b.noises, &mut b.next_noise, b.listening, Noise { time, seq: 0, at, by, name: name.to_owned(), carries });
 }
 
 /// How far a sound a script plays from a place carries, for hearing.
@@ -228,6 +245,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     play.behaviours.ticking = true;
     let now = play.time;
     sync(session, &mut b);
+    b.relisten();
     let rates: HashMap<StableId, f32> = b.agents.keys().filter_map(|id| session.scene.get::<BehaviourTree>(*id).map(|t| (*id, t.rate))).collect();
     let mut due: Vec<StableId> = Vec::new();
     for (id, agent) in &mut b.agents {
@@ -244,16 +262,18 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
         if !session.scene.contains(id) {
             continue;
         }
-        let Behaviours { agents, noises, next_noise, steer, face, .. } = &mut b;
+        // Marks only move on while trees tick, so `listening` from before keeps all they wait for.
+        let Behaviours { agents, noises, next_noise, steer, face, listening, .. } = &mut b;
         let Some(agent) = agents.get_mut(&id) else { continue };
         let heard_from = agent.heard_from.replace(*next_noise);
-        let mut world = PlayWorld { session, noises, next_noise, steer, face, now, heard_from };
+        let mut world = PlayWorld { session, noises, next_noise, steer, face, now, heard_from, listening: *listening };
         agent.runner.tick(id, &mut world, now);
         messages.extend(agent.runner.take_messages().into_iter().map(|m| (id, m)));
         if !settle(session, &mut b) {
             break;
         }
     }
+    b.relisten();
     move_agents(session, &mut b, dt);
     settle(session, &mut b);
     if let Some(play) = session.play.as_mut() {
@@ -280,7 +300,7 @@ fn settle(session: &mut Session, b: &mut Behaviours) -> bool {
         b.start_over();
     }
     for noise in std::mem::take(&mut stand_in.noises) {
-        keep_noise(&mut b.noises, &mut b.next_noise, noise);
+        keep_noise(&mut b.noises, &mut b.next_noise, b.listening, noise);
     }
     for (by, object, request) in std::mem::take(&mut stand_in.requests) {
         if let Err(error) = change(b, object, request) {
@@ -377,6 +397,8 @@ struct PlayWorld<'a> {
     now: f64,
     /// See [`Agent::heard_from`].
     heard_from: Option<u64>,
+    /// See [`Behaviours::listening`].
+    listening: Option<u64>,
 }
 
 impl PlayWorld<'_> {
@@ -458,7 +480,16 @@ impl World for PlayWorld<'_> {
             .map(|n| (n.by, n.at))
     }
 
+    fn stopped(&self) -> bool {
+        // Another scene took the playing scene's place (or play ended) during this tick: what the
+        // tree does next would land in a world that is not its own.
+        self.session.play.as_ref().is_none_or(|p| p.behaviours.reset)
+    }
+
     fn act(&mut self, me: StableId, action: Action) -> Result<Option<StableId>, String> {
+        if self.stopped() {
+            return Ok(None);
+        }
         let session = &mut *self.session;
         match action {
             Action::Steer(Some(steer)) => {
@@ -491,7 +522,12 @@ impl World for PlayWorld<'_> {
             Action::Sound { sound, volume, heard } => {
                 let at = position_of(session, me).unwrap_or([0.0; 3]);
                 if heard > 0.0 {
-                    keep_noise(self.noises, self.next_noise, Noise { time: self.now, seq: 0, at, by: Some(me), name: String::new(), carries: heard });
+                    keep_noise(
+                        self.noises,
+                        self.next_noise,
+                        self.listening,
+                        Noise { time: self.now, seq: 0, at, by: Some(me), name: String::new(), carries: heard },
+                    );
                 }
                 let played = if sound.is_empty() { crate::sound::play_object(session, me) } else { crate::sound::play_at(session, &sound, at, volume) };
                 played.map_err(|e| format!("cannot play the sound: {e}"))?;
@@ -499,7 +535,12 @@ impl World for PlayWorld<'_> {
             Action::Event { to, name, value, heard } => {
                 if heard > 0.0 {
                     let at = position_of(session, me).unwrap_or([0.0; 3]);
-                    keep_noise(self.noises, self.next_noise, Noise { time: self.now, seq: 0, at, by: Some(me), name: name.clone(), carries: heard });
+                    keep_noise(
+                        self.noises,
+                        self.next_noise,
+                        self.listening,
+                        Noise { time: self.now, seq: 0, at, by: Some(me), name: name.clone(), carries: heard },
+                    );
                 }
                 if !session.scene.contains(to) {
                     return Err(format!("cannot send {name}: the object it goes to is gone"));

@@ -176,16 +176,16 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   scripts to run a function: a visual script's function without inputs of that name, or a Rust script's
   answer to the message `call:` and the name. With Finishes At Once it succeeds then; with When the
   Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
-  agent `behaviour.finish`.
+  agent `behaviour.finish`. A script it calls (or one a Send Event reaches) that loads a scene in the playing scene's place stops
+  the tree at once: nothing after the call runs in the new scene, where every tree starts over.
 - *Senses*: **Sight** finds the nearest object it Looks For (by Tag, Name or Component, Named) within
   Range and Cone Angle in front of the object, from Eye Height, with nothing between: when physics
-  runs, a ray from the eye stops at walls (any collider), and the objects it looks at are those with
-  colliders within range (or under one), found by the physics area query; without physics there are no
-  walls and every object is looked at. **Hearing** hears the latest sound or event within Range since
-  the tree last listened (Listens For an event's name, or empty for any; a sound carries as far as its
-  Heard Within, a script's sound from an object as far as its Audio Source's range, else 20). Both
-  give Found, the object and where; Keep Seen In (Keep Heard In) and Keep Place In keep them in tree
-  values.
+  runs, a ray from the eye stops at walls (any collider); without physics there are no walls. It
+  looks at every object of the scene, with or without a collider. **Hearing** hears the latest sound or event within Range since
+  the tree last listened, however long ago that was at a slow Rate, up to the latest 1024 (Listens
+  For an event's name, or empty for any; a sound carries as far as its Heard Within, a script's
+  sound from an object as far as its Audio Source's range, else 20). Both give Found, the object and
+  where; Keep Seen In (Keep Heard In) and Keep Place In keep them in tree values.
 - *Values*: **Tree Value**, **This Object**, **Find Object** (the nearest by tag, name or component),
   **Position Of**, **Distance**, **Compare**, **And**, **Or**, **Not** feed the inputs above.
 

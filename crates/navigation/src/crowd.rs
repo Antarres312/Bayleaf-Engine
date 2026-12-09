@@ -118,9 +118,11 @@ impl<K: Ord + Copy> Crowd<K> {
         }
     }
 
-    /// Asks the agent `key` to go to `to`: finds its path now. False when it has none. An agent
-    /// off the walkable ground (closer to a wall than its radius) is put on the nearest edge of it
-    /// first; one crossing a link finishes the crossing and goes on from where it lands.
+    /// Asks the agent `key` to go to `to`: finds its path now. False when it has none. An agent just
+    /// off the walkable ground (closer to a wall than its radius, give or take a cell) is put on the
+    /// nearest edge of it first; one farther off walks straight onto it, to the path's first corner,
+    /// instead of jumping there. One crossing a link finishes the crossing and goes on from where it
+    /// lands.
     pub fn move_to(&mut self, key: K, to: DVec3, grids: &[NavGrid], links: &[Link]) -> bool {
         let Some(agent) = self.agents.get_mut(&key) else { return false };
         agent.target = Some(to);
@@ -144,8 +146,15 @@ impl<K: Ord + Copy> Crowd<K> {
         match path::find_path(grids, agent.position, to, links) {
             Some(found) => {
                 agent.grid = path::grid_at(grids, agent.position);
-                if let Some(start) = found.first() {
-                    agent.position = start.position;
+                let grid = agent.grid.and_then(|(g, _)| grids.get(g));
+                if let (Some(start), Some(grid)) = (found.first(), grid) {
+                    let off = grid.plane(start.position).distance(grid.plane(agent.position));
+                    if off <= snap_reach(agent.params.radius, grid) {
+                        agent.position = start.position;
+                    } else {
+                        // Too far to be put there: it walks to the first corner.
+                        agent.next = 0;
+                    }
                 }
                 agent.path = found;
                 agent.status = Status::Moving;
@@ -219,7 +228,14 @@ fn desired(agent: &mut Agent, grid: &NavGrid) -> DVec3 {
         let last = agent.next + 1 == agent.path.len();
         let flat = grid.plane(corner.position) - grid.plane(agent.position);
         let distance = flat.length();
-        let close = if last { agent.params.stopping_distance.max(0.01) } else { (agent.params.radius * 0.5).max(grid.cell * 0.5) };
+        let close = if last {
+            agent.params.stopping_distance.max(0.01)
+        } else if agent.next == 0 {
+            // Walking onto the ground: it steps onto the first corner itself (see `advance`).
+            0.0
+        } else {
+            (agent.params.radius * 0.5).max(grid.cell * 0.5)
+        };
         if distance <= close {
             agent.next += 1;
             if last {
@@ -276,10 +292,37 @@ fn avoid(agent: &Agent, grid: &NavGrid, want: DVec3, others: impl Iterator<Item 
     grid.along(out)
 }
 
+/// How far across the plane an agent may be from where its path starts and still be put there
+/// when sent: as far as the ground is worn away for an agent's radius, and a cell more for where
+/// the cells fall.
+fn snap_reach(radius: f64, grid: &NavGrid) -> f64 {
+    radius.max(grid.agent.radius) + grid.cell
+}
+
 /// Moves the agent by its velocity, keeping it on the walkable cells (sliding along an edge).
+/// Before its path's first corner it is off the ground, walking onto it: it goes straight, its
+/// height following the corner's as it nears it.
 fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
     let Some((g, tracked)) = agent.grid else { return };
     let Some(grid) = grids.get(g) else { return };
+    if agent.next == 0 {
+        let Some(start) = agent.path.first() else { return };
+        let moved = grid.plane(agent.velocity) * dt;
+        let left = grid.plane(start.position).distance(grid.plane(agent.position));
+        if left <= moved.length() {
+            // Within this step of the ground: onto it, and on along the path from there.
+            agent.position = start.position;
+            agent.next = 1;
+            return;
+        }
+        let mut at = agent.position + grid.along(moved);
+        if !grid.flat {
+            // `left` is more than the step, so not 0.
+            at.y += (start.position.y - agent.position.y) * moved.length() / left;
+        }
+        agent.position = at;
+        return;
+    }
     // The cell is the one under where it is: the one it was on when it is still over that column,
     // else the floor of the column under it nearest its height; off the ground, it is put back on
     // the cell it was on.

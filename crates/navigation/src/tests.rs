@@ -211,7 +211,10 @@ fn flat_paths_and_agents_keep_their_own_z_not_the_areas_back_face() {
     // An area as deep along Z as a 3D box would be, around a 2D scene at Z = 0.
     let grid = bake(&s, DVec3::new(-10.0, -3.0, -10.0), DVec3::new(10.0, 3.0, 10.0), &Geometry::default()).unwrap();
     let grids = std::slice::from_ref(&grid);
-    let (from, to) = (DVec3::new(-6.0, 0.0, 0.0), DVec3::new(6.0, 1.0, 0.0));
+    // The agent stands off the area's middle along Z (and the point it goes to is elsewhere again),
+    // so keeping its own Z is told apart from taking the area's.
+    let (from, to) = (DVec3::new(-6.0, 0.0, 2.5), DVec3::new(6.0, 1.0, -4.0));
+    assert!((from.z - grid.origin.z).abs() > 1.0, "the agent's Z differs from the area's middle");
     let path = find_path(grids, from, to, &[]).expect("open ground");
     assert!(path.iter().all(|w| (w.position.z - from.z).abs() < 1e-9), "{path:?}");
     let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
@@ -333,4 +336,30 @@ fn an_agent_stopped_or_sent_elsewhere_mid_jump_lands_instead_of_hanging_in_the_a
     let a = &crowd.agents[&1];
     assert!(a.position.y.abs() < 0.05, "it landed: {}", a.position);
     assert_eq!(a.status, Status::NoPath);
+}
+
+#[test]
+fn an_agent_sent_from_well_off_the_ground_walks_onto_it_instead_of_jumping_there() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    // Beyond the floor's edge, about 2.5 from the nearest walkable cell (within reach of it).
+    let from = DVec3::new(12.2, 0.0, 0.0);
+    let edge = (0..grid.cells.len()).map(|c| grid.position(c).x).fold(f64::MIN, f64::max);
+    assert!(from.x - edge > 2.3, "the agent starts well off the ground ({edge})");
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, from);
+    let to = DVec3::new(0.0, 0.0, 0.0);
+    assert!(crowd.move_to(1, to, grids, &[]));
+    let dt = 1.0 / 60.0;
+    let mut last = crowd.agents[&1].position;
+    assert!(last.distance(from) < 1e-9, "sending it does not move it");
+    for _ in 0..(6 * 60) {
+        crowd.step(grids, dt);
+        let p = crowd.agents[&1].position;
+        assert!(p.distance(last) <= params.speed * dt + 1e-6, "it jumped from {last} to {p}");
+        last = p;
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(last.distance(to) < 0.3, "it walked on to the point: {last}");
 }

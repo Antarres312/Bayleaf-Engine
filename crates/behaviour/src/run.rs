@@ -81,6 +81,11 @@ pub trait World {
     fn hearing(&mut self, me: StableId, spec: &HearingSpec, since: f64) -> Option<(Option<StableId>, [f32; 3])>;
     /// Does what the tree asks; a spawn answers with the new object. An error fails the task.
     fn act(&mut self, me: StableId, action: Action) -> Result<Option<StableId>, String>;
+    /// Whether the tree must stop at once, in the middle of its tick: the world it ran in went
+    /// (another scene took its place). Then no further node runs this tick.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// Most node runs in one tick, so a tree whose tasks all finish at once cannot hold up the step.
@@ -241,7 +246,8 @@ impl Runner {
     }
 
     fn run(&mut self, i: usize, cx: &mut Cx<'_>) -> Status {
-        if cx.budget == 0 {
+        if cx.budget == 0 || cx.world.stopped() {
+            cx.budget = 0;
             return Status::Running;
         }
         cx.budget -= 1;
