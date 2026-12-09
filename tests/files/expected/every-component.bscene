@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 49,
+  "version": 50,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"

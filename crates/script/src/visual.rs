@@ -78,6 +78,32 @@ const fn contact(kind: &'static str, label: &'static str, description: &'static 
 }
 
 /// Whether an event node runs on a message: On Message, the interface's events and contacts.
+/// Has each compiled function without inputs answer the message `call:<name>` (a behaviour tree's
+/// Run Function), dropping what it gives back.
+fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
+    let graph = c.graph;
+    for function in graph.functions.iter().filter(|f| answers_call(f)) {
+        let head = format!("(func $fn_{}", function.name);
+        let compiled = functions.match_indices(&head).any(|(at, _)| functions[at + head.len()..].starts_with([' ', '\n']));
+        if !compiled {
+            continue;
+        }
+        let results = function.outputs.iter().map(|p| wasm_types(p).len()).sum::<usize>();
+        let (at, len) = c.text(format!("call:{}", function.name).as_bytes());
+        let drops = " (drop)".repeat(results);
+        let _ = writeln!(
+            message,
+            "    (if (call $message_is (i32.const {at}) (i32.const {len}))\n      (then\n        (call $fn_{}){drops}\n      ))",
+            function.name
+        );
+    }
+}
+
+/// Whether a script function answers a behaviour tree's Run Function: one without inputs.
+fn answers_call(function: &bayleaf_graph::Function) -> bool {
+    function.inputs.is_empty()
+}
+
 fn takes_messages(kind: &str) -> bool {
     matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "eventStart" | "componentEventStart") || contact_message(kind).is_some()
 }
@@ -2027,6 +2053,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         }
     }
     let functions = compile_functions(&mut c, &mut problems);
+    answer_calls(&mut c, &functions, &mut message);
     // A variable node names one value, never a list or map.
     for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| typed_variable_kinds(*ty).contains(&n.kind.as_str()))) {
         let name = c.setting_text(node.id, "name", "");
@@ -2140,7 +2167,7 @@ fn starting_texts(c: &mut Compiler<'_>) -> Vec<batch::TextSlot> {
 /// object of the file in one instance when the script can run that way (`layout`), else for one.
 fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh: &str, [init, start, update, message]: [&String; 4]) -> String {
     let has_init = graph.nodes.iter().any(|n| n.kind == "init");
-    let has_message = graph.nodes.iter().any(|n| takes_messages(&n.kind));
+    let has_message = graph.nodes.iter().any(|n| takes_messages(&n.kind)) || graph.functions.iter().any(answers_call);
     if let Some(layout) = layout {
         return layout.exports(heap, has_init.then_some(init.as_str()), start, update, has_message.then_some(message.as_str()));
     }

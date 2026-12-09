@@ -48,6 +48,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
+        json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -2618,7 +2619,6 @@ fn an_export_takes_the_chosen_scenes_and_starts_with_the_chosen_one() {
     std::fs::remove_dir_all(&base).ok();
 }
 
-
 #[test]
 fn an_older_scene_s_environment_moves_into_a_lighting_asset_the_scene_then_names() {
     let registry = CommandRegistry::with_builtins();
@@ -4911,5 +4911,115 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), &[dir.join("elsewhere")]).unwrap()));
     assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err());
     assert!(!dir.join(&path).exists(), "a refused bake writes nothing");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A behaviour tree: while it sees the object named Player, it keeps it in `target` and walks to
+/// it; else it waits.
+fn chaser_tree() -> String {
+    use bayleaf_behaviour::CATALOG as C;
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    let mut g = Graph::empty(&C);
+    g.add_variable("target", VariableType::Object, None).unwrap();
+    g.add_variable("bonus", VariableType::Number, Some(json!(0.0))).unwrap();
+    let mut y = 0.0;
+    let mut add = |g: &mut Graph, kind: &str, values: Value| {
+        y += 100.0;
+        let id = g.add_node(&C, kind, [0.0, y]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            g.set_value(&C, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let link =
+        |g: &mut Graph, from: u32, out: &str, to: u32, input: &str| g.connect(&C, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    let root = add(&mut g, "root", json!({}));
+    let top = add(&mut g, "selector", json!({}));
+    let chase = add(&mut g, "condition", json!({"stops": "Both"}));
+    let sight = add(&mut g, "sight", json!({"find": "Name", "what": "Player", "keepObject": "target"}));
+    let target = add(&mut g, "value", json!({"name": "target", "item": bayleaf_behaviour::catalog::item_value(VariableType::Object)}));
+    let walk = add(&mut g, "moveTo", json!({"speed": 2.0, "within": 0.5}));
+    let wait = add(&mut g, "wait", json!({"seconds": 0.5}));
+    link(&mut g, root, "child", top, "parent");
+    link(&mut g, top, "children", chase, "parent");
+    link(&mut g, top, "children", wait, "parent");
+    link(&mut g, chase, "child", walk, "parent");
+    link(&mut g, sight, "found", chase, "when");
+    link(&mut g, target, "value", walk, "target");
+    g.to_json()
+}
+
+/// A script that keeps in the game state whether its object's tree holds a target, and sets the
+/// tree's `bonus` to 7.
+fn tree_reader() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "tree_object" (func $object (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_set_number" (func $set_number (param i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "state_set" (func $keep (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "target") (data (i32.const 110) "bonus") (data (i32.const 120) "sawTarget")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 120) (i32.const 9)
+                (f64.convert_i32_u (i32.ne (call $object (call $me) (i32.const 100) (i32.const 6)) (i32.const 0)))))
+              (drop (call $set_number (call $me) (i32.const 110) (i32.const 5) (f64.const 7)))))"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_behaviour_tree_sees_walks_to_what_it_sees_and_shares_its_values_with_scripts() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-behaviour-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("chaser.bbehaviour"), chaser_tree()).unwrap();
+    std::fs::write(dir.join("reader.wasm"), tree_reader()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "chaser.bbehaviour", "rate": 10});
+    let player = create(
+        &registry,
+        &mut session,
+        json!({"name": "Player", "components": {"transform": {"position": [0, 0, -6], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    let chaser = create(&registry, &mut session, json!({"name": "Chaser", "components": {"behaviourTree": tree, "scripts": [{"module": "reader.wasm"}]}}));
+    // Facing away from the Player, it does not see it.
+    let away = create(
+        &registry,
+        &mut session,
+        json!({"name": "Away", "components": {"behaviourTree": tree, "transform": {"position": [3, 0, 0], "rotation": [0, 180, 0], "scale": [1, 1, 1]}}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("chase.bscene")})).unwrap();
+    assert!(registry.execute(&mut session, "behaviour.get", &json!({"id": chaser})).is_err(), "only while playing");
+    let edited = session.scene().to_doc();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 10})).unwrap();
+    let at = |session: &Session, id: &str| {
+        let id = bayleaf_core::StableId::parse_hex(id).unwrap();
+        session.scene().component(id, "transform").unwrap()["position"].clone()
+    };
+    let z = at(&session, &chaser)[2].as_f64().unwrap();
+    assert!(z < -0.5 && z > -6.0, "the chaser walks towards the Player it sees: {z}");
+    assert_eq!(at(&session, &away), json!([3.0, 0.0, 0.0]), "the one facing away stays");
+
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": chaser})).unwrap();
+    assert_eq!(report["values"]["target"], json!(player), "sight keeps what it sees: {report}");
+    assert_eq!(report["values"]["bonus"], json!(7.0), "a script set a tree value: {report}");
+    assert!(report["nodes"].as_array().unwrap().iter().any(|n| n["running"] == true), "the walk runs: {report}");
+    let all = registry.execute(&mut session, "behaviour.get", &json!({})).unwrap();
+    assert_eq!(all["trees"].as_array().unwrap().len(), 2);
+    let game = registry.execute(&mut session, "game.state", &Value::Null).unwrap();
+    assert_eq!(game["game"]["sawTarget"], json!(1.0), "the script read the tree's target: {game}");
+
+    // Agents set values; one the tree lacks, or of the wrong type, is refused.
+    registry.execute(&mut session, "behaviour.value.set", &json!({"id": chaser, "name": "bonus", "value": 2.5})).unwrap();
+    assert!(registry.execute(&mut session, "behaviour.value.set", &json!({"id": chaser, "name": "nothing", "value": 1})).is_err());
+    assert!(registry.execute(&mut session, "behaviour.value.set", &json!({"id": chaser, "name": "target", "value": [1, 2, 3]})).is_err());
+
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert_eq!(session.scene().to_doc(), edited, "stopping puts the scene back");
     std::fs::remove_dir_all(&dir).ok();
 }

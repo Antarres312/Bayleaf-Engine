@@ -85,7 +85,7 @@ pub fn describe(session: &Session, path: &Path) -> Info {
         e if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => model(path),
         "bscene" => scene(path),
         "bprefab" => prefab(session, path),
-        "bmaterial" | "bscript" | "banim" => graph(path, &extension),
+        "bmaterial" | "bscript" | "banim" | "bbehaviour" => graph(path, &extension),
         "wasm" => script(path),
         "bproject" => project(path),
         "binput" => input_map(session, path),
@@ -218,6 +218,7 @@ fn graph(path: &Path, extension: &str) -> Info {
     let kind = match extension {
         "bmaterial" => "Material",
         "banim" => "Animation States",
+        "bbehaviour" => "Behaviour Tree",
         _ => "Visual Script",
     };
     let mut info = Info { kind, ..Info::default() };

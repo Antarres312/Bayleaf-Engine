@@ -1,5 +1,5 @@
 {
-  "error": "only visual scripts have variables, functions and a menu path",
+  "error": "only visual scripts and behaviour trees have variables",
   "failedStep": 1,
   "results": [
     {

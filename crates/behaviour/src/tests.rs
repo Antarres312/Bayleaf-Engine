@@ -492,8 +492,10 @@ fn values_keep_their_types_and_refuse_what_does_not_fit() {
     b.value("hits", VariableType::WholeNumber, Some(json!(4)));
     b.value("goal", VariableType::Vector, None);
     b.value("foe", VariableType::Object, None);
-    b.node("root", json!({}));
-    let mut runner = Runner::new(Arc::new(compile(&b.graph).unwrap_or_default()), 1);
+    let root = b.node("root", json!({}));
+    let wait = b.node("wait", json!({}));
+    b.under(root, &[wait]);
+    let mut runner = Runner::new(b.tree(), 1);
     assert_eq!(runner.value("hits"), Some(Val::Whole(4)), "it starts where declared");
     runner.set_value("hits", Val::Number(6.6)).unwrap();
     assert_eq!(runner.value("hits"), Some(Val::Whole(7)), "a whole number value rounds");
@@ -533,4 +535,8 @@ fn broken_trees_name_their_problems_on_their_nodes() {
     assert_eq!(b.graph.links.iter().filter(|l| l.to == PinRef::new(wait, "parent")).count(), 1, "the new parent replaces the old");
     let empty = Graph::empty(&CATALOG);
     assert!(compile(&empty).unwrap_err().iter().any(|p| p.message.contains("Root")));
+    // A new tree's Root with nothing under it would do nothing, so it says so.
+    let fresh = Graph::new(&CATALOG);
+    let root = fresh.nodes.iter().find(|n| n.kind == "root").unwrap().id;
+    assert!(compile(&fresh).unwrap_err().iter().any(|p| p.node == Some(root)), "a Root without a child");
 }

@@ -895,6 +895,7 @@ const REFERENCED_EXTENSIONS: &[&str] = &[
     "bmaterial",
     "bscript",
     "banim",
+    "bbehaviour",
     "wasm",
     "binput",
     "bdata",

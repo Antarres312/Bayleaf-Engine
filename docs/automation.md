@@ -506,6 +506,15 @@ which plays `clip` or runs the animation states file `states`. The `animation.*`
 `.preview.stop`) then work on the sprite, naming its clips; frame events reach its scripts as clip
 events do. A sprite whose sheet is missing draws its own image and is counted in the frame's warnings.
 
+Behaviour trees (`docs/graphs.md`) are `.bbehaviour` graphs edited with the `graph.*` commands (domain
+`behaviour`; `graph.variable.*` declares their tree values). An object runs one with the Behaviour
+Tree component (`behaviourTree`, scene format 50: `{tree, rate}`; rate 0 to 240 times a second, 0
+every step). In play mode `behaviour.get` (`{id?}`) gives what an object's tree does: each node it
+reached by its graph id with its last result and whether it runs now, and its values (without `id`,
+every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value, refused when
+the tree has none of that name or the value does not fit its type, and `behaviour.finish` (`{id,
+succeeded}`) finishes the Run Function task waiting for a script.
+
 Game interfaces (`docs/interface.md`) are layout files (`.bui`) and style files (`.bstyle`):
 `ui.layout.get` and `ui.layout.set` (`{path, layout}`), `ui.style.get` and `ui.style.set` (`{path,
 style}`) read and write them, checked first; `ui.element.add`, `ui.element.remove`,

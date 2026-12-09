@@ -9,6 +9,7 @@ pub mod animation;
 pub mod asset_cmds;
 pub mod asset_info;
 mod bake_cmds;
+mod behaviour;
 mod builtin;
 pub mod code_scripts;
 pub mod confine;
@@ -47,6 +48,7 @@ pub mod web_export;
 pub use bayleaf_streaming as streaming;
 
 pub use bayleaf_animation as anim;
+pub use bayleaf_behaviour as behaviour_tree;
 pub use bayleaf_graph as graph;
 pub use bayleaf_particles as particles;
 pub use bayleaf_render as render;
@@ -773,6 +775,7 @@ impl CommandRegistry {
         commands.extend(tile_cmds::commands());
         commands.extend(sequence_cmds::commands());
         commands.extend(animation::commands());
+        commands.extend(behaviour::commands());
         commands.extend(modules::commands());
         commands.extend(layers::commands());
         Self { commands }

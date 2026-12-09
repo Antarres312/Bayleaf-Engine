@@ -568,6 +568,21 @@ pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId
     }
 }
 
+/// Plays clip `clip` on object `id` (a behaviour tree's Play Animation), fading over `fade`.
+pub(crate) fn play_clip(session: &mut Session, id: StableId, clip: &str, fade: f32, looping: bool) -> Result<(), String> {
+    let a = animated(session, id).map_err(|e| e.to_string())?;
+    let motion = Motion::Clip { clip: clip.to_owned(), speed: 1.0, looping };
+    if let Some(problem) = motion.problems(&a.skeleton, &a.clips).first() {
+        return Err(problem.clone());
+    }
+    a.player.play("", motion, fade)
+}
+
+/// Sends object `id`'s animation states to state `state` (a behaviour tree's Play Animation).
+pub(crate) fn go_to_state(session: &mut Session, id: StableId, state: &str, fade: f32) -> Result<(), String> {
+    animated(session, id).map_err(|e| e.to_string())?.player.go_to(state, fade)
+}
+
 /// Holds morph target `name` of object `id`'s model at `weight` in its Mesh, or (`None`) gives it
 /// back to the model's animations and the file. A morph the model does not have is refused.
 fn hold_morph(session: &mut Session, id: StableId, name: &str, weight: Option<f32>) -> Result<(), CommandError> {

@@ -492,6 +492,44 @@ impl Object {
         Some(Transform { position: [v[0], v[1], v[2]], rotation: [v[3], v[4], v[5]], scale: [v[6], v[7], v[8]] })
     }
 
+    /// The number value `name` of the object's behaviour tree, as the last step left it (whole
+    /// numbers too, and true or false as 1 or 0); 0 when it has no such value.
+    pub fn tree_number(self, name: &str) -> f64 {
+        abi::tree_number(self.0, name)
+    }
+
+    /// The vector value `name` of the object's behaviour tree; `None` when it has no such value.
+    pub fn tree_vector(self, name: &str) -> Option<[f32; 3]> {
+        abi::tree_vector(self.0, name)
+    }
+
+    /// The object value `name` of the object's behaviour tree; `None` when it holds none.
+    pub fn tree_object(self, name: &str) -> Option<Object> {
+        Some(abi::tree_object(self.0, name)).filter(|h| *h != 0).map(Object)
+    }
+
+    /// Sets the number value `name` of the object's behaviour tree, after this step (a whole number
+    /// rounds, and true or false is whether it is not 0).
+    pub fn set_tree_number(self, name: &str, value: f64) -> bool {
+        abi::tree_set_number(self.0, name, value)
+    }
+
+    /// Sets the vector value `name` of the object's behaviour tree, after this step.
+    pub fn set_tree_vector(self, name: &str, value: [f32; 3]) -> bool {
+        abi::tree_set_vector(self.0, name, value)
+    }
+
+    /// Sets the object value `name` of the object's behaviour tree (or clears it), after this step.
+    pub fn set_tree_object(self, name: &str, object: Option<Object>) -> bool {
+        abi::tree_set_object(self.0, name, object.map_or(0, |o| o.0))
+    }
+
+    /// Finishes the Run Function task the object's behaviour tree waits on (one whose Finishes is
+    /// When the Script Says), as succeeded or failed, after this step.
+    pub fn finish_tree_task(self, succeeded: bool) -> bool {
+        abi::tree_finish(self.0, succeeded)
+    }
+
     /// Sets the text of the element named `element` in the object's Interface, after this step.
     /// Buttons send the object's scripts `pressed:<name>`, and toggles, sliders and text fields
     /// `changed:<name>` with their new value.

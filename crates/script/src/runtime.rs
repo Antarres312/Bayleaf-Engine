@@ -241,6 +241,10 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_animation(view.clone()))
     }
 
+    pub fn set_behaviour(&mut self, view: crate::BehaviourView) {
+        each!(&mut self.0, host => host.set_behaviour(view.clone()))
+    }
+
     pub fn trigger_events(&mut self, scene: &mut Scene, events: &[(StableId, String)], time: f64, input: &Arc<Input>) {
         each!(&mut self.0, host => host.trigger_events(scene, events, time, input))
     }

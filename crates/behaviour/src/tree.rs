@@ -344,6 +344,9 @@ pub fn compile(graph: &Graph) -> Result<Tree, Vec<Problem>> {
         [root, ..] => {
             c.tree.root_id = Some(root.id);
             let children = c.children(root, "child");
+            if children.is_empty() {
+                c.problems.push(Problem::on(root.id, "the Root has no child: link the first node into its Child"));
+            }
             if children.len() > 1 {
                 c.problems.push(Problem::on(root.id, "the Root takes one child: put a Sequence or Selector under it for more"));
             }

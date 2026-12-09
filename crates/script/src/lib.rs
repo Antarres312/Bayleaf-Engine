@@ -148,6 +148,39 @@ pub struct AnimatedView {
     pub joints: Vec<[f32; 9]>,
 }
 
+/// A behaviour tree value as scripts read and set it: whole numbers and true or false read as
+/// numbers (true is 1), and a number set on them is rounded or tested against zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TreeValue {
+    Number(f64),
+    Vector([f32; 3]),
+    /// An object, or none.
+    Object(Option<StableId>),
+}
+
+/// What a script asks of an object's behaviour tree (`tree_*` host functions), done after the step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BehaviourRequest {
+    /// Set a tree value.
+    Set { name: String, value: TreeValue },
+    /// Finish the Run Function task the tree waits on, as succeeded or failed.
+    Finish { succeeded: bool },
+}
+
+/// What scripts read of the objects running behaviour trees: each one's tree values, as the last
+/// step left them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BehaviourView {
+    pub objects: HashMap<StableId, Vec<(String, TreeValue)>>,
+}
+
+impl BehaviourView {
+    /// The value `name` of the tree on `object`, when it has one.
+    pub fn value(&self, object: StableId, name: &str) -> Option<TreeValue> {
+        self.objects.get(&object)?.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    }
+}
+
 /// What a script asks of a Particle Emitter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleAction {
@@ -260,6 +293,8 @@ pub enum Request {
     Particles { by: StableId, object: StableId, action: ParticleAction },
     /// Play, fade or stop a clip, or set a parameter, of the object's animation.
     Animation { by: StableId, object: StableId, action: AnimationAction },
+    /// Set a value of the object's behaviour tree, or finish the task it waits on.
+    Behaviour { by: StableId, object: StableId, request: BehaviourRequest },
     /// Change an element of the object's Interface (an empty `element`: the whole interface).
     Interface { by: StableId, object: StableId, element: String, change: InterfaceChange },
     /// Play the object's Audio Source.
@@ -934,6 +969,7 @@ struct HostState<L> {
     /// Characters' carried velocities, for `character_velocity`.
     carried: Arc<Velocities>,
     animation: Arc<AnimationView>,
+    behaviour: Arc<BehaviourView>,
     /// Interface elements as they show, for `ui_value` and `ui_text`.
     interface: Arc<InterfaceValues>,
     input_maps: actions::SharedInput,
@@ -1230,6 +1266,7 @@ impl<L> HostState<L> {
             grounded: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             animation: Arc::new(AnimationView::default()),
+            behaviour: Arc::new(BehaviourView::default()),
             interface: Arc::new(InterfaceValues::new()),
             input_maps: actions::SharedInput::default(),
             state: SharedState::default(),

@@ -1,0 +1,652 @@
+//! Behaviour trees in play mode (`docs/graphs.md`): each object with a Behaviour Tree component
+//! runs its `.bbehaviour` tree a few times a second (or every step), and the `behaviour.*`
+//! commands read what its tree is doing and change its values.
+//!
+//! The tree decides; this module is its [`World`]: where objects are, what the senses find (sight
+//! by the physics area queries and rays when physics runs, else by the scene alone; hearing by the
+//! sounds and events made since the tree's last tick), and what its tasks do. Move To and Look At
+//! steer every step, between ticks: a Character walks, any other object is moved.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use bayleaf_behaviour::{Action, Face, Find, HearingSpec, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
+use bayleaf_core::StableId;
+use bayleaf_core::math::{DVec3, Vec3};
+use bayleaf_scene::components::{BehaviourTree, CharacterBody, CharacterBody2d, Tags, Transform};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::confine::Access;
+use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session, parse};
+
+/// How long a sound or event stays to be heard, in seconds of play.
+const NOISE_SECONDS: f64 = 2.0;
+/// Most sounds and events kept to be heard.
+const MAX_NOISES: usize = 1024;
+/// Most objects one sight looks at closely.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+const MAX_SEEN: usize = 256;
+/// How fast Move To turns its object to face the way it goes, in degrees a second.
+const WALK_TURN: f32 = 540.0;
+
+/// A sound or event made in play, for hearing.
+#[derive(Clone, Debug)]
+pub(crate) struct Noise {
+    time: f64,
+    at: [f32; 3],
+    by: Option<StableId>,
+    /// The event's name; empty for a sound.
+    name: String,
+    /// How far it carries.
+    carries: f32,
+}
+
+/// One object's tree and when it ticks next.
+struct Agent {
+    path: String,
+    runner: Runner,
+    /// Seconds until its next tick.
+    wait: f32,
+}
+
+/// The objects running behaviour trees in this play.
+#[derive(Default)]
+pub(crate) struct Behaviours {
+    agents: HashMap<StableId, Agent>,
+    /// Trees read this play, by path: compiled, or why they could not be.
+    trees: HashMap<String, Result<Arc<Tree>, String>>,
+    noises: Vec<Noise>,
+    steer: HashMap<StableId, Steer>,
+    face: HashMap<StableId, Face>,
+    /// Trees whose problem the console already shows.
+    told: HashSet<String>,
+}
+
+/// Records a sound or event someone made at `at`, heard within `carries`.
+pub(crate) fn noise(session: &mut Session, by: Option<StableId>, at: [f32; 3], name: &str, carries: f32) {
+    let Some(play) = session.play.as_mut() else { return };
+    let time = play.time;
+    let noises = &mut play.behaviours.noises;
+    noises.retain(|n| time - n.time <= NOISE_SECONDS);
+    if noises.len() >= MAX_NOISES {
+        noises.remove(0);
+    }
+    noises.push(Noise { time, at, by, name: name.to_owned(), carries });
+}
+
+/// How far a sound a script plays from a place carries, for hearing.
+const SOUND_CARRIES: f32 = 20.0;
+
+/// Records a sound a script played: object `by`'s Audio Source (heard within its range), or a
+/// sound file from a place.
+pub(crate) fn script_sound(session: &mut Session, by: StableId, at: Option<[f32; 3]>) {
+    let (place, carries) = match at {
+        Some(at) => (Some(at), SOUND_CARRIES),
+        None => {
+            let range = session.scene.get::<bayleaf_scene::components::AudioSource>(by).map_or(0.0, |a| a.range);
+            (position_of(session, by), if range > 0.0 { range } else { SOUND_CARRIES })
+        }
+    };
+    let Some(place) = place else { return };
+    noise(session, Some(by), place, "", carries);
+}
+
+/// Where object `id` is in the world.
+fn position_of(session: &Session, id: StableId) -> Option<[f32; 3]> {
+    session.scene.world_matrix(id).map(|m| m.w_axis.truncate().as_vec3().to_array())
+}
+
+/// Which way object `id` faces: degrees about up, 0 looking down -Z.
+fn yaw_of(session: &Session, id: StableId) -> Option<f32> {
+    let forward = session.scene.world_matrix(id)?.transform_vector3(DVec3::NEG_Z);
+    Some((-forward.x).atan2(-forward.z).to_degrees() as f32)
+}
+
+/// Lower case, without spaces, `_` and `-`, as searches match names.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).flat_map(char::to_lowercase).collect()
+}
+
+fn matches(session: &Session, id: StableId, find: &Find) -> bool {
+    match find {
+        Find::Tag(tag) => session.scene.get::<Tags>(id).is_some_and(|t| t.0.iter().any(|t| plain(t) == plain(tag))),
+        Find::Name(name) => session.scene.name(id).is_some_and(|n| plain(n) == plain(name)),
+        Find::Component(component) => {
+            let wanted = plain(component);
+            session.scene.component_kinds(id).iter().any(|(name, label)| plain(name) == wanted || plain(label) == wanted)
+        }
+    }
+}
+
+/// Reads and compiles the tree at `path` (relative to the project folder).
+fn load(session: &Session, path: &str) -> Result<Arc<Tree>, String> {
+    let full = session.allowed(&session.script_dir().join(path), Access::Read).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot be read: {e}"))?;
+    let graph = bayleaf_graph::Graph::from_json(&text, &bayleaf_behaviour::CATALOG).map_err(|e| e.to_string())?;
+    bayleaf_behaviour::compile(&graph).map(Arc::new).map_err(|problems| bayleaf_graph::summary(&problems))
+}
+
+/// A seed for an object's random choices: the same object chooses the same way each play.
+fn seed(id: StableId) -> u64 {
+    let v = id.as_u128();
+    (v as u64) ^ ((v >> 64) as u64)
+}
+
+/// Gives each object with a Behaviour Tree a runner (spawned ones too), and drops those of objects
+/// that went or changed their tree.
+fn sync(session: &mut Session, b: &mut Behaviours) {
+    let wanted: Vec<(StableId, BehaviourTree)> = session
+        .scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, _)| session.scene.get::<BehaviourTree>(id).filter(|t| !t.tree.is_empty()).map(|t| (id, t.clone())))
+        .collect();
+    let keep: HashSet<StableId> = wanted.iter().map(|(id, _)| *id).collect();
+    b.agents.retain(|id, a| keep.contains(id) && wanted.iter().any(|(w, t)| w == id && t.tree == a.path));
+    b.steer.retain(|id, _| b.agents.contains_key(id));
+    b.face.retain(|id, _| b.agents.contains_key(id));
+    for (id, component) in wanted {
+        if b.agents.contains_key(&id) {
+            continue;
+        }
+        let tree = b.trees.entry(component.tree.clone()).or_insert_with(|| load(session, &component.tree)).clone();
+        match tree {
+            Ok(tree) => {
+                b.agents.insert(id, Agent { path: component.tree, runner: Runner::new(tree, seed(id)), wait: 0.0 });
+            }
+            Err(error) => {
+                if b.told.insert(component.tree.clone()) {
+                    let who = session.scene.name(id).unwrap_or("Object").to_owned();
+                    session.say(
+                        Level::Error,
+                        crate::msg!("[{who}] cannot run the behaviour tree {path}: {error}", who = who, path = component.tree, error = error),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// One play step: each tree whose time came ticks, then Move To and Look At steer their objects.
+pub(crate) fn step(session: &mut Session, dt: f32) {
+    let Some(play) = session.play.as_mut() else { return };
+    let mut b = std::mem::take(&mut play.behaviours);
+    let now = play.time;
+    sync(session, &mut b);
+    let rates: HashMap<StableId, f32> = b.agents.keys().filter_map(|id| session.scene.get::<BehaviourTree>(*id).map(|t| (*id, t.rate))).collect();
+    let mut due: Vec<StableId> = Vec::new();
+    for (id, agent) in &mut b.agents {
+        agent.wait -= dt;
+        if agent.wait <= 0.0 {
+            due.push(*id);
+            let rate = rates.get(id).copied().unwrap_or(0.0);
+            agent.wait = if rate > 0.0 { (agent.wait + 1.0 / rate).max(0.0) } else { 0.0 };
+        }
+    }
+    due.sort_unstable();
+    let mut messages: Vec<(StableId, String)> = Vec::new();
+    for id in due {
+        if !session.scene.contains(id) {
+            continue;
+        }
+        let Behaviours { agents, noises, steer, face, .. } = &mut b;
+        let Some(agent) = agents.get_mut(&id) else { continue };
+        let mut world = PlayWorld { session, noises, steer, face, now };
+        agent.runner.tick(id, &mut world, now);
+        messages.extend(agent.runner.take_messages().into_iter().map(|m| (id, m)));
+    }
+    move_agents(session, &mut b, dt);
+    if let Some(play) = session.play.as_mut() {
+        // Sounds and events made during the ticks (by scripts the trees called) stay to be heard.
+        let made = std::mem::take(&mut play.behaviours.noises);
+        b.noises.extend(made);
+        play.behaviours = b;
+    }
+    let view = script_view(session);
+    if let Some(play) = session.play.as_mut() {
+        play.host.set_behaviour(view);
+    }
+    for (id, message) in messages {
+        let who = session.scene.name(id).unwrap_or("Object").to_owned();
+        session.say(Level::Error, crate::msg!("[{who} · behaviour tree] {message}", who = who, message = message));
+    }
+}
+
+/// Moves and turns the objects Move To and Look At steer, by `dt` seconds.
+fn move_agents(session: &mut Session, b: &mut Behaviours, dt: f32) {
+    let steering: Vec<(StableId, Steer)> = b.steer.iter().map(|(id, s)| (*id, *s)).collect();
+    for (id, steer) in steering {
+        let Some(at) = position_of(session, id) else { continue };
+        let to = Vec3::new(steer.goal[0] - at[0], 0.0, steer.goal[2] - at[2]);
+        let distance = to.length();
+        if distance <= steer.within.max(1e-3) {
+            b.steer.remove(&id);
+            walk(session, id, [0.0; 3]);
+            continue;
+        }
+        let direction = to / distance;
+        if !b.face.contains_key(&id) {
+            turn_by(session, id, (-direction.x).atan2(-direction.z).to_degrees(), WALK_TURN * dt);
+        }
+        let velocity = (direction * steer.speed).to_array();
+        if !walk(session, id, velocity) {
+            let travel = (steer.speed * dt).min(distance);
+            move_by(session, id, (direction * travel).as_dvec3());
+        }
+    }
+    let facing: Vec<(StableId, Face)> = b.face.iter().map(|(id, f)| (*id, *f)).collect();
+    for (id, face) in facing {
+        let by = if face.speed <= 0.0 { 360.0 } else { face.speed * dt };
+        if turn_by(session, id, face.yaw, by) {
+            b.face.remove(&id);
+        }
+    }
+}
+
+/// Walks object `id`'s Character at `velocity`; false when it has none in the physics world.
+fn walk(session: &mut Session, id: StableId, velocity: [f32; 3]) -> bool {
+    let character = session.scene.get::<CharacterBody>(id).is_some() || session.scene.get::<CharacterBody2d>(id).is_some();
+    if !character {
+        return false;
+    }
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
+    if let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut())
+        && physics.is_character(id)
+    {
+        return physics.walk(id, velocity);
+    }
+    let _ = velocity;
+    false
+}
+
+/// Moves object `id` by `delta` in the world.
+fn move_by(session: &mut Session, id: StableId, delta: DVec3) {
+    let in_parent = match session.scene.parent(id).and_then(|p| session.scene.world_matrix(p)) {
+        Some(parent) => parent.inverse().transform_vector3(delta),
+        None => delta,
+    };
+    let Some(mut transform) = session.scene.get::<Transform>(id).cloned() else { return };
+    for (axis, by) in transform.position.iter_mut().zip(in_parent.to_array()) {
+        *axis += by;
+    }
+    if transform.position.iter().all(|p| p.is_finite()) {
+        let _ = session.scene.set(id, transform);
+    }
+}
+
+/// Turns object `id` about its up axis towards `yaw` degrees, by at most `by` degrees; true when
+/// it faces it.
+fn turn_by(session: &mut Session, id: StableId, yaw: f32, by: f32) -> bool {
+    let Some(now) = yaw_of(session, id) else { return true };
+    let turn = turn_between(now, yaw);
+    let step = turn.clamp(-by.abs(), by.abs());
+    if let Some(mut transform) = session.scene.get::<Transform>(id).cloned() {
+        transform.rotation[1] = (transform.rotation[1] + step + 180.0).rem_euclid(360.0) - 180.0;
+        if transform.rotation.iter().all(|r| r.is_finite()) {
+            let _ = session.scene.set(id, transform);
+        }
+    }
+    (turn - step).abs() <= 1.0
+}
+
+/// The world a tree sees: the playing session.
+struct PlayWorld<'a> {
+    session: &'a mut Session,
+    noises: &'a mut Vec<Noise>,
+    steer: &'a mut HashMap<StableId, Steer>,
+    face: &'a mut HashMap<StableId, Face>,
+    now: f64,
+}
+
+impl PlayWorld<'_> {
+    /// Objects within `range` of `at` that may match: by the physics area query when physics runs
+    /// (objects with colliders), else every object of the scene.
+    fn near(&self, me: StableId, at: [f32; 3], range: f32) -> Vec<StableId> {
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
+        if let Some(physics) = self.session.play.as_ref().and_then(|p| p.physics.as_ref()) {
+            let shape = bayleaf_physics::CastShape::Ball(f64::from(range));
+            let centre = DVec3::from(at.map(f64::from));
+            let mut found = physics.overlap(shape, centre, bayleaf_core::math::DQuat::IDENTITY, bayleaf_physics::Filter::skipping(me), MAX_SEEN);
+            // A collider on a part of an object counts for the object it belongs to.
+            let parents: Vec<StableId> = found.iter().flat_map(|id| ancestors(self.session, *id)).collect();
+            found.extend(parents);
+            found.sort_unstable();
+            found.dedup();
+            return found;
+        }
+        let _ = (at, range);
+        self.session.scene.world_matrices().into_iter().map(|(id, _)| id).filter(|id| *id != me).collect()
+    }
+
+    /// Whether nothing stands between `from` and object `target` at `to`.
+    fn clear_line(&self, me: StableId, from: [f32; 3], to: [f32; 3], target: StableId) -> bool {
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
+        if let Some(physics) = self.session.play.as_ref().and_then(|p| p.physics.as_ref()) {
+            let from = DVec3::from(from.map(f64::from));
+            let along = DVec3::from(to.map(f64::from)) - from;
+            let distance = along.length();
+            let Some(hit) = physics.raycast(from, along, distance, bayleaf_physics::Filter::skipping(me)) else { return true };
+            let scene = &self.session.scene;
+            return hit.distance >= distance - 0.05 || hit.object == target || scene.is_inside(hit.object, target) || scene.is_inside(target, hit.object);
+        }
+        let _ = (me, from, to, target);
+        true
+    }
+}
+
+/// The objects `id` is inside, nearest first.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn ancestors(session: &Session, id: StableId) -> Vec<StableId> {
+    let mut out = Vec::new();
+    let mut at = session.scene.parent(id);
+    while let Some(parent) = at {
+        out.push(parent);
+        at = session.scene.parent(parent);
+    }
+    out
+}
+
+impl World for PlayWorld<'_> {
+    fn position(&self, object: StableId) -> Option<[f32; 3]> {
+        position_of(self.session, object)
+    }
+
+    fn yaw(&self, object: StableId) -> Option<f32> {
+        yaw_of(self.session, object)
+    }
+
+    fn find(&mut self, me: StableId, find: &Find) -> Option<StableId> {
+        let here = Vec3::from(position_of(self.session, me)?);
+        self.session
+            .scene
+            .world_matrices()
+            .into_iter()
+            .filter(|(id, _)| *id != me && matches(self.session, *id, find))
+            .map(|(id, m)| (id, m.w_axis.truncate().as_vec3().distance_squared(here)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    }
+
+    fn sight(&mut self, me: StableId, spec: &SightSpec) -> Option<(StableId, [f32; 3])> {
+        let here = position_of(self.session, me)?;
+        let yaw = yaw_of(self.session, me)?;
+        let eye = [here[0], here[1] + spec.eye, here[2]];
+        let mut best: Option<(f32, StableId, [f32; 3])> = None;
+        for id in self.near(me, eye, spec.range) {
+            if !matches(self.session, id, &spec.find) {
+                continue;
+            }
+            let Some(at) = position_of(self.session, id) else { continue };
+            let middle = [at[0], at[1] + spec.eye * 0.5, at[2]];
+            let distance = Vec3::from(middle).distance(Vec3::from(eye));
+            if distance > spec.range || best.is_some_and(|(d, ..)| d <= distance) {
+                continue;
+            }
+            let (dx, dz) = (at[0] - here[0], at[2] - here[2]);
+            let inside = dx.hypot(dz) < 1e-3 || turn_between(yaw, (-dx).atan2(-dz).to_degrees()).abs() <= spec.angle * 0.5;
+            if inside && self.clear_line(me, eye, middle, id) {
+                best = Some((distance, id, at));
+            }
+        }
+        best.map(|(_, id, at)| (id, at))
+    }
+
+    fn hearing(&mut self, me: StableId, spec: &HearingSpec, since: f64) -> Option<(Option<StableId>, [f32; 3])> {
+        let here = Vec3::from(position_of(self.session, me)?);
+        self.noises
+            .iter()
+            .filter(|n| n.time > since && n.by != Some(me) && (spec.listen.is_empty() || n.name == spec.listen))
+            .filter(|n| Vec3::from(n.at).distance(here) <= spec.range.min(n.carries))
+            .max_by(|a, b| a.time.total_cmp(&b.time))
+            .map(|n| (n.by, n.at))
+    }
+
+    fn act(&mut self, me: StableId, action: Action) -> Result<Option<StableId>, String> {
+        let session = &mut *self.session;
+        match action {
+            Action::Steer(Some(steer)) => {
+                self.steer.insert(me, steer);
+            }
+            Action::Steer(None) => {
+                if self.steer.remove(&me).is_some() {
+                    walk(session, me, [0.0; 3]);
+                }
+            }
+            Action::Face(Some(face)) => {
+                if face.speed <= 0.0 {
+                    turn_by(session, me, face.yaw, 360.0);
+                    self.face.remove(&me);
+                } else {
+                    self.face.insert(me, face);
+                }
+            }
+            Action::Face(None) => {
+                self.face.remove(&me);
+            }
+            Action::Animation { state, name, fade, looping } => {
+                let done = if state {
+                    crate::animation::go_to_state(session, me, &name, fade)
+                } else {
+                    crate::animation::play_clip(session, me, &name, fade, looping)
+                };
+                done.map_err(|e| format!("cannot play {name}: {e}"))?;
+            }
+            Action::Sound { sound, volume, heard } => {
+                let at = position_of(session, me).unwrap_or([0.0; 3]);
+                if heard > 0.0 {
+                    self.noises.push(Noise { time: self.now, at, by: Some(me), name: String::new(), carries: heard });
+                }
+                let played = if sound.is_empty() { crate::sound::play_object(session, me) } else { crate::sound::play_at(session, &sound, at, volume) };
+                played.map_err(|e| format!("cannot play the sound: {e}"))?;
+            }
+            Action::Event { to, name, value, heard } => {
+                if heard > 0.0 {
+                    let at = position_of(session, me).unwrap_or([0.0; 3]);
+                    self.noises.push(Noise { time: self.now, at, by: Some(me), name: name.clone(), carries: heard });
+                }
+                if !session.scene.contains(to) {
+                    return Err(format!("cannot send {name}: the object it goes to is gone"));
+                }
+                send(session, to, &name, value);
+            }
+            Action::Spawn { prefab, position } => {
+                return crate::play::spawn(session, &prefab, position).map(Some).map_err(|e| format!("could not spawn {prefab}: {e}"));
+            }
+            Action::Call { function } => send(session, me, &format!("call:{function}"), 0.0),
+        }
+        Ok(None)
+    }
+}
+
+/// Delivers a message to the scripts of `to` now, and does what they asked.
+fn send(session: &mut Session, to: StableId, name: &str, value: f32) {
+    let input = Arc::clone(&session.input);
+    if let Some(play) = session.play.as_mut() {
+        play.host.send(&mut session.scene, to, name, value, play.time, &input);
+    }
+    crate::play::after_message(session);
+}
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    let spec =
+        |id, label, params, mutates, run| CommandSpec { id, label, menu: "", shortcut: "", params, prompt: Prompt::None, mutates, enabled: playing, run };
+    vec![
+        spec(
+            "behaviour.get",
+            "Read Behaviour Tree",
+            "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}} (an object value is its id, or null), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+            Mutates::No,
+            get,
+        ),
+        spec(
+            "behaviour.value.set",
+            "Set Tree Value",
+            "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, or an object's id or null), as its type holds it",
+            Mutates::No,
+            value_set,
+        ),
+        spec(
+            "behaviour.finish",
+            "Finish Tree Task",
+            "{id, succeeded: true/false}: in play mode, finishes the object's Run Function that waits for its script, with success or failure",
+            Mutates::No,
+            finish,
+        ),
+    ]
+}
+
+fn playing(session: &Session) -> Result<(), crate::Message> {
+    if session.is_playing() { Ok(()) } else { Err(crate::msg!("behaviour trees run in play mode")) }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetParams {
+    #[serde(default)]
+    id: Option<StableId>,
+}
+
+fn describe(session: &Session, id: StableId, agent: &Agent) -> Value {
+    let mut out = agent.runner.report();
+    out["id"] = json!(id);
+    out["name"] = json!(session.scene.name(id).unwrap_or("Object"));
+    out["tree"] = json!(agent.path);
+    out
+}
+
+fn behaviours(session: &Session) -> Result<&Behaviours, CommandError> {
+    session.play.as_ref().map(|p| &p.behaviours).ok_or_else(|| CommandError::Said(crate::msg!("behaviour trees run in play mode")))
+}
+
+fn get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: GetParams = parse(params)?;
+    let b = behaviours(session)?;
+    match p.id {
+        Some(id) => {
+            let agent = b.agents.get(&id).ok_or_else(|| CommandError::Said(crate::msg!("object {id} runs no behaviour tree", id = id)))?;
+            Ok(describe(session, id, agent))
+        }
+        None => {
+            let mut ids: Vec<&StableId> = b.agents.keys().collect();
+            ids.sort_unstable();
+            Ok(json!({ "trees": ids.into_iter().filter_map(|id| b.agents.get(id).map(|a| describe(session, *id, a))).collect::<Vec<_>>() }))
+        }
+    }
+}
+
+/// What object `id`'s tree did, by graph node: `(node, result, running)`; for the Graph panel.
+impl Session {
+    pub fn behaviour_report(&self, id: StableId) -> Option<Value> {
+        let agent = self.play.as_ref()?.behaviours.agents.get(&id)?;
+        Some(describe(self, id, agent))
+    }
+
+    /// The objects running the behaviour tree file `file`, in id order.
+    pub fn behaviour_objects(&self, file: &std::path::Path) -> Vec<StableId> {
+        let Some(play) = self.play.as_ref() else { return Vec::new() };
+        let dir = self.script_dir();
+        let mut ids: Vec<StableId> = play.behaviours.agents.iter().filter(|(_, a)| dir.join(&a.path) == file).map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValueParams {
+    id: StableId,
+    name: String,
+    value: Value,
+}
+
+fn agent_mut(session: &mut Session, id: StableId) -> Result<&mut Agent, CommandError> {
+    session
+        .play
+        .as_mut()
+        .and_then(|p| p.behaviours.agents.get_mut(&id))
+        .ok_or_else(|| CommandError::Said(crate::msg!("object {id} runs no behaviour tree", id = id)))
+}
+
+fn value_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ValueParams = parse(params)?;
+    let value = match &p.value {
+        Value::Null => Val::Object(None),
+        Value::Bool(b) => Val::Bool(*b),
+        Value::Number(n) => Val::Number(n.as_f64().filter(|f| f.is_finite()).ok_or_else(|| CommandError::BadParams("the value must be finite".to_owned()))?),
+        Value::String(text) => {
+            let id = StableId::parse_hex(text).map_err(|e| CommandError::BadParams(e.to_string()))?;
+            if !session.scene.contains(id) {
+                return Err(CommandError::Said(crate::msg!("there is no object {id}", id = id)));
+            }
+            Val::Object(Some(id))
+        }
+        other => Val::Vector(
+            bayleaf_graph::as_triple(other)
+                .filter(|v| v.iter().all(|c| c.is_finite()))
+                .ok_or_else(|| CommandError::BadParams("the value must be a number, true or false, three numbers, or an object's id or null".to_owned()))?,
+        ),
+    };
+    let agent = agent_mut(session, p.id)?;
+    agent.runner.set_value(&p.name, value).map_err(CommandError::Failed)?;
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishParams {
+    id: StableId,
+    succeeded: bool,
+}
+
+fn finish(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: FinishParams = parse(params)?;
+    agent_mut(session, p.id)?.runner.finish_task(p.succeeded);
+    Ok(json!({}))
+}
+
+/// Scripts' requests: set a tree value, or finish the Run Function waiting on them.
+pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId, request: bayleaf_script::BehaviourRequest) {
+    let result = match request {
+        bayleaf_script::BehaviourRequest::Set { name, value } => {
+            let value = match value {
+                bayleaf_script::TreeValue::Number(n) => Val::Number(n),
+                bayleaf_script::TreeValue::Vector(v) => Val::Vector(v),
+                bayleaf_script::TreeValue::Object(o) => Val::Object(o),
+            };
+            agent_mut(session, object).map_err(|e| e.to_string()).and_then(|a| a.runner.set_value(&name, value))
+        }
+        bayleaf_script::BehaviourRequest::Finish { succeeded } => {
+            agent_mut(session, object).map(|a| a.runner.finish_task(succeeded)).map_err(|e| e.to_string())
+        }
+    };
+    if let Err(error) = result {
+        let who = session.scene.name(by).unwrap_or("Object").to_owned();
+        let target = session.scene.name(object).unwrap_or("Object").to_owned();
+        session.say(Level::Error, crate::msg!("[{who}] cannot change the behaviour tree of {target}: {error}", who = who, target = target, error = error));
+    }
+}
+
+/// What scripts read of the trees in the next calls: each object's tree values.
+pub(crate) fn script_view(session: &Session) -> bayleaf_script::BehaviourView {
+    let mut view = bayleaf_script::BehaviourView::default();
+    let Some(play) = session.play.as_ref() else { return view };
+    for (id, agent) in &play.behaviours.agents {
+        let values = agent
+            .runner
+            .tree()
+            .values
+            .iter()
+            .filter_map(|decl| {
+                let value = match agent.runner.value(&decl.name)? {
+                    Val::Vector(v) => bayleaf_script::TreeValue::Vector(v),
+                    Val::Object(o) => bayleaf_script::TreeValue::Object(o),
+                    other => bayleaf_script::TreeValue::Number(other.number()),
+                };
+                Some((decl.name.clone(), value))
+            })
+            .collect();
+        view.objects.insert(*id, values);
+    }
+    view
+}

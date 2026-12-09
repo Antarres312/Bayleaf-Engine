@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 49
+      "version": 50
     },
     {
       "ids": [
@@ -400,6 +400,11 @@
         "removable": true
       },
       {
+        "label": "Behaviour Tree",
+        "name": "behaviourTree",
+        "removable": true
+      },
+      {
         "label": "Input Map",
         "name": "inputMap",
         "removable": true
@@ -511,7 +516,7 @@
             "parent": null
           }
         ],
-        "version": 49
+        "version": 50
       }
     }
   ]
