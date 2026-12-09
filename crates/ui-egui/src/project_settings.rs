@@ -495,29 +495,19 @@ fn input_section(ui: &mut egui::Ui, t: &theme::Tokens, files: &[String], setting
                             edit = Some(current.clone());
                         }
                     }
-                    let shown = if current.is_empty() { "None".to_owned() } else { current.clone() };
-                    let list = craft_ui::ComboBox::from_id_salt("project input map")
-                        .width((ui.available_width() - 1.0).max(16.0))
-                        .truncate()
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(current.is_empty(), tl("None")).clicked() {
-                                settings.input.map.clear();
-                            }
-                            for file in files {
-                                if ui.selectable_label(current == *file, file).clicked() {
-                                    settings.input.map = file.clone();
-                                }
-                            }
-                            if files.is_empty() {
-                                ui.label(egui::RichText::new(tl("No .binput files yet: create one in the Project panel")).color(t.text_muted));
-                            }
-                        })
-                        .response
-                        .labelled_by(label);
-                    // An Input Map can also be dragged here from the Project panel.
-                    if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| files.iter().any(|f| f == path)) {
-                        settings.input.map = dropped;
+                    // The project's Input Maps, searched in a popup; one dragged from the Project
+                    // panel chooses it too.
+                    let choice = crate::asset_picker::Choice {
+                        current: &current,
+                        files,
+                        none: Some("None"),
+                        no_files: "No .binput files yet: create one in the Project panel",
+                    };
+                    let width = (ui.available_width() - 1.0).max(16.0);
+                    let (list, picked) = crate::asset_picker::pick(ui, "project input map", &choice, |path| files.iter().any(|f| f == path), width);
+                    list.labelled_by(label);
+                    if let Some(path) = picked {
+                        settings.input.map = path;
                     }
                 });
             });
@@ -537,30 +527,20 @@ fn game_section(ui: &mut egui::Ui, t: &theme::Tokens, images: &[String], setting
         .show(ui, |ui| {
             crate::value_editor::row(ui, t, "Icon", |ui, label, width| {
                 let current = settings.game.icon.clone();
-                let pngs: Vec<&String> = images.iter().filter(|f| f.to_ascii_lowercase().ends_with(".png")).collect();
-                let shown = if current.is_empty() { tl("The engine's").to_owned() } else { current.clone() };
-                let list = craft_ui::ComboBox::from_id_salt("game icon")
-                    .width((width - 1.0).max(16.0))
-                    .truncate()
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(current.is_empty(), tl("The engine's")).clicked() {
-                            settings.game.icon.clear();
-                        }
-                        for file in &pngs {
-                            if ui.selectable_label(current == **file, file.as_str()).clicked() {
-                                settings.game.icon = (*file).clone();
-                            }
-                        }
-                        if pngs.is_empty() {
-                            ui.label(egui::RichText::new(tl("No PNG images in the project folder")).color(t.text_muted));
-                        }
-                    })
-                    .response
-                    .labelled_by(label);
-                // A PNG can also be dragged here from the Project panel.
-                if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| path.to_ascii_lowercase().ends_with(".png")) {
-                    settings.game.icon = dropped;
+                let pngs: Vec<String> = images.iter().filter(|f| f.to_ascii_lowercase().ends_with(".png")).cloned().collect();
+                // The project's PNG images, searched in a popup; one dragged from the Project panel
+                // chooses it too.
+                let choice = crate::asset_picker::Choice {
+                    current: &current,
+                    files: &pngs,
+                    none: Some("The engine's"),
+                    no_files: "No PNG images in the project folder",
+                };
+                let png = |path: &str| path.to_ascii_lowercase().ends_with(".png");
+                let (list, picked) = crate::asset_picker::pick(ui, "game icon", &choice, png, (width - 1.0).max(16.0));
+                list.labelled_by(label);
+                if let Some(path) = picked {
+                    settings.game.icon = path;
                 }
             });
         });

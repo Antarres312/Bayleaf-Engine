@@ -5552,6 +5552,101 @@ fn a_baked_light_area_s_card_bakes_its_light_into_a_file_it_then_names() {
 }
 
 #[test]
+fn a_file_field_searches_the_whole_project_in_its_popup_and_the_keyboard_picks() {
+    let (mut harness, dir) = project_harness("asset-search");
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    for path in ["art/forest/ground.png", "art/rock.png", "interface/button.png"] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::copy(files.join("flat-bc1.png"), dir.join(path)).unwrap();
+    }
+    harness.state_mut().project.rescan_soon();
+    let made = harness
+        .state_mut()
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Mark", "components": { "decal": {"color": [1, 1, 1, 1], "size": [1, 1, 1], "roughness": 0.8} } }),
+            None,
+        )
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(3);
+    let image = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::components::Decal>(id).unwrap().image.clone();
+
+    // The field opens a popup that lists the image files of every folder of the project.
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Image")))
+        .next()
+        .expect("the Decal card's image field")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_some(), "the popup searches");
+    for path in ["art/forest/ground.png", "art/rock.png", "interface/button.png"] {
+        assert!(harness.query_by_label(path).is_some(), "{path} is listed, from its own folder");
+    }
+    assert!(harness.query_by_label_contains("3 files in the project").is_some());
+
+    // Up and Down move one row at a time, and Up from the first row goes back to the search box.
+    let focused = |harness: &Harness<'static, Editor>| {
+        harness
+            .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+            .next()
+            .and_then(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).label())
+    };
+    let first_file = harness.state().project.image_files().first().cloned();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(focused(&harness).as_deref(), Some("None (plain colour)"), "Down from the search box reaches the first row");
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(focused(&harness), first_file, "the next Down reaches the next row, none skipped");
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert_eq!(focused(&harness).as_deref(), Some("Search the project"), "Up from the first row stays in the popup");
+
+    // The search narrows the list to the files that hold its words, wherever in the path.
+    harness.get_by_label("Search the project").type_text("forest");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("art/rock.png").is_none(), "a file without the word is left out");
+    assert!(harness.query_by_label("art/forest/ground.png").is_some(), "a file whose folder holds it stays");
+    assert!(harness.query_by_label_contains("1 of 3 files").is_some(), "the count follows the search");
+
+    // Down goes into the list and Enter picks; the popup closes and the choice is kept.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    let focused = harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()
+        .and_then(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).label());
+    assert_eq!(focused.as_deref(), Some("art/forest/ground.png"), "Down moves the keyboard's focus onto the first file");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(image(&harness), "art/forest/ground.png", "the file picked by keyboard is the decal's");
+    assert!(harness.query_by_label("Search the project").is_none(), "picking closes the popup");
+
+    // Focus is back on the field: Enter opens it again, and Esc closes it without a change.
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_some(), "Enter on the field opens it");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_none(), "Esc closes it");
+    assert_eq!(image(&harness), "art/forest/ground.png");
+
+    // A popup left open while its field goes away does not come back open with the field.
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    harness.state_mut().select_only(None);
+    harness.run_steps(2);
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_none(), "the field comes back closed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_decal_s_card_lays_an_image_of_the_project() {
     let (mut harness, dir) = project_harness("decal");
     let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");

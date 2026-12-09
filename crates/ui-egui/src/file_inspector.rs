@@ -151,7 +151,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut solid_tile = None;
     let mut tile_normal = None;
     let mut make_sheet = None;
-    let images = if file.info.kind == "Tile Set" || file.lighting.is_some() { editor.project.image_files() } else { Vec::new() };
+    let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
     let files: Vec<String> =
@@ -254,7 +254,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
         // A post-processing asset is edited here; every scene and camera that names it changes.
         if let Some(Ok(post)) = file.post.as_mut() {
-            if crate::scene_settings::post_editor(ui, post, &mut make_lookup) {
+            if crate::scene_settings::post_editor(ui, post, &images, &mut make_lookup) {
                 changed_post = Some(post.clone());
             }
             if make_lookup {

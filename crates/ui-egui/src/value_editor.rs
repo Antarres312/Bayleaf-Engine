@@ -977,8 +977,9 @@ fn file_choice(ui: &mut egui::Ui, ty: PropertyType, chosen: &mut String, files: 
     }
 }
 
-/// A drop-down of None and the files of `files` that `fits` takes, which also takes such a file
-/// dragged from the Project panel. Gives its response and the file picked, when it is another.
+/// A field that chooses None or one of the files of `files` that `fits` takes, searched in a popup
+/// (`crate::asset_picker`); it also takes such a file dragged from the Project panel. Gives its
+/// response and the file picked, when it is another.
 pub(crate) fn file_combo(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
@@ -987,27 +988,9 @@ pub(crate) fn file_combo(
     fits: impl Fn(&str) -> bool,
     width: f32,
 ) -> (egui::Response, Option<String>) {
-    let shown = if chosen.is_empty() { tl("None").to_owned() } else { chosen.to_owned() };
-    let mut picked = None;
-    let combo = egui::ComboBox::from_id_salt(salt).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
-        if ui.selectable_label(chosen.is_empty(), tl("None")).clicked() {
-            picked = Some(String::new());
-        }
-        let mut any = false;
-        for path in files.iter().filter(|p| fits(p)) {
-            any = true;
-            if ui.selectable_label(chosen == path, path).clicked() {
-                picked = Some(path.clone());
-            }
-        }
-        if !any {
-            ui.label(tl("No files of this kind in the project."));
-        }
-    });
-    if let Some(dropped) = file_drop(ui, &combo.response, &fits) {
-        picked = Some(dropped);
-    }
-    (combo.response, picked.filter(|path| path != chosen))
+    let files: Vec<String> = files.iter().filter(|p| fits(p)).cloned().collect();
+    let choice = crate::asset_picker::Choice { current: chosen, files: &files, none: Some("None"), no_files: "No files of this kind in the project." };
+    crate::asset_picker::pick(ui, salt, &choice, fits, width)
 }
 
 #[cfg(test)]

@@ -1111,30 +1111,13 @@ pub(crate) fn file_row(
                     *open = Some(base.join(current));
                 }
             }
-            let shown = if current.is_empty() { field.none.to_owned() } else { current.to_owned() };
-            let list = craft_ui::ComboBox::from_id_salt((field.component, field.field))
-                .width((ui.available_width() - 1.0).max(16.0))
-                .truncate()
-                .selected_text(egui::RichText::new(shown).color(t.text))
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_empty(), tl(field.none)).clicked() {
-                        chosen = Some(String::new());
-                    }
-                    for file in files {
-                        if ui.selectable_label(current == file, file).clicked() {
-                            chosen = Some(file.clone());
-                        }
-                    }
-                    if files.is_empty() {
-                        ui.label(egui::RichText::new(tl(field.no_files)).color(t.text_muted));
-                    }
-                })
-                .response
-                .labelled_by(label);
-            // A file of the right kind can also be dragged here from the Project panel.
-            if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| files.iter().any(|f| f == path)) {
-                chosen = Some(dropped);
-            }
+            // The project's files of the kind, searched in a popup; one dragged from the Project
+            // panel chooses it too.
+            let choice = crate::asset_picker::Choice { current, files, none: Some(field.none), no_files: field.no_files };
+            let width = (ui.available_width() - 1.0).max(16.0);
+            let (list, picked) = crate::asset_picker::pick(ui, (field.component, field.field), &choice, |path| files.iter().any(|f| f == path), width);
+            list.labelled_by(label);
+            chosen = picked;
         });
     });
     if let Some(problem) = &field.problem {

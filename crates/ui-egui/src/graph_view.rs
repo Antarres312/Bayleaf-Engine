@@ -117,6 +117,27 @@ struct SearchChoices {
     /// The project's enums, and those Enum Value nodes name, read (or why they cannot be).
     enum_files: Vec<String>,
     enums: Vec<(String, Result<bayleaf_engine::scene::enums::EnumList, String>)>,
+    /// The project's files of each kind a node's file setting names, by the setting's name (one
+    /// of [`FILE_SETTINGS`]), for the settings the graph's nodes have.
+    files: Vec<(&'static str, Vec<String>)>,
+}
+
+/// The settings that name a file of the project, by the kind of file: a node chooses them from
+/// the project's files of that kind, in a searchable popup.
+const FILE_SETTINGS: [&str; 5] = ["scene", "prefab", "shape", "sound", "image"];
+
+/// Whether `path` is a file the file setting `setting` (one of [`FILE_SETTINGS`]) can name.
+fn file_setting_takes(setting: &str, path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let extension = lower.rsplit_once('.').map_or("", |(_, e)| e);
+    match setting {
+        "scene" => extension == "bscene",
+        "prefab" => extension == "bprefab",
+        "shape" => extension == "bshape",
+        "sound" => bayleaf_engine::scene::components::SOUND_EXTENSIONS.contains(&extension),
+        "image" => bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&extension),
+        _ => false,
+    }
 }
 
 /// The node kinds that read or set a component's fields, named in their `component` setting.
@@ -311,7 +332,7 @@ impl SearchChoices {
             .collect();
         tags.sort_unstable();
         tags.dedup();
-        Self { components, scripts, events, tags, enum_files: Vec::new(), enums: Vec::new() }
+        Self { components, scripts, events, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
     }
 }
 
@@ -483,6 +504,23 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     } else {
         SearchChoices::default()
     };
+    // The project's files each file setting of the graph's nodes can name, from the whole project.
+    let has_setting = |name: &str| doc.graph.nodes.iter().any(|n| catalog.nodes.iter().any(|d| d.kind == n.kind && d.settings.iter().any(|s| s.name == name)));
+    if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
+        view.search.files.push(("data", editor.project.data_files()));
+    }
+    for setting in FILE_SETTINGS {
+        if has_setting(setting) {
+            let files = match setting {
+                "scene" => editor.project.scene_files(),
+                "prefab" => editor.project.prefab_files(),
+                "shape" => editor.project.shape_files(),
+                "sound" => editor.project.sound_files(),
+                _ => editor.project.image_files(),
+            };
+            view.search.files.push((setting, files));
+        }
+    }
     if doc.graph.nodes.iter().any(|n| n.kind == "enumValue") {
         let dir = editor.session.script_dir();
         view.search.enum_files = editor.project.enum_files();
@@ -1403,7 +1441,7 @@ fn node_ui(
         );
         if has_field {
             let field = Rect::from_min_max(pos2(column, center.y - ROW / 2.0 + 2.0), pos2(right, center.y + ROW / 2.0 - 2.0));
-            input_editor(ui, node, def, pin, field, gesture, requests);
+            input_editor(ui, (node, def), pin, field, gesture, requests, input_files(&view.search, node, pin));
         } else if let PinDefault::Implicit(meaning) = pin.default
             && !linked
         {
@@ -1627,7 +1665,19 @@ fn triple(value: &Value, default: [f32; 3]) -> [f32; 3] {
     bayleaf_engine::graph::as_triple(value).unwrap_or(default)
 }
 
-fn input_editor(ui: &mut egui::Ui, node: &Node, def: &NodeDef, pin: &PinDef, rect: Rect, gesture: u64, requests: &mut Requests) {
+/// The project's files an unlinked input chooses from, when it names a file: the data files, for
+/// the file a Data File node reads.
+fn input_files<'a>(search: &'a SearchChoices, node: &Node, pin: &PinDef) -> Option<&'a [String]> {
+    let named = node.kind == "dataFile" && pin.name == "file";
+    search.files.iter().find(|(name, _)| named && *name == "data").map(|(_, files)| files.as_slice())
+}
+
+/// The field of an unlinked input; `files` are the project's files it chooses from when it names one.
+fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef, rect: Rect, gesture: u64, requests: &mut Requests, files: Option<&[String]>) {
+    if let Some(files) = files {
+        file_input(ui, (node, def), pin, files, rect, requests);
+        return;
+    }
     let key = format!("graph set {} {} {gesture}", node.id, pin.name);
     let name = crate::i18n::tf("{pin} of {node} {id}", &[("pin", tl(pin.label)), ("node", tl(def.label)), ("id", &node.id.to_string())]);
     let hint = pin_hint(pin);
@@ -1839,6 +1889,11 @@ fn setting_row(
             vec3_editor(ui, field, &mut v, &name, None, requests, node.id, setting.name, key);
         }
         SettingKind::Text(default) | SettingKind::Name(default) => {
+            // A file setting chooses one of the project's files of its kind, searched in a popup.
+            if let Some((_, files)) = lists.search.files.iter().find(|(name, _)| *name == setting.name) {
+                file_setting(ui, node, setting, files, field, requests);
+                return;
+            }
             let mut text = value_or(node, setting.name, json!(default)).as_str().unwrap_or(default).to_owned();
             let response = text_field(ui, field, &mut text);
             labelled(ui, &response, &name);
@@ -1847,21 +1902,6 @@ fn setting_row(
             }
             if response.lost_focus() {
                 requests.end_gesture = true;
-            }
-            // A file setting takes a file of its kind dragged from the Project panel.
-            let accepts = |path: &str| match setting.name {
-                "scene" => path.ends_with(".bscene"),
-                "prefab" => path.ends_with(".bprefab"),
-                "shape" => path.ends_with(".bshape"),
-                "sound" => {
-                    path.rsplit_once('.').is_some_and(|(_, e)| bayleaf_engine::scene::components::SOUND_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-                }
-                _ => false,
-            };
-            if matches!(setting.name, "scene" | "prefab" | "sound" | "shape")
-                && let Some(path) = crate::value_editor::file_drop(ui, &response, accepts)
-            {
-                requests.run("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": path }));
             }
         }
         SettingKind::Choice(choices) => {
@@ -2276,28 +2316,14 @@ fn property_picker(
 fn enum_file_picker(ui: &mut egui::Ui, search: &SearchChoices, node: &Node, setting: &bayleaf_engine::graph::SettingDef, field: Rect, requests: &mut Requests) {
     let current = node.values.get("enum").and_then(Value::as_str).unwrap_or_default().to_owned();
     let is_enum = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::enums::EXTENSION));
-    let mut chosen = None;
-    let response = ui.put(field, |ui: &mut egui::Ui| {
-        let shown = if current.is_empty() { tl("Choose an enum").to_owned() } else { current.clone() };
-        craft_ui::ComboBox::from_id_salt(("enum file", node.id))
-            .width(field.width())
-            .truncate()
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                for path in &search.enum_files {
-                    if ui.selectable_label(*path == current, path).clicked() && *path != current {
-                        chosen = Some(path.clone());
-                    }
-                }
-                if search.enum_files.is_empty() {
-                    ui.label(tl("No enums in the project: make one with Create > Data > Enum."));
-                }
-            })
-            .response
-    });
-    if let Some(dropped) = crate::value_editor::file_drop(ui, &response, is_enum).filter(|p| *p != current) {
-        chosen = Some(dropped);
-    }
+    // The project's enums, searched in a popup; one dragged from the Project panel chooses it too.
+    let choice = crate::asset_picker::Choice {
+        current: &current,
+        files: &search.enum_files,
+        none: None,
+        no_files: "No enums in the project: make one with Create > Data > Enum.",
+    };
+    let (response, chosen) = file_field(ui, ("enum file", node.id), &choice, is_enum, field);
     labelled(
         ui,
         &response,
@@ -2306,6 +2332,52 @@ fn enum_file_picker(ui: &mut egui::Ui, search: &SearchChoices, node: &Node, sett
     if let Some(path) = chosen {
         requests.run("graph.node.set", json!({ "node": node.id, "name": "enum", "value": path }));
         requests.run("graph.node.set", json!({ "node": node.id, "name": "value", "value": 0 }));
+    }
+}
+
+/// The project-file field of a node, in `field`: the file chosen and a search button that opens
+/// a popup of the project's files (`crate::asset_picker`); a file dragged from the Project panel
+/// chooses it too. Gives the field and the file picked, when it is another.
+fn file_field(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    choice: &crate::asset_picker::Choice<'_>,
+    accepts: impl Fn(&str) -> bool,
+    field: Rect,
+) -> (egui::Response, Option<String>) {
+    let mut picked = None;
+    let response = ui.put(field, |ui: &mut egui::Ui| {
+        let (response, chosen) = crate::asset_picker::pick_sized(ui, salt, choice, accepts, field.size());
+        picked = chosen;
+        response
+    });
+    (response, picked)
+}
+
+/// A node's text input that names a data file of the project when nothing is linked to it: None or
+/// one of `files`, the project's data files.
+fn file_input(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef, files: &[String], field: Rect, requests: &mut Requests) {
+    let current = node.values.get(pin.name).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let choice = crate::asset_picker::Choice { current: &current, files, none: Some("None"), no_files: "No data files in the project." };
+    let is_data = |path: &str| path.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::data::DATA_EXTENSION));
+    let (response, chosen) = file_field(ui, ("file input", node.id, pin.name), &choice, is_data, field);
+    // Named as the node's other inputs are; the field's value is the file chosen.
+    labelled(ui, &response, &crate::i18n::tf("{pin} of {node} {id}", &[("pin", tl(pin.label)), ("node", tl(def.label)), ("id", &node.id.to_string())]));
+    if let Some(path) = chosen {
+        requests.run("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": path }));
+    }
+}
+
+/// A node's setting that names a file of the project (one of [`FILE_SETTINGS`]): None or one of
+/// `files`, the project's files of its kind.
+fn file_setting(ui: &mut egui::Ui, node: &Node, setting: &bayleaf_engine::graph::SettingDef, files: &[String], field: Rect, requests: &mut Requests) {
+    let current = node.values.get(setting.name).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let choice = crate::asset_picker::Choice { current: &current, files, none: Some("None"), no_files: "No files of this kind in the project." };
+    let (response, chosen) = file_field(ui, ("file setting", node.id, setting.name), &choice, |path| file_setting_takes(setting.name, path), field);
+    // Named as the setting; the field's value is the file chosen.
+    labelled(ui, &response, &crate::i18n::tf("{setting} of node {id}", &[("setting", tl(setting.label)), ("id", &node.id.to_string())]));
+    if let Some(path) = chosen {
+        requests.run("graph.node.set", json!({ "node": node.id, "name": setting.name, "value": path }));
     }
 }
 

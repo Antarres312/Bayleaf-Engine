@@ -176,6 +176,7 @@ Finding nothing does not mean a name is free.
 | On Action Released, Character Velocity, Set Character Velocity, Push Character, Gravity Scale, Max Fall Speed (visual script nodes and a Character's fields; `actionReleased`, `characterVelocity`, `setCharacterVelocity`, `pushCharacter`, `gravityScale`, `maxFallSpeed`) | 2026-12-09 | Pass: plain words for what each does | Visual script nodes; Inspector, Character and Character 2D cards |
 | Baked Light Area, Spacing, Bounces, Rays, Baked, Bake Light (a box whose light from all around is worked out ahead and kept in a `.bbake` file; `bakedLightArea`, `light.bake`) | 2026-12-09 | Pass: plain words for what it does; the names other engines give their light volumes and probes are not used | Inspector, Baked Light Area card; Object menu |
 | Scenes (export tab), Start, Every scene, also ones added later (which scenes an exported game takes and the one it starts with; `settings.game.scenes`, `settings.game.startScene`) | 2026-12-09 | Pass: plain words for what each does | Export Game window |
+| Search the project (the popup of a field that chooses a file of the project: a search box over a list of every file of the field's kind) | 2026-12-09 | Pass: plain words for what it does | Inspector, settings, data and graph fields |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

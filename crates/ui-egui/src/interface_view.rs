@@ -225,7 +225,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     }
                     events.sort();
                     events.dedup();
-                    if let Some(set) = element_fields(ui, t, draft, at.is_empty(), &inside, &events) {
+                    // The project's images and layouts an Image or a Part may name; a layout is
+                    // not offered inside itself.
+                    let images = editor.project.image_files();
+                    let layouts: Vec<String> = editor.project.interface_files().into_iter().filter(|f| f.replace('\\', "/") != relative).collect();
+                    let files = ElementFiles { images: &images, layouts: &layouts };
+                    if let Some(set) = element_fields(ui, t, draft, at.is_empty(), &inside, &events, &files) {
                         change = Some(Change::Set(at.clone(), set));
                     }
                 } else {
@@ -414,6 +419,12 @@ fn tree(ui: &mut egui::Ui, element: &Element, at: &mut Vec<usize>, selected: &mu
 
 /// The picked element's fields and its own style. Returns the fields to write once an edit is
 /// finished (a field left, a drag let go, a choice made).
+/// The project's files an element may name: images for an Image, layouts for a Part.
+struct ElementFiles<'a> {
+    images: &'a [String],
+    layouts: &'a [String],
+}
+
 fn element_fields(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
@@ -421,6 +432,7 @@ fn element_fields(
     is_root: bool,
     inside: &[(String, String)],
     events: &[String],
+    files: &ElementFiles<'_>,
 ) -> Option<serde_json::Map<String, Value>> {
     let mut done = false;
     let finished = |r: &egui::Response| r.lost_focus() || r.drag_stopped() || (r.changed() && !r.dragged() && !r.has_focus());
@@ -447,10 +459,10 @@ fn element_fields(
             done |= text_row(ui, t, "Text", &mut draft.text, "What it shows");
         }
         if draft.kind == Kind::Image {
-            done |= text_row(ui, t, "Image", &mut draft.image, "A .png or .jpg in the project");
+            done |= file_row(ui, t, "Image", &mut draft.image, files.images, "No images in the project.");
         }
         if draft.kind == Kind::Part {
-            done |= text_row(ui, t, "Layout", &mut draft.layout, "A .bui in the project");
+            done |= file_row(ui, t, "Layout", &mut draft.layout, files.layouts, "No other interfaces in the project.");
             // The texts inside the part, changed here only: empty keeps the part's own.
             if !inside.is_empty() {
                 ui.label(egui::RichText::new(tl("Texts inside the part, here only")).small().color(t.text_muted));
@@ -560,6 +572,21 @@ fn element_fields(
 fn text_row(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, value: &mut String, hint: &str) -> bool {
     crate::value_editor::row(ui, t, name, |ui, label, width| {
         ui.add_sized([width, ROW_HEIGHT], egui::TextEdit::singleline(value).hint_text(tl(hint))).labelled_by(label).lost_focus()
+    })
+}
+
+/// A row that names one of `files`, the project's files of a kind, searched in a popup; one of
+/// them dragged from the Project panel chooses it too. Gives whether the choice changed.
+fn file_row(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, value: &mut String, files: &[String], no_files: &str) -> bool {
+    crate::value_editor::row(ui, t, name, |ui, label, width| {
+        let choice = crate::asset_picker::Choice { current: value, files, none: Some("None"), no_files };
+        let (response, picked) = crate::asset_picker::pick(ui, ("element file", name), &choice, |path| files.iter().any(|f| f == path), width);
+        response.labelled_by(label);
+        let changed = picked.is_some();
+        if let Some(path) = picked {
+            *value = path;
+        }
+        changed
     })
 }
 

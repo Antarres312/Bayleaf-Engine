@@ -36,29 +36,19 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tl("Edit lighting")));
                         edit = button.clicked();
                     }
-                    let shown = if current.is_empty() { tl("The engine's").to_owned() } else { current.clone() };
-                    let list = craft_ui::ComboBox::from_id_salt("scene lighting")
-                        .width((ui.available_width() - 1.0).max(16.0))
-                        .truncate()
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(current.is_empty(), tl("The engine's")).clicked() {
-                                chosen = Some(String::new());
-                            }
-                            for file in &files {
-                                if ui.selectable_label(current == *file, file).clicked() {
-                                    chosen = Some(file.clone());
-                                }
-                            }
-                            if files.is_empty() {
-                                ui.label(egui::RichText::new(tl("No lighting assets yet: New makes one")).color(t.text_muted));
-                            }
-                        })
-                        .response
-                        .labelled_by(label);
-                    // A lighting asset dragged from the Project panel is chosen too.
-                    if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| path.ends_with(".blight")) {
-                        chosen = Some(dropped);
+                    // The project's lighting assets, searched in a popup; one dragged from the
+                    // Project panel chooses it too.
+                    let choice = crate::asset_picker::Choice {
+                        current: &current,
+                        files: &files,
+                        none: Some("The engine's"),
+                        no_files: "No lighting assets yet: New makes one",
+                    };
+                    let width = (ui.available_width() - 1.0).max(16.0);
+                    let (list, picked) = crate::asset_picker::pick(ui, "scene lighting", &choice, |path| path.ends_with(".blight"), width);
+                    list.labelled_by(label);
+                    if picked.is_some() {
+                        chosen = picked;
                     }
                 });
             });
@@ -182,25 +172,14 @@ fn post_row(ui: &mut egui::Ui, t: &theme::Tokens, current: &str, files: &[String
                 ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tl("Edit post-processing")));
                 *edit = button.clicked();
             }
-            let shown = if current.is_empty() { tl("None").to_owned() } else { current.to_owned() };
-            let list = craft_ui::ComboBox::from_id_salt("scene post-processing")
-                .width((ui.available_width() - 1.0).max(16.0))
-                .truncate()
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_empty(), tl("None")).clicked() {
-                        *chosen = Some(String::new());
-                    }
-                    for file in files {
-                        if ui.selectable_label(current == file, file).clicked() {
-                            *chosen = Some(file.clone());
-                        }
-                    }
-                })
-                .response
-                .labelled_by(label);
-            if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| path.ends_with(".bpost")) {
-                *chosen = Some(dropped);
+            // The project's post-processing assets, searched in a popup; one dragged from the
+            // Project panel chooses it too.
+            let choice = crate::asset_picker::Choice { current, files, none: Some("None"), no_files: "No post-processing assets yet: New makes one" };
+            let width = (ui.available_width() - 1.0).max(16.0);
+            let (list, picked) = crate::asset_picker::pick(ui, "scene post-processing", &choice, |path| path.ends_with(".bpost"), width);
+            list.labelled_by(label);
+            if picked.is_some() {
+                *chosen = picked;
             }
         });
     });
@@ -226,7 +205,7 @@ fn new_post(editor: &mut Editor) {
 /// Fields for every effect of a post-processing asset, each in its own section with its switch.
 /// Returns true when one changed.
 /// Edits a post-processing asset; `make_lookup` is set when the neutral lookup image is asked for.
-pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::post::PostProcessing, make_lookup: &mut bool) -> bool {
+pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::post::PostProcessing, images: &[String], make_lookup: &mut bool) -> bool {
     let t = theme::tokens(ui);
     let mut changed = false;
     let number = |ui: &mut egui::Ui, label: egui::Id, width: f32, value: &mut f32, range: std::ops::RangeInclusive<f32>, speed: f64| {
@@ -254,18 +233,26 @@ pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::p
             changed |= row(ui, t, "Contrast", |ui, label, width| number(ui, label, width, &mut post.color.contrast, 0.0..=2.0, 0.01));
             changed |= row(ui, t, "Saturation", |ui, label, width| number(ui, label, width, &mut post.color.saturation, 0.0..=2.0, 0.01));
             changed |= row(ui, t, "Lookup Image", |ui, label, width| {
-                let field = egui::TextEdit::singleline(&mut post.color.lookup).hint_text(tl("None")).align(egui::Align2::LEFT_CENTER);
-                let response = ui.add_sized([width, ROW_HEIGHT], field).labelled_by(label);
-                // An image dragged from the Project panel names itself.
-                if let Some(path) = crate::value_editor::file_drop(ui, &response, |path| {
+                // The project's images, searched in a popup; one dragged from the Project panel
+                // chooses it too.
+                let is_image = |path: &str| {
                     std::path::Path::new(path)
                         .extension()
                         .is_some_and(|e| bayleaf_engine::render::assets::IMAGE_EXTENSIONS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
-                }) {
+                };
+                let choice = crate::asset_picker::Choice {
+                    current: &post.color.lookup,
+                    files: images,
+                    none: Some("None"),
+                    no_files: "No images in the project: Make Neutral Lookup writes one.",
+                };
+                let (response, picked) = crate::asset_picker::pick(ui, "post lookup image", &choice, is_image, width);
+                response.labelled_by(label);
+                let changed = picked.is_some();
+                if let Some(path) = picked {
                     post.color.lookup = path;
-                    return true;
                 }
-                response.lost_focus()
+                changed
             });
             changed |= row(ui, t, "Lookup Strength", |ui, label, width| number(ui, label, width, &mut post.color.lookup_strength, 0.0..=1.0, 0.01));
             if ui.button(tl("Make Neutral Lookup")).on_hover_text(tl("Writes a lookup image that changes no colour, beside this file, and uses it")).clicked() {
