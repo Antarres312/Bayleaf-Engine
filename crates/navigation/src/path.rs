@@ -57,16 +57,24 @@ fn link_reach(grid: &NavGrid) -> f64 {
 }
 
 /// A path from `from` to `to` on the grids (both must be on the same one), across the open
-/// `links`. The first corner is where it starts, the last where it ends; `None` when there is none.
+/// `links`. The first corner is where it starts, the last where it ends, each moved onto the
+/// walkable ground nearest it (an agent closer to a wall than its radius starts at the edge of
+/// the ground). Flat, every corner keeps the Z of `from`. `None` when there is none.
 pub fn find_path(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link]) -> Option<Vec<Waypoint>> {
     let (index, start) = grid_at(grids, from)?;
-    let grid = &grids[index];
+    let grid = grids.get(index)?;
     let goal = grid.nearest(to, REACH)?;
     let jumps = link_edges(grid, links);
     let cells = search(grid, start, goal, &jumps)?;
-    let start_point = grid.on_floor(start, from);
-    let end_point = grid.on_floor(goal, to);
-    Some(pull(grid, &cells, start_point, end_point))
+    let start_point = grid.onto(start, from);
+    let end_point = grid.onto(goal, to);
+    let mut out = pull(grid, &cells, start_point, end_point);
+    if grid.flat {
+        for w in &mut out {
+            w.position.z = from.z;
+        }
+    }
+    Some(out)
 }
 
 /// A link crossed: how, and from where to where.
@@ -91,7 +99,7 @@ fn link_edges(grid: &NavGrid, links: &[Link]) -> Jumps {
             continue;
         }
         let cost = link.from.distance(link.to).max(grid.cell);
-        let (pa, pb) = (grid.on_floor(a, link.from), grid.on_floor(b, link.to));
+        let (pa, pb) = (grid.onto(a, link.from), grid.onto(b, link.to));
         out.entry(a).or_default().push((b, cost, link.kind, pa, pb));
         if link.both_ways {
             out.entry(b).or_default().push((a, cost, link.kind, pb, pa));

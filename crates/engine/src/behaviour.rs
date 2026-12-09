@@ -31,6 +31,9 @@ const WALK_TURN: f32 = 540.0;
 #[derive(Clone, Debug)]
 pub(crate) struct Noise {
     time: f64,
+    /// Its place in the order sounds and events were made: each tree hears those after the ones
+    /// it heard at its last tick, also those made in the same step.
+    seq: u64,
     at: [f32; 3],
     by: Option<StableId>,
     /// The event's name; empty for a sound.
@@ -45,6 +48,9 @@ struct Agent {
     runner: Runner,
     /// Seconds until its next tick.
     wait: f32,
+    /// The first sound or event (by [`Noise::seq`]) new to it at its next tick; `None` before its
+    /// first tick, which hears those of the last second.
+    heard_from: Option<u64>,
 }
 
 /// The objects running behaviour trees in this play.
@@ -58,18 +64,63 @@ pub(crate) struct Behaviours {
     face: HashMap<StableId, Face>,
     /// Trees whose problem the console already shows.
     told: HashSet<String>,
+    /// The number the next sound or event gets.
+    next_noise: u64,
+    /// While trees tick, the trees are taken out and this stands in for them: what happens
+    /// meanwhile is kept here and brought into the trees after each tick ([`settle`]).
+    ticking: bool,
+    /// Scripts' requests made while trees tick: by, object, request.
+    requests: Vec<(StableId, StableId, bayleaf_script::BehaviourRequest)>,
+    /// A scene took the playing scene's place while trees ticked: they start over.
+    reset: bool,
+}
+
+impl Behaviours {
+    /// Drops every object's tree and what they did, as when another scene takes the playing
+    /// scene's place; the trees read stay.
+    fn start_over(&mut self) {
+        self.agents.clear();
+        self.noises.clear();
+        self.steer.clear();
+        self.face.clear();
+        self.requests.clear();
+        self.reset = false;
+    }
+}
+
+/// Another scene took the playing scene's place: every tree starts over on the next step, with its
+/// values and nodes as at the start.
+pub(crate) fn reset(b: &mut Behaviours) {
+    if b.ticking {
+        // What the old scene's scripts made or asked during this tick goes with it.
+        b.noises.clear();
+        b.requests.clear();
+        b.reset = true;
+    } else {
+        b.start_over();
+    }
+}
+
+/// Keeps `noise` to be heard, numbered after those before it; sounds and events too old to be
+/// heard go, and the oldest past the most kept.
+fn keep_noise(noises: &mut Vec<Noise>, next: &mut u64, mut noise: Noise) {
+    noise.seq = *next;
+    *next = next.wrapping_add(1);
+    let time = noise.time;
+    noises.retain(|n| time - n.time <= NOISE_SECONDS);
+    if noises.len() >= MAX_NOISES {
+        let extra = noises.len() + 1 - MAX_NOISES;
+        noises.drain(..extra);
+    }
+    noises.push(noise);
 }
 
 /// Records a sound or event someone made at `at`, heard within `carries`.
 pub(crate) fn noise(session: &mut Session, by: Option<StableId>, at: [f32; 3], name: &str, carries: f32) {
     let Some(play) = session.play.as_mut() else { return };
     let time = play.time;
-    let noises = &mut play.behaviours.noises;
-    noises.retain(|n| time - n.time <= NOISE_SECONDS);
-    if noises.len() >= MAX_NOISES {
-        noises.remove(0);
-    }
-    noises.push(Noise { time, at, by, name: name.to_owned(), carries });
+    let b = &mut play.behaviours;
+    keep_noise(&mut b.noises, &mut b.next_noise, Noise { time, seq: 0, at, by, name: name.to_owned(), carries });
 }
 
 /// How far a sound a script plays from a place carries, for hearing.
@@ -141,7 +192,12 @@ fn sync(session: &mut Session, b: &mut Behaviours) {
         .collect();
     let keep: HashSet<StableId> = wanted.iter().map(|(id, _)| *id).collect();
     b.agents.retain(|id, a| keep.contains(id) && wanted.iter().any(|(w, t)| w == id && t.tree == a.path));
-    b.steer.retain(|id, _| b.agents.contains_key(id));
+    // A Character a dropped tree walked stops walking.
+    let stopped: Vec<StableId> = b.steer.keys().filter(|id| !b.agents.contains_key(id)).copied().collect();
+    for id in stopped {
+        b.steer.remove(&id);
+        walk(session, id, [0.0; 3]);
+    }
     b.face.retain(|id, _| b.agents.contains_key(id));
     for (id, component) in wanted {
         if b.agents.contains_key(&id) {
@@ -150,7 +206,7 @@ fn sync(session: &mut Session, b: &mut Behaviours) {
         let tree = b.trees.entry(component.tree.clone()).or_insert_with(|| load(session, &component.tree)).clone();
         match tree {
             Ok(tree) => {
-                b.agents.insert(id, Agent { path: component.tree, runner: Runner::new(tree, seed(id)), wait: 0.0 });
+                b.agents.insert(id, Agent { path: component.tree, runner: Runner::new(tree, seed(id)), wait: 0.0, heard_from: None });
             }
             Err(error) => {
                 if b.told.insert(component.tree.clone()) {
@@ -169,6 +225,7 @@ fn sync(session: &mut Session, b: &mut Behaviours) {
 pub(crate) fn step(session: &mut Session, dt: f32) {
     let Some(play) = session.play.as_mut() else { return };
     let mut b = std::mem::take(&mut play.behaviours);
+    play.behaviours.ticking = true;
     let now = play.time;
     sync(session, &mut b);
     let rates: HashMap<StableId, f32> = b.agents.keys().filter_map(|id| session.scene.get::<BehaviourTree>(*id).map(|t| (*id, t.rate))).collect();
@@ -187,17 +244,19 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
         if !session.scene.contains(id) {
             continue;
         }
-        let Behaviours { agents, noises, steer, face, .. } = &mut b;
+        let Behaviours { agents, noises, next_noise, steer, face, .. } = &mut b;
         let Some(agent) = agents.get_mut(&id) else { continue };
-        let mut world = PlayWorld { session, noises, steer, face, now };
+        let heard_from = agent.heard_from.replace(*next_noise);
+        let mut world = PlayWorld { session, noises, next_noise, steer, face, now, heard_from };
         agent.runner.tick(id, &mut world, now);
         messages.extend(agent.runner.take_messages().into_iter().map(|m| (id, m)));
+        if !settle(session, &mut b) {
+            break;
+        }
     }
     move_agents(session, &mut b, dt);
+    settle(session, &mut b);
     if let Some(play) = session.play.as_mut() {
-        // Sounds and events made during the ticks (by scripts the trees called) stay to be heard.
-        let made = std::mem::take(&mut play.behaviours.noises);
-        b.noises.extend(made);
         play.behaviours = b;
     }
     let view = script_view(session);
@@ -208,6 +267,27 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
         let who = session.scene.name(id).unwrap_or("Object").to_owned();
         session.say(Level::Error, crate::msg!("[{who} · behaviour tree] {message}", who = who, message = message));
     }
+}
+
+/// Brings into `b` what happened in the stand-in while a tree ticked: when another scene took the
+/// playing scene's place, the trees start over (false); sounds and events scripts made stay to be
+/// heard, and what scripts asked of the trees is done.
+fn settle(session: &mut Session, b: &mut Behaviours) -> bool {
+    let Some(play) = session.play.as_mut() else { return true };
+    let stand_in = &mut play.behaviours;
+    let went_on = !std::mem::take(&mut stand_in.reset);
+    if !went_on {
+        b.start_over();
+    }
+    for noise in std::mem::take(&mut stand_in.noises) {
+        keep_noise(&mut b.noises, &mut b.next_noise, noise);
+    }
+    for (by, object, request) in std::mem::take(&mut stand_in.requests) {
+        if let Err(error) = change(b, object, request) {
+            refused(session, by, object, &error);
+        }
+    }
+    went_on
 }
 
 /// Moves and turns the objects Move To and Look At steer, by `dt` seconds.
@@ -291,9 +371,12 @@ fn turn_by(session: &mut Session, id: StableId, yaw: f32, by: f32) -> bool {
 struct PlayWorld<'a> {
     session: &'a mut Session,
     noises: &'a mut Vec<Noise>,
+    next_noise: &'a mut u64,
     steer: &'a mut HashMap<StableId, Steer>,
     face: &'a mut HashMap<StableId, Face>,
     now: f64,
+    /// See [`Agent::heard_from`].
+    heard_from: Option<u64>,
 }
 
 impl PlayWorld<'_> {
@@ -368,9 +451,10 @@ impl World for PlayWorld<'_> {
         let here = Vec3::from(position_of(self.session, me)?);
         self.noises
             .iter()
-            .filter(|n| n.time > since && n.by != Some(me) && (spec.listen.is_empty() || n.name == spec.listen))
+            .filter(|n| self.heard_from.map_or(n.time > since, |from| n.seq >= from))
+            .filter(|n| n.by != Some(me) && (spec.listen.is_empty() || n.name == spec.listen))
             .filter(|n| Vec3::from(n.at).distance(here) <= spec.range.min(n.carries))
-            .max_by(|a, b| a.time.total_cmp(&b.time))
+            .max_by_key(|n| n.seq)
             .map(|n| (n.by, n.at))
     }
 
@@ -407,7 +491,7 @@ impl World for PlayWorld<'_> {
             Action::Sound { sound, volume, heard } => {
                 let at = position_of(session, me).unwrap_or([0.0; 3]);
                 if heard > 0.0 {
-                    self.noises.push(Noise { time: self.now, at, by: Some(me), name: String::new(), carries: heard });
+                    keep_noise(self.noises, self.next_noise, Noise { time: self.now, seq: 0, at, by: Some(me), name: String::new(), carries: heard });
                 }
                 let played = if sound.is_empty() { crate::sound::play_object(session, me) } else { crate::sound::play_at(session, &sound, at, volume) };
                 played.map_err(|e| format!("cannot play the sound: {e}"))?;
@@ -415,7 +499,7 @@ impl World for PlayWorld<'_> {
             Action::Event { to, name, value, heard } => {
                 if heard > 0.0 {
                     let at = position_of(session, me).unwrap_or([0.0; 3]);
-                    self.noises.push(Noise { time: self.now, at, by: Some(me), name: name.clone(), carries: heard });
+                    keep_noise(self.noises, self.next_noise, Noise { time: self.now, seq: 0, at, by: Some(me), name: name.clone(), carries: heard });
                 }
                 if !session.scene.contains(to) {
                     return Err(format!("cannot send {name}: the object it goes to is gone"));
@@ -577,26 +661,51 @@ fn finish(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
     Ok(json!({}))
 }
 
-/// Scripts' requests: set a tree value, or finish the Run Function waiting on them.
+/// Scripts' requests: set a tree value, or finish the Run Function waiting on them. While trees
+/// tick (a script a tree called, or sent an event to, asks), it is done right after that tree's
+/// tick.
 pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId, request: bayleaf_script::BehaviourRequest) {
-    let result = match request {
+    let Some(play) = session.play.as_mut() else { return };
+    let b = &mut play.behaviours;
+    if b.ticking {
+        b.requests.push((by, object, request));
+        return;
+    }
+    if let Err(error) = change(b, object, request) {
+        refused(session, by, object, &error);
+    }
+}
+
+/// Does what a script asked of object `object`'s tree.
+fn change(b: &mut Behaviours, object: StableId, request: bayleaf_script::BehaviourRequest) -> Result<(), String> {
+    let agent = b.agents.get_mut(&object).ok_or_else(|| format!("object {object} runs no behaviour tree"))?;
+    match request {
         bayleaf_script::BehaviourRequest::Set { name, value } => {
             let value = match value {
                 bayleaf_script::TreeValue::Number(n) => Val::Number(n),
                 bayleaf_script::TreeValue::Vector(v) => Val::Vector(v),
                 bayleaf_script::TreeValue::Object(o) => Val::Object(o),
             };
-            agent_mut(session, object).map_err(|e| e.to_string()).and_then(|a| a.runner.set_value(&name, value))
+            agent.runner.set_value(&name, value)
         }
         bayleaf_script::BehaviourRequest::Finish { succeeded } => {
-            agent_mut(session, object).map(|a| a.runner.finish_task(succeeded)).map_err(|e| e.to_string())
+            agent.runner.finish_task(succeeded);
+            Ok(())
         }
-    };
-    if let Err(error) = result {
-        let who = session.scene.name(by).unwrap_or("Object").to_owned();
-        let target = session.scene.name(object).unwrap_or("Object").to_owned();
-        session.say(Level::Error, crate::msg!("[{who}] cannot change the behaviour tree of {target}: {error}", who = who, target = target, error = error));
     }
+}
+
+/// Tells the console a script's request to a tree was refused.
+fn refused(session: &mut Session, by: StableId, object: StableId, error: &str) {
+    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+    session.say(Level::Error, crate::msg!("[{who}] cannot change the behaviour tree of {target}: {error}", who = who, target = target, error = error));
+}
+
+/// How many sounds and events are kept to be heard.
+#[cfg(test)]
+pub(crate) fn noises_kept(session: &Session) -> usize {
+    session.play.as_ref().map_or(0, |p| p.behaviours.noises.len())
 }
 
 /// What scripts read of the trees in the next calls: each object's tree values.

@@ -449,11 +449,15 @@ mod imp {
                 None => crate::msg!("the scene has no Navigation Area to bake"),
             }));
         }
-        // Every file is checked before any work.
+        // Every file is checked before any work. An area naming the same file as an area before it
+        // (a copy of a baked area) gets a file of its own, so neither bake overwrites the other.
+        let every = gather::areas(session.scene());
         let mut taken = Vec::new();
         let mut planned = Vec::new();
         for area in areas {
-            let relative = if area.area.baked.is_empty() { beside_scene(session, &taken)? } else { area.area.baked.clone() };
+            let shared =
+                taken.contains(&area.area.baked) || every.iter().take_while(|other| other.id != area.id).any(|other| other.area.baked == area.area.baked);
+            let relative = if area.area.baked.is_empty() || shared { beside_scene(session, &taken)? } else { area.area.baked.clone() };
             let path = session.allowed(&session.script_dir().join(&relative), Access::Write)?;
             taken.push(relative.clone());
             planned.push((area, relative, path));

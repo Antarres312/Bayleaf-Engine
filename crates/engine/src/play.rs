@@ -635,6 +635,7 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         play.host = host;
         play.input_assets = input_assets;
         play.loaded.clear();
+        crate::behaviour::reset(&mut play.behaviours);
         crate::stream::clear(play);
         #[cfg(feature = "gameplay")]
         {

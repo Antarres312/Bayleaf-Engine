@@ -108,26 +108,47 @@ impl<K: Ord + Copy> Crowd<K> {
         Self { agents: BTreeMap::new() }
     }
 
-    /// Adds an agent, or updates how it moves and where it is when it is not on its way.
+    /// Adds an agent, or updates how it moves and where it is when it is not on its way (nor in
+    /// the middle of crossing a link).
     pub fn place(&mut self, key: K, params: AgentParams, position: DVec3) {
         let agent = self.agents.entry(key).or_insert_with(|| Agent::new(params, position));
         agent.params = params;
-        if agent.status != Status::Moving {
+        if agent.status != Status::Moving && agent.crossing.is_none() {
             agent.position = position;
         }
     }
 
-    /// Asks the agent `key` to go to `to`: finds its path now. False when it has none.
+    /// Asks the agent `key` to go to `to`: finds its path now. False when it has none. An agent
+    /// off the walkable ground (closer to a wall than its radius) is put on the nearest edge of it
+    /// first; one crossing a link finishes the crossing and goes on from where it lands.
     pub fn move_to(&mut self, key: K, to: DVec3, grids: &[NavGrid], links: &[Link]) -> bool {
         let Some(agent) = self.agents.get_mut(&key) else { return false };
         agent.target = Some(to);
-        agent.crossing = None;
         agent.next = 1;
+        if let Some(c) = agent.crossing {
+            // Mid-leap: the new way starts where it lands.
+            return match path::find_path(grids, c.to, to, links) {
+                Some(found) => {
+                    agent.path = vec![Waypoint { position: c.from, link: None }, Waypoint { position: c.to, link: Some(c.kind) }];
+                    agent.path.extend(found.into_iter().skip(1));
+                    agent.status = Status::Moving;
+                    true
+                }
+                None => {
+                    agent.path.clear();
+                    agent.status = Status::NoPath;
+                    false
+                }
+            };
+        }
         match path::find_path(grids, agent.position, to, links) {
             Some(found) => {
+                agent.grid = path::grid_at(grids, agent.position);
+                if let Some(start) = found.first() {
+                    agent.position = start.position;
+                }
                 agent.path = found;
                 agent.status = Status::Moving;
-                agent.grid = path::grid_at(grids, agent.position);
                 true
             }
             None => {
@@ -139,13 +160,12 @@ impl<K: Ord + Copy> Crowd<K> {
         }
     }
 
-    /// Stops the agent where it is.
+    /// Stops the agent where it is; one crossing a link lands first.
     pub fn stop(&mut self, key: K) {
         if let Some(agent) = self.agents.get_mut(&key) {
             agent.status = Status::Idle;
             agent.path.clear();
             agent.target = None;
-            agent.crossing = None;
             agent.velocity = DVec3::ZERO;
         }
     }
@@ -158,12 +178,13 @@ impl<K: Ord + Copy> Crowd<K> {
         let snapshot: Vec<(K, DVec3, DVec3, f64, bool)> =
             self.agents.iter().map(|(k, a)| (*k, a.position, a.velocity, a.params.radius, a.crossing.is_none())).collect();
         for (key, agent) in &mut self.agents {
-            if agent.status != Status::Moving {
-                agent.velocity = DVec3::ZERO;
-                continue;
-            }
+            // A crossing is finished even when the agent was stopped or sent elsewhere on the way.
             if agent.crossing.is_some() {
                 cross(agent, grids, dt);
+                continue;
+            }
+            if agent.status != Status::Moving {
+                agent.velocity = DVec3::ZERO;
                 continue;
             }
             let Some(grid) = agent.grid.and_then(|(g, _)| grids.get(g)) else {
@@ -257,8 +278,20 @@ fn avoid(agent: &Agent, grid: &NavGrid, want: DVec3, others: impl Iterator<Item 
 
 /// Moves the agent by its velocity, keeping it on the walkable cells (sliding along an edge).
 fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
-    let Some((g, cell)) = agent.grid else { return };
+    let Some((g, tracked)) = agent.grid else { return };
     let Some(grid) = grids.get(g) else { return };
+    // The cell is the one under where it is: the one it was on when it is still over that column,
+    // else the floor of the column under it nearest its height; off the ground, it is put back on
+    // the cell it was on.
+    let cell = if grid.is_over(tracked, agent.position) {
+        tracked
+    } else if let Some(under) = grid.cell_under(agent.position) {
+        under
+    } else {
+        agent.position = grid.onto(tracked, agent.position);
+        tracked
+    };
+    agent.grid = Some((g, cell));
     let moved = grid.plane(agent.velocity) * dt;
     let from = agent.position;
     let tries = [moved, DVec2::new(moved.x, 0.0), DVec2::new(0.0, moved.y)];
@@ -266,7 +299,7 @@ fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
         if step.length_squared() <= 0.0 {
             continue;
         }
-        let to = grid.world(grid.plane(from) + step, grid.height_of(from));
+        let to = from + grid.along(step);
         if let Some(reached) = grid.straight(cell, from, to) {
             agent.position = grid.on_floor(reached, to);
             agent.grid = Some((g, reached));
@@ -299,9 +332,13 @@ fn cross(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
         if let Some((g, cell)) = agent.grid
             && let Some(grid) = grids.get(g)
         {
-            agent.position = grid.on_floor(cell, c.to);
+            agent.position = grid.onto(cell, c.to);
         }
         agent.velocity = DVec3::ZERO;
+        if agent.status != Status::Moving {
+            // Stopped, or sent where there is no way, while crossing: it stays where it landed.
+            agent.path.clear();
+        }
     } else {
         agent.crossing = Some(c);
     }

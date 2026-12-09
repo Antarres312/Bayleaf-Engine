@@ -540,3 +540,30 @@ fn broken_trees_name_their_problems_on_their_nodes() {
     let root = fresh.nodes.iter().find(|n| n.kind == "root").unwrap().id;
     assert!(compile(&fresh).unwrap_err().iter().any(|p| p.node == Some(root)), "a Root without a child");
 }
+
+#[test]
+fn a_value_read_after_set_value_in_the_same_tick_is_the_new_one() {
+    let mut b = Build::new();
+    b.value("alerted", VariableType::TrueFalse, None);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, &[sequence]);
+    let first = b.node("condition", json!({}));
+    let set = b.named("setValue", "alerted", json!({ "value": true }));
+    b.under(first, &[set]);
+    let second = b.node("condition", json!({}));
+    let shout = b.node("sendEvent", json!({ "event": "shout" }));
+    b.under(second, &[shout]);
+    b.under(sequence, &[first, second]);
+    // One Tree Value node feeds both: Not before the Set Value, the second Condition after it.
+    let alerted = b.named("value", "alerted", json!({}));
+    let not = b.node("not", json!({}));
+    b.link(alerted, "value", not, "in");
+    b.link(not, "result", first, "when");
+    b.link(alerted, "value", second, "when");
+    let mut runner = Runner::new(b.tree(), 1);
+    let mut world = Fake::with_me();
+    ticks(&mut runner, &mut world, 0.0, 1, 0.1);
+    assert_eq!(world.events(), vec!["shout".to_owned()], "the second Condition reads what Set Value just set");
+    assert_eq!(runner.status_of(sequence), Some((Status::Succeeded, false)));
+}
