@@ -247,6 +247,8 @@ pub enum Request {
     Walk { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Make a character on the ground jump with an upward speed.
     Jump { by: StableId, object: StableId, speed: f32 },
+    /// Set a character's carried velocity (jumps, falls, pushes), or add to it.
+    CharacterVelocity { by: StableId, object: StableId, velocity: [f32; 3], add: bool },
     /// Start, stop or burst the object's Particle Emitter.
     Particles { by: StableId, object: StableId, action: ParticleAction },
     /// Play, fade or stop a clip, or set a parameter, of the object's animation.
@@ -922,6 +924,8 @@ struct HostState<L> {
     seeds: HashMap<String, DeclaredProperty>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    /// Characters' carried velocities, for `character_velocity`.
+    carried: Arc<Velocities>,
     animation: Arc<AnimationView>,
     /// Interface elements as they show, for `ui_value` and `ui_text`.
     interface: Arc<InterfaceValues>,
@@ -1217,6 +1221,7 @@ impl<L> HostState<L> {
             seeds: HashMap::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            carried: Arc::new(Velocities::new()),
             animation: Arc::new(AnimationView::default()),
             interface: Arc::new(InterfaceValues::new()),
             input_maps: actions::SharedInput::default(),

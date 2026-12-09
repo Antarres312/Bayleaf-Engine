@@ -2472,11 +2472,17 @@ pub struct CharacterBody {
     pub max_slope: f32,
     /// Highest step it climbs without jumping.
     pub step_height: f32,
+    /// How strongly gravity pulls it: 1 as the world's gravity, 2 twice as hard, 0 not at all.
+    #[serde(default = "one")]
+    pub gravity_scale: f32,
+    /// Fastest it falls, in world units per second; 0 for no limit.
+    #[serde(default)]
+    pub max_fall_speed: f32,
 }
 
 impl Default for CharacterBody {
     fn default() -> Self {
-        Self { height: 1.8, radius: 0.4, max_slope: 45.0, step_height: 0.3 }
+        Self { height: 1.8, radius: 0.4, max_slope: 45.0, step_height: 0.3, gravity_scale: 1.0, max_fall_speed: 0.0 }
     }
 }
 
@@ -2487,8 +2493,24 @@ impl SceneComponent for CharacterBody {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
-        check_character(self.height, self.radius, self.max_slope, self.step_height)
+        check_character(self.height, self.radius, self.max_slope, self.step_height)?;
+        check_fall(self.gravity_scale, self.max_fall_speed)
     }
+}
+
+/// A character's gravity: a scale from -100 to 100, and a fall speed limit of 0 (none) or more.
+fn check_fall(gravity_scale: f32, max_fall_speed: f32) -> Result<(), String> {
+    if !(gravity_scale.is_finite() && (-100.0..=100.0).contains(&gravity_scale)) {
+        return Err("gravityScale must be between -100 and 100".to_owned());
+    }
+    if !(max_fall_speed.is_finite() && (0.0..=10_000.0).contains(&max_fall_speed)) {
+        return Err("maxFallSpeed must be between 0 (no limit) and 10000".to_owned());
+    }
+    Ok(())
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 /// A character's capsule and limits: a radius, a height at least twice it, a slope and a step.
@@ -2519,11 +2541,17 @@ pub struct CharacterBody2d {
     pub max_slope: f32,
     /// Highest step it climbs without jumping.
     pub step_height: f32,
+    /// How strongly gravity pulls it: 1 as the world's gravity, 2 twice as hard, 0 not at all.
+    #[serde(default = "one")]
+    pub gravity_scale: f32,
+    /// Fastest it falls, in world units per second; 0 for no limit.
+    #[serde(default)]
+    pub max_fall_speed: f32,
 }
 
 impl Default for CharacterBody2d {
     fn default() -> Self {
-        Self { height: 1.0, radius: 0.25, max_slope: 45.0, step_height: 0.2 }
+        Self { height: 1.0, radius: 0.25, max_slope: 45.0, step_height: 0.2, gravity_scale: 1.0, max_fall_speed: 0.0 }
     }
 }
 
@@ -2534,7 +2562,8 @@ impl SceneComponent for CharacterBody2d {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
-        check_character(self.height, self.radius, self.max_slope, self.step_height)
+        check_character(self.height, self.radius, self.max_slope, self.step_height)?;
+        check_fall(self.gravity_scale, self.max_fall_speed)
     }
 }
 

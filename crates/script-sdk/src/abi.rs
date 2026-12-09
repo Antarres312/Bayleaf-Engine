@@ -77,6 +77,9 @@ mod raw {
         pub fn action_state(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn character_jump(handle: i32, speed: f32) -> i32;
         pub fn character_grounded(handle: i32) -> i32;
+        pub fn character_velocity(handle: i32, out: *mut f32) -> i32;
+        pub fn character_set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
+        pub fn character_push(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn velocity_of(handle: i32, out: *mut f32) -> i32;
         pub fn raycast(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max: f32, out: *mut f32) -> i32;
@@ -713,6 +716,22 @@ mod raw {
     }
     pub unsafe fn character_grounded(handle: i32) -> i32 {
         plain("character_grounded", &[I32(handle)])
+    }
+    pub unsafe fn character_velocity(handle: i32, out: *mut f32) -> i32 {
+        let (found, data) = run(|x| {
+            let (found, data) = with_out::<f32>("character_velocity", &[I32(handle)], 3, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 3 f32.
+        unsafe { numbers_out(out, &data) }
+        found
+    }
+    pub unsafe fn character_set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32 {
+        plain("character_set_velocity", &[I32(handle), F32(x), F32(y), F32(z)])
+    }
+    pub unsafe fn character_push(handle: i32, x: f32, y: f32, z: f32) -> i32 {
+        plain("character_push", &[I32(handle), F32(x), F32(y), F32(z)])
     }
     pub unsafe fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32 {
         plain("set_velocity", &[I32(handle), F32(x), F32(y), F32(z)])
@@ -1687,6 +1706,20 @@ pub(crate) fn character_grounded(handle: i32) -> bool {
     crate::batch::sync();
     // SAFETY: a plain number in and out.
     unsafe { raw::character_grounded(handle) != 0 }
+}
+
+pub(crate) fn character_velocity(handle: i32) -> Option<[f32; 3]> {
+    crate::batch::sync();
+    let mut out = [0.0f32; 3];
+    // SAFETY: `out` is 3 writable f32, exactly what the host writes.
+    let found = unsafe { raw::character_velocity(handle, out.as_mut_ptr()) };
+    (found != 0).then_some(out)
+}
+
+pub(crate) fn character_set_velocity(handle: i32, v: [f32; 3], add: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { if add { raw::character_push(handle, v[0], v[1], v[2]) != 0 } else { raw::character_set_velocity(handle, v[0], v[1], v[2]) != 0 } }
 }
 
 pub(crate) fn action(name: &str) -> f32 {

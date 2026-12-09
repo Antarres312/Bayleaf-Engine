@@ -229,6 +229,117 @@ fn a_head_that_meets_a_ceiling_falls_at_once_instead_of_hanging_there() {
     }
 }
 
+/// A character standing on a floor at x = 0, with a wall whose near face is at x = 2.5, in the 2D
+/// world or the 3D one; `body` changes the character's fields.
+fn walled_character(two_d: bool, body: serde_json::Value) -> (Scene, StableId) {
+    let mut scene = Scene::new();
+    let walker = if two_d {
+        floor_2d(&mut scene, 0.0);
+        object(&mut scene, "Wall 2D", json!({"collider2d": collider_2d(json!({}))}), [3.0, 2.0, 0.0], [1.0, 4.0, 1.0]);
+        let mut fields = json!({"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2});
+        fields.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        object(&mut scene, "Walker 2D", json!({"characterBody2d": fields}), [0.0, 0.6, 0.0], [1.0; 3])
+    } else {
+        floor(&mut scene);
+        let wall = json!({"collider": {"shape": "box", "size": [1, 4, 6], "friction": 0.5, "restitution": 0, "trigger": false}});
+        object(&mut scene, "Wall", wall, [3.0, 2.0, 0.0], [1.0; 3]);
+        let mut fields = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+        fields.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        object(&mut scene, "Walker", json!({"characterBody": fields}), [0.0, 1.0, 0.0], [1.0; 3])
+    };
+    (scene, walker)
+}
+
+#[test]
+fn scripts_set_and_add_a_characters_carried_velocity_in_any_direction() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let (mut scene, walker) = walled_character(two_d, json!({}));
+            let mut physics = Physics::build(&scene, GRAVITY, precision);
+            for _ in 0..30 {
+                physics.step(&mut scene, STEP);
+            }
+            let standing = y(&scene, walker);
+            assert_eq!(physics.character_velocity(walker), Some([0.0; 3]), "standing, it carries nothing (2D {two_d})");
+
+            // Thrown up and toward the wall, without a jump.
+            assert!(physics.set_character_velocity(walker, [3.0, 6.0, 0.0], false));
+            assert!(!physics.grounded().contains(&walker), "upward speed lifts it off the ground");
+            physics.step(&mut scene, STEP);
+            let carried = physics.character_velocity(walker).unwrap();
+            assert!(carried[1] > 0.0 && carried[1] < 6.0, "gravity takes from what it was given: {carried:?}");
+            for _ in 0..10 {
+                physics.step(&mut scene, STEP);
+            }
+            assert!(y(&scene, walker) > standing + 0.3, "it rose: y = {}", y(&scene, walker));
+            for _ in 0..120 {
+                physics.step(&mut scene, STEP);
+            }
+            let at = x(&scene, walker);
+            assert!(at > 1.5 && at < 2.6, "it flew to the wall: x = {at}");
+            assert_eq!(physics.character_velocity(walker).unwrap()[0], 0.0, "the wall took the push away");
+
+            // Pushes add up; a 2D character keeps its depth.
+            assert!(physics.set_character_velocity(walker, [-1.0, 0.0, 2.0], false));
+            assert!(physics.set_character_velocity(walker, [-1.0, 0.0, 2.0], true));
+            let pushed = physics.character_velocity(walker).unwrap();
+            assert_eq!(pushed[0], -2.0, "two pushes, twice as fast");
+            assert_eq!(pushed[2], if two_d { 0.0 } else { 4.0 }, "Z is carried in 3D only");
+            assert_eq!(physics.character_velocities().get(&walker), Some(&pushed));
+            assert!(!physics.set_character_velocity(floor_id_any(&scene), [1.0; 3], false), "only characters carry velocity");
+        }
+    }
+}
+
+/// Steps until the character, dropped from a height, stands; and the fastest it fell.
+fn fall(two_d: bool, body: serde_json::Value, precision: Precision) -> (u32, f32) {
+    let (mut scene, walker) = walled_character(two_d, body);
+    let mut physics = Physics::build(&scene, GRAVITY, precision);
+    assert!(physics.teleport(walker, bayleaf_core::math::DMat4::from_translation(bayleaf_core::math::DVec3::new(0.0, 12.0, 0.0))));
+    let mut fastest = 0.0f32;
+    for steps in 1..1200 {
+        physics.step(&mut scene, STEP);
+        fastest = fastest.max(-physics.character_velocity(walker).unwrap()[1]);
+        if physics.grounded().contains(&walker) {
+            return (steps, fastest);
+        }
+    }
+    panic!("it never landed (2D {two_d})");
+}
+
+#[test]
+fn a_characters_gravity_scale_and_fall_limit_shape_its_fall() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let (plain, plain_fastest) = fall(two_d, json!({}), precision);
+            let (heavy, _) = fall(two_d, json!({"gravityScale": 2}), precision);
+            // Twice the pull falls the same height in 1/sqrt(2) of the time.
+            let ratio = f64::from(heavy) / f64::from(plain);
+            assert!((ratio - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.08, "twice the gravity: {heavy} steps against {plain} (2D {two_d})");
+            let (capped, capped_fastest) = fall(two_d, json!({"maxFallSpeed": 4}), precision);
+            assert!(capped_fastest <= 4.0 + 1e-3 && plain_fastest > 4.0, "the limit holds the fall: {capped_fastest} against {plain_fastest}");
+            assert!(capped > plain, "so it lands later");
+            assert!(fall_or_float(two_d, precision), "with no gravity it stays in the air");
+        }
+    }
+}
+
+/// True when a character with gravity scale 0, dropped from a height, is still in the air a second later.
+fn fall_or_float(two_d: bool, precision: Precision) -> bool {
+    let (mut scene, walker) = walled_character(two_d, json!({"gravityScale": 0}));
+    let mut physics = Physics::build(&scene, GRAVITY, precision);
+    assert!(physics.teleport(walker, bayleaf_core::math::DMat4::from_translation(bayleaf_core::math::DVec3::new(0.0, 12.0, 0.0))));
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    !physics.grounded().contains(&walker) && y(&scene, walker) > 11.0
+}
+
+/// The floor of either world.
+fn floor_id_any(scene: &Scene) -> StableId {
+    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id).is_some_and(|n| n.starts_with("Floor"))).unwrap()
+}
+
 fn floor_id(scene: &Scene) -> StableId {
     scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some("Floor")).unwrap()
 }

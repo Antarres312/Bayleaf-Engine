@@ -1333,6 +1333,68 @@ fn a_scripted_character_walks_and_rays_find_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "physics")]
+#[test]
+fn a_script_throws_a_character_and_reads_what_it_carries() {
+    // On its first update the script throws its character up and pushes it twice along X; every
+    // update it keeps what the character carries in the game values "x" and "y".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $self (result i32)))
+            (import "bayleaf" "character_velocity" (func $carried (param i32 i32) (result i32)))
+            (import "bayleaf" "character_set_velocity" (func $throw (param i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "character_push" (func $push (param i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "xy")
+            (global $thrown (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $thrown))
+                (then
+                  (global.set $thrown (i32.const 1))
+                  (drop (call $throw (call $self) (f32.const 0) (f32.const 6) (f32.const 0)))
+                  (drop (call $push (call $self) (f32.const 1) (f32.const 0) (f32.const 0)))
+                  (drop (call $push (call $self) (f32.const 1) (f32.const 0) (f32.const 0)))))
+              (drop (call $carried (call $self) (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 1) (f64.promote_f32 (f32.load (i32.const 200)))))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 101) (i32.const 1) (f64.promote_f32 (f32.load (i32.const 204)))))))"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-throw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("throw.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("throw.bscene")})).unwrap();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [40, 1, 40]}}}),
+    );
+    let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+    let id = create(
+        &registry,
+        &mut session,
+        json!({"name": "Hero", "components": {"characterBody": character, "transform": {"position": [0, 0.95, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "scripts": [{"module": "throw.wasm"}]}}),
+    );
+    let hero = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let height = |session: &Session| session.scene().get::<bayleaf_scene::components::Transform>(hero).unwrap().position[1];
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let standing = height(&session);
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 6})).unwrap();
+    let carried = |session: &Session, name: &str| session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(f64::NAN);
+    assert!(height(&session) > standing + 0.5, "thrown up without a jump: {} from {standing}", height(&session));
+    let (x, y) = (carried(&session, "x"), carried(&session, "y"));
+    assert!((x - 2.0).abs() < 1e-4, "two pushes add up: x = {x}");
+    assert!(y > 0.0 && y < 6.0, "gravity takes from the throw as it rises: y = {y}");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 40})).unwrap();
+    assert!(carried(&session, "y").abs() < 1e-4, "landed, it carries no fall: {}", carried(&session, "y"));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A Mesh Collider takes its shape from a model file: rays reach into the model's dent, outside play
 /// and while playing, and a collider whose model is missing is a box that the console names.
 #[cfg(feature = "physics")]

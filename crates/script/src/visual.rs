@@ -1072,6 +1072,42 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         node("onGround", "On Ground", "Physics", "True while this object's character stands on something.", &[], &[pin("grounded", "On Ground", Bool)]),
+        node(
+            "characterVelocity",
+            "Character Velocity",
+            "Physics",
+            "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+            &[],
+            &[pin("velocity", "Velocity", Vec3)],
+        ),
+        NodeDef {
+            kind: "setCharacterVelocity",
+            label: "Set Character Velocity",
+            category: "Physics",
+            description: "Sets the velocity a character carries (the linked object, else the first one named in Object Name, else this object), in any direction and in the air or not, after this step. Gravity keeps adding to it: set the upward part to jump again in the air, cut it to end a jump early.",
+            inputs: &[RUN, TARGET, vector("velocity", "Velocity", [0.0; 3])],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "pushCharacter",
+            label: "Push Character",
+            category: "Physics",
+            description: "Adds to the velocity a character carries (the linked object, else the first one named in Object Name, else this object) after this step, as a knock-back does; pushes in one step add up.",
+            inputs: &[RUN, TARGET, vector("velocity", "Velocity", [0.0, 0.0, -5.0])],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        node(
+            "gravity",
+            "Gravity",
+            "Physics",
+            "The gravity physics uses, in world units per second squared (0 when no physics world runs).",
+            &[],
+            &[pin("gravity", "Gravity", Vec3)],
+        ),
         NodeDef {
             kind: "addImpulse",
             label: "Add Impulse",
@@ -2886,8 +2922,13 @@ impl Compiler<'_> {
                     let _ = writeln!(code, "{indent}(drop (call $character_jump {handle} {speed}))");
                 }
             }
-            "addImpulse" | "setVelocity" => {
-                let (input, call) = if n.kind == "addImpulse" { ("impulse", "$apply_impulse") } else { ("velocity", "$set_velocity") };
+            "addImpulse" | "setVelocity" | "setCharacterVelocity" | "pushCharacter" => {
+                let (input, call) = match n.kind.as_str() {
+                    "addImpulse" => ("impulse", "$apply_impulse"),
+                    "setVelocity" => ("velocity", "$set_velocity"),
+                    "setCharacterVelocity" => ("velocity", "$character_set_velocity"),
+                    _ => ("velocity", "$character_push"),
+                };
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let [x, y, z] = vec3(self, input)?;
                 let _ = writeln!(code, "{indent}(drop (call {call} {handle} {x} {y} {z}))");
@@ -3408,6 +3449,8 @@ impl Compiler<'_> {
                 }
             }
             "onGround" => Val::B("(call $character_grounded (call $self_handle))".to_owned()),
+            "characterVelocity" => Val::V([0, 4, 8].map(|offset| format!("(call $carried_value (i32.const {offset}))"))),
+            "gravity" => Val::V([0, 4, 8].map(|offset| format!("(call $gravity_value (i32.const {offset}))"))),
             "velocity" => Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value (i32.const {offset}))"))),
             "raycast" => {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
@@ -3992,6 +4035,10 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "character_walk" (func $character_walk (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_jump" (func $character_jump (param i32 f32) (result i32)))
   (import "bayleaf" "character_grounded" (func $character_grounded (param i32) (result i32)))
+  (import "bayleaf" "character_velocity" (func $character_velocity (param i32 i32) (result i32)))
+  (import "bayleaf" "character_set_velocity" (func $character_set_velocity (param i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "character_push" (func $character_push (param i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "gravity" (func $gravity (param i32) (result i32)))
   (import "bayleaf" "apply_impulse" (func $apply_impulse (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
@@ -4026,6 +4073,14 @@ const PRELUDE: &str = r#"(module
   ;; This object's velocity part at $offset (0, 4 or 8; bytes 64..76).
   (func $velocity_value (param $offset i32) (result f32)
     (drop (call $velocity_of (call $self_handle) (i32.const 64)))
+    (f32.load (i32.add (i32.const 64) (local.get $offset))))
+  ;; The velocity this object's character carries, part at $offset, through the same bytes.
+  (func $carried_value (param $offset i32) (result f32)
+    (drop (call $character_velocity (call $self_handle) (i32.const 64)))
+    (f32.load (i32.add (i32.const 64) (local.get $offset))))
+  ;; The physics gravity, part at $offset, through the same bytes.
+  (func $gravity_value (param $offset i32) (result f32)
+    (drop (call $gravity (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; A handle, or -1 (no object) for 0, so a player name that finds nothing is no player.
   (func $or_none (param $h i32) (result i32)

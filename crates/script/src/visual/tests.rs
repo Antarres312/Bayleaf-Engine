@@ -320,7 +320,15 @@ fn every_node_kind_compiles_and_runs() {
     let jump = b.node("jump", json!({ "object": "Scripted" }));
     let standing = b.node("onGround", json!({}));
     let jump_gate = b.node("branch", json!({}));
-    b.link(walk, "then", jump_gate, "run");
+    let carry = b.node("setCharacterVelocity", json!({}));
+    b.link(walk, "then", carry, "run");
+    let carried = b.node("characterVelocity", json!({}));
+    b.link(carried, "velocity", carry, "velocity");
+    let knock = b.node("pushCharacter", json!({ "object": "Scripted" }));
+    b.link(carry, "then", knock, "run");
+    let pull = b.node("gravity", json!({}));
+    b.link(pull, "gravity", knock, "velocity");
+    b.link(knock, "then", jump_gate, "run");
     b.link(standing, "grounded", jump_gate, "condition");
     b.link(jump_gate, "true", jump, "run");
     let fire = b.node("actionPressed", json!({ "action": "Fire" }));

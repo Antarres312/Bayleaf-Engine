@@ -610,6 +610,25 @@ impl Object {
         abi::character_grounded(self.0)
     }
 
+    /// The velocity its character carries from step to step, as the step began: what jumps,
+    /// gravity and pushes gave it, without its walking. `None` when it is not a character.
+    pub fn character_velocity(self) -> Option<[f32; 3]> {
+        abi::character_velocity(self.0)
+    }
+
+    /// Sets the velocity its character carries, in any direction and in the air or not, after
+    /// this step: a short jump cuts the upward part, an air jump sets it, a dash sets the rest.
+    /// Gravity keeps adding to it. A 2D character keeps X and Y.
+    pub fn set_character_velocity(self, velocity: [f32; 3]) -> bool {
+        abi::character_set_velocity(self.0, velocity, false)
+    }
+
+    /// Adds to the velocity its character carries after this step, as a knock-back does; pushes
+    /// from several scripts in one step add up.
+    pub fn push_character(self, velocity: [f32; 3]) -> bool {
+        abi::character_set_velocity(self.0, velocity, true)
+    }
+
     /// Pushes its physics body by an impulse (world space, mass times change of velocity) after
     /// this step. False when this call already asked too much.
     pub fn push(self, impulse: [f32; 3]) -> bool {

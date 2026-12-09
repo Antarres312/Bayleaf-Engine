@@ -891,6 +891,7 @@ fn step_parts(session: &mut Session, dt: f32) {
         if let Some(physics) = &play.physics {
             play.host.set_velocities(physics.velocities());
             play.host.set_grounded(physics.grounded());
+            play.host.set_character_velocities(physics.character_velocities());
         }
         #[cfg(feature = "gameplay")]
         if gameplay {
@@ -1019,6 +1020,15 @@ fn apply_requests(session: &mut Session) {
                 #[cfg(not(any(feature = "physics", feature = "physics2d")))]
                 return {
                     let _ = velocity;
+                    None
+                };
+            }),
+            Request::CharacterVelocity { by, object, velocity, add } => physics_request(session, by, object, "has no Character to move", |_p| {
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
+                return _p.physics.as_mut().map(|p| p.set_character_velocity(object, velocity, add));
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
+                return {
+                    let _ = (velocity, add);
                     None
                 };
             }),

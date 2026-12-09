@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 48,
+  "version": 49,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -312,13 +312,17 @@
       "parent": "00000000000000000000000000000002",
       "components": {
         "characterBody": {
+          "gravityScale": 1.0,
           "height": 1.7999999523162842,
+          "maxFallSpeed": 0.0,
           "maxSlope": 45.0,
           "radius": 0.4000000059604645,
           "stepHeight": 0.30000001192092896
         },
         "characterBody2d": {
+          "gravityScale": 1.0,
           "height": 1.2000000476837158,
+          "maxFallSpeed": 0.0,
           "maxSlope": 40.0,
           "radius": 0.30000001192092896,
           "stepHeight": 0.25

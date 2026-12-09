@@ -17,13 +17,20 @@ struct Body {
 }
 
 /// A character's controller and what scripts asked of it.
+/// What a character carries along each axis: all three.
+const CARRY_PLANE: DVec3 = DVec3::ONE;
+
 struct Walker {
     controller: ctl::KinematicCharacterController,
     shape: rp::SharedShape,
     /// Walking velocity scripts set, world units per second.
     walk: DVec3,
-    /// Upward speed from jumping and falling.
-    vertical: f64,
+    /// Velocity it carries from step to step, world units per second: jumps, falls and pushes.
+    carried: DVec3,
+    /// How strongly gravity pulls it (1 as the world's gravity).
+    gravity_scale: f64,
+    /// Fastest it falls along gravity; 0 for no limit.
+    max_fall: f64,
     grounded: bool,
 }
 
@@ -322,7 +329,12 @@ impl World {
             snap_to_ground: Some(ctl::CharacterLength::Absolute(real(0.1))),
             ..ctl::KinematicCharacterController::default()
         };
-        let walker = Walker { controller, shape, walk: DVec3::ZERO, vertical: 0.0, grounded: false };
+        let walker = Walker { controller, shape, walk: DVec3::ZERO,
+            carried: DVec3::ZERO,
+            gravity_scale: f64::from(character.gravity_scale),
+            max_fall: f64::from(character.max_fall_speed),
+            grounded: false,
+        };
         self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, character: Some(walker), placed: None, before: None });
     }
 
@@ -335,8 +347,8 @@ impl World {
         for body in self.bodies.values_mut() {
             let Some(walker) = body.character.as_mut() else { continue };
             let Some(rb) = self.world.bodies.get(body.handle) else { continue };
-            walker.vertical += gravity.y * dt;
-            let desired = DVec3::new(walker.walk.x, walker.walk.y + walker.vertical, walker.walk.z) * dt;
+            walker.carried = carry(walker.carried, gravity, walker.gravity_scale, walker.max_fall, dt);
+            let desired = (walker.walk + walker.carried) * dt;
             // The character meets only what its layer meets.
             let groups = rb.colliders().first().and_then(|c| self.world.colliders.get(*c)).map(|c| c.collision_groups());
             let filter = rp::QueryFilter { groups, ..rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors() };
@@ -344,10 +356,10 @@ impl World {
             let pose = *rb.position();
             let moved = walker.controller.move_shape(real(dt), &queries, &*walker.shape, &pose, vector(desired), |_| {});
             walker.grounded = moved.grounded;
-            if moved.grounded && walker.vertical < 0.0 {
-                walker.vertical = 0.0;
+            if moved.grounded && walker.carried.y < 0.0 {
+                walker.carried.y = 0.0;
             }
-            walker.vertical = after_ceiling(walker.vertical, desired.y, from_vector(moved.translation).y);
+            walker.carried = after_blocked(walker.carried, desired, from_vector(moved.translation));
             moves.push((body.handle, rb.translation() + moved.translation));
         }
         for (handle, target) in moves {
@@ -371,7 +383,7 @@ impl World {
         if !walker.grounded {
             return false;
         }
-        walker.vertical = f64::from(speed);
+        walker.carried.y = f64::from(speed);
         walker.grounded = false;
         true
     }
@@ -380,7 +392,7 @@ impl World {
     pub(crate) fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
         let Some(body) = self.bodies.get_mut(&id) else { return false };
         if let Some(walker) = body.character.as_mut() {
-            walker.vertical = 0.0;
+            walker.carried = DVec3::ZERO;
         }
         body.before = None;
         let pose = pose_of(world).0;
@@ -388,6 +400,27 @@ impl World {
         rb.set_position(pose, true);
         rb.set_next_kinematic_position(pose);
         rb.set_linvel(vector(DVec3::ZERO), true);
+        true
+    }
+
+    /// A character's carried velocity: jumps, falls and pushes, without its walking.
+    pub(crate) fn character_velocity(&self, id: StableId) -> Option<[f32; 3]> {
+        self.bodies.get(&id).and_then(|b| b.character.as_ref()).map(|w| w.carried.as_vec3().to_array())
+    }
+
+    /// Every character's carried velocity.
+    pub(crate) fn character_velocities(&self) -> Vec<(StableId, [f32; 3])> {
+        self.bodies.iter().filter_map(|(id, b)| Some((*id, b.character.as_ref()?.carried.as_vec3().to_array()))).collect()
+    }
+
+    /// Sets a character's carried velocity, or adds to it. False when the object is not one.
+    pub(crate) fn set_character_velocity(&mut self, id: StableId, velocity: [f32; 3], add: bool) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        let velocity = CARRY_PLANE * DVec3::from(velocity.map(f64::from));
+        walker.carried = if add { walker.carried + velocity } else { velocity };
+        if walker.carried.y > 0.0 {
+            walker.grounded = false;
+        }
         true
     }
 

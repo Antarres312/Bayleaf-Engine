@@ -271,6 +271,7 @@ pub struct ScriptHost {
     subscriptions: Vec<Subscription>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    carried: Arc<Velocities>,
     animation: Arc<crate::AnimationView>,
     interface: Arc<crate::InterfaceValues>,
     input_maps: actions::SharedInput,
@@ -327,6 +328,7 @@ impl ScriptHost {
             subscriptions: Vec::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            carried: Arc::new(Velocities::new()),
             animation: Arc::new(crate::AnimationView::default()),
             interface: Arc::new(crate::InterfaceValues::new()),
             input_maps: actions::SharedInput::default(),
@@ -765,6 +767,7 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            carried: &self.carried,
             animation: &self.animation,
             interface: &self.interface,
             input_maps: &self.input_maps,
@@ -986,6 +989,7 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            carried: &self.carried,
             animation: &self.animation,
             interface: &self.interface,
             input_maps: &self.input_maps,
@@ -1102,6 +1106,11 @@ impl ScriptHost {
     /// The physics bodies' velocities scripts read in the next calls.
     pub fn set_velocities(&mut self, velocities: Velocities) {
         self.velocities = Arc::new(velocities);
+    }
+
+    /// The characters' carried velocities (jumps, falls, pushes) scripts read in the next calls.
+    pub fn set_character_velocities(&mut self, carried: Velocities) {
+        self.carried = Arc::new(carried);
     }
 
     /// The game and player state scripts share (empty at the start of play).
@@ -1283,6 +1292,7 @@ struct Shares<'a> {
     input: &'a Arc<Input>,
     velocities: &'a Arc<Velocities>,
     grounded: &'a Arc<HashSet<StableId>>,
+    carried: &'a Arc<Velocities>,
     animation: &'a Arc<crate::AnimationView>,
     interface: &'a Arc<crate::InterfaceValues>,
     input_maps: &'a actions::SharedInput,
@@ -1311,6 +1321,7 @@ impl Shares<'_> {
         share(&mut state.world, self.world);
         share(&mut state.velocities, self.velocities);
         share(&mut state.grounded, self.grounded);
+        share(&mut state.carried, self.carried);
         share(&mut state.animation, self.animation);
         share(&mut state.interface, self.interface);
         share(&mut state.input_maps, self.input_maps);
@@ -2325,6 +2336,35 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         })?;
         linker.func_wrap("bayleaf", "character_jump", |mut caller: Caller<'_, HostState>, handle: i32, speed: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_jump", handle, [speed, 0.0, 0.0], |by, object, v| Request::Jump { by, object, speed: v[0] })
+        })?;
+        linker.func_wrap("bayleaf", "character_velocity", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("character_velocity: there is no object with handle {handle}")));
+            };
+            let found = caller.data().carried.get(&object).copied();
+            let bytes: Vec<u8> = found.unwrap_or([0.0; 3]).iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "character_velocity")?;
+            Ok(i32::from(found.is_some()))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "character_set_velocity",
+            |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+                physics_request(&mut caller, "character_set_velocity", handle, [x, y, z], |by, object, velocity| Request::CharacterVelocity {
+                    by,
+                    object,
+                    velocity,
+                    add: false,
+                })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "character_push", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "character_push", handle, [x, y, z], |by, object, velocity| Request::CharacterVelocity {
+                by,
+                object,
+                velocity,
+                add: true,
+            })
         })?;
         linker.func_wrap("bayleaf", "character_grounded", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
             let Some((object, _)) = caller.data().world.object(handle) else {

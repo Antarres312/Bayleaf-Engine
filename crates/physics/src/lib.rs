@@ -59,12 +59,23 @@ fn shown(before: Option<(DVec3, DQuat)>, now: (DVec3, DQuat), ahead: f32) -> (DV
     }
 }
 
-/// A character's upward speed after a step that asked to go up by `asked` and went up by `went`:
-/// none once something above stopped it (it went up less than half as far), else as it was. So a
-/// head that meets a ceiling starts falling at once instead of hanging under it until gravity has
-/// used the jump up. Steps and slopes only ever lift a character more than asked.
-fn after_ceiling(vertical: f64, asked: f64, went: f64) -> f64 {
-    if vertical > 0.0 && asked > 0.0 && went < asked * 0.5 { 0.0 } else { vertical }
+/// A character's carried velocity (jumps, falls, pushes) one step on: gravity times the
+/// character's scale added, then held to `max_fall` along gravity when that is above 0.
+fn carry(carried: DVec3, gravity: DVec3, scale: f64, max_fall: f64, dt: f64) -> DVec3 {
+    let carried = carried + gravity * scale * dt;
+    let Some(down) = gravity.try_normalize() else { return carried };
+    let fall = carried.dot(down);
+    if max_fall > 0.0 && fall > max_fall { carried - down * (fall - max_fall) } else { carried }
+}
+
+/// A character's carried velocity after a step that asked to move by `asked` and moved by `went`:
+/// along each axis where something stopped it (it went less than half as far that way), it carries
+/// no more speed that way. So a head that meets a ceiling starts falling at once instead of hanging
+/// under it, and a push into a wall ends at the wall. Steps and slopes only ever lift a character
+/// more than asked.
+fn after_blocked(carried: DVec3, asked: DVec3, went: DVec3) -> DVec3 {
+    let axis = |v: f64, asked: f64, went: f64| if v * asked > 0.0 && went / asked < 0.5 { 0.0 } else { v };
+    DVec3::new(axis(carried.x, asked.x, went.x), axis(carried.y, asked.y, went.y), axis(carried.z, asked.z, went.z))
 }
 
 /// Earth's gravity, in metres per second squared, pointing down.
@@ -255,7 +266,7 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 mod single {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, Transform, after_ceiling, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, Transform, after_blocked, carry, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d::control as ctl;
@@ -280,7 +291,7 @@ mod single {
 mod double {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, Transform, after_ceiling, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, Transform, after_blocked, carry, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d_f64::control as ctl;
@@ -305,7 +316,7 @@ mod double {
 mod single2 {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_ceiling, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_blocked, carry, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
@@ -331,7 +342,7 @@ mod single2 {
 mod double2 {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_ceiling, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_blocked, carry, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
@@ -548,6 +559,24 @@ impl Physics {
     /// Moves a body to a world place at once and stops it. False when the object has no body.
     pub fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
         self.backends_mut().any(|b| on!(b, w => w.teleport(id, world)))
+    }
+
+    /// A character's carried velocity, world units per second: what jumps, falls and pushes give
+    /// it, without its walking. `None` when the object is not a character.
+    pub fn character_velocity(&self, id: StableId) -> Option<[f32; 3]> {
+        self.backends().find_map(|b| on!(b, w => w.character_velocity(id)))
+    }
+
+    /// Every character's carried velocity (see [`Physics::character_velocity`]).
+    pub fn character_velocities(&self) -> HashMap<StableId, [f32; 3]> {
+        self.backends().flat_map(|b| on!(b, w => w.character_velocities())).collect()
+    }
+
+    /// Sets a character's carried velocity, or adds `velocity` to it, in the air or not; a 2D
+    /// character keeps only X and Y. Upward speed lifts it off the ground. False when the object is
+    /// not a character.
+    pub fn set_character_velocity(&mut self, id: StableId, velocity: [f32; 3], add: bool) -> bool {
+        self.backends_mut().any(|b| on!(b, w => w.set_character_velocity(id, velocity, add)))
     }
 
     /// True when the object is a character.

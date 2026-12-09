@@ -4431,6 +4431,108 @@
         },
         {
           "category": "Physics",
+          "description": "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+          "inputs": [],
+          "kind": "characterVelocity",
+          "label": "Character Velocity",
+          "outputs": [
+            {
+              "label": "Velocity",
+              "name": "velocity",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Physics",
+          "description": "Sets the velocity a character carries (the linked object, else the first one named in Object Name, else this object), in any direction and in the air or not, after this step. Gravity keeps adding to it: set the upward part to jump again in the air, cut it to end a jump early.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Velocity",
+              "name": "velocity",
+              "type": "vec3"
+            }
+          ],
+          "kind": "setCharacterVelocity",
+          "label": "Set Character Velocity",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Physics",
+          "description": "Adds to the velocity a character carries (the linked object, else the first one named in Object Name, else this object) after this step, as a knock-back does; pushes in one step add up.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Velocity",
+              "name": "velocity",
+              "type": "vec3"
+            }
+          ],
+          "kind": "pushCharacter",
+          "label": "Push Character",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Physics",
+          "description": "The gravity physics uses, in world units per second squared (0 when no physics world runs).",
+          "inputs": [],
+          "kind": "gravity",
+          "label": "Gravity",
+          "outputs": [
+            {
+              "label": "Gravity",
+              "name": "gravity",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Physics",
           "description": "Pushes a physics body (the linked object, else the first one named in Object Name, else this object) by an impulse in world space, after this step.",
           "inputs": [
             {

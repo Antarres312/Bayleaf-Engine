@@ -189,6 +189,11 @@ impl ScriptHost {
         each!(&self.0, host => host.with_input(change))
     }
 
+    /// The characters' carried velocities scripts read in the next calls.
+    pub fn set_character_velocities(&mut self, carried: Velocities) {
+        each!(&mut self.0, host => host.set_character_velocities(carried))
+    }
+
     pub fn set_grounded(&mut self, grounded: impl IntoIterator<Item = StableId>) {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }

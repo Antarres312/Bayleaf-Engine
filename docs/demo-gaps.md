@@ -26,9 +26,9 @@ Rules every fix follows:
 | 2 | Shift, Ctrl and Alt cannot be bound | Add the modifiers to the held keys | Done |
 | 3 | Actions do not say pressed, held, released | `action_state` import: three bits, whatever the kind | Done |
 | 4 | No mouse wheel | `mouse:WheelUp` / `WheelDown` bindings and a `wheel` import | Done |
-| 5 | Scripts cannot read or set a character's vertical speed | `character_vertical` / `character_set_vertical`, a gravity scale | Medium |
+| 5 | Scripts cannot read or set a character's vertical speed | A carried velocity in every direction: `character_velocity`, `character_set_velocity`, `character_push`; a gravity scale and fall limit | Done |
 | 6 | A ceiling does not stop a rising character | Zero the upward speed when the move up was cut short | Done |
-| 7 | Scripts do not know the project's gravity | `gravity` import | Done (no visual node yet) |
+| 7 | Scripts do not know the project's gravity | `gravity` import | Done |
 | 8 | Clips play at one speed only | `animation_speed` import; a ready walk/run mix | Medium |
 | 9 | Blender tools missing in the agent session | Not an engine gap; keep the batch script | None |
 | 10 | Character motion as scripts see it is uneven | Reproduce first; real velocity and wall contact in the ABI | Medium |
@@ -169,6 +169,16 @@ estimate, and it drifts whenever script steps and physics steps do not line up.
 - Optional: `CharacterBody.max_fall_speed` (0 means none), clamping `vertical` from below. It is
   cheap and saves every game from writing it.
 
+**Done, wider than planned.** Not only the vertical speed: a character carries a velocity in every
+direction from step to step (jumps, gravity, pushes; its walking stays apart), and scripts read it
+(`character_velocity`), set it (`character_set_velocity`) and add to it (`character_push`, so
+knock-backs from several scripts add up). Gravity adds to it along the world's gravity, X and Z
+included, times the Character's `gravityScale`, and `maxFallSpeed` caps the fall along gravity.
+Along each axis where something stops the move (a ceiling, a wall, the ground) the carried speed that
+way ends, which also covers gap 6. Carried speed across the ground is kept until something stops it
+or a script changes it. A 2D Character carries X and Y. Visual scripts have Character Velocity, Set
+Character Velocity, Push Character and Gravity. Scene format 49.
+
 **Tests.** In both worlds:
 - `set_vertical` in the air changes the height reached;
 - `gravity_scale` 2 makes a fall take about 1/√2 as long (a relation, not a number);
@@ -208,7 +218,7 @@ and in the physics world. No import reads it.
   setting in play mode), and returns `0` (writing zeros) when the physics module is off.
 - SDK: `gravity() -> [f32; 3]`. Visual scripts: a `Gravity` value node.
 
-**Done**, without the visual node yet.
+**Done**; the visual node Gravity came with gap 5.
 
 **Test.** Host test: the import reads what Project Settings set, and a changed setting shows from the
 next play start.
