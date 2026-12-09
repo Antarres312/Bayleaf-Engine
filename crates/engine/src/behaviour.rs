@@ -3,7 +3,7 @@
 //! commands read what its tree is doing and change its values.
 //!
 //! The tree decides; this module is its [`World`]: where objects are, what the senses find (sight
-//! by the physics area queries and rays when physics runs, else by the scene alone; hearing by the
+//! looks over the scene's objects, and physics rays, when physics runs, decide what blocks the view; hearing by the
 //! sounds and events made since the tree's last tick), and what its tasks do. Move To and Look At
 //! steer every step, between ticks: a Character walks, any other object is moved.
 
@@ -24,9 +24,6 @@ use crate::{CommandError, CommandSpec, Level, Mutates, Prompt, Session, parse};
 const NOISE_SECONDS: f64 = 2.0;
 /// Most sounds and events kept to be heard.
 const MAX_NOISES: usize = 1024;
-/// Most objects one sight looks at closely.
-#[cfg(any(feature = "physics", feature = "physics2d"))]
-const MAX_SEEN: usize = 256;
 /// How fast Move To turns its object to face the way it goes, in degrees a second.
 const WALK_TURN: f32 = 540.0;
 
@@ -300,22 +297,9 @@ struct PlayWorld<'a> {
 }
 
 impl PlayWorld<'_> {
-    /// Objects within `range` of `at` that may match: by the physics area query when physics runs
-    /// (objects with colliders), else every object of the scene.
-    fn near(&self, me: StableId, at: [f32; 3], range: f32) -> Vec<StableId> {
-        #[cfg(any(feature = "physics", feature = "physics2d"))]
-        if let Some(physics) = self.session.play.as_ref().and_then(|p| p.physics.as_ref()) {
-            let shape = bayleaf_physics::CastShape::Ball(f64::from(range));
-            let centre = DVec3::from(at.map(f64::from));
-            let mut found = physics.overlap(shape, centre, bayleaf_core::math::DQuat::IDENTITY, bayleaf_physics::Filter::skipping(me), MAX_SEEN);
-            // A collider on a part of an object counts for the object it belongs to.
-            let parents: Vec<StableId> = found.iter().flat_map(|id| ancestors(self.session, *id)).collect();
-            found.extend(parents);
-            found.sort_unstable();
-            found.dedup();
-            return found;
-        }
-        let _ = (at, range);
+    /// Objects that may match: every object of the scene but `me`. Sight sees an object whether
+    /// or not it has a collider; physics, when it runs, only decides what blocks the view.
+    fn near(&self, me: StableId) -> Vec<StableId> {
         self.session.scene.world_matrices().into_iter().map(|(id, _)| id).filter(|id| *id != me).collect()
     }
 
@@ -333,18 +317,6 @@ impl PlayWorld<'_> {
         let _ = (me, from, to, target);
         true
     }
-}
-
-/// The objects `id` is inside, nearest first.
-#[cfg(any(feature = "physics", feature = "physics2d"))]
-fn ancestors(session: &Session, id: StableId) -> Vec<StableId> {
-    let mut out = Vec::new();
-    let mut at = session.scene.parent(id);
-    while let Some(parent) = at {
-        out.push(parent);
-        at = session.scene.parent(parent);
-    }
-    out
 }
 
 impl World for PlayWorld<'_> {
@@ -373,7 +345,7 @@ impl World for PlayWorld<'_> {
         let yaw = yaw_of(self.session, me)?;
         let eye = [here[0], here[1] + spec.eye, here[2]];
         let mut best: Option<(f32, StableId, [f32; 3])> = None;
-        for id in self.near(me, eye, spec.range) {
+        for id in self.near(me) {
             if !matches(self.session, id, &spec.find) {
                 continue;
             }
