@@ -271,6 +271,7 @@ mod single {
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d::control as ctl;
     use rapier3d::parry::query::ShapeCastOptions;
+    use rapier3d::parry::utils::Array2;
     use rapier3d::prelude as rp;
 
     type Real = f32;
@@ -296,6 +297,7 @@ mod double {
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d_f64::control as ctl;
     use rapier3d_f64::parry::query::ShapeCastOptions;
+    use rapier3d_f64::parry::utils::Array2;
     use rapier3d_f64::prelude as rp;
 
     type Real = f64;
@@ -393,15 +395,15 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, models: ColliderModels) -> Option<Self> {
+    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields)) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
-            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, models))),
-            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, layers, models))),
+            Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, shapes))),
+            Precision::Double => Backend::Double(Box::new(double::World::build(scene, gravity, layers, shapes))),
         });
         #[cfg(not(feature = "three"))]
         {
-            let _ = (scene, gravity, precision, layers, models);
+            let _ = (scene, gravity, precision, layers, shapes);
             None
         }
     }
@@ -434,7 +436,22 @@ pub struct Extras {
     pub layers: LayerTable,
     /// The shapes Colliders take from models, by `Collider::model_key`.
     pub models: ColliderModels,
+    /// Terrains' height fields, by their object: each a fixed body shaped like its ground.
+    pub heightfields: HeightFields,
 }
+
+/// A Terrain's ground for physics: a grid of `samples` by `samples` heights (0 to 1, rows along Z
+/// of samples along X), centred on its object, `size[0]` wide along X, `size[2]` deep along Z,
+/// and a height of 1 standing `size[1]` high.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeightField {
+    pub heights: Vec<f32>,
+    pub samples: u32,
+    pub size: [f32; 3],
+}
+
+/// Height fields by the object whose Terrain they are.
+pub type HeightFields = HashMap<StableId, std::sync::Arc<HeightField>>;
 
 pub use bayleaf_assets::collision::ColliderModels;
 
@@ -474,7 +491,7 @@ impl Physics {
     /// name, so their solid tiles collide in the 2D world, and which layers meet.
     pub fn build_with(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, extras: Extras) -> Self {
         Self {
-            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers, extras.models) } else { None },
+            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields)) } else { None },
             two: if worlds.two { Backend::two(scene, gravity, precision, extras.tile_sets, extras.layers) } else { None },
             precision,
         }

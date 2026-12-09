@@ -178,6 +178,8 @@ pub struct Posed<'a> {
     pub frames: &'a HashMap<StableId, u32>,
     /// The lighting the game gave the scene, while it plays.
     pub lighting: Option<Arc<bayleaf_scene::lighting::Lighting>>,
+    /// The session, for what its modules draw (Terrains and Scatters).
+    pub session: &'a Session,
 }
 
 impl<'a> Posed<'a> {
@@ -189,6 +191,7 @@ impl<'a> Posed<'a> {
             weights: session.animation_weights(),
             frames: session.sprite_frames(),
             lighting: session.play_lighting(),
+            session,
         }
     }
 }
@@ -236,6 +239,19 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     }
     fn sprite_frame(&mut self, object: StableId) -> Option<u32> {
         self.frames.get(&object).copied()
+    }
+    fn module_items(
+        &mut self,
+        scene: &bayleaf_scene::Scene,
+        object: StableId,
+        world: Mat4,
+        camera: &bayleaf_render::CameraView,
+        items: &mut Vec<bayleaf_render::DrawItem>,
+    ) {
+        #[cfg(feature = "terrain")]
+        crate::terrain_cmds::draw(self.session, scene, object, &mut bayleaf_terrain::draw::Out { world, camera, assets: &mut *self.assets, items });
+        #[cfg(not(feature = "terrain"))]
+        let _ = (scene, object, world, camera, items);
     }
 }
 

@@ -113,6 +113,7 @@ fn mergeable(item: &DrawItem, frame: &Frame) -> bool {
         && item.skin.is_none()
         && item.sprite.is_none()
         && !item.additive
+        && item.fade.is_none()
         && !item.is_transparent()
         && frame.selected != Some(item.object)
         && !frame.highlighted.contains(&item.object)

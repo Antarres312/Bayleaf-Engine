@@ -639,6 +639,7 @@ dependencies = [
  "bayleaf-scene",
  "bayleaf-script",
  "bayleaf-streaming",
+ "bayleaf-terrain",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
@@ -812,6 +813,16 @@ name = "bayleaf-streaming"
 version = "0.4.0"
 dependencies = [
  "bayleaf-core",
+ "bayleaf-scene",
+]
+
+[[package]]
+name = "bayleaf-terrain"
+version = "0.4.0"
+dependencies = [
+ "bayleaf-assets",
+ "bayleaf-core",
+ "bayleaf-render",
  "bayleaf-scene",
 ]
 

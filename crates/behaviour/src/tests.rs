@@ -6,7 +6,7 @@ use bayleaf_graph::{Graph, Link, PinRef, VariableType};
 use serde_json::{Value, json};
 
 use crate::catalog::item_value;
-use crate::{Action, CATALOG, Find, HearingSpec, Runner, SightSpec, Status, Steer, Tree, Val, World, compile};
+use crate::{Action, Answer, CATALOG, Find, HearingSpec, Runner, SightSpec, Status, Steer, Tree, Val, World, compile};
 
 const ME: StableId = StableId::from_u128(1);
 const OTHER: StableId = StableId::from_u128(2);
@@ -23,6 +23,8 @@ struct Fake {
     steer: Option<Steer>,
     acts: Vec<Action>,
     spawned: u128,
+    /// The scripts answer a call by keeping twice the tree's `hits` in `result`, and finishing.
+    doubles: bool,
 }
 
 impl World for Fake {
@@ -70,6 +72,15 @@ impl World for Fake {
         };
         self.acts.push(action);
         Ok(made)
+    }
+
+    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+        self.act(me, Action::Call { function: function.to_owned() })?;
+        if !self.doubles {
+            return Ok(Vec::new());
+        }
+        let hits = values.iter().find(|(n, _)| n == "hits").map_or(0.0, |(_, v)| v.number());
+        Ok(vec![Answer::Set("result".to_owned(), Val::Number(hits * 2.0)), Answer::Finish(true)])
     }
 }
 
@@ -486,6 +497,28 @@ fn run_function_waits_for_the_script_to_finish_it() {
     assert_eq!(runner.status_of(call), Some((Status::Failed, false)), "the script said it failed");
 }
 
+/// A function's inputs are the tree's values as they are when it is called, and what the script
+/// keeps and says while it runs counts at once: a Sequence goes on in the same tick.
+#[test]
+fn run_function_reads_the_values_now_and_its_outputs_count_at_once() {
+    let mut b = Build::new();
+    b.value("hits", VariableType::WholeNumber, Some(json!(1)));
+    b.value("result", VariableType::Number, None);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, &[sequence]);
+    let set = b.named("setValue", "hits", json!({ "value": 3 }));
+    let call = b.node("runFunction", json!({ "function": "double", "finish": "When the Script Says" }));
+    let after = b.node("sendEvent", json!({ "event": "after" }));
+    b.under(sequence, &[set, call, after]);
+    let mut runner = Runner::new(b.tree(), 1);
+    let mut world = Fake { doubles: true, ..Fake::with_me() };
+    ticks(&mut runner, &mut world, 0.0, 1, 0.1);
+    assert_eq!(runner.value("result"), Some(Val::Number(6.0)), "the function saw hits as Set Value left it");
+    assert_eq!(runner.status_of(call), Some((Status::Succeeded, false)), "finished while it was called");
+    assert_eq!(world.events(), vec!["after".to_owned()], "the Sequence went on in the same tick");
+}
+
 #[test]
 fn values_keep_their_types_and_refuse_what_does_not_fit() {
     let mut b = Build::new();
@@ -539,4 +572,31 @@ fn broken_trees_name_their_problems_on_their_nodes() {
     let fresh = Graph::new(&CATALOG);
     let root = fresh.nodes.iter().find(|n| n.kind == "root").unwrap().id;
     assert!(compile(&fresh).unwrap_err().iter().any(|p| p.node == Some(root)), "a Root without a child");
+}
+
+#[test]
+fn a_value_read_after_set_value_in_the_same_tick_is_the_new_one() {
+    let mut b = Build::new();
+    b.value("alerted", VariableType::TrueFalse, None);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, &[sequence]);
+    let first = b.node("condition", json!({}));
+    let set = b.named("setValue", "alerted", json!({ "value": true }));
+    b.under(first, &[set]);
+    let second = b.node("condition", json!({}));
+    let shout = b.node("sendEvent", json!({ "event": "shout" }));
+    b.under(second, &[shout]);
+    b.under(sequence, &[first, second]);
+    // One Tree Value node feeds both: Not before the Set Value, the second Condition after it.
+    let alerted = b.named("value", "alerted", json!({}));
+    let not = b.node("not", json!({}));
+    b.link(alerted, "value", not, "in");
+    b.link(not, "result", first, "when");
+    b.link(alerted, "value", second, "when");
+    let mut runner = Runner::new(b.tree(), 1);
+    let mut world = Fake::with_me();
+    ticks(&mut runner, &mut world, 0.0, 1, 0.1);
+    assert_eq!(world.events(), vec!["shout".to_owned()], "the second Condition reads what Set Value just set");
+    assert_eq!(runner.status_of(sequence), Some((Status::Succeeded, false)));
 }

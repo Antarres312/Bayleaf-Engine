@@ -463,7 +463,7 @@ fn convert((code, ty): Code, want: Ty) -> Result<String, String> {
 }
 
 /// A WGSL float literal.
-fn lit(value: f32) -> String {
+pub(crate) fn lit(value: f32) -> String {
     let text = format!("{value:?}");
     let text = if text.contains(['.', 'e']) { text } else { format!("{text}.0") };
     // The `f` suffix makes the literal an f32, so built-ins like `mix` never see only abstract floats.

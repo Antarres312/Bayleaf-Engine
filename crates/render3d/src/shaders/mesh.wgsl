@@ -45,7 +45,8 @@ struct InstanceIn {
     @location(10) params: vec4<f32>,
     // The part of the images shown: offset xy, size zw (a flipbook's frame).
     @location(12) uv_rect: vec4<f32>,
-    // x: the first of its skin's matrices, y: 1 when skinned.
+    // x: the first of its skin's matrices, y: 1 when skinned; z, w: the distance from the eye where
+    // it starts to fade and where it is gone (w 0: it never fades).
     @location(15) skin: vec4<f32>,
 };
 
@@ -59,6 +60,8 @@ struct VertexOut {
     @location(5) uv2: vec2<f32>,
     @location(6) @interpolate(flat) glow: vec4<f32>,
     @location(7) @interpolate(flat) look: vec4<f32>,
+    // Where it starts to fade and where it is gone (y 0: it never fades).
+    @location(8) @interpolate(flat) fade: vec2<f32>,
 };
 
 // For normals: the inverse transpose of the model's 3x3 part, as its cofactor matrix (the same
@@ -94,6 +97,7 @@ fn bl_fill_uvs(out: ptr<function, VertexOut>, v: VertexIn, i: InstanceIn) {
     }
     (*out).glow = i.glow;
     (*out).look = i.look;
+    (*out).fade = i.skin.zw;
 }
 
 @vertex
@@ -471,6 +475,14 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // pixel of a quad).
     if ((sides & 1u) != 0u && !facing) {
         discard;
+    }
+    // Far things fade out by leaving out more of their pixels the further they are (dithered), so
+    // they stay opaque and need no sorting.
+    if (in.fade.y > 0.0) {
+        let gone = smoothstep(in.fade.x, in.fade.y, distance(globals.camera_pos.xyz, in.world_pos));
+        if (gone >= 1.0 || bl_hash(vec3<f32>(floor(in.clip.xy), 7.0)) < gone) {
+            discard;
+        }
     }
     // A model's alpha mode: ignored (-1), or a cutoff below which the pixel is left out.
     var alpha = clamp(s.alpha, 0.0, 1.0);

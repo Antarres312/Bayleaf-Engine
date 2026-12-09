@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 bayleaf-automation = { workspace = true }
-bayleaf-engine = { workspace = true, features = ["physics", "physics2d", "gameplay", "audio", "streaming", "navigation", "script-threads"] }
+bayleaf-engine = { workspace = true, features = ["physics", "physics2d", "gameplay", "audio", "streaming", "navigation", "terrain", "script-threads"] }
 # Paints the game's interfaces into `scene.render`'s pictures; no window is opened.
 bayleaf-ui-egui = { workspace = true }
 anyhow = { workspace = true }

@@ -133,6 +133,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
+    let tree_values = tree_values(editor, id);
     // A Sprite Animation's clips, and its sheet's tiles.
     let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
         let sheet = (!animation.sheet.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &animation.sheet));
@@ -150,6 +151,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             brush: editor.tiles.brush.clone(),
             said: editor.tiles.said.clone(),
         }
+    });
+    // A Terrain's and a Scatter's brush.
+    let scene = editor.session.scene();
+    let mut terrain_card = scene.get::<bayleaf_engine::scene::terrain::Terrain>(id).cloned().map(|terrain| crate::terrain_brush::TerrainCard {
+        id,
+        terrain,
+        brush: editor.terrain_brush.clone(),
+    });
+    let mut scatter_card = scene.get::<bayleaf_engine::scene::terrain::Scatter>(id).cloned().map(|scatter| crate::terrain_brush::ScatterCard {
+        id,
+        scatter,
+        brush: editor.terrain_brush.clone(),
     });
     // While a keyframe animation records and this object is one of its prefab's parts, each field
     // it can key offers to add its track.
@@ -280,8 +293,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     .collect();
                 // A mesh's morph weights have rows of their own, one for each of its model's morphs.
                 let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
-                // A tile map's cells are painted, not typed: the card counts them instead.
-                let cells = if *name == "tileMap" { edited.as_object_mut().and_then(|o| o.remove("cells")) } else { None };
+                let kept = kept_from_editing(name, &mut edited);
                 // A Sprite Animation's clips, and the one it plays, have rows of their own below.
                 let clips = if *name == "spriteAnimation" {
                     edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip")))
@@ -297,8 +309,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
-                        if let Some(cells) = &cells {
-                            object.insert("cells".to_owned(), cells.clone());
+                        if let Some((key, kept)) = &kept {
+                            object.insert((*key).to_owned(), kept.clone());
                         }
                         if let Some(morphs) = &morphs {
                             object.insert("morphs".to_owned(), morphs.clone());
@@ -355,10 +367,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Set { component: "spriteAnimation", value: made });
                     }
                 }
-                if *name == "tileMap"
-                    && let Some(card) = tile_card.as_mut()
-                    && let Some((command, params)) = crate::tile_palette::map_card(ui, card)
-                {
+                if let Some((command, params)) = brush_card(ui, name, (&mut tile_card, &mut terrain_card, &mut scatter_card)) {
                     pending = Some(Pending::Command(command, params));
                 }
                 if *name == "modelAnimation"
@@ -366,6 +375,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     && let Some(command) = preview_rows(ui, t, preview)
                 {
                     pending = Some(command);
+                }
+                if *name == "behaviourTree"
+                    && let Some(values) = &tree_values
+                {
+                    tree_value_rows(ui, t, values);
                 }
             });
             if chosen.removed {
@@ -481,9 +495,48 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.tiles.brush = card.brush;
         editor.tiles.said = card.said;
     }
+    // Both cards share one brush: the one changed this frame is kept.
+    let before = editor.terrain_brush.clone();
+    for brush in [terrain_card.map(|c| c.brush), scatter_card.map(|c| c.brush)].into_iter().flatten() {
+        if brush != before {
+            editor.terrain_brush = brush;
+        }
+    }
     apply(editor, id, pending);
     if gesture_ended {
         editor.gesture += 1;
+    }
+}
+
+/// The field of component `name` its card shows instead of the rows that edit values, taken out
+/// of `edited`: a tile map's cells (painted, not typed: the card counts them), a Terrain's height
+/// map (made by its card's button) and a Scatter's painted ones (placed by its brush).
+fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
+    let field = match name {
+        "tileMap" => "cells",
+        "terrain" => "heights",
+        "scatter" => "painted",
+        _ => return None,
+    };
+    edited.as_object_mut()?.remove(field).map(|value| (field, value))
+}
+
+/// The brush rows of a Tile Map's, a Terrain's or a Scatter's card (`name`); returns a command
+/// to send.
+fn brush_card(
+    ui: &mut egui::Ui,
+    name: &str,
+    (tiles, terrain, scatter): (
+        &mut Option<crate::tile_palette::MapCard>,
+        &mut Option<crate::terrain_brush::TerrainCard>,
+        &mut Option<crate::terrain_brush::ScatterCard>,
+    ),
+) -> Option<(&'static str, Value)> {
+    match name {
+        "tileMap" => crate::tile_palette::map_card(ui, tiles.as_mut()?),
+        "terrain" => crate::terrain_brush::terrain_card(ui, terrain.as_mut()?),
+        "scatter" => crate::terrain_brush::scatter_card(ui, scatter.as_mut()?),
+        _ => None,
     }
 }
 
@@ -1492,6 +1545,36 @@ fn preview_rows(ui: &mut egui::Ui, t: &theme::Tokens, preview: &Preview) -> Opti
 /// The rows of a mesh's morph targets: each with its weight, the file's (shown muted) until a
 /// weight of its own holds it, and a button giving a held one back to the animations and the
 /// file. Returns the mesh's new `morphs` when one changed, and whether a drag ended.
+/// While playing, what the object's behaviour tree holds now: each tree value's name and value as
+/// shown; `None` outside play, and an empty list when its tree does not run.
+fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(String, String)>> {
+    if !editor.session.is_playing() {
+        return None;
+    }
+    editor.session.scene().get::<bayleaf_engine::scene::components::BehaviourTree>(id).filter(|t| !t.tree.is_empty())?;
+    let report = editor.session.behaviour_report(id);
+    let values = report.as_ref().and_then(|r| r["values"].as_object());
+    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value))).collect())
+}
+
+/// The Behaviour Tree card's rows at play: the tree's values now, read only.
+fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, String)]) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Tree Values Now")).strong());
+    if values.is_empty() {
+        let text = tl("This tree holds no values, or it does not run: the console says why.");
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
+        return;
+    }
+    egui::Grid::new("tree values in the inspector").num_columns(2).striped(true).show(ui, |ui| {
+        for (name, value) in values {
+            ui.label(egui::RichText::new(name).color(t.text_muted));
+            ui.label(egui::RichText::new(value).color(t.text));
+            ui.end_row();
+        }
+    });
+}
+
 /// The button on a card whose component bakes something from the scene (light, walkable ground):
 /// the bake command to run when it is pressed.
 fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pending> {

@@ -398,8 +398,41 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Terrain** (a module): a height map sculpted in the Scene view (raise, lower, smooth, flatten),
   painted with material layers, with collision for physics, split into chunks for culling and
   streaming.
+  (Done: the Terrain module (`terrain`, the engine's `terrain` cargo feature and crate
+  `bayleaf-terrain`; the apps and the player's 3D set turn it on). A Terrain component (size,
+  height, chunk cells, up to four material layers, collision) keeps its height map in a `.bterrain`
+  file of its own beside the scene: resolution samples a side (2 to 4097, 129 unless chosen when
+  `terrain.create` makes it), a height 0 to 1 and four layer weights per sample. The ground lies on
+  the object's XZ plane, centred on it, from 0 up to `height`. It is drawn in chunks, each culled
+  against the view and made simpler with distance (three coarser levels, picked by the same
+  on-screen size test models use); a brush stroke rebuilds only the chunks it touched. Layers blend
+  in the shader by weights carried in the vertices, each an image tiled in world units, tinted.
+  With 3D physics, a Terrain that collides is a fixed height field, built again from the map when
+  physics starts (also for `physics.raycast` in edit mode). `terrain.sculpt` (raise, lower, smooth,
+  flatten) and `terrain.paint` take stroke points in world space; raise and lower go by world units,
+  the others by a 0 to 1 strength. A command is one undo step (the map's bytes before it), and the
+  Scene view's Sculpt Terrain and Paint Terrain tools send a drag as one merged step; the maps are
+  written when the scene is saved. The Terrain card makes the map, picks the brush's way, layer,
+  radius, strength and falloff, and dabs at the middle by keyboard. `terrain.get` and
+  `terrain.sample` read it back. Decisions: four layers at most, so weights fit in a vertex colour;
+  terrain edits are refused in play, like other edits; the map is not part of the `.bscene`, so a
+  scene stays small and diffable. Still to come: holes, a map larger than one file (tiles that
+  stream with Streamed Areas), terrain on the GPU's own tessellation, normal maps per layer, picking
+  the map in the Inspector from the project's files, importing a height map from an image, and the
+  brush's outline in the 2D view.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
+  (Done: a Scatter component with up to 16 layers, each a model or a shape, tint, density (per 100
+  square units), size range, fade start and end, steepest slope, leaning with the ground and the
+  Terrain layer it grows on. On an object with a Terrain they spread over its ground; without one,
+  over `area` on its XZ plane. Density placement is a seeded jittered grid, worked out per cell
+  near the camera and cached; painted ones are kept in the component (`painted`, at most 200 000).
+  They are drawn through the renderer's instancing, culled past their fade end and outside the view,
+  and fade out by a dithered discard in the mesh shader. `scatter.paint` places (or with `erase`
+  takes away) a layer's things round stroke points, dropped onto the Terrain; the Scene view's Paint
+  Scatter tool does the same by dragging, one undo step a stroke. `scatter.get` lists where they
+  stand. Still to come: painting onto any object's surface (now onto the Terrain, or the object's
+  flat area), wind, cheaper far versions (flat cards), and collision for scattered trees.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
@@ -418,9 +451,12 @@ What a larger 3D scene needs to stay fast and look finished.
   keep-right rule when head-on). Navigation Links join two points for a jump (crossed in an arc) or a
   door (walked through, closed when not Open), one way or both. Scripts: `nav_move_to`, `nav_stop`,
   `nav_status`, `nav_path` and the nodes Find Path, Move To, Stop Moving and Arrived; the commands
-  `navigation.path` and `navigation.agent.moveTo`/`stop`/`get`, and `navigation::move_to` for the
-  behaviour tree's Move To. The Scene view's Navigation switch draws the baked ground and the agents'
-  ways ahead. Still to come: finding a new way when a door closes under an agent; Tile Map solids in
+  `navigation.path` and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
+  path on the baked ground (`navigation::route`): an object with a Navigation Agent is taken by its
+  agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
+  crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
+  straight without navigation ground or a way. The Scene view's Navigation switch draws the baked
+  ground and the agents' ways ahead. Still to come: finding a new way when a door closes under an agent; Tile Map solids in
   2D areas; turned areas (the box follows the object's position and scale, not its rotation);
   paths across several areas joined at their edges; 2D navigation for platformers (jumps between
   ledges); agents moved by physics bodies and Characters; obstacles that move.)
@@ -444,8 +480,8 @@ What a larger 3D scene needs to stay fast and look finished.
     succeeds), Parallel, Random choice and weighted choice.
   - *Decorators* on a node: Invert, Repeat, Retry, Cooldown, Time Limit, Run Once, and conditions
     that stop a running branch when they change (a target seen, health low).
-  - *Task nodes*: Wait, Move To (straight to its target for now; along a navigation path with M15), Look At, Play Animation (clips and
-    animation states), Play Sound, Set Value, Send Event, Spawn, and Run Function, which calls a
+  - *Task nodes*: Wait, Move To (along a navigation path on baked ground, M15), Look At, Play
+    Animation (clips and animation states), Play Sound, Set Value, Send Event, Spawn, and Run Function, which calls a
     function of the object's visual script or Rust script, so a game adds its own tasks.
   - *Senses*: nodes that see (a cone and a ray against walls) and hear (sounds and events within a
     range), built on the area queries of M12.
@@ -462,13 +498,16 @@ What a larger 3D scene needs to stay fast and look finished.
   tree values are the graph's variables, one number, whole number, true/false, vector or object each;
   Stops on a Condition stops its own branch when it turns false, and the lower branches of a Selector
   when it turns true (on the change, not while it holds); Repeat and Retry run their child at most once
-  a tick; Run Function sends the message `call:<name>`, which a visual script's function without
-  inputs answers, and waits, when asked, for a script's `finish_tree_task`; senses are value nodes
-  that also keep what they found in tree values; hearing hears tree sounds and events and the sounds
-  scripts play. Move To goes straight to its target, walking a Character or moving the object: it does
-  not find a way around walls yet. Sight without physics has no walls.
-  Still to come: Move To along a navigation path (M15); Run Function with inputs and outputs; more
-  value types (text, files) and lists; objects' own tree values in the Inspector at play.)
+  a tick; Run Function sends the message `call:<name>`, which a visual script's function answers
+  (its inputs read from the tree values of the same names, its outputs kept in them), and waits, when
+  asked, for a script's `finish_tree_task`; what a script sets or finishes while its tree calls it
+  counts in the same tick; senses are value nodes that also keep what they found in tree values; hearing hears tree sounds and events and the sounds
+  scripts play. Move To walks a Character or moves the object; on baked navigation ground it follows a
+  path around walls (by the object's Navigation Agent when it has one, else walking the path's
+  corners), finding a new way when its target moves far enough, and goes straight without it. Sight
+  without physics has no walls. The Inspector's Behaviour Tree card shows the object's tree values
+  while it plays.
+  Still to come: more value types (text, files) and lists.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target.

@@ -318,6 +318,11 @@ impl Tree {
     pub fn value(&self, name: &str) -> Option<&ValueDecl> {
         self.values.iter().find(|v| v.name == name)
     }
+
+    /// Whether the tree has a Hearing sense, so sounds and events wait for its next tick.
+    pub fn hears(&self) -> bool {
+        self.data.iter().any(|d| matches!(d.data, Data::Hearing { .. }))
+    }
 }
 
 /// Whether `kind` is a node of the tree (it has a Parent input), not a data node.

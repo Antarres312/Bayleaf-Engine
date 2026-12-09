@@ -228,7 +228,7 @@ fn live(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, file: Option<&Path>,
 }
 
 /// A value as the panel shows it: an object by its name, a vector by its numbers.
-fn shown(editor: &Editor, value: &Value) -> String {
+pub(crate) fn shown(editor: &Editor, value: &Value) -> String {
     match value {
         Value::Null => tl("none").to_owned(),
         Value::String(id) => StableId::parse_hex(id).ok().and_then(|id| editor.session.scene().name(id)).map_or_else(|| id.clone(), str::to_owned),

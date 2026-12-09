@@ -173,6 +173,10 @@ pub(crate) struct SceneView {
     pub(crate) bounds_tool: bool,
     /// A Bounds tool grip, or the inside of its face, being dragged.
     pub(crate) bounds_drag: Option<crate::bounds_tool::BoundsDrag>,
+    /// The palette's ground brush in use (Sculpt Terrain, Paint Terrain or Paint Scatter).
+    pub(crate) terrain_tool: Option<crate::terrain_brush::Kind>,
+    /// A ground brush stroke being dragged.
+    pub(crate) terrain_stroke: Option<crate::terrain_brush::Stroke>,
     /// The right button went down on the view and is held: the view flies, and W, A, S, D, Q and E
     /// move it instead of picking tools.
     pub(crate) flying: bool,
@@ -640,11 +644,13 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let local = scene.get::<bayleaf_engine::scene::components::Transform>(id)?.clone();
         Some((id, world, parent, local))
     });
-    // Painting the selected tile map takes the mouse from the handles and from selecting.
+    // Painting the selected tile map, or a ground brush, takes the mouse from the handles and from selecting.
     let tiles = tile_target(view, editor);
+    let ground = crate::terrain_brush::target(view, editor);
+    let painting = tiles.is_some() || ground.is_some();
     // The palette's tool: the handles, or a tool for what the selection has.
     let handles_on = matches!(crate::scene_tools::current(view, editor), crate::scene_tools::Tool::Handles(_));
-    let hovered = target.as_ref().filter(|_| tiles.is_none() && handles_on).and_then(|(_, world, _, _)| {
+    let hovered = target.as_ref().filter(|_| !painting && handles_on).and_then(|(_, world, _, _)| {
         // A drag starts once the pointer has moved, maybe off the handle: test where it was pressed.
         let pointer = if response.drag_started() { ui.input(|i| i.pointer.press_origin()) } else { response.hover_pos() }?;
         gizmo::hit(&projector, projector.relative(*world), view.tool, pointer, 7.0)
@@ -684,6 +690,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if let Some((id, map, world)) = &tiles {
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
     }
+    if let Some(ground) = ground {
+        crate::terrain_brush::stroke(view, editor, ui, &response, &projector, ground);
+    }
     paint_colliders(ui, editor, &mut view.assets, &projector, view.show_colliders, response.rect);
     let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
     paint_effects_areas(ui, editor, &projector, response.rect);
@@ -697,7 +706,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     paint_camera_views(ui, editor, &projector, game, response.rect);
     let icons = scene_icons(editor, &projector);
     paint_icons(ui, &icons, editor.selected, response.rect);
-    if let Some((_, world, _, _)) = target.as_ref().filter(|_| tiles.is_none() && handles_on) {
+    if let Some((_, world, _, _)) = target.as_ref().filter(|_| !painting && handles_on) {
         let active = view.gizmo_drag.as_ref().map(|d| d.handle).or(hovered);
         paint_handles(ui, &projector, projector.relative(*world), view.tool, active, response.rect);
     }
@@ -706,14 +715,14 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged or a selection rectangle drawn, the view stays put.
     let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some();
-    let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || tiles.is_some());
+    let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || painting);
     if !handled && !selecting {
-        move_view(view, ui, &response, size, (tiles.is_some(), gripping), !editor.session.is_playing(), editor.personalization.right_drag);
+        move_view(view, ui, &response, size, (painting, gripping), !editor.session.is_playing(), editor.personalization.right_drag);
     }
     // A press and release that barely moved is a click, even if egui already counted it as a drag.
     let tiny_drag = response.drag_stopped_by(egui::PointerButton::Primary)
         && ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).is_some_and(|(a, b)| a.distance(b) < 5.0));
-    if (response.clicked() || tiny_drag) && tiles.is_none() && !gripping {
+    if (response.clicked() || tiny_drag) && !painting && !gripping {
         response.request_focus();
         if let Some(pos) = response.interact_pointer_pos() {
             click_select(editor, ui, response.rect, pos, &frame, &icons);

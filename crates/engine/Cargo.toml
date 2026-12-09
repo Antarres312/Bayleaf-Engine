@@ -24,6 +24,9 @@ navigation = ["dep:bayleaf-navigation"]
 physics = ["dep:bayleaf-physics", "bayleaf-physics/three"]
 # 2D physics in play mode, on its own Rapier 2D build: a 2D game needs no 3D physics.
 physics2d = ["dep:bayleaf-physics", "bayleaf-physics/two"]
+# Terrains (sculpted and painted height maps drawn in chunks) and Scatters (trees, grass and rocks
+# placed over them or anywhere). Projects without them leave it off.
+terrain = ["dep:bayleaf-terrain"]
 # Gameplay roles (Player Control). Projects without them leave it off.
 gameplay = ["dep:bayleaf-gameplay", "bayleaf-gameplay/controller", "bayleaf-gameplay/rules"]
 # Sound in play mode (cpal output, craft-audio decoding). Projects without sound leave it off.
@@ -47,6 +50,7 @@ bayleaf-behaviour = { workspace = true }
 bayleaf-script = { workspace = true }
 bayleaf-particles = { workspace = true }
 bayleaf-streaming = { workspace = true, optional = true }
+bayleaf-terrain = { workspace = true, optional = true }
 bayleaf-physics = { workspace = true, optional = true }
 bayleaf-navigation = { workspace = true, optional = true }
 bayleaf-audio = { workspace = true, optional = true }

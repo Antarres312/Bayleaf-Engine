@@ -4,7 +4,8 @@
 //! and `navigation.agent.moveTo` ask for, going around each other; an area not baked yet is baked
 //! when play starts. Without the feature the commands refuse and say why.
 //!
-//! [`move_to`], [`stop`] and [`status`] are the same for Rust callers (a behaviour's Move To).
+//! [`move_to`], [`stop`] and [`status`] are the same for Rust callers; [`route`] is how a
+//! behaviour tree's Move To finds its way (by the object's agent, or along a path it walks itself).
 
 use std::sync::Arc;
 
@@ -117,6 +118,27 @@ pub fn status(session: &Session, object: StableId) -> Option<&'static str> {
     imp::status(session, object)
 }
 
+/// How a behaviour tree's Move To goes to a place (see [`route`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    /// Straight there: this play has no navigation ground (a build without navigation, the module
+    /// turned off, no Navigation Area, or only flat 2D ground).
+    Straight,
+    /// The object's Navigation Agent was sent there, at the speed asked; while it is `moving` the
+    /// agent moves the object.
+    Agent,
+    /// The corners of the path to walk through, after where the object stands (empty when there
+    /// is no way there), and how near a corner counts as reached.
+    Corners { points: Vec<DVec3>, reach: f64 },
+}
+
+/// A way for `object` to go to `to` (world space) at `speed`, while the game plays: its Navigation
+/// Agent when it has one (sent there now, going around other agents and across links), else a path
+/// on the baked 3D ground (without links, which only agents cross), else straight.
+pub fn route(session: &mut Session, object: StableId, to: DVec3, speed: f64) -> Route {
+    imp::route(session, object, to, speed)
+}
+
 #[cfg(feature = "navigation")]
 pub(crate) use imp::OverlayCache;
 pub(crate) use imp::{Runtime, request, start, step};
@@ -210,7 +232,7 @@ mod imp {
     use bayleaf_scene::components::{NavigationAgent, NavigationArea, Transform};
     use serde_json::{Value, json};
 
-    use super::{Overlay, OverlayArea};
+    use super::{Overlay, OverlayArea, Route};
     use crate::confine::Access;
     use crate::{CommandError, Level, Session};
 
@@ -222,6 +244,8 @@ mod imp {
     pub(crate) struct Runtime {
         grids: Arc<Vec<NavGrid>>,
         crowd: Crowd<StableId>,
+        /// The speeds behaviour trees' Move To asked of agents, in place of their own.
+        speeds: std::collections::HashMap<StableId, f64>,
         /// Counts the plays, so the Scene view knows when the ground changed.
         play: u64,
     }
@@ -280,7 +304,7 @@ mod imp {
             ));
         }
         let play = PLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        (Some(Runtime { grids: Arc::new(grids), crowd: Crowd::new(), play }), problems)
+        (Some(Runtime { grids: Arc::new(grids), crowd: Crowd::new(), speeds: Default::default(), play }), problems)
     }
 
     /// Moves the agents on by `dt` seconds and tells the scripts where they are.
@@ -308,11 +332,21 @@ mod imp {
         let mut seen = Vec::new();
         for (id, world) in scene.world_matrices() {
             if let Some(agent) = scene.get::<NavigationAgent>(id) {
-                runtime.crowd.place(id, gather::agent_params(agent), world.transform_point3(DVec3::ZERO));
+                runtime.crowd.place(id, params(agent, runtime.speeds.get(&id).copied()), world.transform_point3(DVec3::ZERO));
                 seen.push(id);
             }
         }
         runtime.crowd.agents.retain(|id, _| seen.binary_search(id).is_ok() || seen.contains(id));
+        runtime.speeds.retain(|id, _| runtime.crowd.agents.contains_key(id));
+    }
+
+    /// How an agent moves: as its component says, at `speed` when one was asked.
+    fn params(agent: &NavigationAgent, speed: Option<f64>) -> bayleaf_navigation::AgentParams {
+        let mut params = gather::agent_params(agent);
+        if let Some(speed) = speed {
+            params.speed = speed;
+        }
+        params
     }
 
     /// Puts an object at a world position, turned about Y to `facing` degrees when given.
@@ -362,8 +396,13 @@ mod imp {
     }
 
     pub(super) fn move_to(session: &mut Session, object: StableId, to: DVec3) -> Result<&'static str, String> {
+        send(session, object, to, None)
+    }
+
+    /// Sends `object`'s agent to `to`, at `speed` in place of its own when given.
+    fn send(session: &mut Session, object: StableId, to: DVec3, speed: Option<f64>) -> Result<&'static str, String> {
         let name = session.scene.name(object).map(str::to_owned).ok_or_else(|| format!("there is no object {object}"))?;
-        let Some(agent) = session.scene.get::<NavigationAgent>(object).map(gather::agent_params) else {
+        let Some(agent) = session.scene.get::<NavigationAgent>(object).map(|a| params(a, speed)) else {
             return Err(format!("{name} has no Navigation Agent to move"));
         };
         let at = session.scene.world_matrix(object).map_or(DVec3::ZERO, |m| m.transform_point3(DVec3::ZERO));
@@ -372,6 +411,10 @@ mod imp {
         if runtime.grids.is_empty() {
             return Err("the scene has no Navigation Area to move on".to_owned());
         }
+        match speed {
+            Some(speed) => runtime.speeds.insert(object, speed),
+            None => runtime.speeds.remove(&object),
+        };
         runtime.crowd.place(object, agent, at);
         let grids = Arc::clone(&runtime.grids);
         Ok(if runtime.crowd.move_to(object, to, &grids, &links) { "moving" } else { "noPath" })
@@ -382,8 +425,28 @@ mod imp {
             let name = session.scene.name(object).unwrap_or("Object").to_owned();
             return Err(format!("{name} has no Navigation Agent to stop"));
         }
-        runtime(session)?.crowd.stop(object);
+        let runtime = runtime(session)?;
+        runtime.crowd.stop(object);
+        runtime.speeds.remove(&object);
         Ok(())
+    }
+
+    pub(super) fn route(session: &mut Session, object: StableId, to: DVec3, speed: f64) -> Route {
+        let Some(runtime) = session.play.as_ref().and_then(|p| p.navigation.as_ref()) else { return Route::Straight };
+        if runtime.grids.is_empty() || runtime.grids.iter().any(|g| g.flat) || !(speed > 0.0 && speed.is_finite()) {
+            return Route::Straight;
+        }
+        let grids = Arc::clone(&runtime.grids);
+        if session.scene.get::<NavigationAgent>(object).is_some() {
+            return match send(session, object, to, Some(speed)) {
+                Ok(_) => Route::Agent,
+                Err(_) => Route::Straight,
+            };
+        }
+        let Some(at) = session.scene.world_matrix(object).map(|m| m.transform_point3(DVec3::ZERO)) else { return Route::Straight };
+        let reach = grids.iter().map(|g| g.cell).fold(0.25, f64::max);
+        let points = bayleaf_navigation::find_path(&grids, at, to, &[]).map_or_else(Vec::new, |p| p.iter().skip(1).map(|w| w.position).collect());
+        Route::Corners { points, reach }
     }
 
     pub(super) fn status(session: &Session, object: StableId) -> Option<&'static str> {
@@ -449,11 +512,16 @@ mod imp {
                 None => crate::msg!("the scene has no Navigation Area to bake"),
             }));
         }
-        // Every file is checked before any work.
+        // Every file is checked before any work. An area naming the same file as an area left out of
+        // this bake, or as one earlier in it (a copy of a baked area, wherever it sits in the
+        // hierarchy), gets a file of its own, so no bake overwrites another area's ground.
+        let baking: Vec<StableId> = areas.iter().map(|a| a.id).collect();
+        let every = gather::areas(session.scene());
         let mut taken = Vec::new();
         let mut planned = Vec::new();
         for area in areas {
-            let relative = if area.area.baked.is_empty() { beside_scene(session, &taken)? } else { area.area.baked.clone() };
+            let shared = taken.contains(&area.area.baked) || every.iter().any(|other| !baking.contains(&other.id) && other.area.baked == area.area.baked);
+            let relative = if area.area.baked.is_empty() || shared { beside_scene(session, &taken)? } else { area.area.baked.clone() };
             let path = session.allowed(&session.script_dir().join(&relative), Access::Write)?;
             taken.push(relative.clone());
             planned.push((area, relative, path));
@@ -591,7 +659,7 @@ mod imp {
     use bayleaf_core::math::DVec3;
     use serde_json::Value;
 
-    use super::Overlay;
+    use super::{Overlay, Route};
     use crate::{CommandError, Level, Session};
 
     const NOT_BUILT: &str = "this build of the engine has no Navigation module";
@@ -620,6 +688,10 @@ mod imp {
 
     pub(super) fn status(_: &Session, _: StableId) -> Option<&'static str> {
         None
+    }
+
+    pub(super) fn route(_: &mut Session, _: StableId, _: DVec3, _: f64) -> Route {
+        Route::Straight
     }
 
     pub(super) fn agents(_: &mut Session, _: Option<StableId>) -> Result<Value, CommandError> {
