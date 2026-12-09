@@ -5951,7 +5951,8 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     harness.run_steps(2);
     let packs = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap()["packs"].clone();
     assert_eq!(packs(&mut harness)[1]["name"], "Caves", "the pack went through pack.create into the project file");
-    harness.get_by_label("Caves builds on Forest").click();
+    // The switch's name starts with the pack shown beside it.
+    harness.get_by_label("Forest, a pack Caves builds on").click();
     harness.run_steps(2);
     assert_eq!(packs(&mut harness)[1]["buildsOn"], json!(["Forest"]), "the switch went through pack.buildsOn");
 
@@ -5978,10 +5979,11 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     // The Inspector shows a file's packs and takes a tag off.
     harness.key_press(egui::Key::Escape);
     harness.run();
-    harness.get_by_label("a, Image").click();
+    harness.get_by_label("a, Image, in Forest").click();
     harness.run_steps(2);
-    assert_eq!(harness.get_by_label("Tagged with Forest").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    harness.get_by_label("Tagged with Forest").click();
+    let switch = "Forest, a pack to tag this file with";
+    assert_eq!(harness.get_by_label(switch).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label(switch).click();
     harness.run_steps(2);
     assert_eq!(tagged(&mut harness, "art/a.png"), json!([]), "the switch went through pack.tag");
 
@@ -5991,6 +5993,213 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     harness.get_by_label("Caves, a pack the scene needs").click();
     harness.run();
     assert_eq!(harness.state().session.scene().settings().packs, ["Caves"], "the switch went through scene.settings.set");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An editor with a new project in a temporary folder that holds `art/a.png`, `art/b.png` and
+/// `art/c.png` and names `packs`.
+fn packs_harness(name: &str, packs: &[&str]) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-packs-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    for file in ["a", "b", "c"] {
+        std::fs::write(dir.join(format!("art/{file}.png")), b"").unwrap();
+    }
+    for pack in packs {
+        harness.state_mut().dispatch("pack.create", &json!({ "name": pack }), None);
+    }
+    harness.run();
+    (harness, dir)
+}
+
+/// Tags `file` with `pack` the way an agent would, and has the editor read the packs again.
+fn tag_with(harness: &mut Harness<'static, Editor>, file: &str, pack: &str) {
+    harness.state_mut().dispatch("pack.tag", &json!({ "files": [file], "pack": pack }), None);
+    harness.state_mut().packs.forget();
+    harness.run();
+}
+
+fn open_pack_settings(harness: &mut Harness<'static, Editor>) {
+    use egui_kittest::kittest::By;
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Packs"))).next().unwrap().click();
+    harness.run_steps(2);
+}
+
+fn pack_names(harness: &mut Harness<'static, Editor>) -> Vec<String> {
+    let list = harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap();
+    list["packs"].as_array().map(|packs| packs.iter().filter_map(|p| p["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+fn tags_of(harness: &mut Harness<'static, Editor>, file: &str) -> serde_json::Value {
+    harness.state_mut().dispatch("pack.of", &json!({ "path": file }), None).unwrap()["tagged"].clone()
+}
+
+#[test]
+fn deleting_a_pack_asks_in_place_first_and_escape_or_cancel_keeps_it() {
+    let (mut harness, dir) = packs_harness("delete", &["Forest"]);
+    tag_with(&mut harness, "art/a.png", "Forest");
+    open_pack_settings(&mut harness);
+    let delete = "Delete the pack Forest";
+    let confirm = "Delete Pack Forest, which cannot be undone";
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Delete only asks");
+    assert!(harness.query_by_label_contains("This cannot be undone").is_some(), "the question says what is lost");
+    assert!(harness.get_by_label(confirm).is_focused(), "the button that deletes takes the keyboard");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_by_label(confirm).is_none(), "Escape closes the question");
+    assert!(harness.get_by_label(delete).is_focused(), "and gives the keyboard back to Delete");
+    assert_eq!((pack_names(&mut harness), tags_of(&mut harness, "art/a.png")), (vec!["Forest".to_owned()], json!(["Forest"])), "the pack and its tags stay");
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    harness.get_by_label("Cancel, keep the pack Forest").click();
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Cancel keeps it");
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(pack_names(&mut harness).is_empty(), "confirming deletes it through pack.delete");
+    assert_eq!(tags_of(&mut harness, "art/a.png"), json!([]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn escape_in_a_packs_name_keeps_the_old_name_and_enter_renames_it() {
+    let (mut harness, dir) = packs_harness("rename", &["Forest"]);
+    open_pack_settings(&mut harness);
+    let field = "Name of the pack Forest";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Escape keeps the old name");
+    assert!(harness.query_by_label(field).is_some_and(|f| !f.is_focused()), "and leaves the field");
+
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let names = pack_names(&mut harness);
+    assert!(names.len() == 1 && names[0] != "Forest", "Enter renames it: {names:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_pack_filter_follows_a_renamed_pack_and_lets_go_of_a_deleted_one() {
+    let (mut harness, dir) = packs_harness("filter", &["Forest", "Caves"]);
+    tag_with(&mut harness, "art/a.png", "Forest");
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("a, Image, in Forest").is_some(), "a tile's name says which packs hold its file, as a list row's does");
+    harness.get_by_label("Every pack, the pack whose files show").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("b, Image").is_none(), "only the files Forest holds show");
+
+    open_pack_settings(&mut harness);
+    let field = "Name of the pack Forest";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let renamed = pack_names(&mut harness).into_iter().find(|n| n != "Caves").unwrap();
+    assert_ne!(renamed, "Forest");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    assert!(harness.query_by_label(&format!("{renamed}, the pack whose files show")).is_some(), "the filter follows the renamed pack");
+    assert!(harness.query_by_label(&format!("a, Image, in {renamed}")).is_some() && harness.query_by_label("b, Image").is_none(), "and still shows its files");
+
+    // Deleted by an agent: the filter lets go of it, rather than showing no files.
+    harness.state_mut().dispatch("pack.delete", &json!({ "name": renamed }), None);
+    harness.state_mut().packs.forget();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Every pack, the pack whose files show").is_some(), "every file shows again");
+    assert!(harness.query_by_label("b, Image").is_some() && harness.query_by_label("No files").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn files_picked_together_that_are_then_deleted_are_left_out_when_the_rest_are_tagged() {
+    let (mut harness, dir) = packs_harness("picked", &["Forest"]);
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().project.delete_permanently = true;
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    for tile in ["b, Image", "c, Image"] {
+        harness.get_by_label(tile).focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
+        harness.run();
+    }
+    // c has the keyboard: Delete asks, and Enter confirms.
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(!dir.join("art/c.png").exists(), "c is deleted");
+
+    harness.get_by_label("a, Image").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Packs of 3 Files").is_none(), "the deleted file is no longer picked");
+    harness.get_by_label("Packs of 2 Files").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    assert_eq!(
+        (tags_of(&mut harness, "art/a.png"), tags_of(&mut harness, "art/b.png")),
+        (json!(["Forest"]), json!(["Forest"])),
+        "the files still there are tagged"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_pack_check_starts_over_in_another_project() {
+    let (mut harness, dir) = packs_harness("check-a", &["Forest"]);
+    open_pack_settings(&mut harness);
+    let found = |harness: &Harness<'static, Editor>, text: &str| harness.query_all_by_label_contains(text).count() > 0;
+    assert!(found(&harness, "No scene uses the pack Forest"), "the check finds the pack no scene uses");
+
+    let other = std::env::temp_dir().join(format!("bayleaf-ui-packs-check-b-{}", std::process::id()));
+    std::fs::remove_dir_all(&other).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": other }), None);
+    harness.state_mut().dispatch("pack.create", &json!({ "name": "Caves" }), None);
+    harness.run_steps(2);
+    assert!(found(&harness, "Name of the pack Caves"), "the other project's packs show");
+    assert!(!found(&harness, "No scene uses the pack Forest"), "what the check found in the first project does not stay");
+    assert!(found(&harness, "No scene uses the pack Caves"), "the check runs again for the other project");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn when_what_the_packs_hold_cannot_be_worked_out_the_packs_still_show_and_say_why() {
+    let (mut harness, dir) = packs_harness("problem", &["Forest"]);
+    open_pack_settings(&mut harness);
+    // As when a folder of the project cannot be read: the packs are read, what they hold is not.
+    harness.state_mut().packs.problem = Some("cannot read art: access is denied".to_owned());
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Name of the pack Forest").is_some(), "the packs still show, to rename, delete or tag");
+    assert!(harness.query_all_by_label_contains("cannot be worked out: cannot read art").count() > 0, "with why what they hold is not shown");
     std::fs::remove_dir_all(&dir).ok();
 }
 

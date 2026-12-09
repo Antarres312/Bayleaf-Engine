@@ -280,15 +280,51 @@ pub fn packs_of(session: &Session) -> Packs {
 }
 
 /// The open project's packs and what each holds, for showing them; `None` outside a project.
-pub fn plan_of(session: &Session) -> Option<(Packs, Plan)> {
-    let dir = session.project_dir()?;
+pub fn plan_of(session: &Session) -> Option<(Packs, Result<Plan, String>)> {
+    plan_in(session.project_dir()?)
+}
+
+/// The packs of the project in `dir` and what each holds, or why that cannot be worked out (a
+/// folder that cannot be read): the packs come back either way. `None` without a project file.
+pub fn plan_in(dir: &Path) -> Option<(Packs, Result<Plan, String>)> {
     let packs = ProjectFile::read(&project_file_in(dir)?).ok()?.packs;
     if packs.list.is_empty() {
-        return Some((packs, Plan::default()));
+        return Some((packs, Ok(Plan::default())));
     }
-    let game = game(dir).ok()?;
-    let plan = plan(dir, &packs, &game, &scene_packs(dir, &game.start));
+    let plan = game(dir).map(|game| plan(dir, &packs, &game, &scene_packs(dir, &game.start))).map_err(|e| e.to_string());
     Some((packs, plan))
+}
+
+/// A number that changes when a file of the project in `dir` that may change what the packs hold
+/// is added, removed, renamed, resized or saved. It reads no file, only the folders, and leaves
+/// out the folders a game leaves behind, so it is cheap to take again and again.
+pub fn stamp(dir: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut stamp = 0u64;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // The type without following links, so a link cannot lead the walk round in a circle.
+            let folder = entry.file_type().is_ok_and(|t| t.is_dir());
+            if folder {
+                if !crate::export::skipped_folder(&path) {
+                    pending.push(path.clone());
+                }
+                continue;
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut hasher);
+            if let Ok(meta) = entry.metadata() {
+                meta.len().hash(&mut hasher);
+                meta.modified().ok().hash(&mut hasher);
+            }
+            // Added up, so the order the folders list their files in does not matter.
+            stamp = stamp.wrapping_add(hasher.finish());
+        }
+    }
+    stamp
 }
 
 /// What the pack check finds for the open project; nothing outside a project.

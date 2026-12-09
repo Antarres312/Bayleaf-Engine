@@ -446,6 +446,13 @@ impl ProjectView {
         (!held.is_empty()).then(|| held.join(", "))
     }
 
+    /// The pack filter follows a pack renamed from `from` to `to`.
+    pub(crate) fn pack_renamed(&mut self, from: &str, to: &str) {
+        if self.pack_filter.as_deref() == Some(from) {
+            self.pack_filter = Some(to.to_owned());
+        }
+    }
+
     /// Whether the pack filter lets a file show.
     fn in_pack_filter(&self, entry: &Entry) -> bool {
         match &self.pack_filter {
@@ -659,7 +666,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     view.hide_extensions = hide_extensions;
     crate::packs_view::refresh(editor);
     view.packs = std::mem::take(&mut editor.packs);
-    if !view.packs.any() {
+    // A pack deleted or renamed elsewhere (or no pack at all) no longer filters the files.
+    if view.pack_filter.as_deref().is_some_and(|pack| !view.packs.any() || (pack != BASE && view.packs.packs.list.iter().all(|p| p.name != pack))) {
         view.pack_filter = None;
     }
     if view.scanned.is_none() {
@@ -1415,8 +1423,9 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                         continue;
                     }
                     let picture = picture(ui, thumbnails, entry);
-                    let response = tile(ui, entry, &picture, view.shows_selected(&entry.path), view.icon(), view.hide_extensions);
-                    let response = with_packs(response, view.packs_label(entry));
+                    let packs = view.packs_label(entry);
+                    let response = tile(ui, entry, &picture, view.shows_selected(&entry.path), view.icon(), view.hide_extensions, packs.as_deref());
+                    let response = with_packs(response, packs);
                     interact(ui, &response, view, entry, selected_object, outcome);
                 }
             });
@@ -1511,13 +1520,17 @@ fn tile_size(ui: &egui::Ui, icon_size: f32) -> egui::Vec2 {
     }
 }
 
-/// One file or folder in the icon view: drawn icon (a material's picture), name below.
-fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_size: f32, hide: bool) -> egui::Response {
+/// One file or folder in the icon view: drawn icon (a material's picture), name below. Its spoken
+/// name also says which packs hold it, as a list row's does.
+fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_size: f32, hide: bool, packs: Option<&str>) -> egui::Response {
     let name = entry.shown(hide);
     let t = theme::tokens(ui);
     let tile_size = tile_size(ui, icon_size);
     let (rect, response) = ui.allocate_exact_size(tile_size, egui::Sense::click_and_drag());
-    let label = spoken(entry, name, picture);
+    let mut label = spoken(entry, name, picture);
+    if let Some(packs) = packs {
+        label = crate::i18n::tf("{file}, in {packs}", &[("file", &label), ("packs", packs)]);
+    }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -1717,9 +1730,12 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         if entry.kind != Kind::Folder
             && let Some(own) = view.project_relative(&entry.path)
         {
-            // The files picked together when this is one of them, else this one.
-            let files: Vec<String> =
-                if view.picked.contains(&entry.path) { view.picked.iter().filter_map(|p| view.project_relative(p)).collect() } else { vec![own] };
+            // The files picked together when this is one of them (those still there), else this one.
+            let files: Vec<String> = if view.picked.contains(&entry.path) {
+                view.picked.iter().filter(|p| p.is_file()).filter_map(|p| view.project_relative(p)).collect()
+            } else {
+                vec![own]
+            };
             let title = if files.len() > 1 { crate::i18n::tn(files.len() as u64, "Packs of 1 File", "Packs of {n} Files") } else { tl("Packs").to_owned() };
             ui.menu_button(title, |ui| crate::packs_view::tag_menu(ui, &view.packs.packs, &files, &mut outcome.pack_changes));
         }
@@ -2157,6 +2173,12 @@ impl ProjectView {
             self.current = root.clone().unwrap_or_default();
             self.selected = None;
         }
+        // Files picked together that were renamed, moved or deleted are no longer picked, nor are
+        // those of another project.
+        if self.root != root {
+            self.picked.clear();
+        }
+        self.picked.retain(|p| p.is_file());
         self.root = root;
         self.scanned = Some(Instant::now());
     }
