@@ -98,7 +98,7 @@ impl Layout {
     }
 
     pub fn build(self) -> DockState<Panel> {
-        let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::ProjectSettings]);
+        let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::GameText, Panel::ProjectSettings]);
         let surface = state.main_surface_mut();
         match self {
             Layout::Standard => {
