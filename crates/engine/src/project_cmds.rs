@@ -25,9 +25,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// sample count (1, 2, 4 or 8), where on was 4 and off 1; version 14 how long a script's call may
 /// run (`settings.game.scriptFuel`); version 15 what files brought in start with (`settings.import`);
 /// version 16 the layers and which meet which (`settings.layers`); version 17 the scene an exported
-/// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`).
+/// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`);
+/// version 18 the game's languages for its text tables (`settings.text`).
 /// Older files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 17;
+pub(crate) const PROJECT_VERSION: u32 = 18;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -69,6 +70,39 @@ pub struct ProjectSettings {
     /// The project's layers and which meet which.
     #[serde(default)]
     pub layers: crate::layers::LayerSettings,
+    /// The languages the game's text tables are written in (`crate::game_text`).
+    #[serde(default)]
+    pub text: TextSettings,
+}
+
+/// The game's languages: the ones its text tables are written in, and the one a key without text in
+/// the player's language falls back to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextSettings {
+    /// Language codes (`en`, `pl`, `pt-BR`), in the order the editor shows them; at least one.
+    pub languages: Vec<String>,
+    /// One of `languages`.
+    pub default_language: String,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned() }
+    }
+}
+
+impl TextSettings {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.languages.is_empty() {
+            return Err("the game has at least one language".to_owned());
+        }
+        bayleaf_scene::text::check_languages(&self.languages)?;
+        if !self.languages.iter().any(|l| *l == self.default_language) {
+            return Err(format!("the default language {:?} is not one of the languages", self.default_language));
+        }
+        Ok(())
+    }
 }
 
 /// How the editor and the game draw every scene of the project.
@@ -391,6 +425,7 @@ impl ProjectSettings {
         }
         self.import.validate().map_err(|e| CommandError::BadParams(format!("import: {e}")))?;
         self.layers.check().map_err(|e| CommandError::BadParams(format!("layers: {e}")))?;
+        self.text.check().map_err(|e| CommandError::BadParams(format!("text: {e}")))?;
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));
@@ -528,7 +563,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,

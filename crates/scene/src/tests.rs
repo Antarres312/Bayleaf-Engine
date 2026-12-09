@@ -483,6 +483,7 @@ fn rewrite(path: &std::path::Path) -> Option<String> {
         "bshape" => crate::data::DataShape::load(path).map(|s| s.to_text()).unwrap_or_else(|_| refused()),
         "bdata" => crate::data::DataFile::load(path).map(|d| d.to_text()).unwrap_or_else(|_| refused()),
         "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),
+        "btext" => crate::text::TextTable::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
         "btimeline" => std::fs::read_to_string(path)
             .ok()
             .and_then(|t| crate::timeline::Timeline::from_json(&t).ok())
@@ -588,4 +589,86 @@ fn a_polygon_collider_takes_only_an_outline_that_does_not_bend_inward() {
     assert!(polygon(&[[0.0, 0.0], [1.0, 0.0]]).is_err());
     let box_with_a_dart = Collider2d { shape: ColliderShape2d::Box, points: vec![[0.0, 0.0], [1.0, 0.0], [0.2, 0.2], [0.0, 1.0]], ..Collider2d::default() };
     assert!(box_with_a_dart.validate().is_ok(), "other shapes leave the points alone");
+}
+
+#[test]
+fn game_text_falls_back_to_the_default_language_then_the_key() {
+    use crate::text::{GameTexts, TextTable};
+    let mut table = TextTable::default();
+    table.set("menu.start", "en", "Start");
+    table.set("menu.start", "pl", "Rozpocznij");
+    table.set("menu.quit", "en", "Quit");
+    let mut texts = GameTexts::new(vec!["en".to_owned(), "pl".to_owned()], "en".to_owned());
+    assert!(texts.add(&table).is_empty());
+    assert_eq!(texts.text("menu.start", "PL"), "Rozpocznij", "codes compare in any case");
+    assert_eq!(texts.text("menu.quit", "pl"), "Quit", "a missing translation shows the default language");
+    assert_eq!(texts.text("menu.gone", "pl"), "menu.gone", "a missing key shows itself");
+    let mut other = TextTable::default();
+    other.set("menu.quit", "pl", "Wyjdź");
+    assert_eq!(texts.add(&other), vec!["menu.quit".to_owned()], "a key a table already gave is a clash");
+    assert_eq!(texts.text("menu.quit", "pl"), "Quit", "and the first table's texts stay");
+}
+
+#[test]
+fn game_text_placeholders_fill_by_name() {
+    use crate::text::{fill, placeholders};
+    let value = |name: &str| (name == "score").then(|| "12".to_owned());
+    assert_eq!(fill("Score: {score}!", &value), "Score: 12!");
+    assert_eq!(fill("{other} and {score}", &value), "{other} and 12", "an unknown name stays as written");
+    assert_eq!(fill("{{score}} {", &value), "{score} {", "doubled braces are braces");
+    assert_eq!(placeholders("{a} {b} {a} {{c}}"), vec!["a".to_owned(), "b".to_owned()]);
+}
+
+#[test]
+fn the_starting_language_is_the_saved_one_then_the_systems_then_the_default() {
+    use crate::text::choose_language;
+    let offered = vec!["en".to_owned(), "pl".to_owned(), "pt-BR".to_owned()];
+    assert_eq!(choose_language(&offered, "en", Some("PL"), Some("pt-BR")), "pl", "the player's own choice first");
+    assert_eq!(choose_language(&offered, "en", Some("de"), Some("pl_PL.UTF-8")), "pl", "a choice the game no longer offers is passed over");
+    assert_eq!(choose_language(&offered, "en", None, Some("pt-PT")), "pt-BR", "a language of the same family");
+    assert_eq!(choose_language(&offered, "en", None, Some("ja-JP")), "en");
+}
+
+#[test]
+fn text_tables_check_keys_languages_and_sizes() {
+    use crate::text::{MAX_TEXT, TextTable};
+    let with = |key: &str, code: &str, text: &str| {
+        let mut table = TextTable::default();
+        table.texts.entry(key.to_owned()).or_default().insert(code.to_owned(), text.to_owned());
+        table.validate()
+    };
+    assert!(with("menu.start", "pt-BR", "Iniciar").is_ok());
+    assert!(with("menu start", "en", "x").is_err(), "a space in a key");
+    assert!(with("{score}", "en", "x").is_err(), "braces in a key");
+    assert!(with("a", "english", "x").is_err(), "not a language code");
+    assert!(with("a", "en", &"x".repeat(MAX_TEXT + 1)).is_err(), "a text too long");
+    let mut twice = TextTable::default();
+    twice.texts.entry("a".to_owned()).or_default().extend([("en".to_owned(), "x".to_owned()), ("EN".to_owned(), "y".to_owned())]);
+    assert!(twice.validate().is_err(), "one language twice in different cases");
+}
+
+#[test]
+fn text_tables_go_to_translators_and_back_as_csv_and_tsv() {
+    use crate::text::{TextTable, from_delimited, to_delimited};
+    let mut table = TextTable::default();
+    table.set("intro", "en", "Hello, \"traveller\"\nWelcome\tin");
+    table.set("intro", "pl", "Witaj\\");
+    table.set("menu.quit", "en", " Quit ");
+    let languages = vec!["en".to_owned(), "pl".to_owned()];
+    for separator in [',', '\t', ';'] {
+        let written = to_delimited(&table, &languages, separator);
+        let (columns, rows) = from_delimited(&format!("\u{feff}{written}\r\n"), separator).unwrap();
+        assert_eq!(columns, languages, "separator {separator:?}");
+        let mut back = TextTable::default();
+        for (key, cells) in rows {
+            for (language, cell) in columns.iter().zip(cells) {
+                back.set(&key, language, &cell);
+            }
+        }
+        assert_eq!(back, table, "separator {separator:?}: every text comes back as it was");
+    }
+    assert!(from_delimited("language,en\nintro,Hi\n", ',').is_err(), "the first column is the key");
+    assert!(from_delimited("key,en\nbad key,Hi\n", ',').is_err(), "a row's key is checked");
+    assert!(from_delimited("key,en\nintro,\"Hi\n", ',').is_err(), "an open quote");
+    assert!(from_delimited("key,en\nintro,a,b\n", ',').is_err(), "more cells than languages");
 }
