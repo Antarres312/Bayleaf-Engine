@@ -50,6 +50,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
+        json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

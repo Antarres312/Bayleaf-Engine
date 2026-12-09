@@ -25,9 +25,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// sample count (1, 2, 4 or 8), where on was 4 and off 1; version 14 how long a script's call may
 /// run (`settings.game.scriptFuel`); version 15 what files brought in start with (`settings.import`);
 /// version 16 the layers and which meet which (`settings.layers`); version 17 the scene an exported
-/// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`).
+/// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`);
+/// version 18 the content packs and the files tagged with them (`packs`, see `crate::packs`).
 /// Older files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 17;
+pub(crate) const PROJECT_VERSION: u32 = 18;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -47,6 +48,9 @@ pub struct ProjectFile {
     /// every module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modules: Option<Vec<String>>,
+    /// The project's content packs and the files tagged with them (`crate::packs`).
+    #[serde(default, skip_serializing_if = "crate::packs::Packs::is_empty")]
+    pub packs: crate::packs::Packs,
 }
 
 /// Settings for the whole project. Play mode reads them when it starts.
@@ -454,6 +458,7 @@ impl ProjectFile {
                 project_version = PROJECT_VERSION
             )));
         }
+        file.packs.check().map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
         let mut file = file;
         if let Some(modules) = file.modules.as_mut() {
             for (since, added) in MODULES_SINCE {
@@ -637,6 +642,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         main_scene: "scenes/main.bscene".to_owned(),
         settings: ProjectSettings { input: InputSettings { map: STARTER_INPUT_MAP.to_owned(), actions: None }, ..ProjectSettings::default() },
         modules: Some(modules),
+        packs: crate::packs::Packs::default(),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {

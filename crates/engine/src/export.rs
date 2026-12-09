@@ -230,6 +230,15 @@ fn game_files(project: &Path, choice: &SceneChoice) -> Result<GameFiles, Command
     Ok(GameFiles { used, left, scenes })
 }
 
+/// What the game of the project in `project` takes along (relative to the project folder, with `/`),
+/// the scene it starts with, and the scenes it takes along.
+pub(crate) fn taken_along(project: &Path) -> Result<(std::collections::BTreeSet<String>, String, Vec<String>), CommandError> {
+    let choice = scene_choice(project);
+    let files = game_files(project, &choice)?;
+    let scenes = files.scenes.iter().filter(|s| s.included).map(|s| s.path.clone()).collect();
+    Ok((files.used.iter().map(|p| slashed(p)).collect(), choice.start, scenes))
+}
+
 /// The `.bscene` paths a JSON file of the game names anywhere in it.
 fn named_scenes(path: &Path) -> Vec<String> {
     fn walk(value: &Value, found: &mut Vec<String>) {
@@ -1111,6 +1120,14 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
         for (severity, message) in scene_findings(session, &project, path, &shown, platform) {
             found(severity, message, Some(shown.clone()));
         }
+    }
+    // Files a scene uses that none of its packs nor the base holds, and packs no scene uses.
+    for finding in crate::packs::check(&project, &crate::packs::packs_of(session))? {
+        let severity = match finding.severity {
+            crate::packs::Severity::Warning => Severity::Warning,
+            crate::packs::Severity::Note => Severity::Note,
+        };
+        findings.push(Finding { severity, message: finding.message, file: finding.scene });
     }
     if mode == ScriptMode::Native && !scripts.iter().any(|s| s.runs == ScriptMode::Native) {
         let message =

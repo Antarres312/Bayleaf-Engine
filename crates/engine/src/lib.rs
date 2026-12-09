@@ -28,6 +28,7 @@ pub mod modules;
 pub mod native_export;
 pub mod navigation;
 pub mod pack;
+pub mod packs;
 mod play;
 mod play_lighting;
 pub mod player;
@@ -777,6 +778,7 @@ impl CommandRegistry {
         commands.extend(code_scripts::commands());
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
+        commands.extend(packs::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
         commands.extend(interface::commands());

@@ -1242,6 +1242,95 @@
     "enabled": true
   },
   {
+    "id": "asset.uses",
+    "label": "Files Used",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a project file (relative to the project folder or absolute); returns {path, uses: [path], missing: [{file, by}]}: every file it uses, through the files it names and those they name (a scene's objects, prefabs, materials, models, interfaces, animations, data files, script properties and visual script nodes that name a file), relative to the project folder, and the named files that are not there with the file naming each. A file a script names only while playing is not seen",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "pack.list",
+    "label": "Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the open project's content packs: {base: {files: [path], bytes}, packs: [{name, buildsOn: [name], tagged: [path], files: [path], bytes}]}: files are what each holds once tagged files bring what they use (relative to the project folder), less what the base and the packs it builds on hold; the base holds the project file, what the start scene uses and every file no pack holds",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.create",
+    "label": "New Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, buildsOn?: [name]}: names a new content pack (letters, digits, spaces, - and _; not Base), building on the packs given; written to the project file. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.delete",
+    "label": "Delete Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: removes a content pack: its files lose its tag (they stay in the project) and packs that built on it no longer do. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.rename",
+    "label": "Rename Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, to}: renames a content pack, with its files' tags and the packs building on it. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.buildsOn",
+    "label": "Choose What a Pack Builds On",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, packs: [name]}: the packs a content pack builds on: what they hold it does not hold again, and they load with it. Refuses a loop. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.tag",
+    "label": "Tag Files with a Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{files: [path], pack, tagged?: bool}: tags project files (relative to the project folder or absolute) with a content pack, or (tagged: false) takes the tag off; a file may be in several packs, and brings what it uses into them. Returns {files: [path], packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.of",
+    "label": "A File's Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a project file's content packs: {path, tagged: [name] (the packs it is tagged with), in: [name] (the packs holding it once files bring what they use; Base for the base pack)}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.check",
+    "label": "Check Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; checks the open project's content packs against what its scenes use: {findings: [{severity: warning|note, message, scene?, file?, packs?: [name]}], ready}: a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses. A file a script names only while playing is not seen",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
     "id": "asset.create",
     "label": "Create Asset",
     "menu": "",
