@@ -664,6 +664,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bayleaf-navigation"
+version = "0.4.0"
+dependencies = [
+ "bayleaf-assets",
+ "bayleaf-core",
+ "bayleaf-scene",
+]
+
+[[package]]
 name = "bayleaf-particles"
 version = "0.4.0"
 dependencies = [

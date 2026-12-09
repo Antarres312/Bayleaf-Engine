@@ -1,0 +1,206 @@
+use bayleaf_core::math::{DVec2, DVec3};
+
+use crate::bake::{BakeSettings, Geometry, Shape2, bake};
+use crate::crowd::{AgentParams, Crowd, Status};
+use crate::grid::NavGrid;
+use crate::path::{Link, LinkKind, find_path, length};
+
+fn settings() -> BakeSettings {
+    BakeSettings { flat: false, agent_radius: 0.4, agent_height: 1.8, max_slope: 40.0, step_height: 0.35, cell_size: 0.2 }
+}
+
+/// A box's triangles, from its centre and half size, turned about X by `tilt` degrees.
+fn block(centre: DVec3, half: DVec3, tilt: f64) -> Vec<[DVec3; 3]> {
+    let turn = bayleaf_core::math::DQuat::from_rotation_x(tilt.to_radians());
+    crate::gather::cuboid(half).into_iter().map(|t| t.map(|p| centre + turn * p)).collect()
+}
+
+fn floor_20() -> Vec<[DVec3; 3]> {
+    block(DVec3::new(0.0, -0.5, 0.0), DVec3::new(10.0, 0.5, 10.0), 0.0)
+}
+
+fn baked(triangles: Vec<[DVec3; 3]>, s: &BakeSettings) -> NavGrid {
+    bake(s, DVec3::new(-10.0, -1.0, -10.0), DVec3::new(10.0, 5.0, 10.0), &Geometry { triangles, shapes: Vec::new() }).unwrap()
+}
+
+/// How far the plane point `p` is inside the rectangle from `lo` to `hi` (0 or less: outside).
+fn inside(p: DVec2, lo: DVec2, hi: DVec2) -> f64 {
+    (p.x - lo.x).min(hi.x - p.x).min(p.y - lo.y).min(hi.y - p.y)
+}
+
+/// How far the plane point `p` is from the rectangle from `lo` to `hi` (0 inside).
+fn apart(p: DVec2, lo: DVec2, hi: DVec2) -> f64 {
+    (lo - p).max(p - hi).max(DVec2::ZERO).length()
+}
+
+/// Whether any stretch of the path passes into the rectangle grown by `grow`.
+fn crosses(points: &[DVec2], lo: DVec2, hi: DVec2, grow: f64) -> bool {
+    let (lo, hi) = (lo - DVec2::splat(grow), hi + DVec2::splat(grow));
+    points.windows(2).any(|w| (0..=50).any(|i| inside(w[0].lerp(w[1], f64::from(i) / 50.0), lo, hi) > 0.0))
+}
+
+#[test]
+fn a_path_goes_around_a_wall_and_keeps_the_agent_radius_from_it() {
+    let mut tris = floor_20();
+    // A wall across the middle, open at both ends.
+    tris.extend(block(DVec3::new(0.0, 1.0, 0.0), DVec3::new(6.0, 1.0, 0.25), 0.0));
+    let grid = baked(tris, &settings());
+    let (from, to) = (DVec3::new(0.0, 0.0, -5.0), DVec3::new(0.0, 0.0, 5.0));
+    let path = find_path(std::slice::from_ref(&grid), from, to, &[]).expect("a way round the wall");
+    let flat: Vec<DVec2> = path.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect();
+    let (lo, hi) = (DVec2::new(-6.0, -0.25), DVec2::new(6.0, 0.25));
+    assert!(!crosses(&flat, lo, hi, 0.3), "the path keeps clear of the wall: {flat:?}");
+    assert!(length(&path) > from.distance(to) + 6.0, "it goes round an end of the wall");
+    assert!(path.first().unwrap().position.distance(from) < 0.3 && path.last().unwrap().position.distance(to) < 0.3);
+    // No walkable cell is nearer the wall than the agent's radius (a little less, for the cells' size).
+    for cell in 0..grid.cells.len() {
+        let p = grid.position(cell);
+        if p.y < 0.5 {
+            assert!(apart(DVec2::new(p.x, p.z), lo, hi) >= 0.3, "cell at {p} is within the radius of the wall");
+        }
+    }
+}
+
+#[test]
+fn ground_steeper_than_max_slope_is_not_walkable() {
+    // A ramp from the floor up to a platform.
+    let ramp = |degrees: f64| {
+        let mut tris = floor_20();
+        let half = DVec3::new(1.5, 0.05, 3.0);
+        let rise = 3.0 * degrees.to_radians().sin();
+        tris.extend(block(DVec3::new(0.0, rise, 0.0), half, -degrees));
+        let top = rise * 2.0;
+        tris.extend(block(DVec3::new(0.0, top - 0.5, 3.0 * degrees.to_radians().cos() + 1.4), DVec3::new(2.0, 0.5, 1.5), 0.0));
+        (tris, top)
+    };
+    let reach_top = |degrees: f64| {
+        let (tris, top) = ramp(degrees);
+        let grid = baked(tris, &settings());
+        let on_ramp = (0..grid.cells.len()).any(|c| {
+            let p = grid.position(c);
+            p.y > 0.4 && p.y < top - 0.4 && p.x.abs() < 1.0
+        });
+        let goal = DVec3::new(0.0, top, 3.0 * degrees.to_radians().cos() + 1.4);
+        let path = find_path(std::slice::from_ref(&grid), DVec3::new(0.0, 0.0, -6.0), goal, &[]);
+        (on_ramp, path.is_some_and(|p| (p.last().unwrap().position.y - top).abs() < 0.3))
+    };
+    assert_eq!(reach_top(20.0), (true, true), "a gentle ramp is walked up");
+    assert_eq!(reach_top(50.0), (false, false), "a ramp steeper than Max Slope is not");
+}
+
+#[test]
+fn a_ledge_higher_than_the_step_height_is_not_climbed_but_a_low_step_is() {
+    let reachable = |height: f64| {
+        let mut tris = floor_20();
+        tris.extend(block(DVec3::new(0.0, height / 2.0, 5.0), DVec3::new(10.0, height / 2.0, 5.0), 0.0));
+        let grid = baked(tris, &settings());
+        find_path(std::slice::from_ref(&grid), DVec3::new(0.0, 0.0, -5.0), DVec3::new(0.0, height, 5.0), &[])
+            .is_some_and(|p| (p.last().unwrap().position.y - height).abs() < 0.2)
+    };
+    assert!(reachable(0.2));
+    assert!(!reachable(0.8));
+}
+
+#[test]
+fn a_link_joins_ground_baking_left_apart_and_a_path_crosses_it() {
+    // Two platforms with a gap between them.
+    let mut tris = block(DVec3::new(0.0, -0.5, -5.0), DVec3::new(4.0, 0.5, 4.0), 0.0);
+    tris.extend(block(DVec3::new(0.0, -0.5, 5.0), DVec3::new(4.0, 0.5, 4.0), 0.0));
+    let grid = baked(tris, &settings());
+    let grids = std::slice::from_ref(&grid);
+    let (from, to) = (DVec3::new(0.0, 0.0, -5.0), DVec3::new(0.0, 0.0, 5.0));
+    assert!(find_path(grids, from, to, &[]).is_none(), "the gap parts them");
+    let jump = Link { from: DVec3::new(0.0, 0.0, -0.5), to: DVec3::new(0.0, 0.0, 0.5), both_ways: false, kind: LinkKind::Jump };
+    let path = find_path(grids, from, to, &[jump]).expect("across the link");
+    assert!(path.iter().any(|w| w.link == Some(LinkKind::Jump)));
+    assert!(find_path(grids, to, from, &[jump]).is_none(), "a one-way link is not crossed back");
+}
+
+#[test]
+fn flat_ground_goes_around_2d_colliders() {
+    let s = BakeSettings { flat: true, ..settings() };
+    let wall = Shape2::Polygon(vec![DVec2::new(-6.0, -0.25), DVec2::new(6.0, -0.25), DVec2::new(6.0, 0.25), DVec2::new(-6.0, 0.25)]);
+    let geometry = Geometry { triangles: Vec::new(), shapes: vec![wall, Shape2::Circle(DVec2::new(8.0, 0.0), 0.5)] };
+    let grid = bake(&s, DVec3::new(-10.0, -10.0, 0.0), DVec3::new(10.0, 10.0, 1.0), &geometry).unwrap();
+    let path = find_path(std::slice::from_ref(&grid), DVec3::new(0.0, -5.0, 0.0), DVec3::new(0.0, 5.0, 0.0), &[]).expect("a way round");
+    let flat: Vec<DVec2> = path.iter().map(|w| w.position.truncate()).collect();
+    assert!(!crosses(&flat, DVec2::new(-6.0, -0.25), DVec2::new(6.0, 0.25), 0.3), "{flat:?}");
+    assert!(path.iter().all(|w| w.position.z == 0.0), "flat paths stay on the plane");
+}
+
+fn walk(crowd: &mut Crowd<u32>, grids: &[NavGrid], seconds: f64) -> f64 {
+    let mut nearest = f64::INFINITY;
+    for _ in 0..(seconds * 60.0) as usize {
+        crowd.step(grids, 1.0 / 60.0);
+        let a = crowd.agents[&1].position;
+        let b = crowd.agents[&2].position;
+        nearest = nearest.min(DVec2::new(a.x - b.x, a.z - b.z).length());
+    }
+    nearest
+}
+
+#[test]
+fn agents_walking_at_each_other_step_aside_and_both_arrive() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let run = |avoid: bool| {
+        let params = AgentParams { speed: 3.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: avoid };
+        let mut crowd = Crowd::new();
+        crowd.place(1u32, params, DVec3::new(0.0, 0.0, -6.0));
+        crowd.place(2u32, params, DVec3::new(0.0, 0.0, 6.0));
+        assert!(crowd.move_to(1, DVec3::new(0.0, 0.0, 6.0), grids, &[]));
+        assert!(crowd.move_to(2, DVec3::new(0.0, 0.0, -6.0), grids, &[]));
+        let nearest = walk(&mut crowd, grids, 12.0);
+        (nearest, crowd.agents[&1].status, crowd.agents[&2].status, crowd.agents[&1].position)
+    };
+    let (nearest, one, two, at) = run(true);
+    assert!(nearest > 0.6, "they kept apart (nearest {nearest})");
+    assert_eq!((one, two), (Status::Arrived, Status::Arrived));
+    assert!(at.distance(DVec3::new(0.0, 0.0, 6.0)) < 0.3);
+    let (through, ..) = run(false);
+    assert!(through < nearest, "without avoidance they come closer");
+}
+
+#[test]
+fn an_agent_follows_its_path_round_a_wall_and_stays_on_the_ground() {
+    let mut tris = floor_20();
+    tris.extend(block(DVec3::new(0.0, 1.0, 0.0), DVec3::new(6.0, 1.0, 0.25), 0.0));
+    let grid = baked(tris, &settings());
+    let grids = std::slice::from_ref(&grid);
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, DVec3::new(0.0, 0.0, -5.0));
+    assert!(crowd.move_to(1, DVec3::new(0.0, 0.0, 5.0), grids, &[]));
+    for _ in 0..(15 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+        let p = crowd.agents[&1].position;
+        assert!(inside(DVec2::new(p.x, p.z), DVec2::new(-6.0, -0.25), DVec2::new(6.0, 0.25)) < 0.0, "it walked into the wall at {p}");
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+}
+
+#[test]
+fn a_baked_file_reads_back_the_same_and_damaged_files_are_refused() {
+    let mut tris = floor_20();
+    tris.extend(block(DVec3::new(2.0, 1.0, 0.0), DVec3::new(1.0, 1.0, 1.0), 0.0));
+    let grid = baked(tris, &settings());
+    let bytes = grid.to_bytes();
+    assert_eq!(NavGrid::from_bytes(&bytes).unwrap(), grid);
+    for cut in [0, 3, 10, 40, bytes.len() / 2, bytes.len() - 1] {
+        assert!(NavGrid::from_bytes(&bytes[..cut]).is_err(), "cut at {cut}");
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(NavGrid::from_bytes(&longer).is_err());
+    // Hostile bytes: every single changed byte reads or is refused without a crash, and what
+    // reads can be searched.
+    for at in (0..bytes.len()).step_by(97) {
+        for value in [0u8, 0x7f, 0xff] {
+            let mut bad = bytes.clone();
+            bad[at] = value;
+            if let Ok(read) = NavGrid::from_bytes(&bad) {
+                let _ = find_path(std::slice::from_ref(&read), DVec3::new(-5.0, 0.0, -5.0), DVec3::new(5.0, 0.0, 5.0), &[]);
+            }
+        }
+    }
+}

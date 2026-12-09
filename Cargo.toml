@@ -30,6 +30,7 @@ bayleaf-script = { path = "crates/script" }
 bayleaf-script-sdk = { path = "crates/script-sdk" }
 bayleaf-particles = { path = "crates/particles" }
 bayleaf-streaming = { path = "crates/streaming" }
+bayleaf-navigation = { path = "crates/navigation" }
 bayleaf-engine = { path = "crates/engine" }
 bayleaf-ui-egui = { path = "crates/ui-egui" }
 bayleaf-automation = { path = "crates/automation" }

@@ -1,0 +1,308 @@
+//! Agents: each follows its path at its speed, and steps aside for the others. Avoidance looks a
+//! short time ahead: for each agent near, it works out when the two would come closest at their
+//! present velocities, and if they would touch before then, turns away from where the other will
+//! be, the more the sooner (head on, both keep to their right). Agents that overlap are pushed
+//! apart. Every move stays on the walkable cells: one that would leave them slides along the edge.
+
+use std::collections::BTreeMap;
+
+use bayleaf_core::math::{DVec2, DVec3};
+
+use crate::grid::NavGrid;
+use crate::path::{self, Link, LinkKind, Waypoint};
+
+/// How an agent moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgentParams {
+    pub speed: f64,
+    pub acceleration: f64,
+    pub radius: f64,
+    pub stopping_distance: f64,
+    pub avoid_others: bool,
+}
+
+/// Where an agent is in going somewhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    /// Not asked to go anywhere, or stopped.
+    #[default]
+    Idle,
+    /// On its way.
+    Moving,
+    /// It reached the point it was asked to go to.
+    Arrived,
+    /// There is no way to the point it was asked to go to.
+    NoPath,
+}
+
+impl Status {
+    /// Its name in commands and the script ABI's number for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Moving => "moving",
+            Self::Arrived => "arrived",
+            Self::NoPath => "noPath",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Idle => 0,
+            Self::Moving => 1,
+            Self::Arrived => 2,
+            Self::NoPath => 3,
+        }
+    }
+}
+
+/// A leap or walk across a link.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Crossing {
+    from: DVec3,
+    to: DVec3,
+    kind: LinkKind,
+    /// 0 to 1 along it.
+    done: f64,
+    seconds: f64,
+}
+
+/// One agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Agent {
+    pub params: AgentParams,
+    pub position: DVec3,
+    pub velocity: DVec3,
+    pub status: Status,
+    pub target: Option<DVec3>,
+    pub path: Vec<Waypoint>,
+    /// The corner it heads for.
+    next: usize,
+    /// The grid and cell it stands on.
+    grid: Option<(usize, usize)>,
+    crossing: Option<Crossing>,
+}
+
+impl Agent {
+    pub fn new(params: AgentParams, position: DVec3) -> Self {
+        Self { params, position, velocity: DVec3::ZERO, status: Status::Idle, target: None, path: Vec::new(), next: 0, grid: None, crossing: None }
+    }
+
+    /// The corners left to go, from where it is.
+    pub fn remaining(&self) -> Vec<DVec3> {
+        std::iter::once(self.position).chain(self.path.iter().skip(self.next).map(|w| w.position)).collect()
+    }
+}
+
+/// Every agent, by the key of its object.
+#[derive(Clone, Debug, Default)]
+pub struct Crowd<K: Ord + Copy> {
+    pub agents: BTreeMap<K, Agent>,
+}
+
+/// How far ahead avoidance looks, in seconds.
+const HORIZON: f64 = 1.5;
+
+impl<K: Ord + Copy> Crowd<K> {
+    pub fn new() -> Self {
+        Self { agents: BTreeMap::new() }
+    }
+
+    /// Adds an agent, or updates how it moves and where it is when it is not on its way.
+    pub fn place(&mut self, key: K, params: AgentParams, position: DVec3) {
+        let agent = self.agents.entry(key).or_insert_with(|| Agent::new(params, position));
+        agent.params = params;
+        if agent.status != Status::Moving {
+            agent.position = position;
+        }
+    }
+
+    /// Asks the agent `key` to go to `to`: finds its path now. False when it has none.
+    pub fn move_to(&mut self, key: K, to: DVec3, grids: &[NavGrid], links: &[Link]) -> bool {
+        let Some(agent) = self.agents.get_mut(&key) else { return false };
+        agent.target = Some(to);
+        agent.crossing = None;
+        agent.next = 1;
+        match path::find_path(grids, agent.position, to, links) {
+            Some(found) => {
+                agent.path = found;
+                agent.status = Status::Moving;
+                agent.grid = path::grid_at(grids, agent.position);
+                true
+            }
+            None => {
+                agent.path.clear();
+                agent.status = Status::NoPath;
+                agent.velocity = DVec3::ZERO;
+                false
+            }
+        }
+    }
+
+    /// Stops the agent where it is.
+    pub fn stop(&mut self, key: K) {
+        if let Some(agent) = self.agents.get_mut(&key) {
+            agent.status = Status::Idle;
+            agent.path.clear();
+            agent.target = None;
+            agent.crossing = None;
+            agent.velocity = DVec3::ZERO;
+        }
+    }
+
+    /// Moves every agent on by `dt` seconds.
+    pub fn step(&mut self, grids: &[NavGrid], dt: f64) {
+        if dt <= 0.0 {
+            return;
+        }
+        let snapshot: Vec<(K, DVec3, DVec3, f64, bool)> =
+            self.agents.iter().map(|(k, a)| (*k, a.position, a.velocity, a.params.radius, a.crossing.is_none())).collect();
+        for (key, agent) in &mut self.agents {
+            if agent.status != Status::Moving {
+                agent.velocity = DVec3::ZERO;
+                continue;
+            }
+            if agent.crossing.is_some() {
+                cross(agent, grids, dt);
+                continue;
+            }
+            let Some(grid) = agent.grid.and_then(|(g, _)| grids.get(g)) else {
+                agent.status = Status::NoPath;
+                continue;
+            };
+            let desired = desired(agent, grid);
+            let others = snapshot.iter().filter(|(k, _, _, _, ground)| k != key && *ground).map(|(_, p, v, r, _)| (*p, *v, *r));
+            let steer = if agent.params.avoid_others { avoid(agent, grid, desired, others) } else { desired };
+            let change = steer - agent.velocity;
+            let most = agent.params.acceleration * dt;
+            agent.velocity += if change.length() > most { change.normalize() * most } else { change };
+            advance(agent, grids, dt);
+        }
+    }
+}
+
+/// The velocity that heads the agent for its next corner, slowing to stop at the last; it passes
+/// corners it has reached, and starts across a link when the next corner is a link's far end (it
+/// has reached the link's start, the corner before).
+fn desired(agent: &mut Agent, grid: &NavGrid) -> DVec3 {
+    loop {
+        let Some(corner) = agent.path.get(agent.next).copied() else {
+            agent.status = Status::Arrived;
+            return DVec3::ZERO;
+        };
+        if let Some(kind) = corner.link {
+            let seconds = (agent.position.distance(corner.position) / agent.params.speed).max(0.3);
+            agent.crossing = Some(Crossing { from: agent.position, to: corner.position, kind, done: 0.0, seconds });
+            return DVec3::ZERO;
+        }
+        let last = agent.next + 1 == agent.path.len();
+        let flat = grid.plane(corner.position) - grid.plane(agent.position);
+        let distance = flat.length();
+        let close = if last { agent.params.stopping_distance.max(0.01) } else { (agent.params.radius * 0.5).max(grid.cell * 0.5) };
+        if distance <= close {
+            agent.next += 1;
+            if last {
+                agent.status = Status::Arrived;
+                return DVec3::ZERO;
+            }
+            continue;
+        }
+        let mut speed = agent.params.speed;
+        if last {
+            // Slows down so it stops at the point, not past it.
+            speed = speed.min((2.0 * agent.params.acceleration * distance).sqrt());
+        }
+        return grid.along(flat / distance * speed);
+    }
+}
+
+/// The velocity `want` turned away from the agents it would run into within [`HORIZON`].
+fn avoid(agent: &Agent, grid: &NavGrid, want: DVec3, others: impl Iterator<Item = (DVec3, DVec3, f64)>) -> DVec3 {
+    let here = grid.plane(agent.position);
+    let mine = grid.plane(want);
+    let speed = agent.params.speed;
+    let mut push = DVec2::ZERO;
+    for (position, velocity, radius) in others {
+        let apart = grid.plane(position) - here;
+        let reach = agent.params.radius + radius;
+        let distance = apart.length();
+        if distance > reach + speed * HORIZON {
+            continue;
+        }
+        if distance < reach {
+            // Overlapping: straight apart (to the right when exactly on top of each other).
+            let away = if distance > 1e-9 { -apart / distance } else { DVec2::new(1.0, 0.0) };
+            push += away * speed * (reach - distance) / reach.max(1e-6) * 2.0;
+            continue;
+        }
+        let relative = mine - grid.plane(velocity);
+        let rel_sq = relative.length_squared();
+        if rel_sq < 1e-9 {
+            continue;
+        }
+        let t = (apart.dot(relative) / rel_sq).clamp(0.0, HORIZON);
+        let miss = apart - relative * t;
+        let gap = miss.length();
+        if gap >= reach {
+            continue;
+        }
+        // Away from where the other will be; head on, to the right of the way it goes.
+        let side = if gap > reach * 0.05 { -miss / gap } else { DVec2::new(relative.y, -relative.x).normalize_or_zero() };
+        push += side * speed * (1.0 - gap / reach) * (1.0 - t / HORIZON);
+    }
+    let out = mine + push;
+    let out = if out.length() > speed { out.normalize() * speed } else { out };
+    grid.along(out)
+}
+
+/// Moves the agent by its velocity, keeping it on the walkable cells (sliding along an edge).
+fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
+    let Some((g, cell)) = agent.grid else { return };
+    let Some(grid) = grids.get(g) else { return };
+    let moved = grid.plane(agent.velocity) * dt;
+    let from = agent.position;
+    let tries = [moved, DVec2::new(moved.x, 0.0), DVec2::new(0.0, moved.y)];
+    for (i, step) in tries.into_iter().enumerate() {
+        if step.length_squared() <= 0.0 {
+            continue;
+        }
+        let to = grid.world(grid.plane(from) + step, grid.height_of(from));
+        if let Some(reached) = grid.straight(cell, from, to) {
+            agent.position = grid.on_floor(reached, to);
+            agent.grid = Some((g, reached));
+            if i > 0 {
+                // Sliding along an edge keeps only the part of the velocity along it.
+                agent.velocity = grid.along(step / dt);
+            }
+            return;
+        }
+    }
+    agent.velocity = DVec3::ZERO;
+}
+
+/// Moves the agent along the link it is crossing; a jump goes up and down in an arc.
+fn cross(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
+    let Some(mut c) = agent.crossing else { return };
+    c.done = (c.done + dt / c.seconds).min(1.0);
+    let mut at = c.from.lerp(c.to, c.done);
+    let flat = agent.grid.and_then(|(g, _)| grids.get(g)).is_some_and(|g| g.flat);
+    if c.kind == LinkKind::Jump && !flat {
+        let rise = 0.25 * c.from.distance(c.to) + 0.5 * (c.to.y - c.from.y).abs();
+        at.y += 4.0 * rise * c.done * (1.0 - c.done);
+    }
+    agent.velocity = (c.to - c.from) / c.seconds;
+    agent.position = at;
+    if c.done >= 1.0 {
+        agent.crossing = None;
+        agent.next += 1;
+        agent.grid = path::grid_at(grids, c.to);
+        if let Some((g, cell)) = agent.grid
+            && let Some(grid) = grids.get(g)
+        {
+            agent.position = grid.on_floor(cell, c.to);
+        }
+        agent.velocity = DVec3::ZERO;
+    } else {
+        agent.crossing = Some(c);
+    }
+}

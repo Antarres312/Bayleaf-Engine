@@ -87,6 +87,9 @@
         "audioSource": {"clip": "sounds/hum.ogg", "volume": 0.8, "looping": true, "playOnStart": true, "spatial": false, "range": 30},
         "interface": {"layout": "ui/hud.bui", "visible": true, "order": -5, "space": "world", "size": [2, 1], "pointsPerUnit": 200, "faceCamera": true},
         "streamedArea": {"scene": "scenes/far.bscene", "loadDistance": 100.5, "keepMargin": 20},
+        "navigationArea": {"size": [30, 8, 30], "flat": false, "agentRadius": 0.5, "agentHeight": 2, "maxSlope": 35, "stepHeight": 0.3, "cellSize": 0.25, "baked": "scenes/main navigation.bnav"},
+        "navigationAgent": {"speed": 4, "acceleration": 10, "radius": 0.5, "stoppingDistance": 0.2, "avoidOthers": false, "faceMovement": true},
+        "navigationLink": {"kind": "door", "end": [0, 0.5, -3], "bothWays": false, "open": true},
         "particleEmitter": {
           "playing": true, "looping": true, "duration": 5, "rate": 10, "burst": 3, "maxParticles": 500, "shape": "surface", "radius": 0.2, "angle": 25,
           "boxSize": [1, 1, 1], "lifetime": [1.5, 2.5], "speed": [1, 2], "gravity": 0.000001, "drag": 0, "startSize": 0.2, "middleSize": 0.25, "endSize": 0.1,
