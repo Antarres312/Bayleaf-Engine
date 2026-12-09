@@ -567,10 +567,19 @@ Y, while the characters share a folder and the sounds another.
   model's materials, their images) unless another pack the pack builds on already has it. One base
   pack holds what the main scene needs and every file no pack names, and is always there. The
   Project panel filters by pack and shows a file's packs; `pack.*` commands do the same for agents.
+  (Done: Project Settings > Packs names them and what each builds on (project format 18, the
+  project file's `packs`, where the tags are kept too); the Inspector's Packs section, the Project
+  panel's pack filter, packs beside each file and its Packs menu on the files picked with Ctrl;
+  `pack.list`, `pack.create`, `pack.delete`, `pack.rename`, `pack.buildsOn`, `pack.tag`, `pack.of`.)
 - **A scene's packs.** A scene lists the packs it needs (its settings, saved in the scene file).
   Loading it (as the game starts, from a script, by a Streamed Area) first loads those of them not
   yet there, on worker threads, and the scene starts when they have arrived; its progress can be
   read for a loading screen. Unloading the scene lets them go.
+  (Done: Scene Settings lists them (scene format 53, `settings.packs`, also through
+  `scene.settings.set`), renaming or deleting a pack follows into every scene, and in an exported
+  game loading a scene (as the game starts, and from scripts) first loads the pack holding the scene
+  and those it lists, and loading another in its place or unloading it lets them go. Still to come:
+  loading on worker threads with progress for a loading screen, and Streamed Areas loading packs.)
 - **Loading and unloading by hand.** Scripts (SDK calls and visual script nodes) and agents load a
   pack ahead (before a level, behind a menu), read its progress, wait for it, and unload it. A pack
   stays while anything holds it (a scene, a script's load); when the last lets go, its files are
@@ -578,6 +587,7 @@ Y, while the characters share a folder and the sounds another.
   refused, saying which scene. Within a loaded pack, files still load when first needed and are freed
   when nothing uses them, within memory budgets for images, models and sounds, the profiler showing
   what is loaded, by pack, and its size.
+  (Still to come: all of it; the engine keeps who holds each loaded pack, which this builds on.)
 - **Checking what scenes use.** The editor works out every file a scene uses: through its objects,
   prefabs, materials, models, interfaces, animations, data files, script properties and visual
   script nodes that name a file. A check (a panel, `pack.check` for agents, and part of the export
@@ -586,11 +596,21 @@ Y, while the characters share a folder and the sounds another.
   seen ahead: playing in the editor with packs as exported (a toggle) loads only what the scene's
   packs hold, and a file asked for from a pack not loaded is an error in the console that names the
   file and the packs that have it.
+  (Done: `asset.uses` and the walk behind it, following materials, models (glTF, OBJ and its
+  materials), prefabs, interfaces, data files, visual scripts and import settings; the export check
+  names a missing file and what it is used through; `pack.check`, also in the export check and
+  Project Settings > Packs, with a way to tag the file. Still to come: the play-as-exported toggle and
+  the console error naming the packs that hold a file.)
 - **Packs on disk.** Each pack exports to its own file, with a table of contents at its start and
   each file compressed on its own, read in parts and never whole (the web reads them by range). A
   file in several packs goes once into a shared pack that they build on, or is copied into each,
   as the project chooses; the export report lists every pack's size and what it holds, largest
   first.
+  (Done: `packs/<name>.pack` beside the base `game.pack`, a table of contents first and each file
+  compressed on its own (deflate, `miniz_oxide`); the player reads the table and each file only when
+  asked, and opens a pack only when loaded; the export report's `packs`. Still to come: reading by
+  range on the web (its packs are read whole), and the shared-pack-or-copy choice: a file two packs
+  hold that neither builds on is copied into both.)
 - **Packs added later.** Packs installed after the game (extra content) that it finds and opens,
   their scenes then listed; updates that replace only the packs that changed, each pack carrying a
   version and a hash of its contents so the game refuses one that does not match.
