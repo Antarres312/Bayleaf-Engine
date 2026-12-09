@@ -6,7 +6,7 @@ use bayleaf_graph::{Graph, Link, PinRef, VariableType};
 use serde_json::{Value, json};
 
 use crate::catalog::item_value;
-use crate::{Action, CATALOG, Find, HearingSpec, Runner, SightSpec, Status, Steer, Tree, Val, World, compile};
+use crate::{Action, Answer, CATALOG, Find, HearingSpec, Runner, SightSpec, Status, Steer, Tree, Val, World, compile};
 
 const ME: StableId = StableId::from_u128(1);
 const OTHER: StableId = StableId::from_u128(2);
@@ -23,6 +23,8 @@ struct Fake {
     steer: Option<Steer>,
     acts: Vec<Action>,
     spawned: u128,
+    /// The scripts answer a call by keeping twice the tree's `hits` in `result`, and finishing.
+    doubles: bool,
 }
 
 impl World for Fake {
@@ -70,6 +72,15 @@ impl World for Fake {
         };
         self.acts.push(action);
         Ok(made)
+    }
+
+    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+        self.act(me, Action::Call { function: function.to_owned() })?;
+        if !self.doubles {
+            return Ok(Vec::new());
+        }
+        let hits = values.iter().find(|(n, _)| n == "hits").map_or(0.0, |(_, v)| v.number());
+        Ok(vec![Answer::Set("result".to_owned(), Val::Number(hits * 2.0)), Answer::Finish(true)])
     }
 }
 
@@ -484,6 +495,28 @@ fn run_function_waits_for_the_script_to_finish_it() {
     runner.finish_task(false);
     ticks(&mut runner, &mut world, 0.3, 1, 0.1);
     assert_eq!(runner.status_of(call), Some((Status::Failed, false)), "the script said it failed");
+}
+
+/// A function's inputs are the tree's values as they are when it is called, and what the script
+/// keeps and says while it runs counts at once: a Sequence goes on in the same tick.
+#[test]
+fn run_function_reads_the_values_now_and_its_outputs_count_at_once() {
+    let mut b = Build::new();
+    b.value("hits", VariableType::WholeNumber, Some(json!(1)));
+    b.value("result", VariableType::Number, None);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, &[sequence]);
+    let set = b.named("setValue", "hits", json!({ "value": 3 }));
+    let call = b.node("runFunction", json!({ "function": "double", "finish": "When the Script Says" }));
+    let after = b.node("sendEvent", json!({ "event": "after" }));
+    b.under(sequence, &[set, call, after]);
+    let mut runner = Runner::new(b.tree(), 1);
+    let mut world = Fake { doubles: true, ..Fake::with_me() };
+    ticks(&mut runner, &mut world, 0.0, 1, 0.1);
+    assert_eq!(runner.value("result"), Some(Val::Number(6.0)), "the function saw hits as Set Value left it");
+    assert_eq!(runner.status_of(call), Some((Status::Succeeded, false)), "finished while it was called");
+    assert_eq!(world.events(), vec!["after".to_owned()], "the Sequence went on in the same tick");
 }
 
 #[test]

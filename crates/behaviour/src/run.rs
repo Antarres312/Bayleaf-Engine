@@ -67,6 +67,15 @@ pub enum Action {
     Call { function: String },
 }
 
+/// What a script said back while running a function the tree called (Run Function).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// Keep a value in a tree value: a function's output.
+    Set(String, Val),
+    /// Finish the Run Function waiting for it, with success or failure.
+    Finish(bool),
+}
+
 /// What the tree sees of the world, and how it acts on it.
 pub trait World {
     /// Where an object is, in the world; `None` when it is gone.
@@ -81,6 +90,13 @@ pub trait World {
     fn hearing(&mut self, me: StableId, spec: &HearingSpec, since: f64) -> Option<(Option<StableId>, [f32; 3])>;
     /// Does what the tree asks; a spawn answers with the new object. An error fails the task.
     fn act(&mut self, me: StableId, action: Action) -> Result<Option<StableId>, String>;
+    /// Calls a function of `me`'s scripts (Run Function), which read the tree's `values` as they
+    /// are now; gives what the scripts said back while it ran. By default it asks
+    /// [`act`](World::act) for [`Action::Call`] and hears nothing back.
+    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+        let _ = values;
+        self.act(me, Action::Call { function: function.to_owned() }).map(|_| Vec::new())
+    }
 }
 
 /// Most node runs in one tick, so a tree whose tasks all finish at once cannot hold up the step.
@@ -567,9 +583,24 @@ impl Runner {
             Kind::RunFunction { function, wait } => {
                 if entering {
                     self.told = None;
-                    if let Err(error) = cx.world.act(cx.me, Action::Call { function: function.clone() }) {
-                        self.messages.push(error);
-                        return Status::Failed;
+                    let values: Vec<(String, Val)> = self.values.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                    match cx.world.call(cx.me, function, &values) {
+                        Ok(answers) => {
+                            for answer in answers {
+                                match answer {
+                                    Answer::Set(name, value) => {
+                                        if let Err(error) = self.set_value(&name, value) {
+                                            self.messages.push(error);
+                                        }
+                                    }
+                                    Answer::Finish(succeeded) => self.told = Some(succeeded),
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            self.messages.push(error);
+                            return Status::Failed;
+                        }
                     }
                     if !wait {
                         return Status::Succeeded;

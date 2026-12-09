@@ -5025,6 +5025,76 @@ fn a_behaviour_tree_sees_walks_to_what_it_sees_and_shares_its_values_with_script
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Run Function: the script reads the tree's values as they are when it is called, and what it
+/// sets and finishes while it runs counts at once, so the Sequence goes on in the same tick.
+#[test]
+fn run_function_reads_the_tree_now_and_what_the_script_sets_counts_in_the_same_tick() {
+    use bayleaf_behaviour::CATALOG as C;
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    // On call:aim it keeps twice the tree's x in y, and finishes the task.
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "tree_number" (func $get (param i32 i32 i32) (result f64)))
+            (import "bayleaf" "tree_set_number" (func $set (param i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "tree_finish" (func $finish (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "call:aim") (data (i32.const 120) "x") (data (i32.const 130) "y")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 8))
+                (then
+                  (drop (call $set (call $me) (i32.const 130) (i32.const 1) (f64.mul (call $get (call $me) (i32.const 120) (i32.const 1)) (f64.const 2))))
+                  (drop (call $finish (call $me) (i32.const 1)))))))"#,
+    )
+    .unwrap();
+    let mut g = Graph::empty(&C);
+    for name in ["x", "y", "z"] {
+        g.add_variable(name, VariableType::Number, Some(json!(0.0))).unwrap();
+    }
+    let item = bayleaf_behaviour::catalog::item_value(VariableType::Number);
+    let mut y = 0.0;
+    let mut add = |g: &mut Graph, kind: &str, values: Value| {
+        y += 100.0;
+        let id = g.add_node(&C, kind, [0.0, y]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            g.set_value(&C, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let root = add(&mut g, "root", json!({}));
+    let sequence = add(&mut g, "sequence", json!({}));
+    let set_x = add(&mut g, "setValue", json!({"name": "x", "item": item, "value": 5.0}));
+    let call = add(&mut g, "runFunction", json!({"function": "aim", "finish": "When the Script Says"}));
+    let set_z = add(&mut g, "setValue", json!({"name": "z", "item": item}));
+    let read_y = add(&mut g, "value", json!({"name": "y", "item": item}));
+    let link =
+        |g: &mut Graph, from: u32, out: &str, to: u32, input: &str| g.connect(&C, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    link(&mut g, root, "child", sequence, "parent");
+    for child in [set_x, call, set_z] {
+        link(&mut g, sequence, "children", child, "parent");
+    }
+    link(&mut g, read_y, "value", set_z, "value");
+    let dir = std::env::temp_dir().join(format!("bayleaf-run-function-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("aim.bbehaviour"), g.to_json()).unwrap();
+    std::fs::write(dir.join("aim.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "aim.bbehaviour", "rate": 0});
+    let archer = create(&registry, &mut session, json!({"name": "Archer", "components": {"behaviourTree": tree, "scripts": [{"module": "aim.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("range.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": archer})).unwrap();
+    assert_eq!(report["values"]["y"], json!(10.0), "the script read x as Set Value left it: {report}");
+    assert_eq!(report["values"]["z"], json!(10.0), "the Sequence went on with y in the same tick: {report}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Navigation: baking writes the area's file and names it, a path goes round a wall, and an agent a
 /// script sends (`nav_move_to`) walks round it to the point, while the script reads its status and
 /// finds paths itself (`nav_status`, `nav_path`).
@@ -5115,6 +5185,77 @@ fn navigation_bakes_finds_a_way_round_a_wall_and_agents_walk_it() {
     let back = session.scene().get::<bayleaf_scene::components::Transform>(walker).unwrap().position;
     assert_eq!(back, [0.0, 0.0, -6.0], "stopping play puts it back");
     assert!(registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [0, 0, 0]})).is_err(), "agents move only in play");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A behaviour tree's Move To on baked ground goes round a wall it could not walk through: a
+/// Character walks the path (physics would stop it at the wall), an object without one is moved
+/// along it and never through the wall, and a Navigation Agent is sent along it by its agent. When
+/// the target moves to the other side, they find a new way back.
+#[cfg(all(feature = "navigation", feature = "physics"))]
+#[test]
+fn move_to_walks_round_a_wall_on_baked_ground_and_finds_a_new_way_when_the_target_moves() {
+    use bayleaf_behaviour::CATALOG as C;
+    use bayleaf_core::StableId;
+    use bayleaf_graph::{Graph, Link, PinRef};
+    let mut g = Graph::empty(&C);
+    let root = g.add_node(&C, "root", [0.0, 0.0]).unwrap();
+    let walk = g.add_node(&C, "moveTo", [0.0, 100.0]).unwrap();
+    let find = g.add_node(&C, "findObject", [-200.0, 100.0]).unwrap();
+    g.set_value(&C, walk, "speed", json!(3.0)).unwrap();
+    g.set_value(&C, walk, "within", json!(0.5)).unwrap();
+    g.set_value(&C, find, "find", json!("Name")).unwrap();
+    g.set_value(&C, find, "what", json!("Goal")).unwrap();
+    g.connect(&C, Link { from: PinRef::new(root, "child"), to: PinRef::new(walk, "parent") }).unwrap();
+    g.connect(&C, Link { from: PinRef::new(find, "object"), to: PinRef::new(walk, "target") }).unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-move-to-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("go.bbehaviour"), g.to_json()).unwrap();
+
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    let tree = json!({"tree": "go.bbehaviour", "rate": 10});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"collider": collider, "transform": placed([0.0, 1.0, 0.0], [12.0, 2.0, 0.5])}}));
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let goal = create(&registry, &mut session, json!({"name": "Goal", "components": {"transform": placed([0.0, 0.0, 6.0], [1.0, 1.0, 1.0])}}));
+    let mut add = |name: &str, x: f64, more: Value| {
+        let mut components = json!({"behaviourTree": tree, "transform": placed([x, 0.95, -6.0], [1.0, 1.0, 1.0])});
+        for (k, v) in more.as_object().unwrap() {
+            components[k] = v.clone();
+        }
+        StableId::parse_hex(&create(&registry, &mut session, json!({"name": name, "components": components}))).unwrap()
+    };
+    let guard = add("Guard", 0.0, json!({"characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3}}));
+    let ghost = add("Ghost", 2.0, json!({}));
+    let scout = add("Scout", -2.0, json!({"navigationAgent": {}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+
+    let at =
+        |session: &Session, id: StableId| bayleaf_core::math::DVec3::from(session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position);
+    let from_goal = |session: &Session, id: StableId, z: f64| (at(session, id) * bayleaf_core::math::DVec3::new(1.0, 0.0, 1.0)).distance([0.0, 0.0, z].into());
+    let in_wall = |p: bayleaf_core::math::DVec3| p.x.abs() < 6.0 && p.z.abs() < 0.25;
+    let mut agent_took_it = false;
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    for _ in 0..240 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+        assert!(!in_wall(at(&session, ghost)), "the object without a Character is moved round the wall, not through it: {:?}", at(&session, ghost));
+        agent_took_it |= crate::navigation::status(&session, scout) == Some("moving");
+    }
+    for (name, id) in [("Guard", guard), ("Ghost", ghost), ("Scout", scout)] {
+        assert!(from_goal(&session, id, 6.0) < 1.0, "{name} went round the wall to its target: {:?}", at(&session, id));
+    }
+    assert!(agent_took_it, "the Navigation Agent took its object there");
+
+    // The target goes back past the wall: a new way is found.
+    let value = json!({"position": [0, 0, -6], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": goal, "component": "transform", "value": value})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 240})).unwrap();
+    assert!(from_goal(&session, guard, -6.0) < 1.0, "the Guard followed its target round the wall again: {:?}", at(&session, guard));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
 
