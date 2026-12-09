@@ -197,6 +197,16 @@ pub const MODULES: &[Module] = &[
         commands: &["stream.areas", "stream.wait", "stream.split"],
         built: cfg!(feature = "streaming"),
     },
+    Module {
+        id: "terrain",
+        name: "Terrain",
+        description: "Ground sculpted and painted with material layers in the Scene view, drawn in chunks and colliding in 3D Physics; and trees, grass and rocks scattered over it or anywhere",
+        needs: &["render3d"],
+        components: &["terrain", "scatter"],
+        nodes: &[],
+        commands: crate::terrain_cmds::IDS,
+        built: cfg!(feature = "terrain"),
+    },
 ];
 
 /// The scene a new project starts with.

@@ -1,0 +1,243 @@
+{
+  "format": "bayleaf.scene",
+  "version": 52,
+  "objects": [
+    {
+      "id": "00000000000000000000000000000101",
+      "parent": null,
+      "components": {
+        "name": "Ground",
+        "scatter": {
+          "area": [
+            10.0,
+            10.0
+          ],
+          "layers": [
+            {
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "density": 0.5,
+              "fade": [
+                80.0,
+                120.0
+              ],
+              "followSlope": false,
+              "maxSlope": 30.0,
+              "model": "models/pine.glb",
+              "name": "Pines",
+              "onLayer": "Grass",
+              "scale": [
+                0.800000011920929,
+                1.399999976158142
+              ],
+              "shape": "cube"
+            },
+            {
+              "color": [
+                0.5,
+                0.5,
+                0.5,
+                1.0
+              ],
+              "density": 2.0,
+              "fade": [
+                30.0,
+                40.0
+              ],
+              "followSlope": true,
+              "maxSlope": 60.0,
+              "model": "",
+              "name": "Stones",
+              "onLayer": "",
+              "scale": [
+                0.20000000298023224,
+                0.5
+              ],
+              "shape": "sphere"
+            }
+          ],
+          "painted": [
+            [
+              0.0,
+              1.5,
+              2.0,
+              -3.25,
+              90.0,
+              1.100000023841858
+            ],
+            [
+              1.0,
+              -4.0,
+              0.5,
+              6.0,
+              0.0,
+              0.30000001192092896
+            ]
+          ],
+          "seed": 42
+        },
+        "terrain": {
+          "chunkCells": 16,
+          "collision": false,
+          "height": 24.5,
+          "heights": "scenes/level-terrain.bterrain",
+          "layers": [
+            {
+              "color": [
+                0.30000001192092896,
+                0.5,
+                0.20000000298023224,
+                1.0
+              ],
+              "image": "images/grass.png",
+              "name": "Grass",
+              "roughness": 0.8999999761581421,
+              "tiling": 6.0
+            },
+            {
+              "color": [
+                0.4000000059604645,
+                0.4000000059604645,
+                0.3799999952316284,
+                1.0
+              ],
+              "image": "",
+              "name": "Rock",
+              "roughness": 0.699999988079071,
+              "tiling": 3.5
+            },
+            {
+              "color": [
+                0.800000011920929,
+                0.699999988079071,
+                0.5,
+                1.0
+              ],
+              "image": "",
+              "name": "Sand",
+              "roughness": 0.8999999761581421,
+              "tiling": 2.0
+            }
+          ],
+          "size": [
+            128.0,
+            96.0
+          ]
+        },
+        "transform": {
+          "position": [
+            0.0,
+            -2.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            15.0,
+            0.0
+          ],
+          "scale": [
+            2.0,
+            1.0,
+            2.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000102",
+      "parent": null,
+      "components": {
+        "name": "Defaults",
+        "scatter": {
+          "area": [
+            20.0,
+            20.0
+          ],
+          "layers": [
+            {
+              "color": [
+                0.44999998807907104,
+                0.4300000071525574,
+                0.4000000059604645,
+                1.0
+              ],
+              "density": 0.0,
+              "fade": [
+                60.0,
+                80.0
+              ],
+              "followSlope": false,
+              "maxSlope": 35.0,
+              "model": "",
+              "name": "Rocks",
+              "onLayer": "",
+              "scale": [
+                0.800000011920929,
+                1.2000000476837158
+              ],
+              "shape": "sphere"
+            }
+          ],
+          "seed": 7
+        },
+        "terrain": {
+          "chunkCells": 32,
+          "collision": true,
+          "height": 16.0,
+          "heights": "",
+          "layers": [
+            {
+              "color": [
+                0.2800000011920929,
+                0.44999998807907104,
+                0.18000000715255737,
+                1.0
+              ],
+              "image": "",
+              "name": "Grass",
+              "roughness": 0.8999999761581421,
+              "tiling": 4.0
+            },
+            {
+              "color": [
+                0.41999998688697815,
+                0.4000000059604645,
+                0.3700000047683716,
+                1.0
+              ],
+              "image": "",
+              "name": "Rock",
+              "roughness": 0.8999999761581421,
+              "tiling": 4.0
+            }
+          ],
+          "size": [
+            64.0,
+            64.0
+          ]
+        },
+        "transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

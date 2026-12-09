@@ -67,6 +67,15 @@ pub enum Action {
     Call { function: String },
 }
 
+/// What a script said back while running a function the tree called (Run Function).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// Keep a value in a tree value: a function's output.
+    Set(String, Val),
+    /// Finish the Run Function waiting for it, with success or failure.
+    Finish(bool),
+}
+
 /// What the tree sees of the world, and how it acts on it.
 pub trait World {
     /// Where an object is, in the world; `None` when it is gone.
@@ -81,6 +90,19 @@ pub trait World {
     fn hearing(&mut self, me: StableId, spec: &HearingSpec, since: f64) -> Option<(Option<StableId>, [f32; 3])>;
     /// Does what the tree asks; a spawn answers with the new object. An error fails the task.
     fn act(&mut self, me: StableId, action: Action) -> Result<Option<StableId>, String>;
+    /// Calls a function of `me`'s scripts (Run Function), which read the tree's `values` as they
+    /// are now; gives what the scripts said back while it ran. By default it asks
+    /// [`act`](World::act) for [`Action::Call`] and hears nothing back.
+    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+        let _ = values;
+        self.act(me, Action::Call { function: function.to_owned() }).map(|_| Vec::new())
+    }
+
+    /// Whether the tree must stop at once, in the middle of its tick: the world it ran in went
+    /// (another scene took its place). Then no further node runs this tick.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// Most node runs in one tick, so a tree whose tasks all finish at once cannot hold up the step.
@@ -126,6 +148,9 @@ pub struct Runner {
     told: Option<bool>,
     last_tick: Option<f64>,
     cache: Vec<Option<Outputs>>,
+    /// By data node: whether it reads a tree value, itself or through its inputs, so setting a
+    /// value computes it again.
+    reads_values: Vec<bool>,
     messages: Vec<String>,
 }
 
@@ -134,7 +159,8 @@ impl Runner {
     pub fn new(tree: Arc<Tree>, seed: u64) -> Self {
         let values = start_values(&tree);
         let states = vec![NodeState::default(); tree.nodes.len()];
-        Self { states, values, rng: seed | 1, told: None, last_tick: None, cache: Vec::new(), messages: Vec::new(), tree }
+        let reads_values = reads_values(&tree);
+        Self { states, values, rng: seed | 1, told: None, last_tick: None, cache: Vec::new(), reads_values, messages: Vec::new(), tree }
     }
 
     pub fn tree(&self) -> &Arc<Tree> {
@@ -177,6 +203,12 @@ impl Runner {
             return Err(format!("{name} holds a {}, not an object", ty.label().to_lowercase()));
         }
         self.values.insert(name.to_owned(), value.as_type(ty));
+        // What was worked out from the values this tick is worked out again when next read.
+        for (slot, reads) in self.cache.iter_mut().zip(&self.reads_values) {
+            if *reads {
+                *slot = None;
+            }
+        }
         Ok(())
     }
 
@@ -231,7 +263,8 @@ impl Runner {
     }
 
     fn run(&mut self, i: usize, cx: &mut Cx<'_>) -> Status {
-        if cx.budget == 0 {
+        if cx.budget == 0 || cx.world.stopped() {
+            cx.budget = 0;
             return Status::Running;
         }
         cx.budget -= 1;
@@ -567,9 +600,24 @@ impl Runner {
             Kind::RunFunction { function, wait } => {
                 if entering {
                     self.told = None;
-                    if let Err(error) = cx.world.act(cx.me, Action::Call { function: function.clone() }) {
-                        self.messages.push(error);
-                        return Status::Failed;
+                    let values: Vec<(String, Val)> = self.values.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                    match cx.world.call(cx.me, function, &values) {
+                        Ok(answers) => {
+                            for answer in answers {
+                                match answer {
+                                    Answer::Set(name, value) => {
+                                        if let Err(error) = self.set_value(&name, value) {
+                                            self.messages.push(error);
+                                        }
+                                    }
+                                    Answer::Finish(succeeded) => self.told = Some(succeeded),
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            self.messages.push(error);
+                            return Status::Failed;
+                        }
                     }
                     if !wait {
                         return Status::Succeeded;
@@ -720,6 +768,35 @@ impl Runner {
         let (object, at) = found.unwrap_or((None, [0.0; 3]));
         vec![("found", Val::Bool(found.is_some())), ("object", Val::Object(object)), ("at", Val::Vector(at))]
     }
+}
+
+/// By data node of `tree`: whether it reads a tree value, itself or through its inputs.
+fn reads_values(tree: &Tree) -> Vec<bool> {
+    let inputs = |data: &Data| -> Vec<usize> {
+        let exprs: Vec<&Expr> = match data {
+            Data::PositionOf(a) | Data::Not(a) => vec![a],
+            Data::Distance(a, b) | Data::Compare(a, _, b) | Data::And(a, b) | Data::Or(a, b) => vec![a, b],
+            Data::Value(_) | Data::ThisObject | Data::Find(_) | Data::Sight { .. } | Data::Hearing { .. } => Vec::new(),
+        };
+        exprs.into_iter().filter_map(|e| if let Expr::Out { node, .. } = e { Some(*node) } else { None }).collect()
+    };
+    let mut reads: Vec<bool> = tree.data.iter().map(|d| matches!(d.data, Data::Value(_))).collect();
+    // Spreads to the nodes that read them until nothing changes; each pass marks one more level.
+    for _ in 0..tree.data.len() {
+        let mut changed = false;
+        for (i, node) in tree.data.iter().enumerate() {
+            if reads.get(i) == Some(&false) && inputs(&node.data).into_iter().any(|j| reads.get(j) == Some(&true)) {
+                if let Some(slot) = reads.get_mut(i) {
+                    *slot = true;
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    reads
 }
 
 /// The shortest turn from `from` to `to`, in degrees (-180 to 180).

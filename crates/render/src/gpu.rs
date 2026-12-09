@@ -152,7 +152,8 @@ pub struct InstanceRaw {
     color: [f32; 4],
     params: [f32; 4],
     uv_rect: [f32; 4],
-    // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there.
+    // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there; z and w:
+    // the distance from the eye where it starts to fade and where it is gone (w 0: it never fades).
     skin: [f32; 4],
 }
 
@@ -173,7 +174,11 @@ impl InstanceRaw {
             color: item.color.to_array(),
             params: [item.metallic, item.roughness, f32::from(u8::from(selected)), f32::from(u8::from(item.unlit))],
             uv_rect: item.uv_rect,
-            skin: skin.map_or([0.0; 4], |first| [first as f32, 1.0, 0.0, 0.0]),
+            skin: {
+                let [x, y] = skin.map_or([0.0; 2], |first| [first as f32, 1.0]);
+                let [start, end] = item.fade.unwrap_or([0.0; 2]);
+                [x, y, start, end]
+            },
         }
     }
 }

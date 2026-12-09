@@ -2513,24 +2513,45 @@ fn a_plain_message_such_as_an_interface_click_runs_on_event_with_its_values_at_z
 }
 
 #[test]
-fn a_function_without_inputs_runs_when_a_behaviour_tree_calls_it() {
+fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it_gives_back() {
     let mut b = Builder::new();
-    // dig() logs and gives back a number, which the call drops; aim(x) has an input, so no tree calls it.
-    declare(&mut b, "dig", &[], &[("depth", VariableType::Number)]);
+    // dig() logs; say(t) takes text, which a tree does not hold, so no tree calls it; aim(x, spot)
+    // gives back y = 2x and back = spot.
+    declare(&mut b, "dig", &[], &[]);
     let dig = function_node(&mut b, "functionStart", "dig");
     let log = b.node("log", json!({ "message": "digging" }));
     b.link(dig, "then", log, "run");
-    declare(&mut b, "aim", &[("x", VariableType::Number)], &[]);
+    declare(&mut b, "say", &[("t", VariableType::Text)], &[]);
+    let say = function_node(&mut b, "functionStart", "say");
+    let said = b.node("log", json!({ "message": "saying" }));
+    b.link(say, "then", said, "run");
+    declare(&mut b, "aim", &[("x", VariableType::Number), ("spot", VariableType::Vector)], &[("y", VariableType::Number), ("back", VariableType::Vector)]);
     let aim = function_node(&mut b, "functionStart", "aim");
-    let aimed = b.node("log", json!({ "message": "aiming" }));
-    b.link(aim, "then", aimed, "run");
+    let twice = b.node("multiply", json!({ "b": 2.0 }));
+    b.link(aim, "x", twice, "a");
+    let give = function_node(&mut b, "functionReturn", "aim");
+    b.link(aim, "then", give, "run");
+    b.link(twice, "result", give, "y");
+    b.link(aim, "spot", give, "back");
     let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    let values = vec![("x".to_owned(), crate::TreeValue::Number(4.0)), ("spot".to_owned(), crate::TreeValue::Vector([1.0, 2.0, 3.0]))];
+    host.set_behaviour(crate::BehaviourView { objects: [(id, values)].into_iter().collect() });
     let input = Arc::new(Input::default());
-    host.send(&mut scene, id, "call:dig", 0.0, 0.0, &input);
-    host.send(&mut scene, id, "call:aim", 0.0, 0.0, &input);
-    host.send(&mut scene, id, "dig", 0.0, 0.0, &input);
+    for message in ["call:dig", "call:say", "dig", "call:aim"] {
+        host.send(&mut scene, id, message, 0.0, 0.0, &input);
+    }
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
-    assert_eq!(logs, ["digging"], "only call:dig runs a function");
+    assert_eq!(logs, ["digging"], "call:dig runs its function; a function taking text answers no call");
+    let set: Vec<crate::BehaviourRequest> =
+        host.take_requests().into_iter().filter_map(|r| if let crate::Request::Behaviour { request, .. } = r { Some(request) } else { None }).collect();
+    assert_eq!(
+        set,
+        [
+            crate::BehaviourRequest::Set { name: "y".to_owned(), value: crate::TreeValue::Number(8.0) },
+            crate::BehaviourRequest::Set { name: "back".to_owned(), value: crate::TreeValue::Vector([1.0, 2.0, 3.0]) },
+        ],
+        "aim read the tree's x and spot, and what it gave back goes to the tree"
+    );
 }
 
 #[test]

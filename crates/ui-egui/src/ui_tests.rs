@@ -5914,8 +5914,142 @@ fn a_behaviour_tree_keeps_values_and_shows_what_each_node_does_while_playing() {
     harness.run_steps(2);
     assert!(harness.query_by_label(&format!("Wait node {wait}, running")).is_some(), "the Wait says it runs");
     assert!(harness.query_by_label_contains("Object whose tree to follow: Guard").is_some(), "the panel follows the object running it");
+    // The Guard (selected when made) shows its own tree values in the Inspector.
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("Tree Values Now").is_some() && harness.query_all_by_label("number").next().is_some(),
+        "the Inspector shows the tree's values"
+    );
     harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
     harness.run();
     assert!(harness.query_by_label_contains(", running").is_none(), "the marks go when play stops");
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn the_interface_file_pickers_offer_only_what_the_element_takes() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-pickers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("png-rgba8.png"), dir.join("picture.png")).unwrap();
+    std::fs::copy(files.join("exr-rgb-half-zip.exr"), dir.join("sky.exr")).unwrap();
+    let card = json!({ "format": "bayleaf.interface", "version": 1, "root": { "kind": "panel", "name": "Card" } });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "card.bui", "layout": card }), None);
+    let menu = json!({
+        "format": "bayleaf.interface", "version": 1,
+        "root": { "kind": "column", "name": "Menu", "children": [
+            { "kind": "image", "name": "Logo" },
+            { "kind": "part", "name": "Badge", "layout": "card.bui" }
+        ] }
+    });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "menu.bui", "layout": menu }), None);
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    harness.state_mut().open_interface(&dir.join("menu.bui"));
+    harness.run_steps(2);
+    let field = |harness: &Harness<'static, Editor>, name: &str| {
+        harness
+            .query_all(egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(name)))
+            .next()
+            .expect("the file field")
+            .click();
+    };
+
+    // An Image takes a PNG or a JPEG, so an EXR of the project is not offered.
+    harness.get_by_label("Image: Logo").click();
+    harness.run_steps(2);
+    field(&harness, "Image");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("picture.png").is_some(), "the project's PNG is offered");
+    assert!(harness.query_by_label("sky.exr").is_none(), "an EXR, which an interface image cannot be, is not");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+
+    // A part always names its layout, so its picker has no empty choice.
+    harness.get_by_label("Part: Badge").click();
+    harness.run_steps(2);
+    let nones = |harness: &Harness<'static, Editor>| harness.query_all_by_label("None").count();
+    let closed = nones(&harness);
+    field(&harness, "Layout");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("card.bui").is_some(), "the layouts are offered");
+    assert_eq!(nones(&harness), closed, "no None row in a part's Layout picker");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The highest ground of object `id`'s Terrain, in world Y.
+fn terrain_highest(harness: &mut Harness<'static, Editor>, id: bayleaf_core::StableId) -> f64 {
+    let read = harness.state_mut().dispatch("terrain.get", &json!({ "id": id }), None).unwrap();
+    read["highest"].as_f64().unwrap()
+}
+
+#[test]
+fn a_terrain_card_makes_its_height_map_and_sculpts_without_a_mouse() {
+    let (mut harness, dir) = project_harness("terrain-card");
+    let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "terrain": {} } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Make Height Map").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let heights = harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Terrain>(id).unwrap().heights.clone();
+    assert!(!heights.is_empty() && dir.join(&heights).is_file(), "a height map beside the scene: {heights:?} ({})", harness.state().status);
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "flat at first");
+    harness.get_by_label("Sculpt Middle").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the middle is raised ({})", harness.state().status);
+    assert!(harness.query_by_label_contains("Sculpted: Raise").is_some(), "what happened is read out");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "undo flattens it again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_dragging_sculpt_terrain_over_the_ground_raises_it_in_one_step() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-terrain-drag-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 65, "size": [32, 32], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = false;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 12.0);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Paint Terrain").is_some() && harness.query_by_label("Paint Scatter").is_none(), "a Terrain's brushes, and no Scatter's");
+    harness.get_by_label("Sculpt Terrain").click();
+    // A small brush, so the drag is several dabs.
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let (from, to) = (view.center() - egui::vec2(240.0, 0.0), view.center() + egui::vec2(240.0, 0.0));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=8 {
+        harness.hover_at(from + (to - from) * (step as f32 / 8.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    keep_for_review(&picture(&mut harness), "scene-sculpt-terrain");
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the drag raised the ground ({})", harness.state().status);
+    assert_eq!(harness.state().selected, Some(id), "sculpting does not change the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "the stroke is one undo step");
+    harness.get_by_label("Move Tool").click();
+    harness.run_steps(2);
+    assert!(harness.state().scene_view.terrain_tool.is_none(), "a handle tool ends sculpting");
+    std::fs::remove_dir_all(&dir).ok();
 }

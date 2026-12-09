@@ -110,6 +110,7 @@ pub fn items(decals: &[Placed<'_>], items: &[DrawItem], worlds: &HashMap<StableI
             uv_rect: WHOLE_IMAGE,
             skin: None,
             sprite: None,
+            fade: None,
         });
     }
     out
@@ -279,6 +280,7 @@ mod tests {
             uv_rect: WHOLE_IMAGE,
             skin: None,
             sprite: None,
+            fade: None,
         };
         let pitch = if turned_down { -std::f64::consts::FRAC_PI_2 } else { std::f64::consts::FRAC_PI_2 };
         let decal = DMat4::from_rotation_translation(bayleaf_core::math::DQuat::from_rotation_x(pitch), decal_at.into());

@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 51
+      "version": 52
     },
     {
       "ids": [
@@ -400,6 +400,16 @@
         "removable": true
       },
       {
+        "label": "Terrain",
+        "name": "terrain",
+        "removable": true
+      },
+      {
+        "label": "Scatter",
+        "name": "scatter",
+        "removable": true
+      },
+      {
         "label": "Player Control",
         "name": "playerControl",
         "removable": true
@@ -531,7 +541,7 @@
             "parent": null
           }
         ],
-        "version": 51
+        "version": 52
       }
     }
   ]

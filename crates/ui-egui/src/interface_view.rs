@@ -225,9 +225,17 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     }
                     events.sort();
                     events.dedup();
-                    // The project's images and layouts an Image or a Part may name; a layout is
-                    // not offered inside itself.
-                    let images = editor.project.image_files();
+                    // The project's images and layouts an Image or a Part may name: an interface
+                    // shows PNG and JPEG images only, and a layout is not offered inside itself.
+                    let images: Vec<String> = editor
+                        .project
+                        .image_files()
+                        .into_iter()
+                        .filter(|f| {
+                            let f = f.to_ascii_lowercase();
+                            [".png", ".jpg", ".jpeg"].iter().any(|e| f.ends_with(e))
+                        })
+                        .collect();
                     let layouts: Vec<String> = editor.project.interface_files().into_iter().filter(|f| f.replace('\\', "/") != relative).collect();
                     let files = ElementFiles { images: &images, layouts: &layouts };
                     if let Some(set) = element_fields(ui, t, draft, at.is_empty(), &inside, &events, &files) {
@@ -459,10 +467,11 @@ fn element_fields(
             done |= text_row(ui, t, "Text", &mut draft.text, "What it shows");
         }
         if draft.kind == Kind::Image {
-            done |= file_row(ui, t, "Image", &mut draft.image, files.images, "No images in the project.");
+            done |= file_row(ui, t, "Image", &mut draft.image, files.images, Some("None"), "No images in the project.");
         }
         if draft.kind == Kind::Part {
-            done |= file_row(ui, t, "Layout", &mut draft.layout, files.layouts, "No other interfaces in the project.");
+            // A part always names its layout, so there is no empty choice.
+            done |= file_row(ui, t, "Layout", &mut draft.layout, files.layouts, None, "No other interfaces in the project.");
             // The texts inside the part, changed here only: empty keeps the part's own.
             if !inside.is_empty() {
                 ui.label(egui::RichText::new(tl("Texts inside the part, here only")).small().color(t.text_muted));
@@ -576,10 +585,11 @@ fn text_row(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, value: &mut String
 }
 
 /// A row that names one of `files`, the project's files of a kind, searched in a popup; one of
-/// them dragged from the Project panel chooses it too. Gives whether the choice changed.
-fn file_row(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, value: &mut String, files: &[String], no_files: &str) -> bool {
+/// them dragged from the Project panel chooses it too; `none` labels the empty choice, when the
+/// field has one. Gives whether the choice changed.
+fn file_row(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, value: &mut String, files: &[String], none: Option<&str>, no_files: &str) -> bool {
     crate::value_editor::row(ui, t, name, |ui, label, width| {
-        let choice = crate::asset_picker::Choice { current: value, files, none: Some("None"), no_files };
+        let choice = crate::asset_picker::Choice { current: value, files, none, no_files };
         let (response, picked) = crate::asset_picker::pick(ui, ("element file", name), &choice, |path| files.iter().any(|f| f == path), width);
         response.labelled_by(label);
         let changed = picked.is_some();

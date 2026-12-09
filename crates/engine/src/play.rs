@@ -568,9 +568,24 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
     };
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
-    let extras = bayleaf_physics::Extras { tile_sets, layers, models };
+    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields: heightfields(session, worlds.three) };
     (settings.enabled && (worlds.three || worlds.two))
         .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
+}
+
+/// The height fields of the scene's Terrains that collide, for the 3D world; none without the
+/// terrain module.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn heightfields(session: &Session, three: bool) -> bayleaf_physics::HeightFields {
+    #[cfg(feature = "terrain")]
+    if three && crate::modules::is_on(session, "terrain") {
+        return crate::terrain_cmds::heightfields_of(session)
+            .into_iter()
+            .map(|(id, heights, samples, size)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights, samples, size })))
+            .collect();
+    }
+    let _ = (session, three);
+    bayleaf_physics::HeightFields::default()
 }
 
 /// Reads a scene file of the project for play: a `.bscene`, relative to the project folder.
@@ -639,6 +654,7 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         play.host = host;
         play.input_assets = input_assets;
         play.loaded.clear();
+        crate::behaviour::reset(&mut play.behaviours);
         crate::stream::clear(play);
         #[cfg(feature = "gameplay")]
         {

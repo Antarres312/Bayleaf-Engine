@@ -105,7 +105,9 @@ pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry
     // Floors are kept to half a cell's height, or finer when steps are small.
     let step = if settings.flat { 1.0 } else { (cell * 0.5).min((settings.step_height * 0.5).max(0.01)) };
     let agent = AgentShape { radius: settings.agent_radius, height: settings.agent_height, climb: settings.step_height };
-    let mut grid = NavGrid::empty(settings.flat, min, cell, step, width, depth, agent);
+    // Flat, the grid's plane is the area's middle along Z, not its back face.
+    let origin = if settings.flat { DVec3::new(min.x, min.y, (min.z + max.z) * 0.5) } else { min };
+    let mut grid = NavGrid::empty(settings.flat, origin, cell, step, width, depth, agent);
     let floors = if settings.flat { flat_floors(&grid, &geometry.shapes) } else { ground_floors(&grid, settings, size.y, &geometry.triangles)? };
     let joined = join(&grid, &floors, settings);
     let kept = wear(&grid, &floors, &joined, settings.agent_radius);
