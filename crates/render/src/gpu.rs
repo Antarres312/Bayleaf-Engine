@@ -362,6 +362,8 @@ pub struct Renderer {
     /// Large images whose GPU copies hold only the sizes the frames need (see
     /// [`crate::image_stream`]), by image id.
     streamed: HashMap<u64, crate::image_stream::Streamed>,
+    /// Still shapes' merged meshes (see [`crate::merge`]).
+    merger: crate::merge::Merger,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -618,6 +620,7 @@ impl Renderer {
             textures: HashMap::new(),
             texture_groups: HashMap::new(),
             streamed: HashMap::new(),
+            merger: crate::merge::Merger::new(),
             joints,
             joint_rows: 1,
             cluster_textures,
@@ -665,6 +668,14 @@ impl Renderer {
             &posed
         } else {
             frame
+        };
+        let merged;
+        let frame = match self.merger.merge(frame) {
+            Some(made) => {
+                merged = made;
+                &merged
+            }
+            None => frame,
         };
         let layouts = Layouts { scene: &self.layout, globals: &self.globals_layout, light: &self.light_layout, samples: self.samples };
         for path in &mut self.paths {

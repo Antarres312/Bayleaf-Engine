@@ -169,6 +169,7 @@ Finding nothing does not mean a name is free.
 | Frame Readout, Readout Rows (the panel over the Game view with the frame rate and times, and its menu of rows) | 2026-12-08 | Pass: plain words; the roadmap's working name "Stats" was not used, as another engine names its Game view button so | Game view toolbar, `profile.readout` |
 | Sky Image, Turn, Strength (a lighting asset's panorama of the surroundings) | 2026-12-09 | Pass: generic words | Inspector, lighting asset |
 | Decal (an image laid onto the surfaces inside a box; `decal`) | 2026-12-09 | Pass: "decal" is the common word for a transfer image and the usual graphics term, not a product name | Inspector, Decal card; Add Component > Rendering |
+| Still (a Mesh's switch: it never moves, so it draws merged with still shapes like it; `mesh.still`) | 2026-12-09 | Pass: a plain word; the word other engines use for such objects ("static") was not used | Inspector, Mesh card |
 | On GPU (a Particle Emitter's switch to move and draw its particles on the GPU; `onGpu`) | 2026-12-09 | Pass: plain words for where the work runs | Inspector, Particle Emitter card |
 | Baked Light Area, Spacing, Bounces, Rays, Baked, Bake Light (a box whose light from all around is worked out ahead and kept in a `.bbake` file; `bakedLightArea`, `light.bake`) | 2026-12-09 | Pass: plain words for what it does; the names other engines give their light volumes and probes are not used | Inspector, Baked Light Area card; Object menu |
 

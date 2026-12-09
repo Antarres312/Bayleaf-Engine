@@ -333,8 +333,10 @@ What a larger 3D scene needs to stay fast and look finished.
   Hiding what is behind other shapes is still to come.)
 - **Many copies drawn at once.** Objects that share a mesh and material draw as one instanced call;
   static objects can be merged.
-  (Instancing is done, in the 3D and 2D paths alike, and a test now keeps it. Merging static
-  objects of different meshes is still to come.)
+  (Instancing is done, in the 3D and 2D paths alike, and a test now keeps it. Merging is done
+  too: a Mesh's Still joins the still shapes that look the same within a 32-unit cell into one
+  mesh in world space, drawn in one call and made again only when one of them moves, not when the
+  camera does. Still to come: merging shapes with a material graph, and with see-through colours.)
 - **Level of detail.** A model gives simpler meshes for distance (from Blender, objects named for
   their level, M13), switched (or faded) by screen size.
   (Done as a switch: nodes named `_LOD0`, `_LOD1`… give a model its levels, whole or placed as

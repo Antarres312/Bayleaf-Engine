@@ -214,6 +214,10 @@ pub struct Mesh {
     /// animations and the file give (0 leaves a morph's vertices as made, 1 moves them all the way).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub morphs: std::collections::BTreeMap<String, f32>,
+    /// Never moves: drawn merged with the other still shapes near it that look the same, in one
+    /// call. Moving it still works, but makes their merged mesh again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 /// Most morph weights a Mesh holds.
@@ -231,6 +235,7 @@ impl Default for Mesh {
             node: String::new(),
             shading: Shading::AsMade,
             morphs: std::collections::BTreeMap::new(),
+            still: false,
         }
     }
 }

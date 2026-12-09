@@ -334,6 +334,13 @@ The renderer mixes them on the CPU into a copy of the model for each object, mad
 the weights change; a skinned model's bound pose moves with them before skinning. A flat-shaded
 model's morphs move its vertices but keep its normals.
 
+A Mesh's `still` (scene format 48) says it never moves: the renderer joins the still shapes that
+look the same (no `material`, the same colour, metallic, roughness and the model's own look) within
+one 32-unit cell of the world into one mesh and draws them in one call. The merged mesh is made
+again only when one of its shapes moves or changes. Selected shapes, models with levels of detail,
+morphs or a skeleton, and see-through shapes draw on their own. Picking and the frame's objects are
+unchanged.
+
 A Particle Emitter component (`particleEmitter`, scene format 19) starts particles while the game
 plays: its cycle (`playing`, `looping`, `duration`, `rate`, `burst`, `maxParticles`), where they start
 (`shape`: `point`, `sphere`, `cone` or `box`, with `radius`, `angle` and `boxSize`), how they live

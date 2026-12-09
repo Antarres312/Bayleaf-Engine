@@ -33,9 +33,9 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// `collider.model`); version 39 the flat plane collider (`collider.shape` `plane`, `collider.plane`); version 40
 /// the Character 2D (`characterBody2d`); version 41 the node of a model a mesh draws (`mesh.node`);
 /// version 42 the node of its model a collider takes its shape from (`collider.node`); version 43
-/// a mesh's own morph target weights (`mesh.morphs`); version 44 a sprite's normal map (`sprite.normal`); version 45 the Baked Light Area (`bakedLightArea`); version 46 the Decal (`decal`); version 47 particles on the GPU (`particleEmitter.onGpu`).
+/// a mesh's own morph target weights (`mesh.morphs`); version 44 a sprite's normal map (`sprite.normal`); version 45 the Baked Light Area (`bakedLightArea`); version 46 the Decal (`decal`); version 47 particles on the GPU (`particleEmitter.onGpu`); version 48 still meshes (`mesh.still`).
 /// Older files still load.
-pub const VERSION: u32 = 47;
+pub const VERSION: u32 = 48;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

@@ -611,6 +611,9 @@ pub struct Frame {
     pub baked_light: Option<BakedLightItem>,
     /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
     pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
+    /// Objects whose shapes never move, with their places in the world: the renderer draws them
+    /// merged (see [`crate::merge`]).
+    pub still: std::collections::HashMap<StableId, DMat4>,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -954,6 +957,36 @@ pub fn extract(scene: &Scene, camera: CameraView, options: FrameOptions) -> Fram
     extract_with(scene, camera, options, &mut NoAssets)
 }
 
+/// Adds a mesh's item to `items`: a model's own materials tint the mesh colour and set metallic
+/// and roughness, unless a material graph is chosen; a model with several draws one item per part.
+fn push_parts(items: &mut Vec<DrawItem>, mut item: DrawItem, model: Option<&Arc<bayleaf_assets::MeshData>>) {
+    match model.filter(|_| item.material.is_none()) {
+        Some(model) if model.parts.len() > 1 => {
+            for part in &model.parts {
+                let mut piece = item.clone();
+                piece.part = Some((part.first, part.count));
+                if let Some(own) = &part.material {
+                    apply_model_material(&mut piece, own);
+                }
+                items.push(piece);
+            }
+        }
+        Some(model) => {
+            if let Some(own) = &model.material {
+                apply_model_material(&mut item, own);
+            }
+            items.push(item);
+        }
+        None => items.push(item),
+    }
+}
+
+/// Whether a mesh's shapes draw merged ([`Frame::still`]): a still one, unless it changes with
+/// distance (levels of detail) or is posed (morphs, a skeleton).
+fn merges(mesh: &Mesh, model: Option<&Arc<bayleaf_assets::MeshData>>) -> bool {
+    mesh.still && model.is_none_or(|m| m.levels.is_empty() && m.skeleton.is_none() && m.morphs.is_empty())
+}
+
 /// Like [`extract`], with `assets` giving the materials, images and models the scene names.
 pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, assets: &mut dyn AssetSource) -> Frame {
     let mut items = Vec::new();
@@ -968,6 +1001,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     // Decals are laid once every shape is known, by where the shapes are in the world.
     let mut decals = Vec::new();
     let mut mesh_worlds = std::collections::HashMap::new();
+    let mut still = std::collections::HashMap::new();
     for (id, scene_world) in followed_worlds(scene, options.time, assets) {
         let world = camera.relative(scene_world);
         if let Some(decal) = scene.get::<Decal>(id) {
@@ -985,6 +1019,9 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             mesh_worlds.insert(id, scene_world);
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
             let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
+            if merges(mesh, model.as_ref()) {
+                still.insert(id, scene_world);
+            }
             // Far away, a simpler level of the model.
             let model = model.map(|model| at_detail(model, world, &camera));
             // Smooth or flat: the model, or the shape as a mesh of its own, with its normals made again.
@@ -998,7 +1035,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             };
             let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
             let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
-            let mut item = DrawItem {
+            let item = DrawItem {
                 object: id,
                 shape: mesh.shape,
                 model: world,
@@ -1016,27 +1053,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 skin,
                 sprite: None,
             };
-            // A model's own materials tint the mesh colour and set metallic and roughness, unless a
-            // material graph is chosen; a model with several draws one item per part.
-            match model.as_ref().filter(|_| item.material.is_none()) {
-                Some(model) if model.parts.len() > 1 => {
-                    for part in &model.parts {
-                        let mut piece = item.clone();
-                        piece.part = Some((part.first, part.count));
-                        if let Some(own) = &part.material {
-                            apply_model_material(&mut piece, own);
-                        }
-                        items.push(piece);
-                    }
-                }
-                Some(model) => {
-                    if let Some(own) = &model.material {
-                        apply_model_material(&mut item, own);
-                    }
-                    items.push(item);
-                }
-                None => items.push(item),
-            }
+            push_parts(&mut items, item, model.as_ref());
         }
         if let Some(sprite) = scene.get::<Sprite>(id) {
             let model = world * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.0));
@@ -1185,6 +1202,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         sky_image,
         baked_light,
         particle_systems: Vec::new(),
+        still,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1262,6 +1280,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         sky_image: None,
         baked_light: None,
         particle_systems: Vec::new(),
+        still: std::collections::HashMap::new(),
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,

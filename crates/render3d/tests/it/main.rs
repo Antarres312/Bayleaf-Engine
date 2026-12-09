@@ -1779,3 +1779,38 @@ fn a_large_image_keeps_on_the_gpu_only_the_sizes_the_camera_needs() {
     let after = renderer.stats().image_bytes;
     assert!(after < near_bytes / 8, "the sizes no longer needed are let go: {after} bytes");
 }
+
+#[test]
+fn still_shapes_draw_merged_in_fewer_calls_and_look_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let scene_with = |still: bool| {
+        let mut scene = Scene::new();
+        for i in 0..9u8 {
+            let (x, z) = (10.0 + f32::from(i % 3) * 1.5, f32::from(i / 3) * 1.5 - 1.5);
+            let shape = ["cube", "sphere", "plane"][usize::from(i % 3)];
+            let id = mesh(&mut scene, shape, [x, 0.0, z]);
+            let value = json!({"shape": shape, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "still": still});
+            scene.set_component(id, "mesh", value).unwrap();
+            scene.set_component(id, "transform", json!({"position": [x, 0.0, z], "rotation": [0, 20.0 * f32::from(i), 0], "scale": [1, 1, 1]})).unwrap();
+        }
+        object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+        scene
+    };
+    let camera = CameraView::look_at(Vec3::new(11.5, 5.0, 6.0), Vec3::new(11.5, 0.0, 0.0), 50.0, 1.0);
+    let draw = |still: bool| {
+        let frame = extract(&scene_with(still), camera, OPTIONS);
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        let target = bayleaf_render::RenderTarget::new(&gpu.device, 96, 96);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        (gpu.read_back(&target).unwrap(), renderer.stats().draw_calls)
+    };
+    let ((apart, apart_calls), (merged, merged_calls)) = (draw(false), draw(true));
+    assert!(merged_calls < apart_calls, "merged in fewer calls: {merged_calls} against {apart_calls}");
+    let differing = (0..96)
+        .flat_map(|y| (0..96).map(move |x| (x, y)))
+        .filter(|(x, y)| brightness(apart.pixel(*x, *y).unwrap()).abs_diff(brightness(merged.pixel(*x, *y).unwrap())) > 24)
+        .count();
+    assert!(differing < 96 * 96 / 100, "the same picture: {differing} pixels differ");
+    let lit = (0..96).flat_map(|y| (0..96).map(move |x| (x, y))).filter(|(x, y)| brightness(merged.pixel(*x, *y).unwrap()) > 150).count();
+    assert!(lit > 96 * 96 / 10, "the shapes are drawn: {lit} bright pixels");
+}
