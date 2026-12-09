@@ -59,6 +59,14 @@ fn shown(before: Option<(DVec3, DQuat)>, now: (DVec3, DQuat), ahead: f32) -> (DV
     }
 }
 
+/// A character's upward speed after a step that asked to go up by `asked` and went up by `went`:
+/// none once something above stopped it (it went up less than half as far), else as it was. So a
+/// head that meets a ceiling starts falling at once instead of hanging under it until gravity has
+/// used the jump up. Steps and slopes only ever lift a character more than asked.
+fn after_ceiling(vertical: f64, asked: f64, went: f64) -> f64 {
+    if vertical > 0.0 && asked > 0.0 && went < asked * 0.5 { 0.0 } else { vertical }
+}
+
 /// Earth's gravity, in metres per second squared, pointing down.
 pub const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
 
@@ -247,7 +255,7 @@ pub const SINGLE_PRECISION_RANGE: f64 = 10_000.0;
 mod single {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, Transform, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, Transform, after_ceiling, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d::control as ctl;
@@ -272,7 +280,7 @@ mod single {
 mod double {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, Transform, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, Transform, after_ceiling, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d_f64::control as ctl;
@@ -297,7 +305,7 @@ mod double {
 mod single2 {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_ceiling, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;
@@ -323,7 +331,7 @@ mod single2 {
 mod double2 {
     use super::{
         BodyKind, CastShape, Contact, ContactKind, DMat4, DQuat, DVec3, HashMap, Layer, MAX_STEPS_PER_FRAME, Receiver, SOLVER_INNER_PASSES, SOLVER_PASSES,
-        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, channel, shown,
+        STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_ceiling, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
     use bayleaf_scene::tiles::TileSet;

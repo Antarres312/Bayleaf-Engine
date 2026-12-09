@@ -382,6 +382,7 @@ impl World {
             if moved.grounded && walker.vertical < 0.0 {
                 walker.vertical = 0.0;
             }
+            walker.vertical = after_ceiling(walker.vertical, desired.y, from_vector(moved.translation).y);
             moves.push((body.handle, rb.translation() + moved.translation));
         }
         for (handle, target) in moves {

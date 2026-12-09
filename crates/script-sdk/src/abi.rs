@@ -22,6 +22,8 @@ mod raw {
         pub fn pointer(out: *mut f32) -> i32;
         pub fn mouse_down(button: i32) -> i32;
         pub fn pointer_over_interface() -> i32;
+        pub fn wheel() -> f32;
+        pub fn gravity(out: *mut f32) -> i32;
         pub fn self_handle() -> i32;
         pub fn find(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn find_with(kind_ptr: *const u8, kind_len: usize, index: i32) -> i32;
@@ -72,6 +74,7 @@ mod raw {
         pub fn apply_impulse(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn character_walk(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn action(name_ptr: *const u8, name_len: usize) -> f32;
+        pub fn action_state(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn character_jump(handle: i32, speed: f32) -> i32;
         pub fn character_grounded(handle: i32) -> i32;
         pub fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
@@ -363,6 +366,19 @@ mod raw {
     }
     pub unsafe fn mouse_down(button: i32) -> i32 {
         plain("mouse_down", &[I32(button)])
+    }
+    pub unsafe fn gravity(out: *mut f32) -> i32 {
+        let (on, data) = run(|x| {
+            let (on, data) = with_out::<f32>("gravity", &[], 3, x)?;
+            Some((on.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 3 f32.
+        unsafe { numbers_out(out, &data) };
+        on
+    }
+    pub unsafe fn wheel() -> f32 {
+        run(|x| x.call("wheel", &[])?.f32()).unwrap_or(0.0)
     }
     pub unsafe fn pointer_over_interface() -> i32 {
         plain("pointer_over_interface", &[])
@@ -687,6 +703,10 @@ mod raw {
             x.call("action", &[at, len(name.len())])?.f32()
         })
         .unwrap_or(0.0)
+    }
+    pub unsafe fn action_state(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("action_state", unsafe { bytes(ptr, n) }, &[])
     }
     pub unsafe fn character_jump(handle: i32, speed: f32) -> i32 {
         plain("character_jump", &[I32(handle), F32(speed)])
@@ -1170,6 +1190,20 @@ pub(crate) fn pointer() -> Option<[f32; 2]> {
     // SAFETY: `xy` is 2 writable f32, exactly what the host writes.
     let inside = unsafe { raw::pointer(xy.as_mut_ptr()) };
     (inside != 0).then_some(xy)
+}
+
+pub(crate) fn gravity() -> [f32; 3] {
+    crate::batch::sync();
+    let mut out = [0.0f32; 3];
+    // SAFETY: `out` has room for the 3 f32 the host writes.
+    unsafe { raw::gravity(out.as_mut_ptr()) };
+    out
+}
+
+pub(crate) fn wheel() -> f32 {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::wheel() }
 }
 
 pub(crate) fn pointer_over_interface() -> bool {
@@ -1659,6 +1693,12 @@ pub(crate) fn action(name: &str) -> f32 {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`; the host only reads.
     unsafe { raw::action(name.as_ptr(), name.len()) }
+}
+
+pub(crate) fn action_state(name: &str) -> i32 {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::action_state(name.as_ptr(), name.len()) }
 }
 
 /// A value of the game's state (scope 0), a player's (scope 1; handle 0 for the first player) or a

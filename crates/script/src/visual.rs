@@ -331,6 +331,16 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "actionReleased",
+            label: "On Action Released",
+            category: "Events",
+            description: "Runs once in the step an input action comes up, while its map is active: a short jump ends here.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[ACTION],
+            unique: false,
+        },
+        NodeDef {
             kind: "keyPressed",
             label: "On Key Pressed",
             category: "Events",
@@ -1919,6 +1929,16 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
                 state.push(format!("(global {was} (mut i32) (i32.const 0))"));
                 let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
             }
+            Ok(code) if event.kind == "actionReleased" => {
+                let action = c.setting_text(event.id, "action", "Jump");
+                let (at, len) = c.text(action.as_bytes());
+                let _ = writeln!(
+                    update,
+                    "    (if (i32.and (call $action_state (i32.const {at}) (i32.const {len})) (i32.const 4))
+      (then
+{code}      ))"
+                );
+            }
             Ok(code) if event.kind == "timer" => {
                 let seconds = c.setting_number(event.id, "seconds", 1.0);
                 if !(seconds.is_finite() && seconds >= 0.01) {
@@ -3380,8 +3400,12 @@ impl Compiler<'_> {
             "action" => {
                 let name = self.setting_text(node, "action", "Jump");
                 let (at, len) = self.text(name.as_bytes());
-                let value = format!("(call $action (i32.const {at}) (i32.const {len}))");
-                if pin == "held" { Val::B(format!("(f32.gt {value} (f32.const 0.5))")) } else { Val::F(value) }
+                if pin == "held" {
+                    // Held while down, whatever the action's kind: a trigger too, after its first step.
+                    Val::B(format!("(i32.and (call $action_state (i32.const {at}) (i32.const {len})) (i32.const 1))"))
+                } else {
+                    Val::F(format!("(call $action (i32.const {at}) (i32.const {len}))"))
+                }
             }
             "onGround" => Val::B("(call $character_grounded (call $self_handle))".to_owned()),
             "velocity" => Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value (i32.const {offset}))"))),
@@ -3729,8 +3753,10 @@ fn event_scope(node: u32) -> String {
 
 /// Node kinds that start a chain on their own.
 fn is_event(kind: &str) -> bool {
-    matches!(kind, "init" | "start" | "update" | "message" | "keyPressed" | "actionPressed" | "timer" | "interfacePressed" | "interfaceChanged")
-        || contact_message(kind).is_some()
+    matches!(
+        kind,
+        "init" | "start" | "update" | "message" | "keyPressed" | "actionPressed" | "actionReleased" | "timer" | "interfacePressed" | "interfaceChanged"
+    ) || contact_message(kind).is_some()
         || kind == "eventStart"
         || kind == "componentEventStart"
 }
@@ -3923,6 +3949,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "game_end" (func $game_end (param i32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
+  (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
   (import "bayleaf" "list_put" (func $list_put (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "list_remove" (func $list_remove (param i32 i32 i32) (result i32)))

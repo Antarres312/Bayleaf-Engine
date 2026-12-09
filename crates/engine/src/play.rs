@@ -119,7 +119,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Held Keys",
             menu: "",
             shortcut: "",
-            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}}; what scripts see as held, until the next call or the next editor frame",
+            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up)}; what scripts see as held, until the next call or the next editor frame",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: playing,
@@ -463,6 +463,11 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     host.set_parallel(game.script_threads);
     host.set_fuel_per_call(game.script_fuel);
     host.set_layer_names(project.layers.all_names());
+    // The gravity physics will use, for scripts; none when no physics world runs.
+    let physics_runs = project.physics.enabled
+        && ((cfg!(feature = "physics") && crate::modules::is_on(session, "physics"))
+            || (cfg!(feature = "physics2d") && crate::modules::is_on(session, "physics2d")));
+    host.set_gravity(if physics_runs { project.physics.gravity } else { [0.0; 3] });
     match project_input(session) {
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
         Err(problem) => problems.push(crate::msg!("The project's Input Map: {problem}", problem = problem)),
@@ -757,6 +762,9 @@ struct InputParams {
     /// `{axes: [6 numbers], buttons: [names]}`; leave out when no gamepad is connected.
     #[serde(default)]
     pad: Option<PadParams>,
+    /// Mouse wheel notches turned since the last step, +up.
+    #[serde(default)]
+    wheel: f32,
 }
 
 #[derive(Deserialize)]
@@ -776,6 +784,9 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if p.pointer.is_some_and(|[x, y]| !(x.is_finite() && y.is_finite())) {
         return Err(CommandError::BadParams("pointer must be two finite numbers".to_owned()));
     }
+    if !p.wheel.is_finite() {
+        return Err(CommandError::BadParams("wheel must be a finite number".to_owned()));
+    }
     let pad = match p.pad {
         Some(pad) => {
             let mut bits = 0u32;
@@ -793,6 +804,7 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.set_pad(pad);
     session.set_keys(p.keys.into_iter().collect());
     session.set_pointer(p.pointer.map(|p| p.map(|c| c.clamp(-1.0, 1.0))), p.buttons & 0b111);
+    session.add_wheel(p.wheel);
     Ok(json!({}))
 }
 
@@ -835,19 +847,20 @@ fn timed<T>(session: &mut Session, part: crate::profiler::Part, run: impl FnOnce
     out
 }
 
-/// The input for a step, with how far the pointer moved since the last one (none in the further
-/// steps of one frame, where it stays put).
+/// The input for a step, with how far the pointer moved and the wheel turned since the last one
+/// (none in the further steps of one frame, where they stay put).
 fn with_motion(session: &mut Session) -> std::sync::Arc<bayleaf_script::Input> {
     let input = std::sync::Arc::clone(&session.input);
+    let wheel = std::mem::take(&mut session.wheel);
     let Some(play) = session.play.as_mut() else { return input };
     let motion = match (input.pointer, std::mem::replace(&mut play.pointer_before, input.pointer)) {
         (Some(now), Some(before)) => [now[0] - before[0], now[1] - before[1]],
         _ => [0.0; 2],
     };
-    if motion == input.motion {
+    if motion == input.motion && wheel == input.wheel {
         return input;
     }
-    std::sync::Arc::new(bayleaf_script::Input { motion, ..(*input).clone() })
+    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, ..(*input).clone() })
 }
 
 fn step_parts(session: &mut Session, dt: f32) {

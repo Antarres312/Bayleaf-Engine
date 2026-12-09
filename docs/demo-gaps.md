@@ -20,15 +20,15 @@ Rules every fix follows:
 
 ## Summary
 
-| # | Gap | Fix | Size |
+| # | Gap | Fix | Size or state |
 |---|---|---|---|
 | 1 | No pointer lock, no raw mouse motion | Pointer lock in play mode and the player; unclamped motion in the ABI | Medium |
-| 2 | Shift, Ctrl and Alt cannot be bound | Add the modifiers to the held keys | Small |
-| 3 | Actions do not say pressed, held, released | `action_state` import: three bits, whatever the kind | Small |
-| 4 | No mouse wheel | `mouse:WheelUp` / `WheelDown` bindings and a `wheel` import | Small |
+| 2 | Shift, Ctrl and Alt cannot be bound | Add the modifiers to the held keys | Done |
+| 3 | Actions do not say pressed, held, released | `action_state` import: three bits, whatever the kind | Done |
+| 4 | No mouse wheel | `mouse:WheelUp` / `WheelDown` bindings and a `wheel` import | Done |
 | 5 | Scripts cannot read or set a character's vertical speed | `character_vertical` / `character_set_vertical`, a gravity scale | Medium |
-| 6 | A ceiling does not stop a rising character | Zero the upward speed when the move up was cut short | Small |
-| 7 | Scripts do not know the project's gravity | `gravity` import | Small |
+| 6 | A ceiling does not stop a rising character | Zero the upward speed when the move up was cut short | Done |
+| 7 | Scripts do not know the project's gravity | `gravity` import | Done (no visual node yet) |
 | 8 | Clips play at one speed only | `animation_speed` import; a ready walk/run mix | Medium |
 | 9 | Blender tools missing in the agent session | Not an engine gap; keep the batch script | None |
 | 10 | Character motion as scripts see it is uneven | Reproduce first; real velocity and wall contact in the ABI | Medium |
@@ -94,6 +94,8 @@ of `keys_down` (they are in `i.modifiers`), so `key:Shift` never reads as held.
 - In the editor, play mode must not take Ctrl with a letter away from editor shortcuts (Ctrl+S). The
   game still sees `Ctrl` held; editor shortcuts keep working as now.
 
+**Done.** `bayleaf_ui_egui::held_keys` adds `Shift`, `Ctrl`, `Alt` and `Meta` for the editor and the player.
+
 **Tests.**
 - Host test: `key_down("Shift")` reads 1 when the input says Shift is held.
 - `actions.rs`: `key:Shift` parses and reads.
@@ -112,10 +114,12 @@ it is still held, and nothing tells the step it was let go.
 - New import `action_state(name_ptr, name_len) -> i32`, with bits: `1` held now, `2` went down this
   step, `4` came up this step. It works the same for every kind, a value action counting as held
   above 0.5.
-- SDK: `action_pressed`, `action_released` and a true `action_held`. Today's `action_held` keeps its
-  current meaning under its name, documented as the old reading.
+- SDK: `action_pressed`, `action_released` and `action_down` (held, whatever the kind). `action_held`
+  keeps its meaning.
 - Visual scripts: the `On Action Pressed` node exists; add `On Action Released` and an `Action Held`
   value node.
+
+**Done.** `action_state`, the SDK's `action_down`, `action_pressed` and `action_released`, and the visual node On Action Released. The Action node's Held output now reads the action as held while it is down, a trigger too.
 
 **Tests.** `actions.rs` over three steps (down, held, up), for a trigger, a held and a value action,
 checks each bit.
@@ -132,6 +136,8 @@ game interfaces in `crates/ui-egui/src/game_interface.rs`).
 - Import `wheel() -> f32` gives the signed amount for zooming.
 - While the pointer is over an interface element that scrolls, the game reads 0, as the buttons do
   now (`pointer_over_interface`).
+
+**Done.** `play.input` takes `wheel` too, and each step takes what was turned since the one before.
 
 **Tests.**
 - `actions.rs`: the wheel bindings parse and read.
@@ -187,6 +193,8 @@ ceiling.
   today) and zero `vertical` when a collision's normal points down (`normal.y < -0.5`). That names
   the cause instead of guessing from the distance.
 
+**Done** with the distance check (`after_ceiling` in `crates/physics/src/lib.rs`); the collision callback is left for when character contacts are reported (gap 10).
+
 **Test.** In both worlds, a character jumping under a low ceiling starts falling within a few steps
 of touching it, and lands much sooner than the same jump with no ceiling.
 
@@ -199,6 +207,8 @@ and in the physics world. No import reads it.
 - Import `gravity(out: i32) -> i32` writes the three numbers the physics world uses (the project's
   setting in play mode), and returns `0` (writing zeros) when the physics module is off.
 - SDK: `gravity() -> [f32; 3]`. Visual scripts: a `Gravity` value node.
+
+**Done**, without the visual node yet.
 
 **Test.** Host test: the import reads what Project Settings set, and a changed setting shows from the
 next play start.

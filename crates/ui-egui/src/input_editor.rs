@@ -91,7 +91,7 @@ pub(crate) fn show(ui: &mut egui::Ui, draft: &mut Draft) -> Option<InputAsset> {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tl("Maps")).small().color(t.text_muted));
-        let about = format!("{}\n\n{}", tl("Each map holds its actions; one map is active at a time. Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map. Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), pad:South, axis:LeftX+, separated by commas."), crate::hint::see_guide());
+        let about = format!("{}\n\n{}", tl("Each map holds its actions; one map is active at a time. Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map. Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), mouse:WheelUp, pad:South, axis:LeftX+, separated by commas."), crate::hint::see_guide());
         crate::hint::info(ui, tl("Maps"), &about);
     });
     ui.add_space(theme::GAP);

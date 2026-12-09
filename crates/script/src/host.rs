@@ -248,6 +248,8 @@ pub struct ScriptHost {
     layer_names: Arc<[String]>,
     /// The scene's lighting, by the names in `LIGHTING_FIELDS`.
     lighting: Arc<serde_json::Value>,
+    /// The gravity physics uses; zeros when no physics world runs.
+    gravity: [f32; 3],
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -312,6 +314,7 @@ impl ScriptHost {
             shape_files: Arc::default(),
             layer_names: Arc::from(default_layer_names()),
             lighting: Arc::default(),
+            gravity: [0.0; 3],
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -910,6 +913,7 @@ impl ScriptHost {
                 let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
                 view.layer_names = Arc::clone(&self.layer_names);
                 view.lighting = Arc::clone(&self.lighting);
+                view.gravity = self.gravity;
                 self.view = Arc::new(view);
             }
         }
@@ -1191,6 +1195,14 @@ impl ScriptHost {
         self.layer_names = Arc::from(names);
         self.layout = None;
         self.view = Arc::default();
+    }
+
+    /// The gravity physics uses, as scripts read it (`gravity`); zeros when no physics world runs.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        if self.gravity != gravity {
+            self.gravity = gravity;
+            Arc::make_mut(&mut self.view).gravity = gravity;
+        }
     }
 
     /// The scene's lighting as scripts read it this step, by the names in `LIGHTING_FIELDS`.
@@ -2242,6 +2254,13 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             write_guest(&mut caller, out, &bytes, "pointer")?;
             Ok(inside)
         })?;
+        linker.func_wrap("bayleaf", "wheel", |caller: Caller<'_, HostState>| -> f32 { caller.data().input.wheel })?;
+        linker.func_wrap("bayleaf", "gravity", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
+            let gravity = caller.data().world.gravity;
+            let bytes: Vec<u8> = gravity.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "gravity")?;
+            Ok(i32::from(gravity != [0.0; 3]))
+        })?;
         linker.func_wrap("bayleaf", "pointer_over_interface", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.over_interface) })?;
         // Power for visual scripts, which WebAssembly has no instruction for.
         linker.func_wrap("bayleaf", "math_pow", |_: Caller<'_, HostState>, base: f32, exponent: f32| -> f32 { base.powf(exponent) })?;
@@ -2283,6 +2302,11 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("action: {m}")))?;
             let state = caller.data();
             Ok(actions::lock(&state.input_maps).of(state.object).map_or(0.0, |maps| maps.value(&name, &state.input)))
+        })?;
+        linker.func_wrap("bayleaf", "action_state", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("action_state: {m}")))?;
+            let state = caller.data();
+            Ok(actions::lock(&state.input_maps).of(state.object).map_or(0, |maps| maps.state(&name)))
         })?;
         linker.func_wrap("bayleaf", "input_map_set", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
             let name = read_text(&mut caller, ptr, len, 64).map_err(|m| fault(&mut caller, format!("input_map_set: {m}")))?;

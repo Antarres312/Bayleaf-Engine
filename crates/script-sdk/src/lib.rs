@@ -302,6 +302,18 @@ pub enum Button {
     Middle = 2,
 }
 
+/// The gravity physics uses, in world units per second squared (the project's Physics setting);
+/// zeros when no physics world runs.
+pub fn gravity() -> [f32; 3] {
+    abi::gravity()
+}
+
+/// Mouse wheel notches turned this step over the game view, +up (away from the player): zoom a
+/// camera by it. 0 while the pointer is outside the view or over an interface that takes it.
+pub fn wheel() -> f32 {
+    abi::wheel()
+}
+
 /// True while the pointer is over an interface element that takes it: its clicks are then the
 /// interface's, and `mouse_down` reads nothing.
 pub fn pointer_over_interface() -> bool {
@@ -949,9 +961,25 @@ pub fn action(name: &str) -> f32 {
     abi::action(name)
 }
 
-/// True while an input action reads more than half: held down, or a trigger in its step.
+/// True while an input action reads more than half: held down, or a trigger in its step. A
+/// trigger reads only in its first step; [`action_down`] says whether it is still held.
 pub fn action_held(name: &str) -> bool {
     abi::action(name) > 0.5
+}
+
+/// True while the action is held down, whatever its kind (a value action past half).
+pub fn action_down(name: &str) -> bool {
+    abi::action_state(name) & 1 != 0
+}
+
+/// True in the step the action went down, whatever its kind.
+pub fn action_pressed(name: &str) -> bool {
+    abi::action_state(name) & 2 != 0
+}
+
+/// True in the step the action came up, whatever its kind: a short jump ends here.
+pub fn action_released(name: &str) -> bool {
+    abi::action_state(name) & 4 != 0
 }
 
 /// Makes another map of the project's Input Map active (`Menu`, `Player`). False when it has no

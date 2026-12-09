@@ -5555,3 +5555,43 @@ fn f1_opens_the_editor_guide() {
     assert!(harness.query_all_by_label("Editor Guide").next().is_some(), "the guide opens as a panel");
     assert!(harness.query_by_label("Snapping").is_some(), "with its sections");
 }
+
+#[test]
+fn shift_ctrl_and_alt_reach_the_game_as_held_keys() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-modifiers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    // Counts the steps Shift is held for, and those Alt is.
+    let counter = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "key_down" (func $key (param i32 i32) (result i32)))
+            (import "bayleaf" "state_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "Shift")
+            (data (i32.const 120) "Alt")
+            (func $bump (param $at i32) (param $len i32)
+              (drop (call $get (i32.const 0) (i32.const 0) (local.get $at) (local.get $len) (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (local.get $at) (local.get $len) (f64.add (f64.load (i32.const 200)) (f64.const 1)))))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (call $key (i32.const 100) (i32.const 5)) (then (call $bump (i32.const 100) (i32.const 5))))
+              (if (call $key (i32.const 120) (i32.const 3)) (then (call $bump (i32.const 120) (i32.const 3))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("counter.wasm"), counter).unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Keys", "components": { "scripts": [{ "module": "counter.wasm" }] } }), None);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(2);
+    let value = |harness: &Harness<'static, Editor>, name: &str| harness.state().session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(0.0);
+    assert_eq!(value(&harness, "Shift"), 0.0);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    harness.run_steps(4);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run_steps(2);
+    assert!(value(&harness, "Shift") > 0.0, "Shift held reads as held: {}", harness.state().status);
+    assert_eq!(value(&harness, "Alt"), 0.0, "Alt was not held");
+    harness.state_mut().dispatch("play.stop", &json!({}), None);
+    std::fs::remove_dir_all(&dir).ok();
+}

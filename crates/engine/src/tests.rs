@@ -733,6 +733,78 @@ fn scripts_spawn_prefabs_and_destroy_objects_in_play_mode_and_stop_undoes_it() {
 }
 
 #[test]
+fn the_wheel_turned_reaches_scripts_in_the_next_step_only() {
+    // Adds what the wheel turned each step to the game value "wheel".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "wheel" (func $wheel (result f32)))
+            (import "bayleaf" "state_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "wheel")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (drop (call $get (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 5) (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 5)
+                (f64.add (f64.load (i32.const 200)) (f64.promote_f32 (call $wheel)))))))"#,
+    )
+    .unwrap();
+    let (registry, mut session, _, dir) = scripted_scene("wheel", &module);
+    let turned = |session: &Session| session.game_state().and_then(|s| s.game.get("wheel").copied()).unwrap_or(0.0);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(turned(&session), 0.0);
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pointer": [0, 0], "wheel": 2})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(turned(&session), 2.0, "the step after the turn reads it");
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(turned(&session), 2.0, "the next step reads none: the turn is used up");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn scripts_read_the_gravity_physics_uses_and_none_without_physics() {
+    // Keeps the Y of the gravity it reads in the game value "down".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "gravity" (func $gravity (param i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "down")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (drop (call $gravity (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 4) (f64.promote_f32 (f32.load (i32.const 204)))))))"#,
+    )
+    .unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-gravity-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    std::fs::write(dir.join("down.wasm"), module).unwrap();
+    create(&registry, &mut session, json!({"name": "Reader", "components": {"scripts": [{"module": "down.wasm"}]}}));
+    let read = |registry: &CommandRegistry, session: &mut Session, enabled: bool| {
+        let set = json!({"settings": {"physics": {"enabled": enabled, "gravity": [0, -3.7, 0]}}});
+        registry.execute(session, "project.settings.set", &set).unwrap();
+        registry.execute(session, "play.start", &Value::Null).unwrap();
+        registry.execute(session, "play.step", &Value::Null).unwrap();
+        let down = session.game_state().and_then(|s| s.game.get("down").copied()).unwrap_or(f64::NAN);
+        registry.execute(session, "play.stop", &Value::Null).unwrap();
+        down
+    };
+    let with_physics = read(&registry, &mut session, true);
+    if cfg!(feature = "physics") {
+        assert!((with_physics + 3.7).abs() < 1e-5, "the project's gravity: {with_physics}");
+    } else {
+        assert_eq!(with_physics, 0.0, "no physics in this build, no gravity");
+    }
+    assert_eq!(read(&registry, &mut session, false), 0.0, "physics turned off, no gravity");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_new_rust_script_builds_to_a_module_that_runs() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

@@ -214,6 +214,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_layer_names(names))
     }
 
+    /// The gravity physics uses, as scripts read it (`gravity`); zeros when no physics world runs.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        each!(&mut self.0, host => host.set_gravity(gravity))
+    }
+
     /// The scene's lighting as scripts read it this step, by the names in `LIGHTING_FIELDS`.
     pub fn set_lighting(&mut self, lighting: serde_json::Value) {
         each!(&mut self.0, host => host.set_lighting(lighting))

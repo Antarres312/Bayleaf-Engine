@@ -196,6 +196,9 @@ pub struct Input {
     /// How far the pointer moved over the game view since the last step, in the units of
     /// `pointer` (+Y up); 0 while it is outside the view.
     pub motion: [f32; 2],
+    /// Mouse wheel notches this step, +up (away from the player); 0 while the pointer is outside
+    /// the view.
+    pub wheel: f32,
 }
 
 /// A gamepad: sticks and triggers (by [`PAD_AXES`]) and the buttons held (bit i: [`PAD_BUTTONS`][i]).
@@ -607,6 +610,8 @@ struct WorldView {
     layer_names: Arc<[String]>,
     /// The scene's lighting as the step began, by the names in [`LIGHTING_FIELDS`].
     lighting: Arc<serde_json::Value>,
+    /// The gravity physics uses, in world units per second squared; zeros when no physics world runs.
+    gravity: [f32; 3],
 }
 
 impl WorldView {

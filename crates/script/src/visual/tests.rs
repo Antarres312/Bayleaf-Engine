@@ -326,6 +326,9 @@ fn every_node_kind_compiles_and_runs() {
     let fire = b.node("actionPressed", json!({ "action": "Fire" }));
     let fire_log = b.node("log", json!({ "message": "fire" }));
     b.link(fire, "then", fire_log, "run");
+    let ceased = b.node("actionReleased", json!({ "action": "Fire" }));
+    let ceased_log = b.node("log", json!({ "message": "ceased" }));
+    b.link(ceased, "then", ceased_log, "run");
     let aim = b.node("action", json!({ "action": "Aim" }));
     b.link(aim, "value", fire_log, "value");
     let aim_gate = b.node("branch", json!({}));

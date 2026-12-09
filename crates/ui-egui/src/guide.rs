@@ -36,7 +36,7 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
         &[
             "An Input Map holds maps, each with its actions; one map is active at a time. Objects can carry their own with an Input Map component.",
             "Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map.",
-            "Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), pad:South, axis:LeftX+, separated by commas.",
+            "Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), mouse:WheelUp, pad:South, axis:LeftX+, separated by commas.",
         ],
     ),
     (

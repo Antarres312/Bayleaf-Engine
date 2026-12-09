@@ -184,6 +184,51 @@ fn a_character_stands_walks_stops_at_a_wall_and_jumps() {
     }
 }
 
+/// Steps from a jump at `speed` until the character stands again, with a ceiling a little above
+/// its head or none, in the 2D world or the 3D one.
+fn steps_to_land(two_d: bool, ceiling: bool, precision: Precision, speed: f32) -> u32 {
+    let mut scene = Scene::new();
+    let walker = if two_d {
+        floor_2d(&mut scene, 0.0);
+        if ceiling {
+            object(&mut scene, "Ceiling 2D", json!({"collider2d": collider_2d(json!({}))}), [0.0, 1.9, 0.0], [6.0, 1.0, 1.0]);
+        }
+        let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+        object(&mut scene, "Walker 2D", body, [0.0, 0.6, 0.0], [1.0; 3])
+    } else {
+        floor(&mut scene);
+        if ceiling {
+            let slab = json!({"collider": {"shape": "box", "size": [6, 1, 6], "friction": 0.5, "restitution": 0, "trigger": false}});
+            object(&mut scene, "Ceiling", slab, [0.0, 2.8, 0.0], [1.0; 3]);
+        }
+        character(&mut scene, 0.0)
+    };
+    let mut physics = Physics::build(&scene, GRAVITY, precision);
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!(physics.grounded().contains(&walker), "it stands before the jump");
+    assert!(physics.jump(walker, speed));
+    for steps in 1..600 {
+        physics.step(&mut scene, STEP);
+        if physics.grounded().contains(&walker) {
+            return steps;
+        }
+    }
+    panic!("it never landed");
+}
+
+#[test]
+fn a_head_that_meets_a_ceiling_falls_at_once_instead_of_hanging_there() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let open = steps_to_land(two_d, false, precision, 8.0);
+            let capped = steps_to_land(two_d, true, precision, 8.0);
+            assert!(capped * 2 < open, "under a ceiling it lands much sooner ({capped} steps, {open} in the open; 2D {two_d})");
+        }
+    }
+}
+
 fn floor_id(scene: &Scene) -> StableId {
     scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some("Floor")).unwrap()
 }

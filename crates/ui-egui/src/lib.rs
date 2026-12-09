@@ -559,7 +559,7 @@ impl Editor {
             return;
         }
         // Keys typed into a text field are not game input.
-        let keys = if ctx.text_edit_focused() { Default::default() } else { ctx.input(|i| i.keys_down.iter().map(|k| k.name().to_owned()).collect()) };
+        let keys = if ctx.text_edit_focused() { Default::default() } else { ctx.input(held_keys) };
         self.session.set_keys(keys);
         #[cfg(test)]
         let pad = self.pad_for_tests.or_else(|| self.gamepads.read());
@@ -1434,6 +1434,38 @@ struct Form {
     problem: Option<String>,
     /// The first field still has to take the keyboard focus.
     focus: bool,
+}
+
+/// The keys a game sees held, by name (`docs/script-abi.md`): egui's held keys, and `Shift`, `Ctrl`,
+/// `Alt` and (on macOS, Command) `Meta`, which egui keeps apart as modifiers.
+pub fn held_keys(input: &egui::InputState) -> std::collections::HashSet<String> {
+    let mut keys: std::collections::HashSet<String> = input.keys_down.iter().map(|k| k.name().to_owned()).collect();
+    let m = input.modifiers;
+    for (held, name) in [(m.shift, "Shift"), (m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.mac_cmd, "Meta")] {
+        if held {
+            keys.insert(name.to_owned());
+        }
+    }
+    keys
+}
+
+/// Points of scrolling that make one wheel notch, for wheels and touchpads that report points.
+const POINTS_PER_NOTCH: f32 = 50.0;
+
+/// Mouse wheel notches turned this frame, +up (away from the player), from egui's raw wheel events.
+pub fn wheel_notches(input: &egui::InputState) -> f32 {
+    input
+        .events
+        .iter()
+        .map(|event| match event {
+            egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                egui::MouseWheelUnit::Line => delta.y,
+                egui::MouseWheelUnit::Point => delta.y / POINTS_PER_NOTCH,
+                egui::MouseWheelUnit::Page => delta.y * 3.0,
+            },
+            _ => 0.0,
+        })
+        .sum()
 }
 
 #[cfg(test)]

@@ -220,6 +220,8 @@ pub struct Session {
     redo: Vec<HistoryStep>,
     play: Option<play::Play>,
     input: std::sync::Arc<bayleaf_script::Input>,
+    /// Mouse wheel notches since the last step, for the next step's input.
+    wheel: f32,
     console: Vec<ConsoleLine>,
     /// Set while an automation request runs: the folders it may read and write.
     confinement: Option<confine::Confinement>,
@@ -312,6 +314,14 @@ impl Session {
     pub fn set_pointer(&mut self, pointer: Option<[f32; 2]>, buttons: u8) {
         if self.input.pointer != pointer || self.input.buttons != buttons {
             self.input = std::sync::Arc::new(bayleaf_script::Input { pointer, buttons, ..(*self.input).clone() });
+        }
+    }
+
+    /// Adds mouse wheel notches turned over the game view (+up), for the next step: each step takes
+    /// what was turned since the one before.
+    pub fn add_wheel(&mut self, notches: f32) {
+        if notches.is_finite() {
+            self.wheel = (self.wheel + notches).clamp(-100.0, 100.0);
         }
     }
 

@@ -190,6 +190,10 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         // Buttons count only while the pointer is over the view, and not over the interface.
         editor.session.set_pointer(pointer, if pointer.is_some() && !over_interface { buttons } else { 0 });
         editor.session.set_pointer_over_interface(over_interface);
+        // The wheel too: a list on the interface scrolls by it instead.
+        if pointer.is_some() && !over_interface {
+            editor.session.add_wheel(ui.input(crate::wheel_notches));
+        }
         ui.ctx().request_repaint();
     } else {
         // Before play the view shows where the game starts; say how to run it.

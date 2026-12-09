@@ -106,7 +106,9 @@ impl Player {
         let size = rect.size();
 
         // Input, then one step of the game.
-        let keys = ctx.input(|i| i.keys_down.iter().filter(|k| **k != egui::Key::F11).map(|k| k.name().to_owned()).collect());
+        let mut keys = ctx.input(bayleaf_ui_egui::held_keys);
+        // F11 belongs to the player: it switches full screen.
+        keys.remove("F11");
         self.session.set_keys(keys);
         let pad = self.gamepads.read();
         self.interfaces.set_pad(pad.as_ref());
@@ -193,6 +195,10 @@ impl Player {
         // Clicks on the interface are not the game's.
         self.session.set_pointer(pointer, if pointer.is_some() && !over_interface { buttons } else { 0 });
         self.session.set_pointer_over_interface(over_interface);
+        // The wheel too: a list on the interface scrolls by it instead.
+        if pointer.is_some() && !over_interface {
+            self.session.add_wheel(ctx.input(bayleaf_ui_egui::wheel_notches));
+        }
         self.paint_errors(ui, response.rect);
         ctx.request_repaint();
     }

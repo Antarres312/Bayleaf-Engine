@@ -1331,6 +1331,26 @@
         },
         {
           "category": "Events",
+          "description": "Runs once in the step an input action comes up, while its map is active: a short jump ends here.",
+          "inputs": [],
+          "kind": "actionReleased",
+          "label": "On Action Released",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Action",
+              "name": "action"
+            }
+          ]
+        },
+        {
+          "category": "Events",
           "description": "Runs once in the step when the key goes down (names like W, Space, ArrowUp).",
           "inputs": [],
           "kind": "keyPressed",

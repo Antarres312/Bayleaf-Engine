@@ -20,6 +20,13 @@ pub const MAX_MAPS: usize = 32;
 /// movement binding to count fully as a value.
 pub const MOTION_FULL: f32 = 0.05;
 
+/// [`InputState::state`]: the action is held now.
+pub const HELD: i32 = 1;
+/// [`InputState::state`]: the action went down in this step.
+pub const PRESSED: i32 = 2;
+/// [`InputState::state`]: the action came up in this step.
+pub const RELEASED: i32 = 4;
+
 const BINDING_FORMS: &str = "write key:NAME, mouse:Left, mouse:MoveX+, pad:BUTTON or axis:AXIS+ / axis:AXIS-";
 
 /// One way to press an action.
@@ -35,10 +42,13 @@ pub enum Binding {
     Axis(u8, bool),
     /// The pointer moving over the game view along X (0) or Y (1), one direction: `true` right or up.
     Motion(u8, bool),
+    /// The mouse wheel turning one way in a step: `true` up.
+    Wheel(bool),
 }
 
 impl Binding {
-    /// Reads `key:W`, `mouse:Left`, `mouse:MoveX+` (the pointer moving right; `MoveY-` down), `pad:South`
+    /// Reads `key:W`, `mouse:Left`, `mouse:MoveX+` (the pointer moving right; `MoveY-` down),
+    /// `mouse:WheelUp` / `mouse:WheelDown`, `pad:South`
     /// or `axis:LeftX+` / `axis:LeftY-`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let (kind, name) = text.split_once(':').ok_or_else(|| format!("{text:?}: {BINDING_FORMS}"))?;
@@ -52,7 +62,11 @@ impl Binding {
                 "MoveX-" => Ok(Binding::Motion(0, false)),
                 "MoveY+" => Ok(Binding::Motion(1, true)),
                 "MoveY-" => Ok(Binding::Motion(1, false)),
-                _ => Err(format!("{text:?}: the mouse buttons are Left, Right and Middle, and its movement MoveX+, MoveX-, MoveY+ and MoveY-")),
+                "WheelUp" => Ok(Binding::Wheel(true)),
+                "WheelDown" => Ok(Binding::Wheel(false)),
+                _ => Err(format!(
+                    "{text:?}: the mouse buttons are Left, Right and Middle, its movement MoveX+, MoveX-, MoveY+ and MoveY-, and its wheel WheelUp and WheelDown"
+                )),
             },
             "pad" => PAD_BUTTONS
                 .iter()
@@ -86,6 +100,10 @@ impl Binding {
                 if v < STICK_DEAD_ZONE { 0.0 } else { ((v - STICK_DEAD_ZONE) / (1.0 - STICK_DEAD_ZONE)).min(1.0) }
             }),
             Binding::Motion(..) => (self.moved(input) / MOTION_FULL).min(1.0),
+            Binding::Wheel(up) => {
+                let turned = if *up { input.wheel } else { -input.wheel };
+                f32::from(u8::from(turned > 0.0))
+            }
         }
     }
 
@@ -292,6 +310,26 @@ impl InputState {
         self.maps.find(&self.active, name).is_some()
     }
 
+    /// How the action stands, whatever its kind: [`HELD`] while it reads more than half,
+    /// [`PRESSED`] in the step it went down, [`RELEASED`] in the step it came up. 0 for an action of
+    /// an inactive map or an unknown one.
+    pub fn state(&self, name: &str) -> i32 {
+        let Some(action) = self.maps.find(&self.active, name) else { return 0 };
+        let full = action.full_name();
+        let (now, before) = (self.down_now.contains(&full), self.down_before.contains(&full));
+        let mut state = 0;
+        if now {
+            state |= HELD;
+        }
+        if now && !before {
+            state |= PRESSED;
+        }
+        if before && !now {
+            state |= RELEASED;
+        }
+        state
+    }
+
     /// True in the step the action went down, whatever its kind.
     pub fn pressed(&self, name: &str) -> bool {
         self.maps.find(&self.active, name).is_some_and(|a| {
@@ -366,6 +404,32 @@ mod tests {
 
     fn keys(names: &[&str]) -> Input {
         Input { keys: names.iter().map(|k| (*k).to_owned()).collect(), ..Input::default() }
+    }
+
+    #[test]
+    fn the_wheel_bindings_read_one_way_each() {
+        let (up, down) = (Binding::parse("mouse:WheelUp").unwrap(), Binding::parse("mouse:WheelDown").unwrap());
+        let turned = |wheel| Input { wheel, ..Input::default() };
+        assert_eq!((up.value(&turned(1.0)), down.value(&turned(1.0))), (1.0, 0.0));
+        assert_eq!((up.value(&turned(-0.5)), down.value(&turned(-0.5))), (0.0, 1.0));
+        assert_eq!((up.value(&turned(0.0)), down.value(&turned(0.0))), (0.0, 0.0));
+        assert!(Binding::parse("mouse:WheelLeft").is_err());
+    }
+
+    #[test]
+    fn every_kind_of_action_says_when_it_goes_down_stays_held_and_comes_up() {
+        use super::{HELD, PRESSED, RELEASED};
+        let mut state = InputState::new(Arc::new(maps()));
+        for (action, key) in [("Jump", "Space"), ("Fire", "F"), ("MoveRight", "D")] {
+            let mut seen = Vec::new();
+            for held in [false, true, true, false, false] {
+                let pressed = [key];
+                state.step(&keys(if held { &pressed } else { &[] }));
+                seen.push(state.state(action));
+            }
+            assert_eq!(seen, [0, HELD | PRESSED, HELD, RELEASED, 0], "{action}");
+        }
+        assert_eq!(state.state("Menu/Confirm"), 0, "an inactive map's action reads nothing");
     }
 
     #[test]
