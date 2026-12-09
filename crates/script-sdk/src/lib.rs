@@ -1958,6 +1958,34 @@ mod tests {
         assert_eq!(super::fill_text("{{score}} {", &values), "{score} {", "doubled braces are braces");
     }
 
+    /// A host that stops the script at its first call, as it does for a key or a language code
+    /// longer than any it holds.
+    struct Stopping(Vec<String>);
+
+    impl crate::native::Bridge for Stopping {
+        fn call(&mut self, name: &str, _: &[crate::native::Value]) -> Option<crate::native::Value> {
+            self.0.push(name.to_owned());
+            None
+        }
+        fn read(&mut self, _: u32, _: &mut [u8]) -> bool {
+            true
+        }
+        fn write(&mut self, _: u32, _: &[u8]) -> bool {
+            true
+        }
+    }
+
+    /// A key no table holds gives itself, and a language no project offers is refused, as their
+    /// docs promise, without the host stopping the script.
+    #[test]
+    fn game_text_of_a_key_too_long_is_the_key_and_a_language_too_long_is_refused() {
+        let mut host = Stopping(Vec::new());
+        let key = "a".repeat(129);
+        let (text, set) = crate::native::with_bridge(&mut host, || (super::game_text(&key), super::set_language(&"x".repeat(36))));
+        assert_eq!((text, set), (key, false));
+        assert!(!host.0.iter().any(|name| name == "text_get" || name == "language_set"), "the host is not asked: {:?}", host.0);
+    }
+
     #[test]
     fn missing_properties_are_none_off_the_host() {
         assert_eq!(property("speed"), None);

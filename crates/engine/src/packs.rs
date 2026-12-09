@@ -212,11 +212,12 @@ pub fn game(project: &Path) -> Result<Game, CommandError> {
     Ok(Game { files, start, scenes, every_scene: entries.into_iter().map(|s| s.path).collect() })
 }
 
-/// What each pack holds. The base: the project file, what it names (not scenes) and what those
-/// use, whatever packs they are tagged with, as the game needs them whichever scene it is in; what
-/// the start scene uses (but what the packs it lists hold), and every file of the game no named pack
-/// holds, with what those use; a named pack: its tagged files and what they use, less the base and
-/// the packs it builds on. A file two packs bring that neither builds on is in both.
+/// What each pack holds. The base: the project file, what it names (not scenes), the game's text
+/// tables and what those use, whatever packs they are tagged with, as the game needs them whichever
+/// scene it is in; what the start scene uses (but what the packs it lists hold), and every file of
+/// the game no named pack holds, with what those use; a named pack: its tagged files and what they
+/// use, less the base and the packs it builds on. A file two packs bring that neither builds on is
+/// in both.
 pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) -> Plan {
     let in_game = |file: &String| game.files.contains(file);
     // What each pack's tagged files bring.
@@ -243,6 +244,9 @@ pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) 
     if let Some(file) = &project_file {
         kept.extend(crate::uses::named_by(project, file).into_iter().filter(|n| !is_scene(n)));
     }
+    // So are the game's text tables, which play reads all of when it starts.
+    let text = format!(".{}", bayleaf_scene::text::TEXT_EXTENSION);
+    kept.extend(game.files.iter().filter(|f| f.to_ascii_lowercase().ends_with(&text)).cloned());
     let kept = crate::uses::walk(project, &kept, |f| !is_scene(f));
     let mut base: BTreeSet<String> = kept.files.into_iter().filter(|f| !is_scene(f)).collect();
     if !game.start.is_empty() {
@@ -964,7 +968,8 @@ mod tests {
         // The game could not load that scene, so the export does not go ahead.
         let export = run(&mut session, "project.export.check", json!({})).unwrap();
         assert_eq!(export["ready"], false, "{export}");
-        let blocking = export["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "error" && f["message"].as_str().is_some_and(|m| m.contains("Gone")));
+        let blocking =
+            export["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "error" && f["message"].as_str().is_some_and(|m| m.contains("Gone")));
         assert!(blocking, "{export}");
         let _ = std::fs::remove_dir_all(&dir);
     }

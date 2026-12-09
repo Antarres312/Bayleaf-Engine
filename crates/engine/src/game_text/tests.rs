@@ -211,3 +211,133 @@ fn the_players_language_is_kept_between_plays_when_the_project_offers_it() {
     assert!(crate::game_text::starting_language(&session).1.is_some(), "a file that does not read is said");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The player's language file is checked for its size before it is read.
+#[test]
+fn a_language_file_too_large_is_not_read() {
+    let (registry, mut session, dir) = project("language-size");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    crate::game_text::write_language(&session, "pl").unwrap();
+    // Larger than a language file, and not text past where one ends: reading it would fail otherwise.
+    let file = dir.join(crate::game_text::LANGUAGE_FILE);
+    std::fs::write(&file, [b" ".repeat(4096), vec![0xFF; 64]].concat()).unwrap();
+    let (language, problem) = crate::game_text::starting_language(&session);
+    assert!(problem.as_deref().is_some_and(|p| p.contains("larger")), "{problem:?}");
+    assert!(["en", "pl"].contains(&language.as_str()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An exported game takes the project's text tables along, so it shows its texts, not their keys;
+/// and they stay in the base pack, as play reads them all when it starts.
+#[test]
+fn an_exported_game_takes_its_text_tables_along() {
+    let (registry, mut session, dir) = project("export");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": {"texts": {"menu.start": {"en": "Start", "pl": "Rozpocznij"}}}})).unwrap();
+    let out = dir.with_extension("out");
+    std::fs::remove_dir_all(&out).ok();
+    std::fs::create_dir_all(&out).unwrap();
+    let player = out.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+    let result = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player})).unwrap();
+    assert!(!result["skipped"].as_array().unwrap().iter().any(|s| s == path.as_str()), "{result}");
+
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let packed = crate::pack::unpack(&std::fs::read(out.join(&name).join(crate::pack::PACK_FILE)).unwrap()).unwrap();
+    assert!(packed.iter().any(|(p, _)| *p == path), "the table is in the game's pack");
+    let program = out.join(&name).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let found = crate::export::packaged_game(&program, None).unwrap();
+    let mut game = Session::default();
+    registry.execute(&mut game, "project.open", &json!({"path": found})).unwrap();
+    let lookup = registry.execute(&mut game, "text.lookup", &json!({"key": "menu.start", "language": "pl"})).unwrap();
+    assert_eq!((lookup["text"].clone(), lookup["found"].clone()), (json!("Rozpocznij"), json!(true)), "the game shows its text");
+
+    registry.execute(&mut session, "pack.create", &json!({"name": "Menus"})).unwrap();
+    registry.execute(&mut session, "pack.tag", &json!({"files": [path], "pack": "Menus"})).unwrap();
+    let of = registry.execute(&mut session, "pack.of", &json!({"path": path})).unwrap();
+    assert_eq!(of["in"], json!([crate::packs::BASE]), "a table tagged with a pack stays in the base: {of}");
+    std::fs::remove_dir_all(&out).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A link to a folder (`to`) at `link`: a symbolic link, else on Windows a junction, which needs no
+/// rights. False when the system makes neither.
+fn link_folder(to: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, link).is_ok();
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(to, link).is_ok()
+        || std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(to).output().is_ok_and(|o| o.status.success());
+    #[cfg(not(any(unix, windows)))]
+    false
+}
+
+/// The walk over the project's text tables does not follow links to folders, which may lead back
+/// up and round: each table is read once.
+#[test]
+fn text_tables_are_found_once_whatever_links_the_project_holds() {
+    let (registry, mut session, dir) = project("links");
+    let path = new_table(&registry, &mut session, &dir);
+    let link = dir.join("text").join("up");
+    if !link_folder(&dir, &link) {
+        eprintln!("skipped: this system makes no links to folders");
+        std::fs::remove_dir_all(&dir).ok();
+        return;
+    }
+    let check = registry.execute(&mut session, "text.check", &Value::Null).unwrap();
+    assert_eq!((check["tables"].clone(), check["clashes"].clone(), check["complete"].clone()), (json!(1), json!([]), json!(true)), "{check}");
+    let (_, problems) = crate::game_text::load_all(&session);
+    assert!(problems.is_empty(), "{problems:?}");
+    let renamed = registry.execute(&mut session, "text.language.rename", &json!({"language": "en", "to": "en-GB"})).unwrap();
+    assert_eq!(renamed["tables"], json!([path]));
+    // The link goes before the folder, so nothing is removed through it.
+    std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link)).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A rename onto a code a table still holds texts in (a language removed earlier) would lose
+/// them: it is refused, and nothing changes.
+#[test]
+fn a_language_rename_that_would_lose_texts_is_refused() {
+    let (registry, mut session, dir) = project("rename-onto");
+    set_languages(&registry, &mut session, &["en", "fr", "de"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    let table = json!({"texts": {"greet": {"en": "Hello", "fr": "Bonjour", "de": "Hallo"}}});
+    registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": table})).unwrap();
+    registry.execute(&mut session, "text.language.remove", &json!({"language": "de"})).unwrap();
+    let refused = registry.execute(&mut session, "text.language.rename", &json!({"language": "fr", "to": "de"}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("greet")), "the key is named: {refused:?}");
+    let read = registry.execute(&mut session, "text.table.get", &json!({"path": path})).unwrap();
+    assert_eq!(read["table"], table, "the table is as it was");
+    assert_eq!(read["languages"], json!(["en", "fr"]), "and the project too");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A rename changes every table and the project, or nothing: a table that does not read stops it,
+/// and when the project cannot be written the tables written are put back.
+#[test]
+fn a_language_rename_changes_every_table_and_the_project_or_nothing() {
+    let (registry, mut session, dir) = project("rename-all");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    registry.execute(&mut session, "text.set", &json!({"path": path, "key": "menu.start", "language": "pl", "text": "Rozpocznij"})).unwrap();
+    let before = std::fs::read_to_string(dir.join(&path)).unwrap();
+    let languages = |session: &Session| crate::project_cmds::settings_of(session).text.languages;
+
+    std::fs::write(dir.join("text/broken.btext"), "{ not a table").unwrap();
+    let refused = registry.execute(&mut session, "text.language.rename", &json!({"language": "pl", "to": "pl-PL"}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("text/broken.btext")), "the table is named: {refused:?}");
+    assert_eq!(languages(&session), ["en", "pl"]);
+    assert_eq!(std::fs::read_to_string(dir.join(&path)).unwrap(), before);
+    std::fs::remove_file(dir.join("text/broken.btext")).unwrap();
+
+    // The tables may be written, the project file not.
+    let text = dir.join("text");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&text)).unwrap()));
+    assert!(registry.execute(&mut session, "text.language.rename", &json!({"language": "pl", "to": "pl-PL"})).is_err());
+    session.set_confinement(None);
+    assert_eq!(languages(&session), ["en", "pl"]);
+    assert_eq!(std::fs::read_to_string(dir.join(&path)).unwrap(), before, "the table written is put back");
+    std::fs::remove_dir_all(&dir).ok();
+}

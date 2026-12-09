@@ -24,7 +24,7 @@ pub const GAME_FOLDER: &str = "game";
 
 /// File extensions a game uses: projects, scenes, prefabs, materials, scripts, input maps, models,
 /// interfaces, animation states, behaviour trees, timelines, tile sets, baked light, enums, navigation, terrain height maps,
-/// images and sounds. Other files stay behind.
+/// game text, images and sounds. Other files stay behind.
 const GAME_EXTENSIONS: &[&str] = &[
     crate::project_cmds::PROJECT_EXTENSION,
     bayleaf_scene::doc::EXTENSION,
@@ -54,6 +54,7 @@ const GAME_EXTENSIONS: &[&str] = &[
     bayleaf_scene::enums::EXTENSION,
     "bnav",
     bayleaf_scene::terrain::EXTENSION,
+    bayleaf_scene::text::TEXT_EXTENSION,
 ];
 
 /// Folders whose files a game does not need: build output, saved values and version control.
