@@ -133,6 +133,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // Whether Transform's Scale keeps its proportions; the editor remembers it.
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
+    let tree_values = tree_values(editor, id);
     // A Sprite Animation's clips, and its sheet's tiles.
     let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
         let sheet = (!animation.sheet.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &animation.sheet));
@@ -366,6 +367,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     && let Some(command) = preview_rows(ui, t, preview)
                 {
                     pending = Some(command);
+                }
+                if *name == "behaviourTree"
+                    && let Some(values) = &tree_values
+                {
+                    tree_value_rows(ui, t, values);
                 }
             });
             if chosen.removed {
@@ -1492,6 +1498,36 @@ fn preview_rows(ui: &mut egui::Ui, t: &theme::Tokens, preview: &Preview) -> Opti
 /// The rows of a mesh's morph targets: each with its weight, the file's (shown muted) until a
 /// weight of its own holds it, and a button giving a held one back to the animations and the
 /// file. Returns the mesh's new `morphs` when one changed, and whether a drag ended.
+/// While playing, what the object's behaviour tree holds now: each tree value's name and value as
+/// shown; `None` outside play, and an empty list when its tree does not run.
+fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(String, String)>> {
+    if !editor.session.is_playing() {
+        return None;
+    }
+    editor.session.scene().get::<bayleaf_engine::scene::components::BehaviourTree>(id).filter(|t| !t.tree.is_empty())?;
+    let report = editor.session.behaviour_report(id);
+    let values = report.as_ref().and_then(|r| r["values"].as_object());
+    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value))).collect())
+}
+
+/// The Behaviour Tree card's rows at play: the tree's values now, read only.
+fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, String)]) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Tree Values Now")).strong());
+    if values.is_empty() {
+        let text = tl("This tree holds no values, or it does not run: the console says why.");
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
+        return;
+    }
+    egui::Grid::new("tree values in the inspector").num_columns(2).striped(true).show(ui, |ui| {
+        for (name, value) in values {
+            ui.label(egui::RichText::new(name).color(t.text_muted));
+            ui.label(egui::RichText::new(value).color(t.text));
+            ui.end_row();
+        }
+    });
+}
+
 /// The button on a card whose component bakes something from the scene (light, walkable ground):
 /// the bake command to run when it is pressed.
 fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pending> {
