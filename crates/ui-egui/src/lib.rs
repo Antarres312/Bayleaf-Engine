@@ -25,6 +25,7 @@ mod game_view;
 pub use game_view::picture_rect;
 mod area_select;
 mod bounds_tool;
+mod game_text_view;
 pub mod gamepad;
 mod gizmo;
 mod graph_view;
@@ -122,6 +123,8 @@ pub struct Editor {
     world_scene: world_interface::WorldInterfaces,
     /// The Interface panel: the layout open in it and what is picked.
     interface_view: interface_view::InterfaceView,
+    /// The Game Text panel: the text table open in it and what is being typed.
+    game_text_view: game_text_view::GameTextView,
     /// The screen size the Inspector previews an interface layout at (an index of the sizes offered).
     interface_preview_screen: usize,
     /// Material pictures for the Project panel and the Inspector.
@@ -229,6 +232,7 @@ impl Default for Editor {
             world_game: world_interface::WorldInterfaces::default(),
             world_scene: world_interface::WorldInterfaces::default(),
             interface_view: interface_view::InterfaceView::default(),
+            game_text_view: game_text_view::GameTextView::default(),
             interface_preview_screen: 0,
             thumbnails: thumbnails::Thumbnails::default(),
             was_playing: false,
@@ -987,6 +991,11 @@ impl Editor {
     pub(crate) fn open_interface(&mut self, path: &std::path::Path) {
         self.interface_view = interface_view::InterfaceView::open(path);
         self.show_panel(Panel::Interface);
+    }
+
+    pub(crate) fn open_game_text(&mut self, path: &std::path::Path) {
+        self.game_text_view = game_text_view::GameTextView::open(path);
+        self.show_panel(Panel::GameText);
     }
 
     pub(crate) fn place_prefab(&mut self, path: &std::path::Path) {

@@ -3391,6 +3391,49 @@ fn the_interface_panel_edits_a_layout_from_its_tree_fields_and_preview() {
 }
 
 #[test]
+fn the_game_text_panel_edits_texts_by_language_and_says_which_are_missing() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-game-text-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "pl" }), None);
+    harness.run();
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "gameText", "folder": "", "name": "menu" }), None);
+    let file = dir.join("menu.btext");
+    harness.state_mut().open_game_text(&file);
+    harness.run_steps(2);
+    let read = || bayleaf_engine::scene::text::TextTable::load(&file).unwrap();
+
+    // The starter key's Polish text is missing, and its cell says so in words.
+    let cell = harness.get_by_label("menu.start in pl, missing");
+    cell.click();
+    harness.run();
+    harness.get_by_label("menu.start in pl, missing").type_text("Graj");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(read().get("menu.start", "pl"), Some("Graj"), "{}", harness.state().status);
+    assert!(harness.query_by_label("menu.start in pl").is_some(), "no longer missing");
+
+    // A new key; the keyboard focus goes to its first text.
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("menu.quit");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(read().texts.contains_key("menu.quit"), "{}", harness.state().status);
+    assert!(harness.get_by_label("menu.quit in en, missing").is_focused());
+
+    // Only Missing leaves the keys with a gap; Remove takes a key out of the table.
+    harness.get_by_label("Only Missing").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Key menu.start").is_none(), "every text of menu.start is there");
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(3);
+    assert!(!read().texts.contains_key("menu.quit"), "{}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn save_as_part_in_the_interface_panel_puts_a_part_in_its_place() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-save-part-{}", std::process::id()));
