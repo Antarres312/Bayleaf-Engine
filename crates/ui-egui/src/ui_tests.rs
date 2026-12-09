@@ -6503,6 +6503,47 @@ fn a_terrain_card_makes_its_height_map_and_sculpts_without_a_mouse() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Presses the button labelled `label` by keyboard.
+fn press_by_keyboard(harness: &mut Harness<'static, Editor>, label: &str) {
+    harness.get_by_label(label).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+}
+
+#[test]
+fn the_terrain_and_scatter_cards_work_at_the_objects_middle_and_say_what_really_happened() {
+    let (mut harness, dir) = project_harness("terrain-middle");
+    let editor = harness.state_mut();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 33, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.dispatch("scene.component.add", &json!({ "id": id, "component": "scatter" }), None).unwrap();
+    // Far from the world's origin, so a dab there would miss the ground.
+    let placed =
+        |scale: f64| json!({ "id": id, "component": "transform", "value": { "position": [100, 0, 50], "rotation": [0, 0, 0], "scale": [scale, 1, 1] } });
+    editor.dispatch("scene.component.set", &placed(1.0), None).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("the height map stays as it is").is_some(), "the card says what Chunk Cells changes");
+
+    press_by_keyboard(&mut harness, "Sculpt Middle");
+    assert!(terrain_at(&mut harness, id, [100.0, 50.0]) > 0.0, "raised at the terrain's middle ({})", harness.state().status);
+    assert_eq!(harness.state().terrain_brush.said, "Sculpted: Raise");
+    press_by_keyboard(&mut harness, "Place at Middle");
+    let painted = harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Scatter>(id).unwrap().painted.clone();
+    let reach = harness.state().terrain_brush.radius + 0.01;
+    assert!(!painted.is_empty(), "placed on the ground ({})", harness.state().status);
+    assert!(painted.iter().all(|p| p[1].abs() <= reach && p[3].abs() <= reach), "round the object's middle: {painted:?}");
+
+    // A command that fails is read out as failing, with its reason.
+    harness.state_mut().dispatch("scene.component.set", &placed(0.0), None).unwrap();
+    harness.run();
+    press_by_keyboard(&mut harness, "Paint Middle");
+    let said = harness.state().terrain_brush.said.clone();
+    assert!(said.contains("flattens it") && !said.contains("Painted"), "read out: {said}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn with_a_gpu_dragging_sculpt_terrain_over_the_ground_raises_it_in_one_step() {
     let Some((_turn, mut harness)) = gpu_harness() else { return };
@@ -6615,6 +6656,32 @@ fn with_a_gpu_another_ground_brush_chosen_mid_drag_starts_its_own_undo_step() {
     harness.state_mut().dispatch("edit.undo", &json!({}), None);
     harness.run();
     assert_eq!(terrain_highest(&mut harness, id), 0.0, "the second undo flattens the ground");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_a_stroke_ends_when_another_tool_is_chosen_mid_drag() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let (dir, id) = ground_harness(&mut harness, "terrain-tool-off");
+    harness.get_by_label("Sculpt Terrain").click();
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    // Sculpting on the left, then the Move tool chosen (as its key does) with the button still held.
+    drag_through(&mut harness, &[egui::vec2(-80.0, 0.0), egui::vec2(-60.0, 0.0), egui::vec2(-40.0, 0.0)], |harness, segment| {
+        if segment == 1 {
+            harness.state_mut().scene_view.terrain_tool = None;
+        }
+    });
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the first stroke raised the ground ({})", harness.state().status);
+    // Sculpt Terrain again, on the right: a stroke of its own, not the old one going on.
+    harness.state_mut().select_only(Some(id));
+    harness.state_mut().scene_view.terrain_tool = Some(crate::terrain_brush::Kind::Sculpt);
+    harness.run_steps(2);
+    drag_through(&mut harness, &[egui::vec2(40.0, 0.0), egui::vec2(80.0, 0.0)], |_, _| {});
+    assert_eq!(terrain_at(&mut harness, id, [0.0, 0.0]), 0.0, "no line from where the first stroke stopped");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert!(terrain_highest(&mut harness, id) > 0.0, "undo takes back the second stroke only");
     std::fs::remove_dir_all(&dir).ok();
 }
 

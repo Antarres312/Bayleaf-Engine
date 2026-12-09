@@ -647,6 +647,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Painting the selected tile map, or a ground brush, takes the mouse from the handles and from selecting.
     let tiles = tile_target(view, editor);
     let ground = crate::terrain_brush::target(view, editor);
+    // Another tool (or no selection) ends a stroke, so it cannot go on when the brush comes back.
+    if ground.is_none() && view.terrain_stroke.take().is_some() {
+        editor.gesture += 1;
+    }
     let painting = tiles.is_some() || ground.is_some();
     // The palette's tool: the handles, or a tool for what the selection has.
     let handles_on = matches!(crate::scene_tools::current(view, editor), crate::scene_tools::Tool::Handles(_));

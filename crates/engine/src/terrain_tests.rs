@@ -221,3 +221,53 @@ fn sculpting_in_a_prefab_is_saved_with_it_and_discarding_puts_the_map_back() {
     assert_eq!(height_at(&registry, &mut session, &id, -20.0, -20.0), sculpted, "and the file holds it");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn undo_and_redo_go_back_and_forth_after_a_prefab_edit_was_discarded() {
+    let (registry, mut session, dir, id) = terrain_session("prefab-redo");
+    registry.execute(&mut session, "scene.prefab.create", &json!({"id": id, "path": "hill.bprefab"})).unwrap();
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "raise", "points": [[20, 20]], "radius": 3, "strength": 2})).unwrap();
+    let raised = height_at(&registry, &mut session, &id, 20.0, 20.0);
+    assert!(raised > 0.0);
+    // Saved, so the session's map is as its file is, and discarding the prefab lets go of it.
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    registry.execute(&mut session, "prefab.open", &json!({"path": "hill.bprefab"})).unwrap();
+    let root = json!(session.scene().children(None)[0]).as_str().unwrap().to_owned();
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": root, "tool": "raise", "points": [[0, 0]], "radius": 3, "strength": 2})).unwrap();
+    // Straight to undo: nothing reads the map again in between.
+    registry.execute(&mut session, "prefab.close", &json!({"discard": true})).unwrap();
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 20.0, 20.0), 0.0, "undo takes back the scene's stroke");
+    let redone = registry.execute(&mut session, "edit.redo", &Value::Null);
+    assert!(redone.is_ok(), "{redone:?}");
+    assert_eq!(height_at(&registry, &mut session, &id, 20.0, 20.0), raised, "redo brings it back");
+    assert_eq!(height_at(&registry, &mut session, &id, 0.0, 0.0), 0.0, "and not the prefab's discarded one");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 20.0, 20.0), 0.0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_terrain_command_that_fails_leaves_the_map_without_unsaved_changes() {
+    let (registry, mut session, dir, id) = terrain_session("failed");
+    let modified = |session: &mut Session| registry.execute(session, "terrain.get", &json!({"id": id})).unwrap()["modified"].clone();
+    assert_eq!(modified(&mut session), json!(false));
+    for (command, params) in [
+        ("terrain.sculpt", json!({"id": id, "tool": "dig", "points": [[0, 0]], "radius": 3, "strength": 1})),
+        ("terrain.paint", json!({"id": id, "layer": "Sand", "points": [[0, 0]], "radius": 3, "strength": 1})),
+    ] {
+        let refused = registry.execute(&mut session, command, &params);
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(modified(&mut session), json!(false), "{command} failed, so there is nothing to save");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_scene_uses_its_terrains_height_map() {
+    let (registry, mut session, dir, _) = terrain_session("uses");
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    let uses = registry.execute(&mut session, "asset.uses", &json!({"path": "level.bscene"})).unwrap();
+    assert!(uses["uses"].as_array().unwrap().contains(&json!("level-terrain.bterrain")), "{uses}");
+    std::fs::remove_dir_all(&dir).ok();
+}

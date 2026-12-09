@@ -28,6 +28,10 @@ pub struct MapRef<'a> {
 /// World units along the side of the cells scattered things are kept in.
 pub const CELL: f32 = 16.0;
 
+/// Most items one Scatter adds to a frame, each part of a model with several counted: the
+/// renderer draws every item as an instance, and a buffer of them holds only so many.
+pub const MAX_DRAWN: usize = crate::scatter::MAX_SCATTERED;
+
 /// Where a module's items go: the object placed in the frame's coordinates, the camera, the files
 /// and the frame's items.
 pub struct Out<'a> {
@@ -43,11 +47,13 @@ pub struct DrawCache {
     scatters: HashMap<StableId, ScatterEntry>,
     /// What a terrain without a height map file shows.
     flat: HeightMap,
+    /// Most items one Scatter adds to a frame ([`MAX_DRAWN`]).
+    max_drawn: usize,
 }
 
 impl Default for DrawCache {
     fn default() -> Self {
-        Self { terrains: HashMap::new(), scatters: HashMap::new(), flat: HeightMap::flat_default() }
+        Self { terrains: HashMap::new(), scatters: HashMap::new(), flat: HeightMap::flat_default(), max_drawn: MAX_DRAWN }
     }
 }
 
@@ -202,9 +208,11 @@ impl DrawCache {
     }
 
     /// Adds the things `scatter` places that the camera sees, within their fade distance, to the
-    /// frame. `ground` is the object's Terrain and its map, when it has one.
+    /// frame, at most [`MAX_DRAWN`] items (a model's parts each one). `ground` is the object's
+    /// Terrain and its map, when it has one.
     pub fn scatter_items(&mut self, id: StableId, scatter: &Scatter, ground: Option<(&Terrain, Option<MapRef>)>, out: &mut Out) {
-        let Self { scatters, flat, .. } = self;
+        let Self { scatters, flat, max_drawn, .. } = self;
+        let limit = out.items.len().saturating_add(*max_drawn);
         let (world, camera) = (out.world, out.camera);
         let (surface, generation) = match ground {
             Some((terrain, Some(map))) => (Surface::Terrain(Ground::new(map.map, terrain), terrain), mix(&[map.generation, map.map.edits()])),
@@ -225,11 +233,12 @@ impl DrawCache {
         let sides = side_scales(view_proj);
         let eye = camera.position;
         let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
-        let draw = |placed: &Placed, items: &mut Vec<DrawItem>| {
-            let Some(settings) = scatter.layers.get(placed.layer) else { return };
+        // Whether there is room for more: false once one would pass the limit, drawing nothing.
+        let draw = |placed: &Placed, items: &mut Vec<DrawItem>| -> bool {
+            let Some(settings) = scatter.layers.get(placed.layer) else { return true };
             let at = world.transform_point3(Vec3::from(placed.position));
             if at.distance(eye) > settings.fade[1] {
-                return;
+                return true;
             }
             let model = models[placed.layer].clone();
             // Outside a side of the view by more than the sphere round the thing, turned any way.
@@ -237,7 +246,7 @@ impl DrawCache {
             let clip = view_proj * at.extend(1.0);
             let past = [clip.w + clip.x, clip.w - clip.x, clip.w + clip.y, clip.w - clip.y];
             if clip.w < -radius || past.iter().zip(sides).any(|(past, side)| *past < -radius * side) {
-                return;
+                return true;
             }
             let up = Vec3::from(placed.up).normalize_or(Vec3::Y);
             let rotation = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(placed.turn);
@@ -246,6 +255,11 @@ impl DrawCache {
             let local = Mat4::from_scale_rotation_translation(Vec3::splat(placed.scale), rotation, Vec3::from(placed.position)) * Mat4::from_translation(lift);
             let model_matrix = world * local;
             let mesh = model.map(|m| bayleaf_render::at_detail(m, model_matrix, camera));
+            // `push_parts` adds an item for each of a model's parts.
+            let pieces = mesh.as_ref().map_or(1, |m| m.parts.len().max(1));
+            if items.len().saturating_add(pieces) > limit {
+                return false;
+            }
             let item = DrawItem {
                 object: id,
                 shape: settings.shape,
@@ -266,6 +280,7 @@ impl DrawCache {
                 fade: Some(settings.fade),
             };
             bayleaf_render::push_parts(items, item, mesh.as_ref());
+            true
         };
         for cell in &entry.cells {
             // The nearest point of the cell's box, for the farthest fade of its layers.
@@ -279,12 +294,16 @@ impl DrawCache {
                 continue;
             }
             for p in &cell.placed {
-                draw(p, out.items);
+                if !draw(p, out.items) {
+                    return;
+                }
             }
         }
         for p in &scatter.painted {
-            if let Some(placed) = painted(p, scatter, Some(&surface)) {
-                draw(&placed, out.items);
+            if let Some(placed) = painted(p, scatter, Some(&surface))
+                && !draw(&placed, out.items)
+            {
+                return;
             }
         }
     }

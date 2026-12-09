@@ -715,12 +715,15 @@ impl Renderer {
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame, target.size().1);
 
-        // Each path's items of each stage, in the order they draw; their instances follow it.
+        // Each path's items of each stage, in the order they draw; their instances follow it. Past
+        // what one instance buffer can hold the rest are left out, rather than the device failing.
+        let most = usize::try_from(device.limits().max_buffer_size / std::mem::size_of::<InstanceRaw>() as u64).unwrap_or(usize::MAX);
         let mut placed: Vec<Vec<Placed<'_>>> = self.paths.iter().map(|_| Vec::new()).collect();
         let mut ordered: Vec<&DrawItem> = Vec::new();
         for stage in Stage::ALL {
             for (path, placed) in self.paths.iter().zip(&mut placed) {
-                let items = path.items(stage, frame);
+                let mut items = path.items(stage, frame);
+                items.truncate(most.saturating_sub(ordered.len()));
                 if items.is_empty() {
                     continue;
                 }
@@ -736,7 +739,7 @@ impl Renderer {
             .map(|(i, skin)| InstanceRaw::new(i, frame.selected == Some(i.object) || frame.highlighted.contains(&i.object), *skin))
             .collect();
         if raw.len() > self.instance_capacity {
-            self.instance_capacity = raw.len().next_power_of_two();
+            self.instance_capacity = raw.len().next_power_of_two().min(most);
             self.instances = instance_buffer(device, self.instance_capacity);
         }
         if !raw.is_empty() {
