@@ -316,7 +316,7 @@ fn ask_delete(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, tagged: u64, ope
         &[("name", name), ("files", &files_count(tagged))],
     );
     ui.add(egui::Label::new(egui::RichText::new(question).color(t.text)).wrap());
-    let (confirmed, cancelled) = ui
+    let (confirmed, cancelled, held) = ui
         .horizontal(|ui| {
             ui.set_min_height(ROW_HEIGHT);
             let confirm = ui.add(egui::Button::new(egui::RichText::new(tl("Delete Pack")).color(t.on_accent)).fill(t.accent));
@@ -326,10 +326,13 @@ fn ask_delete(ui: &mut egui::Ui, t: &theme::Tokens, name: &str, tagged: u64, ope
             if opened {
                 confirm.request_focus();
             }
-            (confirm.clicked(), cancel.clicked())
+            // Escape takes the keyboard off a button as it is pressed, so a button that just lost it counts.
+            let held = [&confirm, &cancel].iter().any(|r| r.has_focus() || r.lost_focus());
+            (confirm.clicked(), cancel.clicked(), held || opened)
         })
         .inner;
-    let escaped = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Escape answers only while the question has the keyboard: elsewhere it is another field's.
+    let escaped = held && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if confirmed {
         changes.push(("pack.delete", json!({ "name": name })));
         None

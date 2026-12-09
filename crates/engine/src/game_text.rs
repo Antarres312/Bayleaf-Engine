@@ -864,4 +864,4 @@ fn play_language_set(session: &mut Session, params: &Value) -> Result<Value, Com
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

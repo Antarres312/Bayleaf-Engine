@@ -454,7 +454,27 @@ pub(crate) fn delimited_rows(text: &str, separator: char, mut take: impl FnMut(V
     let mut cell = String::new();
     let mut chars = text.chars().peekable();
     let mut quoted = false;
+    let mut at = 0;
     while let Some(c) = chars.next() {
+        let here = at;
+        at += c.len_utf8();
+        // In TSV a cell is quoted only when its closing quote ends it, as a spreadsheet writes it; a
+        // text that only starts with a quote (typed, or from an export that did not quote) is kept.
+        if tsv && !quoted && c == '"' && cell.is_empty() {
+            match quoted_tsv_cell(&text[here..]) {
+                Some((inner, used)) => {
+                    cell = inner;
+                    let mut skipped = c.len_utf8();
+                    while skipped < used {
+                        let Some(next) = chars.next() else { break };
+                        skipped += next.len_utf8();
+                    }
+                    at = here + used;
+                }
+                None => cell.push(c),
+            }
+            continue;
+        }
         if quoted {
             if c == '"' {
                 if chars.peek() == Some(&'"') {
@@ -487,6 +507,30 @@ pub(crate) fn delimited_rows(text: &str, separator: char, mut take: impl FnMut(V
         end_row(&mut row)?;
     }
     Ok(())
+}
+
+/// A quoted TSV cell at the start of `rest` (which starts with `"`): its text, with `""` as one
+/// quote, and the bytes it takes up to and with its closing quote. `None` when no closing quote is
+/// followed by a tab, a line end or the end of the text: then the cell is not quoted.
+fn quoted_tsv_cell(rest: &str) -> Option<(String, usize)> {
+    let mut inner = String::new();
+    let mut chars = rest.char_indices().skip(1).peekable();
+    while let Some((i, c)) = chars.next() {
+        if c != '"' {
+            inner.push(c);
+            continue;
+        }
+        if chars.peek().is_some_and(|(_, n)| *n == '"') {
+            chars.next();
+            inner.push('"');
+            continue;
+        }
+        return match chars.peek() {
+            None | Some((_, '\t' | '\n' | '\r')) => Some((inner, i + 1)),
+            Some(_) => None,
+        };
+    }
+    None
 }
 
 /// A TSV cell with its `\t`, `\n`, `\r` and `\\` turned back into what they stand for.

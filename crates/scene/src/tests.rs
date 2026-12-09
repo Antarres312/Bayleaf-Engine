@@ -674,6 +674,22 @@ fn tsv_cells_a_spreadsheet_quoted_come_back_as_they_were() {
     assert_eq!(rows[0].1, vec!["\"Run!\" she said".to_owned()]);
 }
 
+/// A TSV cell that only starts with a quote, as typed or as an older export wrote it, keeps its
+/// quotes, and an unclosed one does not run on into the rows after it.
+#[test]
+fn tsv_cells_that_only_start_with_a_quote_are_kept_as_they_are() {
+    use crate::text::from_delimited;
+    let (_, rows) = from_delimited("key\ten\nhalt\t\"Halt!\" shouted the guard\nopen\t\"never closed\nnext\tStill here\n", '\t').unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("halt".to_owned(), vec!["\"Halt!\" shouted the guard".to_owned()]),
+            ("open".to_owned(), vec!["\"never closed".to_owned()]),
+            ("next".to_owned(), vec!["Still here".to_owned()]),
+        ]
+    );
+}
+
 /// A file for translators is read a row at a time: blank rows are never kept, and reading stops at
 /// the first row refused, so a hostile file costs no more memory than a table may hold.
 #[test]

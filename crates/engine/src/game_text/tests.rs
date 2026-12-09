@@ -263,7 +263,7 @@ fn an_exported_game_takes_its_text_tables_along() {
 
 /// A link to a folder (`to`) at `link`: a symbolic link, else on Windows a junction, which needs no
 /// rights. False when the system makes neither.
-fn link_folder(to: &std::path::Path, link: &std::path::Path) -> bool {
+pub(crate) fn link_folder(to: &std::path::Path, link: &std::path::Path) -> bool {
     #[cfg(unix)]
     return std::os::unix::fs::symlink(to, link).is_ok();
     #[cfg(windows)]
