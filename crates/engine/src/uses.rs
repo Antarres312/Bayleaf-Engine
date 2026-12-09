@@ -33,6 +33,7 @@ pub const NAMED_EXTENSIONS: &[&str] = &[
     "btileset",
     "bbake",
     "bnav",
+    "bterrain",
     "wasm",
     "binput",
     "bdata",

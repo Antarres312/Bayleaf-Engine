@@ -53,6 +53,7 @@ const GAME_EXTENSIONS: &[&str] = &[
     bayleaf_scene::baked::EXTENSION,
     bayleaf_scene::enums::EXTENSION,
     "bnav",
+    bayleaf_scene::terrain::EXTENSION,
 ];
 
 /// Folders whose files a game does not need: build output, saved values and version control.
