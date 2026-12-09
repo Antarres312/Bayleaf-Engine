@@ -5876,3 +5876,63 @@ fn a_behaviour_tree_keeps_values_and_shows_what_each_node_does_while_playing() {
     assert!(harness.query_by_label_contains(", running").is_none(), "the marks go when play stops");
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from_the_project_panel() {
+    use egui_kittest::kittest::{By, NodeT};
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-packs-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::write(dir.join("art/a.png"), b"").unwrap();
+    std::fs::write(dir.join("art/b.png"), b"").unwrap();
+    harness.state_mut().dispatch("pack.create", &json!({ "name": "Forest" }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Packs"))).next().unwrap().click();
+    harness.run();
+    let field = By::new().predicate(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Name a new pack"));
+    harness.query_all(field.clone()).next().unwrap().focus();
+    harness.run();
+    harness.query_all(field).next().unwrap().type_text("Caves");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let packs = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap()["packs"].clone();
+    assert_eq!(packs(&mut harness)[1]["name"], "Caves", "the pack went through pack.create into the project file");
+    harness.get_by_label("Caves builds on Forest").click();
+    harness.run_steps(2);
+    assert_eq!(packs(&mut harness)[1]["buildsOn"], json!(["Forest"]), "the switch went through pack.buildsOn");
+
+    // Two files picked together (a click, then Ctrl+Space on the other) are tagged at once.
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    harness.get_by_label("b, Image").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
+    harness.run();
+    harness.get_by_label("b, Image").click_secondary();
+    harness.run();
+    harness.get_by_label("Packs of 2 Files").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    let tagged =
+        |harness: &mut Harness<'static, Editor>, file: &str| harness.state_mut().dispatch("pack.of", &json!({ "path": file }), None).unwrap()["tagged"].clone();
+    assert_eq!((tagged(&mut harness, "art/a.png"), tagged(&mut harness, "art/b.png")), (json!(["Forest"]), json!(["Forest"])));
+
+    // The Inspector shows a file's packs and takes a tag off.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("a, Image").click();
+    harness.run_steps(2);
+    assert_eq!(harness.get_by_label("Tagged with Forest").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label("Tagged with Forest").click();
+    harness.run_steps(2);
+    assert_eq!(tagged(&mut harness, "art/a.png"), json!([]), "the switch went through pack.tag");
+    std::fs::remove_dir_all(&dir).ok();
+}

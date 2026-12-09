@@ -8,6 +8,7 @@
 //! without dragging.
 
 use crate::i18n::tl;
+use bayleaf_engine::packs::BASE;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -222,6 +223,13 @@ pub(crate) struct ProjectView {
     pub(crate) delete_permanently: bool,
     /// The project's data shapes that name a Create menu path, read with the folders.
     shape_menus: Vec<ShapeMenu>,
+    /// Files picked together (Ctrl+click, or Ctrl+Space on the one with the keyboard), to tag
+    /// several with a pack at once.
+    picked: Vec<PathBuf>,
+    /// Shows only the files a pack holds (`packs::BASE` for the base pack); `None` for every file.
+    pack_filter: Option<String>,
+    /// The open project's packs, held here while the panel draws (in `Editor` otherwise).
+    packs: crate::packs_view::PackCache,
 }
 
 /// A data shape's entry in the Create menu: its menu path in parts, the shape's file (relative to
@@ -419,6 +427,55 @@ impl ProjectView {
     }
 
     /// A `.wasm` module built from a Rust script folder beside it: listed as part of that script.
+    /// A project file's path relative to the project folder, with `/`; `None` outside it.
+    fn project_relative(&self, path: &Path) -> Option<String> {
+        let root = self.root.as_ref()?;
+        path.starts_with(root).then(|| relative_path(root, path))
+    }
+
+    /// The named packs holding a file, to show beside it; `None` when it is in none (or only the base).
+    fn packs_label(&self, entry: &Entry) -> Option<String> {
+        if entry.kind == Kind::Folder || !self.packs.any() {
+            return None;
+        }
+        let held: Vec<String> = self.packs.holding(&self.project_relative(&entry.path)?).into_iter().filter(|p| p != BASE).collect();
+        (!held.is_empty()).then(|| held.join(", "))
+    }
+
+    /// Whether the pack filter lets a file show.
+    fn in_pack_filter(&self, entry: &Entry) -> bool {
+        match &self.pack_filter {
+            None => true,
+            Some(pack) => self.project_relative(&entry.path).is_some_and(|r| self.packs.holding(&r).contains(pack)),
+        }
+    }
+
+    /// Picks a file to join the others or unpicks it; the file selected before joins the first one
+    /// picked. Without one, a plain click (`cleared`) ends the picking.
+    fn pick(&mut self, file: Option<PathBuf>, cleared: bool) {
+        let Some(file) = file else {
+            if cleared {
+                self.picked.clear();
+            }
+            return;
+        };
+        if self.picked.is_empty()
+            && let Some(selected) = self.selected.clone().filter(|s| s.is_file() && self.is_in_project(s))
+        {
+            self.picked.push(selected);
+        }
+        if let Some(at) = self.picked.iter().position(|p| *p == file) {
+            self.picked.remove(at);
+        } else {
+            self.picked.push(file);
+        }
+    }
+
+    /// Whether a file shows as selected: the one clicked, or one of those picked together.
+    fn shows_selected(&self, path: &Path) -> bool {
+        self.selected.as_deref() == Some(path) || self.picked.iter().any(|p| p == path)
+    }
+
     fn is_built_module(&self, entry: &Entry) -> bool {
         entry.kind == Kind::Script && entry.path.with_extension("").join("Cargo.toml").is_file()
     }
@@ -575,12 +632,21 @@ struct Outcome {
     focused: bool,
     /// The empty space between the files was clicked: nothing stays selected.
     deselect: bool,
+    /// A file picked or unpicked to join the others (Ctrl+click).
+    pick: Option<PathBuf>,
+    /// Pack commands asked for by the Packs menu.
+    pack_changes: Vec<crate::packs_view::Change>,
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let hide_extensions = crate::project_settings::current(editor).editor.hide_extensions;
     let mut view = std::mem::take(&mut editor.project);
     view.hide_extensions = hide_extensions;
+    crate::packs_view::refresh(editor);
+    view.packs = std::mem::take(&mut editor.packs);
+    if !view.packs.any() {
+        view.pack_filter = None;
+    }
     if view.scanned.is_none() {
         view.engine = engine_root();
     }
@@ -649,10 +715,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     view.focused = outcome.focused;
     view.focus_contents = false;
+    view.pick(outcome.pick.take(), outcome.select.is_some() || outcome.deselect);
     if let Some(file) = outcome.select {
         view.selected = Some(file);
     }
+    editor.packs = std::mem::take(&mut view.packs);
     editor.project = view;
+    crate::packs_view::apply(editor, std::mem::take(&mut outcome.pack_changes));
     if outcome.deselect {
         editor.inspected_file = None;
     }
@@ -1111,6 +1180,35 @@ fn toolbar_right(ui: &mut egui::Ui, view: &mut ProjectView) {
             view.mode = mode;
         }
     }
+    pack_filter(ui, view);
+}
+
+/// Chooses a pack whose files alone show, when the project names packs.
+fn pack_filter(ui: &mut egui::Ui, view: &mut ProjectView) {
+    if !view.packs.any() {
+        return;
+    }
+    let every = tl("Every pack");
+    let shown = match view.pack_filter.as_deref() {
+        None => every.to_owned(),
+        Some(BASE) => tl(BASE).to_owned(),
+        Some(pack) => pack.to_owned(),
+    };
+    let names: Vec<String> = std::iter::once(BASE.to_owned()).chain(view.packs.packs.list.iter().map(|p| p.name.clone())).collect();
+    let combo = craft_ui::ComboBox::from_id_salt("pack filter").width(110.0).selected_text(shown.clone()).show_ui(ui, |ui| {
+        if ui.selectable_label(view.pack_filter.is_none(), every).clicked() {
+            view.pack_filter = None;
+        }
+        for name in names {
+            let label = if name == BASE { tl(BASE).to_owned() } else { name.clone() };
+            if ui.selectable_label(view.pack_filter.as_deref() == Some(name.as_str()), label).clicked() {
+                view.pack_filter = Some(name);
+            }
+        }
+    });
+    let spoken = crate::i18n::tf("{pack}, the pack whose files show", &[("pack", &shown)]);
+    ui.ctx().accesskit_node_builder(combo.response.id, |node| node.set_label(spoken));
+    combo.response.on_hover_text(tl("Show only the files a pack holds"));
 }
 
 /// The two top folders: Project (open) and Engine (closed until opened).
@@ -1246,14 +1344,20 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     // The engine's folder is never a tile: it is chosen from the folder list only.
     // A Rust script is one entry: its built module beside its folder is not listed again.
     let shown = |e: &&Entry| Some(&e.path) != view.engine.as_ref() && !view.is_built_module(e);
-    let entries: Vec<&Entry> = if filter.is_empty() {
+    let entries: Vec<&Entry> = if filter.is_empty() && view.pack_filter.is_none() {
         view.tree.get(&view.current).map(|v| v.iter().filter(shown).collect()).unwrap_or_default()
     } else {
         // Search the top folder the open folder belongs to: the project, or the engine.
         let scope = view.top_of(&view.current).map(|(_, root)| root.to_path_buf()).unwrap_or_else(|| view.current.clone());
         let in_scope = |e: &&Entry| e.path.starts_with(&scope);
-        let mut found: Vec<&Entry> =
-            view.tree.values().flatten().filter(|e| e.kind != Kind::Folder && e.name.to_lowercase().contains(&filter)).filter(in_scope).filter(shown).collect();
+        let mut found: Vec<&Entry> = view
+            .tree
+            .values()
+            .flatten()
+            .filter(|e| e.kind != Kind::Folder && e.name.to_lowercase().contains(&filter) && view.in_pack_filter(e))
+            .filter(in_scope)
+            .filter(shown)
+            .collect();
         found.sort_by(|a, b| a.path.cmp(&b.path));
         found.dedup_by(|a, b| a.path == b.path);
         found
@@ -1269,7 +1373,9 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     };
     let renaming = |entry: &Entry| renamed.as_ref() == Some(&entry.path);
     if entries.is_empty() && new_here.is_none() {
-        let (title, hint) = if filter.is_empty() {
+        let (title, hint) = if view.pack_filter.is_some() && filter.is_empty() {
+            ("No files", "No file of the project is in this pack.")
+        } else if filter.is_empty() {
             ("Empty folder", "Save files into this folder to see them here.")
         } else {
             ("No matches", "No file name contains the search text.")
@@ -1292,7 +1398,8 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                         continue;
                     }
                     let picture = picture(ui, thumbnails, entry);
-                    let response = tile(ui, entry, &picture, view.selected.as_deref() == Some(entry.path.as_path()), view.icon(), view.hide_extensions);
+                    let response = tile(ui, entry, &picture, view.shows_selected(&entry.path), view.icon(), view.hide_extensions);
+                    let response = with_packs(response, view.packs_label(entry));
                     interact(ui, &response, view, entry, selected_object, outcome);
                 }
             });
@@ -1311,7 +1418,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                     continue;
                 }
                 let picture = picture(ui, thumbnails, entry);
-                let response = list_row(ui, entry, &picture, view.selected.as_deref() == Some(entry.path.as_path()), view.hide_extensions);
+                let response = list_row(ui, entry, &picture, view.shows_selected(&entry.path), view.hide_extensions, view.packs_label(entry));
                 rows.push(response.rect);
                 interact(ui, &response, view, entry, selected_object, outcome);
             }
@@ -1432,7 +1539,7 @@ fn hover(response: egui::Response, entry: &Entry, picture: &Thumb) -> egui::Resp
 }
 
 /// One file or folder in the list view: small icon (a material's picture), name, kind.
-fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, hide: bool) -> egui::Response {
+fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, hide: bool, packs: Option<String>) -> egui::Response {
     let name = entry.shown(hide);
     let t = theme::tokens(ui);
     let width = ui.available_width();
@@ -1440,14 +1547,29 @@ fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, h
     // The icon is an atom of the button, so it takes its own space before the name.
     let shown = picture.clone();
     let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| paint_picture(ui.painter(), args.rect, kind, &shown, t));
-    let button = egui::Button::selectable(selected, (icon, name, egui::Atom::grow(), egui::RichText::new(entry.kind.label()).small().color(t.text_muted)))
+    let kind = match &packs {
+        Some(packs) => format!("{} · {packs}", tl(entry.kind.label())),
+        None => tl(entry.kind.label()).to_owned(),
+    };
+    let button = egui::Button::selectable(selected, (icon, name, egui::Atom::grow(), egui::RichText::new(kind).small().color(t.text_muted)))
         .truncate()
         .min_size(egui::vec2(width, LIST_ROW))
         .sense(egui::Sense::click_and_drag());
     let response = ui.add(button);
-    let label = spoken(entry, name, picture);
+    let mut label = spoken(entry, name, picture);
+    if let Some(packs) = &packs {
+        label = crate::i18n::tf("{file}, in {packs}", &[("file", &label), ("packs", packs)]);
+    }
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
     hover(response, entry, picture)
+}
+
+/// A tile's hover text names the packs holding its file.
+fn with_packs(response: egui::Response, packs: Option<String>) -> egui::Response {
+    match packs {
+        Some(packs) => response.on_hover_text(crate::i18n::tf("In {packs}", &[("packs", &packs)])),
+        None => response,
+    }
 }
 
 /// Clicks, double-clicks, dragging and the context menu, shared by tiles and list rows.
@@ -1460,13 +1582,21 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         Some(root) if entry.path.starts_with(root) => relative_path(root, &entry.path),
         _ => relative_path(Path::new(""), &entry.path),
     };
-    if response.clicked() || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())) {
-        outcome.select = Some(entry.path.clone());
-    }
-    if response.clicked() {
-        outcome.inspect = Some(entry.path.clone());
-        // Keyboard keys (Delete) then act on it.
+    // Ctrl+click (or Ctrl+Space) picks files of the project together, to tag them with a pack.
+    let can_pick = entry.kind != Kind::Folder && view.is_in_project(&entry.path);
+    let picking = can_pick && ui.input(|i| i.modifiers.command);
+    if picking && response.clicked() || can_pick && response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Space)) {
+        outcome.pick = Some(entry.path.clone());
         response.request_focus();
+    } else if !picking {
+        if response.clicked() || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())) {
+            outcome.select = Some(entry.path.clone());
+        }
+        if response.clicked() {
+            outcome.inspect = Some(entry.path.clone());
+            // Keyboard keys (Delete) then act on it.
+            response.request_focus();
+        }
     }
     outcome.focused |= response.has_focus();
     if response.has_focus() && view.is_in_project(&entry.path) && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
@@ -1566,6 +1696,15 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
                 outcome.action = Some(Action::ApplyImportDefaults(entry.path.clone()));
                 ui.close();
             }
+        }
+        if entry.kind != Kind::Folder
+            && let Some(own) = view.project_relative(&entry.path)
+        {
+            // The files picked together when this is one of them, else this one.
+            let files: Vec<String> =
+                if view.picked.contains(&entry.path) { view.picked.iter().filter_map(|p| view.project_relative(p)).collect() } else { vec![own] };
+            let title = if files.len() > 1 { crate::i18n::tn(files.len() as u64, "Packs of 1 File", "Packs of {n} Files") } else { tl("Packs").to_owned() };
+            ui.menu_button(title, |ui| crate::packs_view::tag_menu(ui, &view.packs.packs, &files, &mut outcome.pack_changes));
         }
         if view.is_in_project(&entry.path) {
             ui.separator();

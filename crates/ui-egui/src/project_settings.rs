@@ -32,12 +32,22 @@ enum Category {
     Graphics,
     Import,
     Game,
+    Packs,
     Preferences,
 }
 
 impl Category {
-    const ALL: [Category; 8] =
-        [Category::Modules, Category::Physics, Category::Layers, Category::Input, Category::Graphics, Category::Import, Category::Game, Category::Preferences];
+    const ALL: [Category; 9] = [
+        Category::Modules,
+        Category::Physics,
+        Category::Layers,
+        Category::Input,
+        Category::Graphics,
+        Category::Import,
+        Category::Game,
+        Category::Packs,
+        Category::Preferences,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -48,6 +58,7 @@ impl Category {
             Category::Graphics => "Graphics",
             Category::Import => "Import",
             Category::Game => "Game",
+            Category::Packs => "Packs",
             Category::Preferences => "Preferences",
         }
     }
@@ -61,6 +72,7 @@ impl Category {
             Category::Graphics => "How sharp shadows are, how far they reach and how many lights cast them",
             Category::Import => "What images, models and sounds brought into the project start with",
             Category::Game => "How the exported game shows itself",
+            Category::Packs => "Which files the game loads together, by what a scene needs",
             Category::Preferences => "How the editor looks to you, and how it shows this project",
         }
     }
@@ -88,6 +100,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut modules = None;
     let mut category = editor.project_settings.category;
     let mut personalization = editor.personalization;
+    let mut pack_changes = Vec::new();
     // The categories on the left; the chosen one's settings on the right.
     egui::Panel::left("project settings categories").resizable(true).default_size(150.0).min_size(100.0).frame(egui::Frame::new()).show(ui, |ui| {
         ui.add_space(4.0);
@@ -122,6 +135,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 Category::Graphics => graphics_section(ui, t, &mut settings, gpu_samples.as_deref()),
                 Category::Import => import_section(ui, t, &mut settings),
                 Category::Game => game_section(ui, t, &images, &mut settings),
+                Category::Packs => pack_changes = crate::packs_view::settings_section(editor, ui, t),
                 Category::Preferences => preferences_section(ui, t, &mut settings),
             });
         });
@@ -138,6 +152,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             editor.project_settings.settings = Some(settings);
         }
     }
+    crate::packs_view::apply(editor, pack_changes);
     if let Some(on) = modules {
         editor.dispatch("project.modules.set", &json!({ "modules": on }), None);
     }

@@ -276,6 +276,23 @@ pub fn packs_of(session: &Session) -> Packs {
     session.project_dir().and_then(project_file_in).and_then(|f| ProjectFile::read(&f).ok()).map(|p| p.packs).unwrap_or_default()
 }
 
+/// The open project's packs and what each holds, for showing them; `None` outside a project.
+pub fn plan_of(session: &Session) -> Option<(Packs, Plan)> {
+    let dir = session.project_dir()?;
+    let packs = ProjectFile::read(&project_file_in(dir)?).ok()?.packs;
+    if packs.list.is_empty() {
+        return Some((packs, Plan::default()));
+    }
+    let game = game(dir).ok()?;
+    let plan = plan(dir, &packs, &game, &scene_packs(dir, &game.start));
+    Some((packs, plan))
+}
+
+/// What the pack check finds for the open project; nothing outside a project.
+pub fn check_of(session: &Session) -> Vec<Finding> {
+    session.project_dir().and_then(|dir| check(dir, &packs_of(session)).ok()).unwrap_or_default()
+}
+
 /// Changes the open project's packs with `change` and writes them, when they are still good.
 fn change_packs(session: &mut Session, change: impl FnOnce(&mut Packs) -> Result<(), CommandError>) -> Result<Packs, CommandError> {
     let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
