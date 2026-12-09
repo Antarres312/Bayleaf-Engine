@@ -75,6 +75,10 @@ pub trait AssetSource {
     fn sprite_frame(&mut self, _object: StableId) -> Option<u32> {
         None
     }
+    /// What a module draws for `object`, which has a Terrain or a Scatter: the terrain's chunks and
+    /// the things scattered over it, placed by `world` (the object in the frame's coordinates) and
+    /// seen by `camera`. Without the terrain module (the engine's `terrain` feature), nothing.
+    fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
 }
 
 /// Reads materials, images and models from files, relative to `base`, through caches that
@@ -361,6 +365,9 @@ pub struct DrawItem {
     pub sprite: Option<SpriteOrder>,
     /// What a model's own material adds; [`Look::PLAIN`] for everything else.
     pub look: Look,
+    /// From how far from the eye it starts to fade, and where it is gone (dithered away, so it
+    /// stays opaque); `None` never fades.
+    pub fade: Option<[f32; 2]>,
 }
 
 /// What a model's own material adds to an item: light given off, ambient occlusion (its image in
@@ -434,6 +441,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         uv_rect: WHOLE_IMAGE,
         skin: None,
         sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
+        fade: None,
     };
     for &[x, y, tile] in &map.cells {
         let uv_rect = match (&tiles, &image) {
@@ -935,7 +943,7 @@ fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn Ass
 
 /// `model`, or the simpler level of it (see [`bayleaf_assets::detail`]) its share of the screen's
 /// height calls for, placed by `world` (relative to `camera`).
-fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
+pub fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
     if model.levels.is_empty() {
         return model;
     }
@@ -959,7 +967,7 @@ pub fn extract(scene: &Scene, camera: CameraView, options: FrameOptions) -> Fram
 
 /// Adds a mesh's item to `items`: a model's own materials tint the mesh colour and set metallic
 /// and roughness, unless a material graph is chosen; a model with several draws one item per part.
-fn push_parts(items: &mut Vec<DrawItem>, mut item: DrawItem, model: Option<&Arc<bayleaf_assets::MeshData>>) {
+pub fn push_parts(items: &mut Vec<DrawItem>, mut item: DrawItem, model: Option<&Arc<bayleaf_assets::MeshData>>) {
     match model.filter(|_| item.material.is_none()) {
         Some(model) if model.parts.len() > 1 => {
             for part in &model.parts {
@@ -1052,6 +1060,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 uv_rect: WHOLE_IMAGE,
                 skin,
                 sprite: None,
+                fade: None,
             };
             push_parts(&mut items, item, model.as_ref());
         }
@@ -1096,10 +1105,14 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 uv_rect,
                 skin: None,
                 sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
+                fade: None,
             });
         }
         if let Some(map) = scene.get::<TileMap>(id) {
             tile_items(id, map, world, assets, &mut items);
+        }
+        if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some() || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some() {
+            assets.module_items(scene, id, world, &camera, &mut items);
         }
         let direction = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Y);
         let position = world.w_axis.truncate();
@@ -1266,6 +1279,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         uv_rect: WHOLE_IMAGE,
         skin: None,
         sprite: None,
+        fade: None,
     };
     Frame {
         camera: CameraView::look_at(Vec3::new(0.0, 0.3, 1.9), Vec3::ZERO, 36.0, aspect),

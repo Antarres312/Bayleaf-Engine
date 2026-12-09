@@ -554,6 +554,7 @@ impl Particles {
                     uv_rect,
                     skin: None,
                     sprite,
+                    fade: None,
                 });
             }
         }
