@@ -83,6 +83,8 @@ const JSON_EXTENSIONS: &[&str] = &[
 const MAX_WALKED: usize = 200_000;
 /// A JSON file larger than this is not read for the files it names.
 const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
+/// Most missing files one walk lists; past it, more are not listed.
+pub const MAX_MISSING: usize = 10_000;
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![CommandSpec {
@@ -90,7 +92,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         label: "Files Used",
         menu: "",
         shortcut: "",
-        params: "{path}: a project file (relative to the project folder or absolute); returns {path, uses: [path], missing: [{file, by}]}: every file it uses, through the files it names and those they name (a scene's objects, prefabs, materials, models, interfaces, animations, data files, script properties and visual script nodes that name a file), relative to the project folder, and the named files that are not there with the file naming each. A file a script names only while playing is not seen",
+        params: "{path}: a project file (relative to the project folder or absolute); returns {path, uses: [path], missing: [{file, by}]}: every file it uses, through the files it names and those they name (a scene's objects, prefabs, materials, models, interfaces, animations, data files, script properties and visual script nodes that name a file), relative to the project folder, and the named files that are not there with the file naming each (at most 10000). A file a script names only while playing is not seen",
         prompt: Prompt::None,
         mutates: Mutates::No,
         enabled: always,
@@ -257,7 +259,7 @@ pub struct Missing {
 pub struct Walked {
     /// The files reached, the starting ones among them (when they are there), relative to the project.
     pub files: BTreeSet<String>,
-    /// Named files that are not there.
+    /// Named files that are not there, in order, at most [`MAX_MISSING`].
     pub missing: Vec<Missing>,
     /// For each file reached through another, the first file found naming it.
     pub through: BTreeMap<String, String>,
@@ -267,14 +269,17 @@ pub struct Walked {
 /// not followed is still counted as used, but what it names is not walked).
 pub fn walk(project: &Path, roots: &[String], follow: impl Fn(&str) -> bool) -> Walked {
     let mut walked = Walked::default();
+    // Kept apart from the list, so a file naming very many missing files takes no longer to walk
+    // than one naming as many that are there.
+    let mut missing: BTreeSet<Missing> = BTreeSet::new();
     let mut pending: Vec<String> = Vec::new();
     for root in roots {
         if bayleaf_core::files::is_file(inside(project, root)) {
             if walked.files.insert(root.clone()) {
                 pending.push(root.clone());
             }
-        } else {
-            walked.missing.push(Missing { file: root.clone(), by: String::new() });
+        } else if missing.len() < MAX_MISSING {
+            missing.insert(Missing { file: root.clone(), by: String::new() });
         }
     }
     while let Some(file) = pending.pop() {
@@ -286,9 +291,8 @@ pub fn walk(project: &Path, roots: &[String], follow: impl Fn(&str) -> bool) -> 
                 continue;
             }
             if !bayleaf_core::files::is_file(inside(project, &named)) {
-                let missing = Missing { file: named, by: file.clone() };
-                if !walked.missing.contains(&missing) {
-                    walked.missing.push(missing);
+                if missing.len() < MAX_MISSING {
+                    missing.insert(Missing { file: named, by: file.clone() });
                 }
                 continue;
             }
@@ -299,7 +303,7 @@ pub fn walk(project: &Path, roots: &[String], follow: impl Fn(&str) -> bool) -> 
             }
         }
     }
-    walked.missing.sort();
+    walked.missing = missing.into_iter().collect();
     walked
 }
 
@@ -359,6 +363,19 @@ mod tests {
         // A file not followed is used, but what it names is not walked.
         let short = walk(&dir, &["scenes/main.bscene".to_owned()], |f| !f.ends_with(".bmaterial"));
         assert!(short.files.contains("materials/stone.bmaterial") && !short.files.contains("art/stone.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_naming_very_many_missing_files_lists_a_bounded_number() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-uses-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names: Vec<String> = (0..super::MAX_MISSING + 500).map(|n| format!("gone/m{n:06}.png")).collect();
+        std::fs::write(dir.join("s.bscene"), serde_json::json!({ "objects": [], "names": names }).to_string()).unwrap();
+        let walked = walk(&dir, &["s.bscene".to_owned()], |_| true);
+        assert!(!walked.missing.is_empty() && walked.missing.len() < names.len(), "{} of {} listed", walked.missing.len(), names.len());
+        assert!(walked.missing.windows(2).all(|w| w[0] < w[1]), "in order, each once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

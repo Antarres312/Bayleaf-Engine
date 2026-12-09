@@ -440,8 +440,9 @@ pub fn scene_holder(scene: &str) -> String {
     format!("scene {scene}")
 }
 
-/// Before a scene of the game (relative to `game`) is read: loads the pack holding its file when it
-/// is not there yet, then the packs it lists, held by the scene. Nothing when the game has no packs
+/// Before a scene of the game (relative to `game`) is read: holds the pack holding its file (one
+/// loaded already, as for another scene of the same pack, or else loads one when the file is not
+/// there yet), then the packs it lists, held by the scene. Nothing when the game has no packs
 /// offered (the editor, or a game without named packs). Returns the packs newly loaded.
 pub fn load_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
     if !offered(game) {
@@ -449,10 +450,13 @@ pub fn load_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
     }
     let holder = scene_holder(scene);
     let mut newly = Vec::new();
-    if !bayleaf_core::files::is_file(inside(game, scene))
-        && let Some(first) = holding(scene).into_iter().next()
-    {
-        newly.extend(load(&first, &holder)?);
+    // The scene holds its own pack too, so the pack stays while the scene does, also when the
+    // scene that loaded it first is let go.
+    let own_packs = holding(scene);
+    let loaded: BTreeSet<String> = loaded().into_iter().map(|(name, _)| name).collect();
+    let own = own_packs.iter().find(|name| loaded.contains(*name)).or_else(|| own_packs.first().filter(|_| !bayleaf_core::files::is_file(inside(game, scene))));
+    if let Some(own) = own {
+        newly.extend(load(own, &holder)?);
     }
     for pack in crate::packs::scene_packs(game, scene) {
         newly.extend(load(&pack, &holder)?);

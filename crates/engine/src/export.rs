@@ -1175,9 +1175,11 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
             found(severity, message, Some(shown.clone()));
         }
     }
-    // Files a scene uses that none of its packs nor the base holds, and packs no scene uses.
+    // Scenes listing a pack the project does not name (the game cannot load them), files a scene
+    // uses that none of its packs nor the base holds, and packs no scene uses.
     for finding in crate::packs::check(&project, &crate::packs::packs_of(session))? {
         let severity = match finding.severity {
+            crate::packs::Severity::Error => Severity::Error,
             crate::packs::Severity::Warning => Severity::Warning,
             crate::packs::Severity::Note => Severity::Note,
         };

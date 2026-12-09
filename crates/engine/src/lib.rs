@@ -203,10 +203,30 @@ impl Snapshot {
         Ok(Scene::from_doc(&doc)?)
     }
 
+    /// Changes the pack names a scene snapshot lists with `change`; one that cannot be read stays.
+    fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) {
+        let Self::Scene(bytes) = self else { return };
+        let Ok(mut doc) = serde_json::from_slice::<SceneDoc>(bytes) else { return };
+        let before = doc.settings.packs.clone();
+        change(&mut doc.settings.packs);
+        if doc.settings.packs != before
+            && let Ok(changed) = serde_json::to_vec(&doc)
+        {
+            *bytes = changed;
+        }
+    }
+
     fn to_graph(&self) -> Result<bayleaf_graph::Graph, CommandError> {
         let Self::Graph(_, bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a graph"))) };
         serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))
     }
+}
+
+/// A scene's settings with the pack names it lists changed by `change`; `None` when they stay.
+fn changed_packs(scene: &Scene, change: &dyn Fn(&mut Vec<String>)) -> Option<bayleaf_scene::lighting::SceneSettings> {
+    let mut settings = scene.settings().clone();
+    change(&mut settings.packs);
+    (settings.packs != scene.settings().packs).then_some(settings)
 }
 
 struct HistoryStep {
@@ -548,6 +568,42 @@ impl Session {
     /// project; empty while the scene itself is edited.
     pub fn open_prefabs(&self) -> Vec<String> {
         self.prefab_edits.iter().map(|e| e.source.clone()).collect()
+    }
+
+    /// The scenes the editor holds, each with whether it has unsaved changes and its undo and redo
+    /// steps: the open one and those underneath open prefabs.
+    fn scenes_held(&mut self) -> Vec<(&mut Scene, &mut bool, &mut Vec<HistoryStep>, &mut Vec<HistoryStep>)> {
+        let mut held = vec![(&mut self.scene, &mut self.dirty, &mut self.undo, &mut self.redo)];
+        held.extend(self.prefab_edits.iter_mut().map(prefab_cmds::PrefabEdit::underneath));
+        held
+    }
+
+    /// Whether the pack names the scenes the editor holds list may change with `change` (to rename
+    /// or drop a pack): each changed list is checked, and nothing changes.
+    pub(crate) fn check_listed_packs(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), CommandError> {
+        let held = std::iter::once(&self.scene).chain(self.prefab_edits.iter().map(prefab_cmds::PrefabEdit::scene));
+        for scene in held {
+            if let Some(settings) = changed_packs(scene, change) {
+                settings.validate().map_err(CommandError::BadParams)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes the pack names the scenes the editor holds list with `change` (to rename or drop a
+    /// pack): the open scene, those underneath open prefabs, and their undo and redo steps, so
+    /// going back a step does not bring an old name back. A scene that changes has unsaved changes.
+    pub(crate) fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), CommandError> {
+        for (scene, dirty, undo, redo) in self.scenes_held() {
+            if let Some(settings) = changed_packs(scene, change) {
+                scene.set_settings(settings)?;
+                *dirty = true;
+            }
+            for step in undo.iter_mut().chain(redo.iter_mut()) {
+                step.before.change_listed_packs(change);
+            }
+        }
+        Ok(())
     }
 
     /// Refuses a command that needs the scene itself while a prefab is open.
