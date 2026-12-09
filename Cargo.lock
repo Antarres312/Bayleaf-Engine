@@ -630,6 +630,7 @@ dependencies = [
  "bayleaf-gameplay",
  "bayleaf-graph",
  "bayleaf-interface",
+ "bayleaf-navigation",
  "bayleaf-particles",
  "bayleaf-physics",
  "bayleaf-render",
@@ -671,6 +672,15 @@ dependencies = [
  "bayleaf-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "bayleaf-navigation"
+version = "0.4.0"
+dependencies = [
+ "bayleaf-assets",
+ "bayleaf-core",
+ "bayleaf-scene",
 ]
 
 [[package]]

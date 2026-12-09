@@ -272,6 +272,7 @@ pub struct ScriptHost {
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
     carried: Arc<Velocities>,
+    navigation: Arc<crate::NavigationView>,
     animation: Arc<crate::AnimationView>,
     behaviour: Arc<crate::BehaviourView>,
     interface: Arc<crate::InterfaceValues>,
@@ -330,6 +331,7 @@ impl ScriptHost {
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
+            navigation: Arc::default(),
             animation: Arc::new(crate::AnimationView::default()),
             behaviour: Arc::new(crate::BehaviourView::default()),
             interface: Arc::new(crate::InterfaceValues::new()),
@@ -770,6 +772,7 @@ impl ScriptHost {
             velocities: &self.velocities,
             grounded: &self.grounded,
             carried: &self.carried,
+            navigation: &self.navigation,
             animation: &self.animation,
             behaviour: &self.behaviour,
             interface: &self.interface,
@@ -993,6 +996,7 @@ impl ScriptHost {
             velocities: &self.velocities,
             grounded: &self.grounded,
             carried: &self.carried,
+            navigation: &self.navigation,
             animation: &self.animation,
             behaviour: &self.behaviour,
             interface: &self.interface,
@@ -1115,6 +1119,11 @@ impl ScriptHost {
     /// The characters' carried velocities (jumps, falls, pushes) scripts read in the next calls.
     pub fn set_character_velocities(&mut self, carried: Velocities) {
         self.carried = Arc::new(carried);
+    }
+
+    /// The agents' statuses and the paths scripts find, in the next calls.
+    pub fn set_navigation(&mut self, navigation: crate::NavigationView) {
+        self.navigation = Arc::new(navigation);
     }
 
     /// The game and player state scripts share (empty at the start of play).
@@ -1302,6 +1311,7 @@ struct Shares<'a> {
     velocities: &'a Arc<Velocities>,
     grounded: &'a Arc<HashSet<StableId>>,
     carried: &'a Arc<Velocities>,
+    navigation: &'a Arc<crate::NavigationView>,
     animation: &'a Arc<crate::AnimationView>,
     behaviour: &'a Arc<crate::BehaviourView>,
     interface: &'a Arc<crate::InterfaceValues>,
@@ -1332,6 +1342,7 @@ impl Shares<'_> {
         share(&mut state.velocities, self.velocities);
         share(&mut state.grounded, self.grounded);
         share(&mut state.carried, self.carried);
+        share(&mut state.navigation, self.navigation);
         share(&mut state.animation, self.animation);
         share(&mut state.behaviour, self.behaviour);
         share(&mut state.interface, self.interface);
@@ -1903,6 +1914,9 @@ fn default_layer_names() -> Vec<String> {
     names
 }
 
+/// Most corners `nav_path` writes in one call.
+const MAX_PATH_CORNERS: usize = 4096;
+
 fn physics_request(
     caller: &mut Caller<'_, HostState>,
     what: &str,
@@ -2421,6 +2435,32 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 return Err(fault(&mut caller, format!("character_grounded: there is no object with handle {handle}")));
             };
             Ok(i32::from(caller.data().grounded.contains(&object)))
+        })?;
+        linker.func_wrap("bayleaf", "nav_move_to", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "nav_move_to", handle, [x, y, z], |by, object, to| Request::MoveTo { by, object, to })
+        })?;
+        linker.func_wrap("bayleaf", "nav_stop", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            physics_request(&mut caller, "nav_stop", handle, [0.0; 3], |by, object, _| Request::StopMoving { by, object })
+        })?;
+        linker.func_wrap("bayleaf", "nav_status", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("nav_status: there is no object with handle {handle}")));
+            };
+            Ok(caller.data().navigation.status.get(&object).copied().unwrap_or(0))
+        })?;
+        linker.func_wrap("bayleaf", "nav_path", |mut caller: Caller<'_, HostState>, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 24, 24).map_err(|m| fault(&mut caller, format!("nav_path: {m}")))?;
+            let v: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+            let Ok(cap) = usize::try_from(cap) else { return Err(fault(&mut caller, "nav_path: give room for 0 or more corners".to_owned())) };
+            if !v.iter().all(|c| c.is_finite()) || cap > MAX_PATH_CORNERS {
+                return Err(fault(&mut caller, format!("nav_path: give finite points and room for 0 to {MAX_PATH_CORNERS} corners")));
+            }
+            let (from, to) = ([v[0], v[1], v[2]].map(f64::from), [v[3], v[4], v[5]].map(f64::from));
+            let found = caller.data().navigation.paths.as_ref().and_then(|find| find(from, to));
+            let Some(corners) = found else { return Ok(-1) };
+            let bytes: Vec<u8> = corners.iter().take(cap).flat_map(|p| p.map(|c| c as f32)).flat_map(f32::to_le_bytes).collect();
+            write_guest(&mut caller, out, &bytes, "nav_path")?;
+            Ok(i32::try_from(corners.len()).unwrap_or(i32::MAX))
         })?;
         linker.func_wrap("bayleaf", "velocity_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

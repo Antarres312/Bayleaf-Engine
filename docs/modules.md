@@ -103,7 +103,9 @@ in the world too.
 
 - `splines` Splines: curves of points with handles, edited in the Scene view; nodes and SDK calls
   that sample a point, a direction or a length along one; objects that follow or spread along one.
-- Later candidates: navigation, cinematic cameras, terrain.
+- `navigation` Navigation: walkable ground baked from colliders into a Navigation Area's `.bnav`
+  file, paths on it, agents that follow them and avoid each other, jump and door links; 2D and 3D.
+- Later candidates: cinematic cameras, terrain.
 
 ## Order of work
 

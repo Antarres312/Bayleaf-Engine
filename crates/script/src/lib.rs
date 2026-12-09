@@ -289,6 +289,10 @@ pub enum Request {
     Jump { by: StableId, object: StableId, speed: f32 },
     /// Set a character's carried velocity (jumps, falls, pushes), or add to it.
     CharacterVelocity { by: StableId, object: StableId, velocity: [f32; 3], add: bool },
+    /// Send the object's Navigation Agent to a point (world space) along a path.
+    MoveTo { by: StableId, object: StableId, to: [f32; 3] },
+    /// Stop the object's Navigation Agent where it is.
+    StopMoving { by: StableId, object: StableId },
     /// Start, stop or burst the object's Particle Emitter.
     Particles { by: StableId, object: StableId, action: ParticleAction },
     /// Play, fade or stop a clip, or set a parameter, of the object's animation.
@@ -317,6 +321,18 @@ pub enum Request {
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },
+}
+
+/// Finds a path on the baked navigation from one world point to another: its corners, the first
+/// where it starts; `None` when there is no way.
+pub type PathFinder = Box<dyn Fn([f64; 3], [f64; 3]) -> Option<Vec<[f64; 3]>> + Send + Sync>;
+
+/// What navigation tells scripts as a step begins: each Navigation Agent's status (1 moving, 2
+/// arrived, 3 no path; idle agents are left out), and paths on the baked ground.
+#[derive(Default)]
+pub struct NavigationView {
+    pub status: HashMap<StableId, i32>,
+    pub paths: Option<PathFinder>,
 }
 
 /// The values of the scene's lighting scripts read and set (`lighting_get`, `lighting_set`), by
@@ -968,6 +984,8 @@ struct HostState<L> {
     grounded: Arc<HashSet<StableId>>,
     /// Characters' carried velocities, for `character_velocity`.
     carried: Arc<Velocities>,
+    /// Agents' statuses and paths, for `nav_status` and `nav_path`.
+    navigation: Arc<NavigationView>,
     animation: Arc<AnimationView>,
     behaviour: Arc<BehaviourView>,
     /// Interface elements as they show, for `ui_value` and `ui_text`.
@@ -1265,6 +1283,7 @@ impl<L> HostState<L> {
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
+            navigation: Arc::default(),
             animation: Arc::new(AnimationView::default()),
             behaviour: Arc::new(BehaviourView::default()),
             interface: Arc::new(InterfaceValues::new()),

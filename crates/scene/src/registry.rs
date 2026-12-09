@@ -5,9 +5,9 @@ use serde_json::Value;
 
 use crate::components::{
     AudioSource, BakedLightArea, BehaviourTree, Camera, CharacterBody, CharacterBody2d, Collider, Collider2d, Decal, DirectionalLight, EffectsArea,
-    Environment, FollowJoint, GameRules, InputMap, Interface, Joint, Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, ParticleEmitter,
-    PlayerControl, PlayerStart, PointLight, Prefab, RigidBody, RigidBody2d, SceneComponent, Scripts, SpotLight, Sprite, SpriteAnimation, StreamedArea, Tags,
-    TileMap, Transform,
+    Environment, FollowJoint, GameRules, InputMap, Interface, Joint, Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, NavigationAgent,
+    NavigationArea, NavigationLink, ParticleEmitter, PlayerControl, PlayerStart, PointLight, Prefab, RigidBody, RigidBody2d, SceneComponent, Scripts,
+    SpotLight, Sprite, SpriteAnimation, StreamedArea, Tags, TileMap, Transform,
 };
 
 /// One component type known to the scene.
@@ -145,6 +145,9 @@ impl ComponentRegistry {
                 ComponentKind::of::<ParticleEmitter>(),
                 ComponentKind::of::<Interface>(),
                 ComponentKind::of::<StreamedArea>(),
+                ComponentKind::of::<NavigationArea>(),
+                ComponentKind::of::<NavigationAgent>(),
+                ComponentKind::of::<NavigationLink>(),
                 ComponentKind::of::<PlayerControl>(),
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),

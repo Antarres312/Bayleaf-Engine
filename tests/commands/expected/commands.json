@@ -620,6 +620,54 @@
     "enabled": true
   },
   {
+    "id": "navigation.bake",
+    "label": "Bake Navigation",
+    "menu": "Object/Bake Navigation",
+    "shortcut": "",
+    "params": "{id?}: bakes the walkable ground of the Navigation Area on object id, or of every one in the scene, from the scene's colliders as they stand (3D colliders on the ground; 2D colliders when the area is flat), into each area's baked file (.bnav: the one it names, else one beside the scene, which it then names); returns {baked: [{id, path, cells, seconds}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "navigation.path",
+    "label": "Find Navigation Path",
+    "menu": "",
+    "shortcut": "",
+    "params": "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "navigation.agent.moveTo",
+    "label": "Move Agent To",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, to: [x, y, z]}: sends the Navigation Agent on object id to a world point along a path while the game plays; returns {status: moving | noPath}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "navigation.agent.stop",
+    "label": "Stop Agent",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: stops the Navigation Agent on object id where it is",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "navigation.agent.get",
+    "label": "Navigation Agents",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: the Navigation Agents while the game plays (the one on object id, or every one): {agents: [{id, name, status: idle | moving | arrived | noPath, position, destination, corners: the corners left to go}]}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
     "id": "data.shape.get",
     "label": "Read Data Shape",
     "menu": "",

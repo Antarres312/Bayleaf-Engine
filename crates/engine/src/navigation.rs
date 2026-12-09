@@ -1,0 +1,640 @@
+//! Navigation (M15; the `navigation` feature and module). `navigation.bake` bakes each Navigation
+//! Area's walkable ground from the scene's colliders into its `.bnav` file; `navigation.path` finds
+//! a way on it. While the game plays, Navigation Agents follow the paths that scripts, behaviours
+//! and `navigation.agent.moveTo` ask for, going around each other; an area not baked yet is baked
+//! when play starts. Without the feature the commands refuse and say why.
+//!
+//! [`move_to`], [`stop`] and [`status`] are the same for Rust callers (a behaviour's Move To).
+
+use std::sync::Arc;
+
+use bayleaf_core::StableId;
+use bayleaf_core::math::{DVec3, Vec3};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, parse};
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec {
+            id: "navigation.bake",
+            label: "Bake Navigation",
+            menu: "Object/Bake Navigation",
+            shortcut: "",
+            params: "{id?}: bakes the walkable ground of the Navigation Area on object id, or of every one in the scene, from the scene's colliders as they stand (3D colliders on the ground; 2D colliders when the area is flat), into each area's baked file (.bnav: the one it names, else one beside the scene, which it then names); returns {baked: [{id, path, cells, seconds}]}",
+            prompt: Prompt::None,
+            mutates: Mutates::Scene,
+            enabled: crate::not_playing,
+            run: bake,
+        },
+        CommandSpec {
+            id: "navigation.path",
+            label: "Find Navigation Path",
+            menu: "",
+            shortcut: "",
+            params: "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::always,
+            run: path,
+        },
+        CommandSpec {
+            id: "navigation.agent.moveTo",
+            label: "Move Agent To",
+            menu: "",
+            shortcut: "",
+            params: "{id, to: [x, y, z]}: sends the Navigation Agent on object id to a world point along a path while the game plays; returns {status: moving | noPath}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::play::playing,
+            run: agent_move,
+        },
+        CommandSpec {
+            id: "navigation.agent.stop",
+            label: "Stop Agent",
+            menu: "",
+            shortcut: "",
+            params: "{id}: stops the Navigation Agent on object id where it is",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::play::playing,
+            run: agent_stop,
+        },
+        CommandSpec {
+            id: "navigation.agent.get",
+            label: "Navigation Agents",
+            menu: "",
+            shortcut: "",
+            params: "{id?}: the Navigation Agents while the game plays (the one on object id, or every one): {agents: [{id, name, status: idle | moving | arrived | noPath, position, destination, corners: the corners left to go}]}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::play::playing,
+            run: agent_get,
+        },
+    ]
+}
+
+/// What the Scene view draws of navigation: each area's walkable cells and the edges of its
+/// walkable ground, and while playing each agent's way ahead.
+#[derive(Clone, Debug, Default)]
+pub struct Overlay {
+    pub areas: Vec<OverlayArea>,
+    /// The corners each moving agent has left to go, from where it is.
+    pub paths: Vec<Vec<DVec3>>,
+}
+
+/// One area's baked ground, as points relative to `origin`.
+#[derive(Clone, Debug, Default)]
+pub struct OverlayArea {
+    pub origin: DVec3,
+    /// Each walkable cell's corners, a little in from its edges.
+    pub cells: Vec<[Vec3; 4]>,
+    /// The edges of the walkable ground.
+    pub edges: Vec<[Vec3; 2]>,
+}
+
+/// The open scene's baked navigation for the Scene view: the areas' baked files (while playing, the
+/// ground play uses) and the agents' ways ahead. Empty without the feature or the module.
+pub fn overlay(session: &Session) -> Arc<Overlay> {
+    imp::overlay(session)
+}
+
+/// Sends `object`'s Navigation Agent to `to` (world space) along a path, while the game plays:
+/// `moving`, or `noPath` when there is no way there.
+pub fn move_to(session: &mut Session, object: StableId, to: DVec3) -> Result<&'static str, String> {
+    imp::move_to(session, object, to)
+}
+
+/// Stops `object`'s Navigation Agent where it is.
+pub fn stop(session: &mut Session, object: StableId) -> Result<(), String> {
+    imp::stop(session, object)
+}
+
+/// Where `object`'s Navigation Agent is in going somewhere: `idle`, `moving`, `arrived` or
+/// `noPath`; `None` when it has no agent or the game is not playing.
+pub fn status(session: &Session, object: StableId) -> Option<&'static str> {
+    imp::status(session, object)
+}
+
+#[cfg(feature = "navigation")]
+pub(crate) use imp::OverlayCache;
+pub(crate) use imp::{Runtime, request, start, step};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BakeParams {
+    #[serde(default)]
+    id: Option<StableId>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathParams {
+    from: [f64; 3],
+    to: [f64; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveParams {
+    id: StableId,
+    to: [f64; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdParams {
+    id: StableId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetParams {
+    #[serde(default)]
+    id: Option<StableId>,
+}
+
+fn point(p: [f64; 3]) -> Result<DVec3, CommandError> {
+    let v = DVec3::from(p);
+    if v.is_finite() && v.abs().max_element() <= 1.0e9 { Ok(v) } else { Err(CommandError::BadParams("points are three finite numbers".to_owned())) }
+}
+
+fn bake(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: BakeParams = parse(params)?;
+    imp::bake(session, p.id)
+}
+
+fn path(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: PathParams = parse(params)?;
+    let (from, to) = (point(p.from)?, point(p.to)?);
+    let found = imp::find(session, from, to)?;
+    Ok(match found {
+        Some(points) => {
+            let length: f64 = points.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
+            let links: Vec<usize> = points.iter().enumerate().filter(|(_, (_, link))| *link).map(|(i, _)| i).collect();
+            json!({ "found": true, "points": points.iter().map(|(p, _)| p.to_array()).collect::<Vec<_>>(), "length": length, "links": links })
+        }
+        None => json!({ "found": false, "points": [], "length": 0.0, "links": [] }),
+    })
+}
+
+fn agent_move(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: MoveParams = parse(params)?;
+    let to = point(p.to)?;
+    let status = move_to(session, p.id, to).map_err(CommandError::Failed)?;
+    Ok(json!({ "status": status }))
+}
+
+fn agent_stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: IdParams = parse(params)?;
+    stop(session, p.id).map_err(CommandError::Failed)?;
+    Ok(json!({}))
+}
+
+fn agent_get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: GetParams = parse(params)?;
+    imp::agents(session, p.id)
+}
+
+#[cfg(feature = "navigation")]
+mod imp {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use bayleaf_core::StableId;
+    use bayleaf_core::math::{DVec2, DVec3, Vec3};
+    use bayleaf_navigation::grid::{DIRECTIONS, NavGrid};
+    use bayleaf_navigation::{Crowd, Status, gather};
+    use bayleaf_scene::Scene;
+    use bayleaf_scene::components::{NavigationAgent, NavigationArea, Transform};
+    use serde_json::{Value, json};
+
+    use super::{Overlay, OverlayArea};
+    use crate::confine::Access;
+    use crate::{CommandError, Level, Session};
+
+    /// The overlay as last worked out, with what it was worked out from.
+    #[derive(Default)]
+    pub(crate) struct OverlayCache(std::sync::Mutex<Option<(String, Arc<Overlay>)>>);
+
+    /// Navigation while the game plays: the areas' ground and the agents.
+    pub(crate) struct Runtime {
+        grids: Arc<Vec<NavGrid>>,
+        crowd: Crowd<StableId>,
+        /// Counts the plays, so the Scene view knows when the ground changed.
+        play: u64,
+    }
+
+    static PLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The ground of each of the scene's areas: read from its baked file, or baked now when it has
+    /// none (or the file cannot be read); with what went wrong, and the areas baked now.
+    fn grids_for(session: &Session) -> (Vec<NavGrid>, Vec<crate::Message>, Vec<String>) {
+        let scene = session.scene();
+        let mut models = None;
+        let (mut grids, mut problems, mut unbaked) = (Vec::new(), Vec::new(), Vec::new());
+        for area in gather::areas(scene) {
+            let name = scene.name(area.id).unwrap_or("Object").to_owned();
+            if !area.area.baked.is_empty() {
+                match read_baked(session, &area.area.baked) {
+                    Ok(grid) => {
+                        grids.push(grid);
+                        continue;
+                    }
+                    Err(why) => problems.push(crate::msg!(
+                        "{name}: its baked navigation {path} could not be read ({why}); it was baked again for now.",
+                        name = name,
+                        path = area.area.baked,
+                        why = why
+                    )),
+                }
+            } else {
+                unbaked.push(name.clone());
+            }
+            let models = models.get_or_insert_with(|| crate::play::collider_models(session).0);
+            match bayleaf_navigation::bake(&area.settings, area.min, area.max, &gather::geometry(scene, &area, models)) {
+                Ok(grid) => grids.push(grid),
+                Err(why) => problems.push(crate::msg!("{name}: navigation could not be baked: {why}", name = name, why = why)),
+            }
+        }
+        (grids, problems, unbaked)
+    }
+
+    fn read_baked(session: &Session, relative: &str) -> Result<NavGrid, String> {
+        let path = session.allowed(&session.script_dir().join(relative), Access::Read).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        NavGrid::from_bytes(&bytes)
+    }
+
+    /// Navigation for a play starting now; `None` when the project turns the module off.
+    pub(crate) fn start(session: &Session) -> (Option<Runtime>, Vec<crate::Message>) {
+        if !crate::modules::is_on(session, "navigation") {
+            return (None, Vec::new());
+        }
+        let (grids, mut problems, unbaked) = grids_for(session);
+        if !unbaked.is_empty() {
+            problems.push(crate::msg!(
+                "Navigation Areas not baked yet were baked for this play ({names}); Bake Navigation keeps the result, so play starts sooner.",
+                names = unbaked.join(", ")
+            ));
+        }
+        let play = PLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        (Some(Runtime { grids: Arc::new(grids), crowd: Crowd::new(), play }), problems)
+    }
+
+    /// Moves the agents on by `dt` seconds and tells the scripts where they are.
+    pub(crate) fn step(session: &mut Session, dt: f32) {
+        let Some(mut runtime) = session.play.as_mut().and_then(|p| p.navigation.take()) else { return };
+        sync_agents(&session.scene, &mut runtime);
+        let before: Vec<(StableId, DVec3)> = runtime.crowd.agents.iter().map(|(id, a)| (*id, a.position)).collect();
+        runtime.crowd.step(&runtime.grids, f64::from(dt));
+        let flat = runtime.grids.first().is_some_and(|g| g.flat);
+        for (id, was) in before {
+            let Some(agent) = runtime.crowd.agents.get(&id) else { continue };
+            if agent.position.distance_squared(was) > 1e-12 {
+                let facing = session.scene.get::<NavigationAgent>(id).filter(|a| a.face_movement && !flat).and_then(|_| gather::facing(agent.velocity));
+                place(&mut session.scene, id, agent.position, facing);
+            }
+        }
+        tell_scripts(session, &runtime);
+        if let Some(play) = session.play.as_mut() {
+            play.navigation = Some(runtime);
+        }
+    }
+
+    /// Adds the objects that are agents to the crowd and drops those that are no longer.
+    fn sync_agents(scene: &Scene, runtime: &mut Runtime) {
+        let mut seen = Vec::new();
+        for (id, world) in scene.world_matrices() {
+            if let Some(agent) = scene.get::<NavigationAgent>(id) {
+                runtime.crowd.place(id, gather::agent_params(agent), world.transform_point3(DVec3::ZERO));
+                seen.push(id);
+            }
+        }
+        runtime.crowd.agents.retain(|id, _| seen.binary_search(id).is_ok() || seen.contains(id));
+    }
+
+    /// Puts an object at a world position, turned about Y to `facing` degrees when given.
+    fn place(scene: &mut Scene, id: StableId, at: DVec3, facing: Option<f64>) {
+        let Some(mut t) = scene.get::<Transform>(id).cloned() else { return };
+        let local = match scene.parent(id).and_then(|p| scene.world_matrix(p)) {
+            Some(parent) if parent.determinant().abs() > 1e-12 => parent.inverse().transform_point3(at),
+            _ => at,
+        };
+        t.position = local.to_array();
+        if let Some(yaw) = facing {
+            t.rotation[1] = yaw as f32;
+        }
+        let _ = scene.set(id, t);
+    }
+
+    /// What the scripts read in the next step: the agents' statuses and a way to find paths.
+    fn tell_scripts(session: &mut Session, runtime: &Runtime) {
+        let status = runtime.crowd.agents.iter().filter(|(_, a)| a.status != Status::Idle).map(|(id, a)| (*id, a.status.code())).collect();
+        let grids = Arc::clone(&runtime.grids);
+        let links = gather::links(&session.scene);
+        let paths: bayleaf_script::PathFinder = Box::new(move |from, to| {
+            bayleaf_navigation::find_path(&grids, DVec3::from(from), DVec3::from(to), &links).map(|p| p.iter().map(|w| w.position.to_array()).collect())
+        });
+        if let Some(play) = session.play.as_mut() {
+            play.host.set_navigation(bayleaf_script::NavigationView { status, paths: Some(paths) });
+        }
+    }
+
+    /// What a script asked of an agent: to go to a point, or (`None`) to stop.
+    pub(crate) fn request(session: &mut Session, by: StableId, object: StableId, to: Option<[f32; 3]>) {
+        let result = match to {
+            Some(to) => super::move_to(session, object, DVec3::from(to.map(f64::from))).map(|_| ()),
+            None => super::stop(session, object),
+        };
+        if let Err(why) = result {
+            let who = session.scene.name(by).unwrap_or("Object").to_owned();
+            session.say(Level::Error, crate::msg!("[{who}] {why}", who = who, why = why));
+        }
+    }
+
+    fn runtime(session: &mut Session) -> Result<&mut Runtime, String> {
+        if !crate::modules::is_on(session, "navigation") {
+            return Err(crate::modules::off_message("Navigation", crate::modules::module("navigation").ok_or("no module")?));
+        }
+        session.play.as_mut().and_then(|p| p.navigation.as_mut()).ok_or_else(|| "play mode is not running".to_owned())
+    }
+
+    pub(super) fn move_to(session: &mut Session, object: StableId, to: DVec3) -> Result<&'static str, String> {
+        let name = session.scene.name(object).map(str::to_owned).ok_or_else(|| format!("there is no object {object}"))?;
+        let Some(agent) = session.scene.get::<NavigationAgent>(object).map(gather::agent_params) else {
+            return Err(format!("{name} has no Navigation Agent to move"));
+        };
+        let at = session.scene.world_matrix(object).map_or(DVec3::ZERO, |m| m.transform_point3(DVec3::ZERO));
+        let links = gather::links(&session.scene);
+        let runtime = runtime(session)?;
+        if runtime.grids.is_empty() {
+            return Err("the scene has no Navigation Area to move on".to_owned());
+        }
+        runtime.crowd.place(object, agent, at);
+        let grids = Arc::clone(&runtime.grids);
+        Ok(if runtime.crowd.move_to(object, to, &grids, &links) { "moving" } else { "noPath" })
+    }
+
+    pub(super) fn stop(session: &mut Session, object: StableId) -> Result<(), String> {
+        if session.scene.get::<NavigationAgent>(object).is_none() {
+            let name = session.scene.name(object).unwrap_or("Object").to_owned();
+            return Err(format!("{name} has no Navigation Agent to stop"));
+        }
+        runtime(session)?.crowd.stop(object);
+        Ok(())
+    }
+
+    pub(super) fn status(session: &Session, object: StableId) -> Option<&'static str> {
+        let runtime = session.play.as_ref()?.navigation.as_ref()?;
+        session.scene.get::<NavigationAgent>(object)?;
+        Some(runtime.crowd.agents.get(&object).map_or("idle", |a| a.status.name()))
+    }
+
+    pub(super) fn agents(session: &mut Session, only: Option<StableId>) -> Result<Value, CommandError> {
+        if let Some(id) = only
+            && session.scene.get::<NavigationAgent>(id).is_none()
+        {
+            return Err(CommandError::BadParams(format!("object {id} has no Navigation Agent")));
+        }
+        let runtime = runtime(session).map_err(CommandError::Failed)?;
+        let list: Vec<(StableId, Value)> = runtime
+            .crowd
+            .agents
+            .iter()
+            .filter(|(id, _)| only.is_none_or(|o| o == **id))
+            .map(|(id, a)| {
+                let corners: Vec<[f64; 3]> = if a.status == Status::Moving { a.remaining().iter().map(|p| p.to_array()).collect() } else { Vec::new() };
+                (
+                    *id,
+                    json!({ "id": id, "status": a.status.name(), "position": a.position.to_array(), "destination": a.target.map(|t| t.to_array()), "corners": corners }),
+                )
+            })
+            .collect();
+        let agents: Vec<Value> = list
+            .into_iter()
+            .map(|(id, mut v)| {
+                v["name"] = json!(session.scene.name(id).unwrap_or("Object"));
+                v
+            })
+            .collect();
+        Ok(json!({ "agents": agents }))
+    }
+
+    /// A path and, for each corner, whether it is reached across a link.
+    pub(super) fn find(session: &Session, from: DVec3, to: DVec3) -> Result<Option<Vec<(DVec3, bool)>>, CommandError> {
+        if !crate::modules::is_on(session, "navigation") {
+            return Err(CommandError::Said(crate::msg!(
+                "This command needs the Navigation module, which this project has turned off; turn it on in Project Settings > Modules"
+            )));
+        }
+        let links = gather::links(session.scene());
+        let playing = session.play.as_ref().and_then(|p| p.navigation.as_ref()).map(|r| Arc::clone(&r.grids));
+        let grids = match playing {
+            Some(grids) => grids,
+            None => Arc::new(grids_for(session).0),
+        };
+        if grids.is_empty() {
+            return Err(CommandError::Said(crate::msg!("the scene has no Navigation Area to find a path on")));
+        }
+        Ok(bayleaf_navigation::find_path(&grids, from, to, &links).map(|p| p.iter().map(|w| (w.position, w.link.is_some())).collect()))
+    }
+
+    pub(super) fn bake(session: &mut Session, only: Option<StableId>) -> Result<Value, CommandError> {
+        let areas: Vec<_> = gather::areas(session.scene()).into_iter().filter(|a| only.is_none_or(|id| id == a.id)).collect();
+        if areas.is_empty() {
+            return Err(CommandError::Said(match only {
+                Some(id) => crate::msg!("object {id} has no Navigation Area", id = id),
+                None => crate::msg!("the scene has no Navigation Area to bake"),
+            }));
+        }
+        // Every file is checked before any work.
+        let mut taken = Vec::new();
+        let mut planned = Vec::new();
+        for area in areas {
+            let relative = if area.area.baked.is_empty() { beside_scene(session, &taken)? } else { area.area.baked.clone() };
+            let path = session.allowed(&session.script_dir().join(&relative), Access::Write)?;
+            taken.push(relative.clone());
+            planned.push((area, relative, path));
+        }
+        let models = crate::play::collider_models(session).0;
+        let mut results = Vec::new();
+        for (area, relative, path) in planned {
+            let started = bayleaf_core::time::Instant::now();
+            let geometry = gather::geometry(session.scene(), &area, &models);
+            let grid = bayleaf_navigation::bake(&area.settings, area.min, area.max, &geometry).map_err(CommandError::Failed)?;
+            write(&path, &grid.to_bytes())?;
+            if area.area.baked != relative {
+                let value =
+                    serde_json::to_value(NavigationArea { baked: relative.clone(), ..area.area.clone() }).map_err(|e| CommandError::Failed(e.to_string()))?;
+                session.scene.set_component(area.id, "navigationArea", value)?;
+            }
+            results.push(json!({ "id": area.id, "path": relative, "cells": grid.cells.len(), "seconds": started.elapsed().as_secs_f64() }));
+        }
+        Ok(json!({ "baked": results }))
+    }
+
+    fn write(path: &Path, bytes: &[u8]) -> Result<(), CommandError> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| CommandError::Failed(e.to_string()))?;
+        }
+        std::fs::write(path, bytes).map_err(|e| CommandError::Failed(format!("{}: {e}", path.display())))
+    }
+
+    /// A baked navigation file beside the open scene, relative to the project, that no area names yet.
+    fn beside_scene(session: &Session, taken: &[String]) -> Result<String, CommandError> {
+        let scene = session.scene_path().ok_or_else(|| CommandError::Said(crate::msg!("save the scene first: its baked navigation is written beside it")))?;
+        let folder = scene.parent().unwrap_or(Path::new(""));
+        let stem = scene.file_stem().map_or_else(|| "Scene".to_owned(), |s| s.to_string_lossy().into_owned());
+        let base = session.script_dir();
+        let relative = |name: String| -> String {
+            let full: PathBuf = folder.join(name);
+            full.strip_prefix(&base).unwrap_or(&full).to_string_lossy().replace('\\', "/")
+        };
+        let used = |candidate: &String| {
+            taken.contains(candidate)
+                || session.scene().world_matrices().iter().any(|(id, _)| session.scene().get::<NavigationArea>(*id).is_some_and(|a| a.baked == *candidate))
+        };
+        (1..)
+            .map(|n| {
+                if n == 1 {
+                    format!("{stem} navigation.{}", bayleaf_navigation::EXTENSION)
+                } else {
+                    format!("{stem} navigation {n}.{}", bayleaf_navigation::EXTENSION)
+                }
+            })
+            .map(relative)
+            .find(|candidate| !used(candidate))
+            .ok_or_else(|| CommandError::Failed("no free name for the baked navigation".to_owned()))
+    }
+
+    pub(super) fn overlay(session: &Session) -> Arc<Overlay> {
+        if !crate::modules::is_on(session, "navigation") {
+            return Arc::default();
+        }
+        let running = session.play.as_ref().and_then(|p| p.navigation.as_ref());
+        let key = match running {
+            Some(r) => format!("play {}", r.play),
+            None => files_key(session),
+        };
+        let areas = {
+            let mut cache = session.navigation_overlay.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match cache.as_ref() {
+                Some((k, o)) if *k == key => Arc::clone(o),
+                _ => {
+                    let grids: Vec<NavGrid> = match running {
+                        Some(r) => r.grids.as_ref().clone(),
+                        None => gather::areas(session.scene()).iter().filter_map(|a| read_baked(session, &a.area.baked).ok()).collect(),
+                    };
+                    let made = Arc::new(Overlay { areas: grids.iter().map(drawn).collect(), paths: Vec::new() });
+                    *cache = Some((key, Arc::clone(&made)));
+                    made
+                }
+            }
+        };
+        let Some(running) = running else { return areas };
+        let paths: Vec<Vec<DVec3>> = running.crowd.agents.values().filter(|a| a.status == Status::Moving).map(|a| a.remaining()).collect();
+        if paths.is_empty() {
+            return areas;
+        }
+        Arc::new(Overlay { areas: areas.areas.clone(), paths })
+    }
+
+    /// What the overlay of the baked files depends on: each area's file and when it last changed.
+    fn files_key(session: &Session) -> String {
+        let base = session.script_dir();
+        gather::areas(session.scene())
+            .iter()
+            .map(|a| {
+                let changed = std::fs::metadata(base.join(&a.area.baked)).and_then(|m| m.modified()).ok();
+                format!("{}:{changed:?}|", a.area.baked)
+            })
+            .collect()
+    }
+
+    /// A grid's cells and edges for drawing.
+    fn drawn(grid: &NavGrid) -> OverlayArea {
+        let origin = grid.origin;
+        let lift = if grid.flat { 0.0 } else { 0.03 };
+        let corner = |cell: usize, a: f64, b: f64| -> Vec3 {
+            let centre = grid.position(cell);
+            let q = grid.plane(centre) + DVec2::new(a, b) * grid.cell;
+            (grid.world(q, grid.height_of(centre) + lift) - origin).as_vec3()
+        };
+        let inset = 0.45;
+        let mut out = OverlayArea { origin, ..OverlayArea::default() };
+        // Too many cells to fill each frame are drawn as their edges only.
+        let fill = grid.cells.len() <= 120_000;
+        for cell in 0..grid.cells.len() {
+            if fill {
+                out.cells.push([corner(cell, -inset, -inset), corner(cell, inset, -inset), corner(cell, inset, inset), corner(cell, -inset, inset)]);
+            }
+            for (d, (da, db)) in DIRECTIONS.iter().enumerate() {
+                if grid.neighbour(cell, d).is_none() {
+                    let (da, db) = (*da as f64 * 0.5, *db as f64 * 0.5);
+                    // The side of the cell facing that way.
+                    let (a0, b0, a1, b1) = if da != 0.0 { (da, -0.5, da, 0.5) } else { (-0.5, db, 0.5, db) };
+                    out.edges.push([corner(cell, a0, b0), corner(cell, a1, b1)]);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(not(feature = "navigation"))]
+mod imp {
+    use std::sync::Arc;
+
+    use bayleaf_core::StableId;
+    use bayleaf_core::math::DVec3;
+    use serde_json::Value;
+
+    use super::Overlay;
+    use crate::{CommandError, Level, Session};
+
+    const NOT_BUILT: &str = "this build of the engine has no Navigation module";
+
+    /// Nothing: this build has no navigation.
+    pub(crate) struct Runtime;
+
+    pub(crate) fn start(_: &Session) -> (Option<Runtime>, Vec<crate::Message>) {
+        (None, Vec::new())
+    }
+
+    pub(crate) fn step(_: &mut Session, _: f32) {}
+
+    pub(crate) fn request(session: &mut Session, by: StableId, _: StableId, _: Option<[f32; 3]>) {
+        let who = session.scene.name(by).unwrap_or("Object").to_owned();
+        session.say(Level::Error, crate::msg!("[{who}] {why}; Navigation Agents do not move", who = who, why = NOT_BUILT));
+    }
+
+    pub(super) fn move_to(_: &mut Session, _: StableId, _: DVec3) -> Result<&'static str, String> {
+        Err(NOT_BUILT.to_owned())
+    }
+
+    pub(super) fn stop(_: &mut Session, _: StableId) -> Result<(), String> {
+        Err(NOT_BUILT.to_owned())
+    }
+
+    pub(super) fn status(_: &Session, _: StableId) -> Option<&'static str> {
+        None
+    }
+
+    pub(super) fn agents(_: &mut Session, _: Option<StableId>) -> Result<Value, CommandError> {
+        Err(CommandError::Failed(NOT_BUILT.to_owned()))
+    }
+
+    pub(super) fn find(_: &Session, _: DVec3, _: DVec3) -> Result<Option<Vec<(DVec3, bool)>>, CommandError> {
+        Err(CommandError::Failed(NOT_BUILT.to_owned()))
+    }
+
+    pub(super) fn bake(_: &mut Session, _: Option<StableId>) -> Result<Value, CommandError> {
+        Err(CommandError::Failed(NOT_BUILT.to_owned()))
+    }
+
+    pub(super) fn overlay(_: &Session) -> Arc<Overlay> {
+        Arc::default()
+    }
+}

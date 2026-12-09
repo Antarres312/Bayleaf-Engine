@@ -4566,6 +4566,177 @@
         "unique": false
       },
       {
+        "category": "Navigation",
+        "description": "Finds a way on the baked Navigation Areas from From to To, around what is in the way and across open Navigation Links: whether there is one, the next corner to head for after From, and how many corners it has (From and To among them).",
+        "inputs": [
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "From",
+            "name": "from",
+            "type": "vec3"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "To",
+            "name": "to",
+            "type": "vec3"
+          }
+        ],
+        "kind": "findPath",
+        "label": "Find Path",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Found",
+            "name": "found",
+            "type": "bool"
+          },
+          {
+            "default": null,
+            "label": "Next Corner",
+            "name": "next",
+            "type": "vec3"
+          },
+          {
+            "default": null,
+            "label": "Corners",
+            "name": "corners",
+            "type": "int"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Navigation",
+        "description": "Sends a Navigation Agent (the linked object, else the first one named in Object Name, else this object) to Point along a path on the baked Navigation Areas, after this step; on the way it goes around other agents. Arrived says when it is there.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "vec3": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "label": "Point",
+            "name": "point",
+            "type": "vec3"
+          }
+        ],
+        "kind": "moveTo",
+        "label": "Move To",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Navigation",
+        "description": "Stops a Navigation Agent (the linked object, else the first one named in Object Name, else this object) where it is, after this step.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          }
+        ],
+        "kind": "stopMoving",
+        "label": "Stop Moving",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Navigation",
+        "description": "Whether this object's Navigation Agent reached the point it was sent to, is still on its way, or found no way there (as the step began).",
+        "inputs": [],
+        "kind": "arrived",
+        "label": "Arrived",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Arrived",
+            "name": "arrived",
+            "type": "bool"
+          },
+          {
+            "default": null,
+            "label": "Moving",
+            "name": "moving",
+            "type": "bool"
+          },
+          {
+            "default": null,
+            "label": "No Path",
+            "name": "noPath",
+            "type": "bool"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
         "category": "Object",
         "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's collider (or character, or Tile Map's solid tiles), how far, and where. Triggers, and meshes or sprites without a collider, are left out; a Mesh or Convex collider is met as its model's shape. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle, model colliders as their box): Hit Distance is how far its centre went, and Hit Point where it touched. Layers names the layers it looks on (separated by commas; every layer when empty).",
         "inputs": [

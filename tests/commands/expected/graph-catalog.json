@@ -4665,6 +4665,134 @@
           "settings": []
         },
         {
+          "category": "Navigation",
+          "description": "Finds a way on the baked Navigation Areas from From to To, around what is in the way and across open Navigation Links: whether there is one, the next corner to head for after From, and how many corners it has (From and To among them).",
+          "inputs": [
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "To",
+              "name": "to",
+              "type": "vec3"
+            }
+          ],
+          "kind": "findPath",
+          "label": "Find Path",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Next Corner",
+              "name": "next",
+              "type": "vec3"
+            },
+            {
+              "label": "Corners",
+              "name": "corners",
+              "type": "int"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Navigation",
+          "description": "Sends a Navigation Agent (the linked object, else the first one named in Object Name, else this object) to Point along a path on the baked Navigation Areas, after this step; on the way it goes around other agents. Arrived says when it is there.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Point",
+              "name": "point",
+              "type": "vec3"
+            }
+          ],
+          "kind": "moveTo",
+          "label": "Move To",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Navigation",
+          "description": "Stops a Navigation Agent (the linked object, else the first one named in Object Name, else this object) where it is, after this step.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "stopMoving",
+          "label": "Stop Moving",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Navigation",
+          "description": "Whether this object's Navigation Agent reached the point it was sent to, is still on its way, or found no way there (as the step began).",
+          "inputs": [],
+          "kind": "arrived",
+          "label": "Arrived",
+          "outputs": [
+            {
+              "label": "Arrived",
+              "name": "arrived",
+              "type": "bool"
+            },
+            {
+              "label": "Moving",
+              "name": "moving",
+              "type": "bool"
+            },
+            {
+              "label": "No Path",
+              "name": "noPath",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
           "category": "Object",
           "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's collider (or character, or Tile Map's solid tiles), how far, and where. Triggers, and meshes or sprites without a collider, are left out; a Mesh or Convex collider is met as its model's shape. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle, model colliders as their box): Hit Distance is how far its centre went, and Hit Point where it touched. Layers names the layers it looks on (separated by commas; every layer when empty).",
           "inputs": [

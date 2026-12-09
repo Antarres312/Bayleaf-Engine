@@ -20,6 +20,7 @@ pub const LAYERS: &[(&str, u8)] = &[
     // Behaviour trees: their catalog, compiler and runner; the engine gives them the world.
     ("bayleaf-behaviour", 4),
     ("bayleaf-streaming", 4),
+    ("bayleaf-navigation", 4),
     ("bayleaf-particles", 4),
     ("bayleaf-physics", 4),
     ("bayleaf-audio", 4),

@@ -194,6 +194,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_character_velocities(carried))
     }
 
+    /// The agents' statuses and the paths scripts find, in the next calls.
+    pub fn set_navigation(&mut self, navigation: crate::NavigationView) {
+        each!(&mut self.0, host => host.set_navigation(navigation))
+    }
+
     pub fn set_grounded(&mut self, grounded: impl IntoIterator<Item = StableId>) {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }

@@ -2278,6 +2278,180 @@ impl SceneComponent for StreamedArea {
     }
 }
 
+/// Most world units across a Navigation Area along any side.
+pub const MAX_NAVIGATION_SIZE: f32 = 10_000.0;
+
+/// A box whose walkable ground Bake Navigation works out from the colliders inside it, for agents
+/// of the size and reach it gives. The baked ground is kept in its own file (`.bnav`), which play
+/// mode reads; an area not baked yet is baked when play starts. On the ground (3D) it takes 3D
+/// colliders and leaves out ground steeper than Max Slope, ledges higher than Step Height and places
+/// lower than the agent; flat (2D), it takes the XY plane, where 2D colliders are what is in the way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationArea {
+    /// The box's width, height and depth, in the object's own space before its scale; it is not
+    /// turned with the object.
+    pub size: [f32; 3],
+    /// Bakes the XY plane from 2D colliders instead of the ground from 3D colliders.
+    pub flat: bool,
+    /// How far from walls and edges the agents' centres stay, in world units.
+    pub agent_radius: f32,
+    /// How much room above the ground the agents need, in world units (not used flat).
+    pub agent_height: f32,
+    /// The steepest ground agents walk on, in degrees (not used flat).
+    pub max_slope: f32,
+    /// The highest step agents climb or step down, in world units (not used flat).
+    pub step_height: f32,
+    /// The width of the cells the ground is baked in, in world units: smaller follows shapes
+    /// closer and takes longer.
+    pub cell_size: f32,
+    /// The baked ground (`.bnav`), relative to the project folder; Bake Navigation writes it.
+    /// Empty until baked.
+    pub baked: String,
+}
+
+impl Default for NavigationArea {
+    fn default() -> Self {
+        Self {
+            size: [20.0, 6.0, 20.0],
+            flat: false,
+            agent_radius: 0.4,
+            agent_height: 1.8,
+            max_slope: 40.0,
+            step_height: 0.35,
+            cell_size: 0.2,
+            baked: String::new(),
+        }
+    }
+}
+
+impl SceneComponent for NavigationArea {
+    const NAME: &'static str = "navigationArea";
+    const LABEL: &'static str = "Navigation Area";
+    const MENU: &'static str = "Navigation/Navigation Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("baked", &self.baked, &["bnav"])?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= MAX_NAVIGATION_SIZE) {
+            return Err("size values must be more than 0 and at most 10000".to_owned());
+        }
+        if !(self.agent_radius.is_finite() && (0.0..=100.0).contains(&self.agent_radius)) {
+            return Err("agent radius must be between 0 and 100".to_owned());
+        }
+        if !(self.agent_height.is_finite() && self.agent_height > 0.0 && self.agent_height <= 100.0) {
+            return Err("agent height must be more than 0 and at most 100".to_owned());
+        }
+        if !(self.max_slope.is_finite() && (0.0..=89.0).contains(&self.max_slope)) {
+            return Err("max slope must be between 0 and 89 degrees".to_owned());
+        }
+        if !(self.step_height.is_finite() && (0.0..=100.0).contains(&self.step_height)) {
+            return Err("step height must be between 0 and 100".to_owned());
+        }
+        if !(self.cell_size.is_finite() && (0.01..=10.0).contains(&self.cell_size)) {
+            return Err("cell size must be between 0.01 and 10".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Moves its object along paths over baked Navigation Areas while the game plays, going around
+/// other agents: a script, a command or a behaviour asks it to move to a point.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationAgent {
+    /// Top speed, in world units per second.
+    pub speed: f32,
+    /// How quickly it gets up to speed and turns, in world units per second squared.
+    pub acceleration: f32,
+    /// How far other agents keep from its centre, in world units.
+    pub radius: f32,
+    /// How near the point it has to come to have arrived, in world units.
+    pub stopping_distance: f32,
+    /// Steps aside for other agents.
+    pub avoid_others: bool,
+    /// Turns to face where it goes (about Y on the ground; flat agents do not turn).
+    pub face_movement: bool,
+}
+
+impl Default for NavigationAgent {
+    fn default() -> Self {
+        Self { speed: 3.5, acceleration: 12.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true, face_movement: true }
+    }
+}
+
+impl SceneComponent for NavigationAgent {
+    const NAME: &'static str = "navigationAgent";
+    const LABEL: &'static str = "Navigation Agent";
+    const MENU: &'static str = "Navigation/Navigation Agent";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !(self.speed.is_finite() && self.speed > 0.0 && self.speed <= 1000.0) {
+            return Err("speed must be more than 0 and at most 1000".to_owned());
+        }
+        if !(self.acceleration.is_finite() && self.acceleration > 0.0 && self.acceleration <= 10_000.0) {
+            return Err("acceleration must be more than 0 and at most 10000".to_owned());
+        }
+        if !(self.radius.is_finite() && (0.0..=100.0).contains(&self.radius)) {
+            return Err("radius must be between 0 and 100".to_owned());
+        }
+        if !(self.stopping_distance.is_finite() && (0.0..=100.0).contains(&self.stopping_distance)) {
+            return Err("stopping distance must be between 0 and 100".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// How agents cross a Navigation Link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    /// A leap through the air, over a gap or onto a ledge.
+    #[default]
+    Jump,
+    /// A walk through a passage that can be shut: closed, agents go another way.
+    Door,
+}
+
+/// Joins two places of the walkable ground that baking does not join: a gap to jump, a ledge to
+/// drop from, a door. It goes from the object's position to End; agents use it only while it is open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationLink {
+    pub kind: LinkKind,
+    /// The far end, in the object's own space.
+    pub end: [f32; 3],
+    /// Agents may also cross from End back to the start.
+    pub both_ways: bool,
+    /// Agents use it; a closed door or link is left out of paths found while it is closed.
+    pub open: bool,
+}
+
+impl Default for NavigationLink {
+    fn default() -> Self {
+        Self { kind: LinkKind::Jump, end: [0.0, 0.0, -2.0], both_ways: true, open: true }
+    }
+}
+
+impl SceneComponent for NavigationLink {
+    const NAME: &'static str = "navigationLink";
+    const LABEL: &'static str = "Navigation Link";
+    const MENU: &'static str = "Navigation/Navigation Link";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.end.iter().all(|v| v.is_finite() && v.abs() <= MAX_NAVIGATION_SIZE) {
+            return Err("end values must be between -10000 and 10000".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "kind" { &["jump", "door"] } else { &[] }
+    }
+}
+
 /// How a joint lets its object move against what it holds on to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
