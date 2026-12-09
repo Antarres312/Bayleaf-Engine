@@ -398,8 +398,41 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Terrain** (a module): a height map sculpted in the Scene view (raise, lower, smooth, flatten),
   painted with material layers, with collision for physics, split into chunks for culling and
   streaming.
+  (Done: the Terrain module (`terrain`, the engine's `terrain` cargo feature and crate
+  `bayleaf-terrain`; the apps and the player's 3D set turn it on). A Terrain component (size,
+  height, chunk cells, up to four material layers, collision) keeps its height map in a `.bterrain`
+  file of its own beside the scene: resolution samples a side (2 to 4097, 129 unless chosen when
+  `terrain.create` makes it), a height 0 to 1 and four layer weights per sample. The ground lies on
+  the object's XZ plane, centred on it, from 0 up to `height`. It is drawn in chunks, each culled
+  against the view and made simpler with distance (three coarser levels, picked by the same
+  on-screen size test models use); a brush stroke rebuilds only the chunks it touched. Layers blend
+  in the shader by weights carried in the vertices, each an image tiled in world units, tinted.
+  With 3D physics, a Terrain that collides is a fixed height field, built again from the map when
+  physics starts (also for `physics.raycast` in edit mode). `terrain.sculpt` (raise, lower, smooth,
+  flatten) and `terrain.paint` take stroke points in world space; raise and lower go by world units,
+  the others by a 0 to 1 strength. A command is one undo step (the map's bytes before it), and the
+  Scene view's Sculpt Terrain and Paint Terrain tools send a drag as one merged step; the maps are
+  written when the scene is saved. The Terrain card makes the map, picks the brush's way, layer,
+  radius, strength and falloff, and dabs at the middle by keyboard. `terrain.get` and
+  `terrain.sample` read it back. Decisions: four layers at most, so weights fit in a vertex colour;
+  terrain edits are refused in play, like other edits; the map is not part of the `.bscene`, so a
+  scene stays small and diffable. Still to come: holes, a map larger than one file (tiles that
+  stream with Streamed Areas), terrain on the GPU's own tessellation, normal maps per layer, picking
+  the map in the Inspector from the project's files, importing a height map from an image, and the
+  brush's outline in the 2D view.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
+  (Done: a Scatter component with up to 16 layers, each a model or a shape, tint, density (per 100
+  square units), size range, fade start and end, steepest slope, leaning with the ground and the
+  Terrain layer it grows on. On an object with a Terrain they spread over its ground; without one,
+  over `area` on its XZ plane. Density placement is a seeded jittered grid, worked out per cell
+  near the camera and cached; painted ones are kept in the component (`painted`, at most 200 000).
+  They are drawn through the renderer's instancing, culled past their fade end and outside the view,
+  and fade out by a dithered discard in the mesh shader. `scatter.paint` places (or with `erase`
+  takes away) a layer's things round stroke points, dropped onto the Terrain; the Scene view's Paint
+  Scatter tool does the same by dragging, one undo step a stroke. `scatter.get` lists where they
+  stand. Still to come: painting onto any object's surface (now onto the Terrain, or the object's
+  flat area), wind, cheaper far versions (flat cards), and collision for scattered trees.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
