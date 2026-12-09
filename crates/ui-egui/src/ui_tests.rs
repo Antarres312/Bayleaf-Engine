@@ -5876,3 +5876,56 @@ fn a_behaviour_tree_keeps_values_and_shows_what_each_node_does_while_playing() {
     assert!(harness.query_by_label_contains(", running").is_none(), "the marks go when play stops");
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn the_interface_file_pickers_offer_only_what_the_element_takes() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-pickers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("png-rgba8.png"), dir.join("picture.png")).unwrap();
+    std::fs::copy(files.join("exr-rgb-half-zip.exr"), dir.join("sky.exr")).unwrap();
+    let card = json!({ "format": "bayleaf.interface", "version": 1, "root": { "kind": "panel", "name": "Card" } });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "card.bui", "layout": card }), None);
+    let menu = json!({
+        "format": "bayleaf.interface", "version": 1,
+        "root": { "kind": "column", "name": "Menu", "children": [
+            { "kind": "image", "name": "Logo" },
+            { "kind": "part", "name": "Badge", "layout": "card.bui" }
+        ] }
+    });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "menu.bui", "layout": menu }), None);
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    harness.state_mut().open_interface(&dir.join("menu.bui"));
+    harness.run_steps(2);
+    let field = |harness: &Harness<'static, Editor>, name: &str| {
+        harness
+            .query_all(egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(name)))
+            .next()
+            .expect("the file field")
+            .click();
+    };
+
+    // An Image takes a PNG or a JPEG, so an EXR of the project is not offered.
+    harness.get_by_label("Image: Logo").click();
+    harness.run_steps(2);
+    field(&harness, "Image");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("picture.png").is_some(), "the project's PNG is offered");
+    assert!(harness.query_by_label("sky.exr").is_none(), "an EXR, which an interface image cannot be, is not");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+
+    // A part always names its layout, so its picker has no empty choice.
+    harness.get_by_label("Part: Badge").click();
+    harness.run_steps(2);
+    let nones = |harness: &Harness<'static, Editor>| harness.query_all_by_label("None").count();
+    let closed = nones(&harness);
+    field(&harness, "Layout");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("card.bui").is_some(), "the layouts are offered");
+    assert_eq!(nones(&harness), closed, "no None row in a part's Layout picker");
+    std::fs::remove_dir_all(&dir).ok();
+}
