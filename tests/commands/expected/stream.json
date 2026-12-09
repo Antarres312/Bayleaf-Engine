@@ -187,7 +187,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 45
+        "version": 46
       }
     },
     {
@@ -225,7 +225,7 @@
             "parent": null
           }
         ],
-        "version": 45
+        "version": 46
       }
     },
     {

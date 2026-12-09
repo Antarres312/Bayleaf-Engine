@@ -52,6 +52,7 @@ pub const MODULES: &[Module] = &[
             "spotLight",
             "environment",
             "bakedLightArea",
+            "decal",
             "particleEmitter",
             "modelAnimation",
             "followJoint",

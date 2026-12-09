@@ -1907,6 +1907,48 @@ impl SceneComponent for BakedLightArea {
     }
 }
 
+/// An image laid onto the surfaces inside a box, as a projector would shine it: marks, dirt, signs.
+/// It is cast along the object's forward (-Z) axis, its top toward +Y, onto every still shape the
+/// box holds; surfaces turned away from it are left out and those it meets at a slant fade. The
+/// image's colour takes the light where it lands, and its alpha lets the surface show through.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Decal {
+    /// A PNG or JPEG image, relative to the project folder; empty for the colour alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
+    /// Linear RGBA, each 0 to 1; it tints the image, and its alpha fades the whole decal.
+    pub color: [f32; 4],
+    /// The image's width and height, and how deep the box reaches along the axis it is cast on, in
+    /// the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How rough the decal's surface is, 0 (glossy) to 1 (matte).
+    pub roughness: f32,
+}
+
+impl Default for Decal {
+    fn default() -> Self {
+        Self { image: String::new(), color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0, 1.0], roughness: 0.8 }
+    }
+}
+
+impl SceneComponent for Decal {
+    const NAME: &'static str = "decal";
+    const LABEL: &'static str = "Decal";
+    const MENU: &'static str = "Rendering/Decal";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
+        unit_range("color", &self.color)?;
+        unit_range("roughness", &[self.roughness])?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e4) {
+            return Err("size values must be more than 0 and at most 10000".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// The file extensions an Audio Source's clip may have.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
 

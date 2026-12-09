@@ -5471,3 +5471,33 @@ fn a_baked_light_area_s_card_bakes_its_light_into_a_file_it_then_names() {
     assert!(baked.ends_with(".bbake") && dir.join(&baked).is_file(), "the area names the light it baked: {baked:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_decal_s_card_lays_an_image_of_the_project() {
+    let (mut harness, dir) = project_harness("decal");
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("flat-bc1.png"), dir.join("mark.png")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    let made = harness
+        .state_mut()
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Mark", "components": { "decal": {"color": [1, 1, 1, 1], "size": [1, 1, 1], "roughness": 0.8} } }),
+            None,
+        )
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(3);
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Image")))
+        .next()
+        .expect("the Decal card offers an image")
+        .click();
+    harness.run();
+    harness.get_by_label("mark.png").click();
+    harness.run();
+    let image = harness.state().session.scene().get::<bayleaf_engine::scene::components::Decal>(id).unwrap().image.clone();
+    assert_eq!(image, "mark.png", "the chosen image is the decal's");
+    std::fs::remove_dir_all(&dir).ok();
+}

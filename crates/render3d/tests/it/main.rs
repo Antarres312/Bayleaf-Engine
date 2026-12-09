@@ -1646,3 +1646,29 @@ fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright
     let (even, roofed) = (brightness(even.pixel(top.0, top.1).unwrap()), brightness(roofed.pixel(top.0, top.1).unwrap()));
     assert!(even > roofed + 80, "the even light lights the ball's top ({even}); the baked light knows the roof hides the sky ({roofed})");
 }
+
+#[test]
+fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_lies() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "mesh", json!({"shape": "plane", "color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 1})).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [10, 1, 10]})).unwrap();
+    // A red decal 2 by 2, cast straight down from just above the floor.
+    let decal = json!({"color": [1, 0, 0, 1], "size": [2, 2, 1], "roughness": 1});
+    object(&mut scene, "decal", decal, [-1.5, 0.3, 0.0], [-90.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 0.01), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let (inside, outside) = (camera_pixel(&frame.camera, Vec3::new(-1.5, 0.0, 0.0), 64), camera_pixel(&frame.camera, Vec3::new(1.5, 0.0, 0.0), 64));
+    let lit = gpu.render(&frame, 64, 64).unwrap();
+    let wide = |p: [u8; 4]| p.map(u32::from);
+    let (red, bare) = (wide(lit.pixel(inside.0, inside.1).unwrap()), wide(lit.pixel(outside.0, outside.1).unwrap()));
+    assert!(red[0] > red[1] + 60 && red[0] > red[2] + 60, "red where the decal lies: {red:?}");
+    assert!(bare[0].abs_diff(bare[1]) < 20, "the floor beside it is bare: {bare:?}");
+    // With the light dimmed, so is the decal.
+    for light in &mut frame.lights {
+        light.radiance *= 0.2;
+    }
+    let dim = wide(gpu.render(&frame, 64, 64).unwrap().pixel(inside.0, inside.1).unwrap());
+    assert!(dim[0] + 40 < red[0], "the decal is lit like the floor: {dim:?} against {red:?}");
+}

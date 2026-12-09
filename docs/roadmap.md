@@ -367,6 +367,11 @@ What a larger 3D scene needs to stay fast and look finished.
   baking off the editor's thread with progress, and a model's textures' own colours beyond their
   average.)
 - **Decals.** Images projected onto surfaces (marks, dirt, signs).
+  (Done: a Decal's box cuts the triangles of the still shapes inside it on the CPU and draws them
+  again a hair above, with its image cast along the box's axis, so it is lit like the surface and
+  works in the web player too; the cut is kept until the decal or a shape under it moves. Still to
+  come: decals with their own normal maps and roughness images, on skinned models, and an order
+  for decals that overlap.)
 - **Particles on the GPU** for effects with many thousands of particles; the CPU path stays for the
   web and for tests.
 - **Image streaming.** Large images load their smaller mip levels first and the rest as the camera

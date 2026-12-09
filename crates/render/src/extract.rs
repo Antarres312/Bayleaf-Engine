@@ -6,8 +6,8 @@ use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    BakedLightArea, Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight, Sprite,
-    SpriteAnimation, TileMap, Transform,
+    BakedLightArea, Camera, Decal, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight,
+    Sprite, SpriteAnimation, TileMap, Transform,
 };
 
 use bayleaf_assets::shading::Normals;
@@ -920,6 +920,14 @@ impl Default for ShadowSettings {
 /// Light used when the scene has none, so a new scene is not black.
 const FALLBACK_LIGHT: LightItem = LightItem::directional(Vec3::new(-0.4, -1.0, -0.6), Vec3::new(2.8, 2.8, 2.8), false);
 
+/// The light baked for the Baked Light Area on `id`, placed by `world`, when it has a file that reads.
+fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn AssetSource) -> Option<BakedLightItem> {
+    let area = scene.get::<BakedLightArea>(id).filter(|a| !a.baked.is_empty())?;
+    let baked = assets.baked_light(&area.baked)?;
+    let to_frame = crate::bake::box_to(world, area.size);
+    (to_frame.determinant().abs() > f32::EPSILON).then(|| BakedLightItem { to_box: to_frame.inverse(), baked })
+}
+
 /// `model`, or the simpler level of it (see [`bayleaf_assets::detail`]) its share of the screen's
 /// height calls for, placed by `world` (relative to `camera`).
 fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
@@ -955,23 +963,24 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
     let mut baked_light = None;
-    for (id, world) in followed_worlds(scene, options.time, assets) {
-        let world = camera.relative(world);
+    // Decals are laid once every shape is known, by where the shapes are in the world.
+    let mut decals = Vec::new();
+    let mut mesh_worlds = std::collections::HashMap::new();
+    for (id, scene_world) in followed_worlds(scene, options.time, assets) {
+        let world = camera.relative(scene_world);
+        if let Some(decal) = scene.get::<Decal>(id) {
+            decals.push(crate::decal::Placed { id, world: scene_world, decal });
+        }
         // The first Baked Light Area with its light baked lights what is inside it.
-        if baked_light.is_none()
-            && let Some(area) = scene.get::<BakedLightArea>(id).filter(|a| !a.baked.is_empty())
-            && let Some(baked) = assets.baked_light(&area.baked)
-        {
-            let to_frame = crate::bake::box_to(world, area.size);
-            if to_frame.determinant().abs() > f32::EPSILON {
-                baked_light = Some(BakedLightItem { to_box: to_frame.inverse(), baked });
-            }
+        if baked_light.is_none() {
+            baked_light = baked_light_of(scene, id, world, assets);
         }
         if environment.is_none() {
             environment = scene.get::<Environment>(id).cloned();
         }
         has_sun |= scene.get::<DirectionalLight>(id).is_some();
         if let Some(mesh) = scene.get::<Mesh>(id) {
+            mesh_worlds.insert(id, scene_world);
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
             let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
             // Far away, a simpler level of the model.
@@ -1124,6 +1133,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             lights.push(LightItem { kind: LightKind::Spot, position, direction, radiance, range: light.range, cos_outer, cos_inner, shadows: light.shadows });
         }
     }
+    let laid = crate::decal::items(&decals, &items, &mesh_worlds, &camera, assets);
+    items.extend(laid);
     // The lighting asset's sun lights a scene that has no Directional Light of its own.
     if let Some(sun) = lighting.as_ref().map(|l| &l.sun).filter(|sun| sun.enabled && !has_sun) {
         let turn = bayleaf_scene::components::Transform { rotation: sun.rotation, ..Default::default() }.matrix().as_mat4();

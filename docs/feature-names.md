@@ -168,6 +168,7 @@ Finding nothing does not mean a name is free.
 | Snap (Scene view menu), Move by, Turn by, Size by, Reset, Keep Proportions (chain-link toggle) | 2026-12-08 | Pass: generic words | Scene view toolbar; Inspector, Transform's Scale |
 | Frame Readout, Readout Rows (the panel over the Game view with the frame rate and times, and its menu of rows) | 2026-12-08 | Pass: plain words; the roadmap's working name "Stats" was not used, as another engine names its Game view button so | Game view toolbar, `profile.readout` |
 | Sky Image, Turn, Strength (a lighting asset's panorama of the surroundings) | 2026-12-09 | Pass: generic words | Inspector, lighting asset |
+| Decal (an image laid onto the surfaces inside a box; `decal`) | 2026-12-09 | Pass: "decal" is the common word for a transfer image and the usual graphics term, not a product name | Inspector, Decal card; Add Component > Rendering |
 | Baked Light Area, Spacing, Bounces, Rays, Baked, Bake Light (a box whose light from all around is worked out ahead and kept in a `.bbake` file; `bakedLightArea`, `light.bake`) | 2026-12-09 | Pass: plain words for what it does; the names other engines give their light volumes and probes are not used | Inspector, Baked Light Area card; Object menu |
 
 The full search record (every query and page read) is in the pull request or commit that adds this

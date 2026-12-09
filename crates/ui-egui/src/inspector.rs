@@ -1145,6 +1145,7 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
     let scene = editor.session.scene();
     let mesh = scene.get::<Mesh>(id).cloned();
     let sprite = scene.get::<Sprite>(id).cloned();
+    let decal = scene.get::<bayleaf_engine::scene::components::Decal>(id).cloned();
     let input_map = scene.get::<InputMap>(id).cloned();
     let rules = scene.get::<GameRules>(id).is_some();
     let audio = scene.get::<AudioSource>(id).cloned();
@@ -1388,6 +1389,19 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             no_files: "No .png files in the project folder",
             files: editor.project.image_files(),
             problem: normal,
+            editable: false,
+        });
+    }
+    if let Some(decal) = decal {
+        let image = (!decal.image.is_empty()).then(|| editor.scene_view.assets.image(&base.join(&decal.image)).err()).flatten();
+        fields.push(FileField {
+            component: "decal",
+            field: "image",
+            label: "Image",
+            none: "None (plain colour)",
+            no_files: "No .png files in the project folder",
+            files: editor.project.image_files(),
+            problem: image,
             editable: false,
         });
     }

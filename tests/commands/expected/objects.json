@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 45
+      "version": 46
     },
     {
       "ids": [
@@ -302,6 +302,11 @@
       {
         "label": "Baked Light Area",
         "name": "bakedLightArea",
+        "removable": true
+      },
+      {
+        "label": "Decal",
+        "name": "decal",
         "removable": true
       },
       {
@@ -506,7 +511,7 @@
             "parent": null
           }
         ],
-        "version": 45
+        "version": 46
       }
     }
   ]

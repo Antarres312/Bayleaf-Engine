@@ -9,6 +9,7 @@
 
 pub mod bake;
 pub mod clusters;
+pub mod decal;
 mod extract;
 mod gpu;
 mod headless;

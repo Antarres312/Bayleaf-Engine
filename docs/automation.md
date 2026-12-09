@@ -191,6 +191,14 @@ files outside the write roots are refused before any work. A `.bbake` file is JS
 point (x fastest), red's four, then green's, then blue's: constant, up, ahead, right, the light a
 matte surface there gives back facing each way, over pi. Bake again after moving shapes or lights.
 
+A Decal (`decal`: `image`, a project PNG or JPEG, empty for the colour alone; `color` RGBA, which
+tints the image and whose alpha fades it; `size` [width, height, depth] in the object's units
+before its scale; `roughness` 0 to 1) lays its image onto the still, solid 3D shapes inside its box,
+cast along the object's forward (-Z) axis with the image's top toward +Y: to mark a floor, turn it
+-90 degrees about X. Surfaces turned away from it are left out and slanted ones fade; the image
+takes the light where it lies. Shapes that are animated by a skeleton, see-through, or sprites get
+none, and one decal covers at most 20000 triangles.
+
 Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`docs/script-abi.md`,
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind
 `dataFile` a data file with no shape yet, or of the shape `shape` names (a `.bshape` from the

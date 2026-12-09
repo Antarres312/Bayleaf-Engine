@@ -1109,10 +1109,10 @@ fn camera_view_lines(
 /// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
 /// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
 /// Trigger switch says which they are without colour).
-/// The selected objects' Effects Areas and Baked Light Areas as their boxes' edges, in the accent
-/// colour, with the edge where an Effects Area's fade starts as a dashed box around it.
+/// The selected objects' Effects Areas, Baked Light Areas and Decals as their boxes' edges, in the
+/// accent colour, with the edge where an Effects Area's fade starts as a dashed box around it.
 fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{BakedLightArea, EffectsArea};
+    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea};
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
@@ -1120,10 +1120,14 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
         if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
-        let (size, fade) = match (scene.get::<EffectsArea>(id), scene.get::<BakedLightArea>(id)) {
-            (Some(area), _) => (area.size, area.fade_distance),
-            (None, Some(area)) => (area.size, 0.0),
-            (None, None) => continue,
+        let (size, fade) = if let Some(area) = scene.get::<EffectsArea>(id) {
+            (area.size, area.fade_distance)
+        } else if let Some(area) = scene.get::<BakedLightArea>(id) {
+            (area.size, 0.0)
+        } else if let Some(decal) = scene.get::<Decal>(id) {
+            (decal.size, 0.0)
+        } else {
+            continue;
         };
         let (scale, rotation, translation) = world.to_scale_rotation_translation();
         let m = projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation));
