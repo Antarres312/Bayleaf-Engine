@@ -87,6 +87,10 @@ struct Globals {
     sky_view: vec4<f32>,
     // The light it gives a surface facing each way, over pi: nine spherical harmonics (rgb).
     sky_harmonics: array<vec4<f32>, 9>,
+    // Baked light: from the frame's space to its box, 0 to 1 along each side.
+    baked_box: mat4x4<f32>,
+    // x: 1 when there is baked light; y, z, w: its points along each side.
+    baked_view: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -163,6 +167,32 @@ fn bl_sky_light(n: vec3<f32>) -> vec3<f32> {
         + h[6].rgb * (0.315392 * (3.0 * d.z * d.z - 1.0)) + h[7].rgb * (1.092548 * d.x * d.z)
         + h[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
     return max(sum, vec3<f32>(0.0));
+}
+
+// Baked light (see bayleaf_scene::baked): for red, green and blue, each point's four numbers of
+// the light a matte surface there gives back facing each way, blended between points.
+@group(0) @binding(6) var baked_red: texture_3d<f32>;
+@group(0) @binding(7) var baked_green: texture_3d<f32>;
+@group(0) @binding(8) var baked_blue: texture_3d<f32>;
+@group(0) @binding(9) var baked_sampler: sampler;
+
+// The baked light a matte surface at `pos` facing `n` gives back (rgb, over pi), and how much it
+// counts (w): 1 inside the box, fading to 0 over the outer half of its edge cells.
+fn bl_baked(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if (globals.baked_view.x < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let cell = (globals.baked_box * vec4<f32>(pos, 1.0)).xyz;
+    let edge = min(cell, vec3<f32>(1.0) - cell) * globals.baked_view.yzw * 2.0;
+    let weight = clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
+    if (weight <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let b = vec4<f32>(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
+    let r = dot(textureSampleLevel(baked_red, baked_sampler, cell, 0.0), b);
+    let g = dot(textureSampleLevel(baked_green, baked_sampler, cell, 0.0), b);
+    let bl = dot(textureSampleLevel(baked_blue, baked_sampler, cell, 0.0), b);
+    return vec4<f32>(max(vec3<f32>(r, g, bl), vec3<f32>(0.0)), weight);
 }
 
 fn bl_joint(index: u32) -> mat4x4<f32> {

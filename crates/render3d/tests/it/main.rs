@@ -1618,3 +1618,31 @@ fn an_image_of_the_surroundings_is_the_sky_lights_shapes_from_its_bright_side_an
     let (right, left) = (mirror.pixel(38, 32).unwrap(), mirror.pixel(26, 32).unwrap());
     assert!(red(right) > 60 && red(left) < -60, "a mirror ball reflects each side where it turns to it: {right:?} {left:?}");
 }
+
+#[test]
+fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
+    scene.set_component(ball, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1})).unwrap();
+    // A wide roof just over the ball, facing both ways, under a bright sky and no lights.
+    for (y, flip) in [(0.8, 1.0), (0.801, -1.0)] {
+        let roof = mesh(&mut scene, "plane", [0.0, y, 0.0]);
+        scene.set_component(roof, "transform", json!({"position": [0, y, 0], "rotation": [0, 0, 0], "scale": [30, flip, 30]})).unwrap();
+    }
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [0, 0, 0], "ambient": 2, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 40.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    frame.lights.clear();
+    let top = camera_pixel(&frame.camera, Vec3::new(0.0, 0.42, 0.25), 64);
+    let even = gpu.render(&frame, 64, 64).unwrap();
+    // The light baked in a box around the ball.
+    let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::IDENTITY), [4.0, 1.4, 4.0]);
+    let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128 };
+    let baked = Arc::new(bayleaf_render::bake::bake(&frame, to_frame, settings));
+    frame.baked_light = Some(bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked });
+    let roofed = gpu.render(&frame, 64, 64).unwrap();
+    let (even, roofed) = (brightness(even.pixel(top.0, top.1).unwrap()), brightness(roofed.pixel(top.0, top.1).unwrap()));
+    assert!(even > roofed + 80, "the even light lights the ball's top ({even}); the baked light knows the roof hides the sky ({roofed})");
+}

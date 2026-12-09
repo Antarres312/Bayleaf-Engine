@@ -5455,3 +5455,19 @@ fn a_mesh_drawing_a_model_by_its_own_material_offers_that_material_as_a_graph() 
     assert!(harness.query_by_label("Edit material").is_some());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_baked_light_area_s_card_bakes_its_light_into_a_file_it_then_names() {
+    let (mut harness, dir) = project_harness("bake-light");
+    let area = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
+    let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Area", "components": { "bakedLightArea": area } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("yard.bscene") }), None).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Light").click();
+    harness.run();
+    let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::BakedLightArea>(id).unwrap().baked.clone();
+    assert!(baked.ends_with(".bbake") && dir.join(&baked).is_file(), "the area names the light it baked: {baked:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

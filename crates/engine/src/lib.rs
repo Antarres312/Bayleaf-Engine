@@ -8,6 +8,7 @@
 pub mod animation;
 pub mod asset_cmds;
 pub mod asset_info;
+mod bake_cmds;
 mod builtin;
 pub mod code_scripts;
 pub mod confine;
@@ -705,6 +706,7 @@ impl CommandRegistry {
         commands.extend(stream::commands());
         commands.extend(export::commands());
         commands.extend(lighting_cmds::commands());
+        commands.extend(bake_cmds::commands());
         commands.extend(data_cmds::commands());
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());

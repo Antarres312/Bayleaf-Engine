@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 44
+      "version": 45
     },
     {
       "ids": [
@@ -297,6 +297,11 @@
       {
         "label": "Effects Area",
         "name": "effectsArea",
+        "removable": true
+      },
+      {
+        "label": "Baked Light Area",
+        "name": "bakedLightArea",
         "removable": true
       },
       {
@@ -501,7 +506,7 @@
             "parent": null
           }
         ],
-        "version": 44
+        "version": 45
       }
     }
   ]

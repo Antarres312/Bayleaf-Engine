@@ -328,6 +328,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
+                if *name == "bakedLightArea" {
+                    let bake = ui
+                        .add(egui::Button::new(tl("Bake Light")))
+                        .on_hover_text(tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"));
+                    if bake.clicked() {
+                        pending = Some(Pending::Command("light.bake", json!({ "id": id })));
+                    }
+                }
                 if *name == "mesh" && !model_morphs.is_empty() {
                     let (made, ended) = morph_rows(ui, t, &model_morphs, morphs.as_ref());
                     gesture_ended |= ended;

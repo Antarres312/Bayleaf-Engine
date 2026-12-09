@@ -1840,6 +1840,73 @@ impl SceneComponent for EffectsArea {
     }
 }
 
+/// A box in the world whose light from all around (the sky, and light bounced off the scene's
+/// shapes) is worked out ahead by Bake Light and kept in a file: shapes inside it, still or moving,
+/// are lit by it in place of the sky's even light, so a room is darker than the open, and a red
+/// wall tints what stands beside it. Lights still light and shadow as they do; baking again takes
+/// in what moved since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BakedLightArea {
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// World units between the points the light is baked at; at most 64 along each side.
+    pub spacing: f32,
+    /// How many times light bounces off shapes, 1 to 4.
+    pub bounces: u32,
+    /// Directions each point looks in, 16 to 1024: more is smoother and takes longer.
+    pub rays: u32,
+    /// The baked light (`.bbake`), relative to the project folder; Bake Light writes it. Empty
+    /// until baked.
+    pub baked: String,
+}
+
+impl Default for BakedLightArea {
+    fn default() -> Self {
+        Self { size: [10.0, 4.0, 10.0], spacing: 1.0, bounces: 2, rays: 128, baked: String::new() }
+    }
+}
+
+impl BakedLightArea {
+    /// Points along each side of the box for a box `size` world units big: one every `spacing`, at
+    /// most [`crate::baked::MAX_POINTS`] a side and [`crate::baked::MAX_TOTAL`] in all.
+    pub fn counts(&self, size: [f32; 3]) -> [u32; 3] {
+        let along = |s: f32, spacing: f32| ((s.abs() / spacing.max(1e-3)).ceil().min(1.0e6) as u32).clamp(1, crate::baked::MAX_POINTS);
+        let mut counts = size.map(|s| along(s, self.spacing));
+        let total = counts.iter().map(|c| f64::from(*c)).product::<f64>();
+        if total > crate::baked::MAX_TOTAL as f64 {
+            // Fewer along every side alike.
+            let shrink = (crate::baked::MAX_TOTAL as f64 / total).cbrt();
+            counts = counts.map(|c| ((f64::from(c) * shrink).floor() as u32).max(1));
+        }
+        counts
+    }
+}
+
+impl SceneComponent for BakedLightArea {
+    const NAME: &'static str = "bakedLightArea";
+    const LABEL: &'static str = "Baked Light Area";
+    const MENU: &'static str = "Rendering/Baked Light Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        crate::lighting::file_path("baked", &self.baked, crate::baked::EXTENSION)?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e5) {
+            return Err("size values must be more than 0 and at most 100000".to_owned());
+        }
+        if !(self.spacing.is_finite() && (0.05..=1000.0).contains(&self.spacing)) {
+            return Err("spacing must be between 0.05 and 1000".to_owned());
+        }
+        if !(1..=4).contains(&self.bounces) {
+            return Err("bounces must be between 1 and 4".to_owned());
+        }
+        if !(16..=1024).contains(&self.rays) {
+            return Err("rays must be between 16 and 1024".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// The file extensions an Audio Source's clip may have.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
 

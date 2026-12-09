@@ -177,6 +177,20 @@ sky's colours: it is drawn as the sky, lights shapes from all around (times `amb
 they reflect. `skyTurn` turns it around the up axis (degrees, -360 to 360) and `skyStrength`
 (0 to 100, 1 unless set) makes it brighter or darker; the fog keeps the horizon colour.
 
+A Baked Light Area (`bakedLightArea`: `size` [x, y, z] in the object's units, `spacing` between
+points (0.05 to 1000), `bounces` (1 to 4), `rays` from each point (16 to 1024), and `baked`, the
+`.bbake` file holding its light) lights what is inside its box with light worked out ahead: the
+sky past what hides it and light bounced off shapes, in place of the sky's even light. The first
+area in the scene whose file reads lights the frame; it fades out over the outer half of its edge
+points. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
+stands (its shapes, their colours, lights and sky) for the area on object `id`, or for every one,
+and writes each file: the one the area names, else `<scene> light.bbake` beside the saved scene,
+which the area then names as an undo step. It returns `{baked: [{id, path, points, seconds}]}`;
+files outside the write roots are refused before any work. A `.bbake` file is JSON:
+`{format: "bayleaf.bakedLight", version: 1, baked: {counts: [x, y, z], light}}`, twelve numbers a
+point (x fastest), red's four, then green's, then blue's: constant, up, ahead, right, the light a
+matte surface there gives back facing each way, over pi. Bake again after moving shapes or lights.
+
 Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`docs/script-abi.md`,
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind
 `dataFile` a data file with no shape yet, or of the shape `shape` names (a `.bshape` from the

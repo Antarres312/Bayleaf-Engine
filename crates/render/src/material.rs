@@ -774,7 +774,12 @@ pub struct MaterialLibrary {
     posts: HashMap<PathBuf, PostEntry>,
     /// Tile sets, read once and again when the file changes.
     tile_sets: HashMap<PathBuf, TileSetEntry>,
+    /// Baked light files, read once and again when the file changes.
+    baked: HashMap<PathBuf, BakedEntry>,
 }
+
+/// A baked light file as last read: when it changed, and what it held or why it did not read.
+type BakedEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::baked::BakedLight>, String>);
 
 /// A tile set file as last read: when it changed, and what it held or why it did not read.
 type TileSetEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::tiles::TileSet>, String>);
@@ -807,6 +812,21 @@ impl MaterialLibrary {
         }
         let result = bayleaf_scene::lighting::Lighting::load(&key).map(Arc::new).map_err(|e| e.to_string());
         self.lightings.insert(key, (modified, result.clone()));
+        result
+    }
+
+    /// A baked light file (`.bbake`), read again when it changes on disk.
+    pub fn baked_light(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::baked::BakedLight>, String> {
+        let key = normalize(path);
+        let modified = bayleaf_core::files::modified(&key);
+        if let Some((seen, result)) = self.baked.get(&key)
+            && *seen == modified
+            && modified.is_some()
+        {
+            return result.clone();
+        }
+        let result = bayleaf_scene::baked::BakedLight::load(&key).map(Arc::new).map_err(|e| e.to_string());
+        self.baked.insert(key, (modified, result.clone()));
         result
     }
 

@@ -115,6 +115,10 @@ pub struct Globals {
     // The light it gives a surface facing each way, over π: nine spherical harmonics (rgb), times
     // its strength and the lighting's ambient.
     pub sky_harmonics: [[f32; 4]; 9],
+    // Baked light: from the frame's space to its box, 0 to 1 along each side.
+    pub baked_box: [[f32; 4]; 4],
+    // x: 1 when there is baked light; y, z, w: its points along each side.
+    pub baked_view: [f32; 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -351,6 +355,8 @@ pub struct Renderer {
     cluster_textures: ClusterTextures,
     /// The frame's image of the surroundings and its smaller copies (group 0, bindings 4 and 5).
     sky_texture: SkyTexture,
+    /// The frame's baked light, red, green and blue (group 0, bindings 6 to 9).
+    baked_textures: BakedTextures,
     /// Moves skinned models' vertices on the CPU and uploads them per item, instead of on the GPU:
     /// for devices without the vertex inputs GPU skinning needs, and for tests.
     cpu_skinning: bool,
@@ -436,12 +442,49 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
         let cluster_textures = ClusterTextures::new(device);
         let sky_texture = SkyTexture::new(device, None, None);
-        let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures, &sky_texture);
+        let baked_textures = BakedTextures::new(device, None, None);
+        let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures, &sky_texture, &baked_textures);
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf shadow layout"),
             entries: &[
@@ -559,6 +602,7 @@ impl Renderer {
             joint_rows: 1,
             cluster_textures,
             sky_texture,
+            baked_textures,
             // Sixteen vertex inputs: the vertex's five (with its joints and weights) and the item's eleven.
             cpu_skinning: device.limits().max_vertex_attributes < 16,
             posed_version: 0,
@@ -568,6 +612,12 @@ impl Renderer {
             paths,
             makers,
         }
+    }
+
+    /// Makes the per-frame group again, after one of its textures was made again.
+    fn regroup(&mut self, device: &wgpu::Device) {
+        self.globals_group =
+            globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures, &self.sky_texture, &self.baked_textures);
     }
 
     /// Why the GPU refused the last material shader it was given, if it refused one.
@@ -610,12 +660,21 @@ impl Renderer {
         if let Some(sky) = &frame.sky_image {
             if self.sky_texture.id != Some(sky.image.id) {
                 self.sky_texture = SkyTexture::new(device, Some(queue), Some(&sky.image));
-                self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures, &self.sky_texture);
+                self.regroup(device);
             }
             globals.sky_view = [1.0, sky.turn, sky.strength, self.sky_texture.top_level];
             for (out, c) in globals.sky_harmonics.iter_mut().zip(self.sky_texture.harmonics) {
                 *out = c.map(|v| v * sky.strength * sky.ambient);
             }
+        }
+        if let Some(baked) = &frame.baked_light {
+            if !self.baked_textures.source.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &baked.baked)) {
+                self.baked_textures = BakedTextures::new(device, Some(queue), Some(&baked.baked));
+                self.regroup(device);
+            }
+            globals.baked_box = baked.to_box.to_cols_array_2d();
+            let [x, y, z] = baked.baked.counts;
+            globals.baked_view = [1.0, x as f32, y as f32, z as f32];
         }
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame);
@@ -902,7 +961,7 @@ impl Renderer {
         if rows > self.joint_rows {
             self.joint_rows = rows.next_power_of_two().min(MAX_JOINT_ROWS);
             self.joints = joint_texture(device, self.joint_rows);
-            self.globals_group = globals_group(device, &self.globals_layout, &self.globals, &self.joints, &self.cluster_textures, &self.sky_texture);
+            self.regroup(device);
         }
         data.resize(rows as usize * JOINTS_PER_ROW as usize * 4, [0.0; 4]);
         queue.write_texture(
@@ -1239,6 +1298,59 @@ impl ClusterTextures {
     }
 }
 
+/// Baked light on the GPU: for red, green and blue, a grid of its points' four numbers.
+struct BakedTextures {
+    /// What they hold; `None` for the black point bound while there is none.
+    source: Option<std::sync::Arc<bayleaf_scene::baked::BakedLight>>,
+    textures: [wgpu::Texture; 3],
+    sampler: wgpu::Sampler,
+}
+
+impl BakedTextures {
+    /// `baked` uploaded, or one black point without it (or without a queue).
+    fn new(device: &wgpu::Device, queue: Option<&wgpu::Queue>, baked: Option<&std::sync::Arc<bayleaf_scene::baked::BakedLight>>) -> Self {
+        let source = baked.filter(|_| queue.is_some()).cloned();
+        let [width, height, depth] = source.as_ref().map_or([1; 3], |b| b.counts);
+        let texture = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: depth },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let textures = [texture("bayleaf baked red"), texture("bayleaf baked green"), texture("bayleaf baked blue")];
+        if let (Some(queue), Some(baked)) = (queue, &source) {
+            for (channel, texture) in textures.iter().enumerate() {
+                let data: Vec<u16> = baked
+                    .light
+                    .as_chunks::<{ bayleaf_scene::baked::PER_POINT }>()
+                    .0
+                    .iter()
+                    .flat_map(|point| point[channel * 4..channel * 4 + 4].iter().map(|v| half::f16::from_f32(*v).to_bits()))
+                    .collect();
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    bytemuck::cast_slice(&data),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
+                    wgpu::Extent3d { width, height, depth_or_array_layers: depth },
+                );
+            }
+        }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bayleaf baked light sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self { source, textures, sampler }
+    }
+}
+
 /// An image of the surroundings on the GPU: the panorama and its smaller copies, as light.
 struct SkyTexture {
     /// The image's id; `None` for the black pixel bound while there is none.
@@ -1305,11 +1417,13 @@ fn globals_group(
     joints: &wgpu::Texture,
     clusters: &ClusterTextures,
     sky: &SkyTexture,
+    baked: &BakedTextures,
 ) -> wgpu::BindGroup {
     let view = joints.create_view(&wgpu::TextureViewDescriptor::default());
     let lights = clusters.lights.create_view(&wgpu::TextureViewDescriptor::default());
     let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
     let sky_view = sky.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let baked_views = baked.textures.each_ref().map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bayleaf globals group"),
         layout,
@@ -1320,6 +1434,10 @@ fn globals_group(
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&table) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sky_view) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&sky.sampler) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&baked_views[0]) },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&baked_views[1]) },
+            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&baked_views[2]) },
+            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&baked.sampler) },
         ],
     })
 }

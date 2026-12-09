@@ -520,6 +520,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         ambient = bl_sky_light(n);
         env = bl_sky_image(mirror, roughness * globals.sky_view.w);
     }
+    // Inside a Baked Light Area, the light baked from all around (the sky past what hides it, and
+    // light bounced off shapes) in place of the even light; rough surfaces reflect it too.
+    let baked = bl_baked(in.world_pos, n);
+    if (baked.w > 0.0) {
+        ambient = mix(ambient, baked.rgb, baked.w);
+        env = mix(env, bl_baked(in.world_pos, mirror).rgb, baked.w * roughness);
+    }
     let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
     let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
     // Occlusion darkens only the light from all around.

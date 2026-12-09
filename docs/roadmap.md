@@ -358,6 +358,14 @@ What a larger 3D scene needs to stay fast and look finished.
   images, reflection volumes and screen-space reflections.)
 - **Baked light.** Indirect light computed in the editor and stored (light maps or light volumes),
   for scenes whose light does not move.
+  (Done with volumes: a Baked Light Area's box holds a grid of points, each with the light arriving
+  from all around as four spherical harmonics a colour, worked out on the CPU by rays from every
+  point (the sky past what hides it, the lights past shadows, and light bounced off shapes, up to
+  four bounces) and kept in a `.bbake` file; Object > Bake Light or the area's card bakes it.
+  Shapes inside it take that light in place of the sky's even light, and rough ones reflect it.
+  Still to come: light maps for sharper baked shadows on large surfaces, several areas blended,
+  baking off the editor's thread with progress, and a model's textures' own colours beyond their
+  average.)
 - **Decals.** Images projected onto surfaces (marks, dirt, signs).
 - **Particles on the GPU** for effects with many thousands of particles; the CPU path stays for the
   web and for tests.

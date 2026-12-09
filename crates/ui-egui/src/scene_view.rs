@@ -1109,10 +1109,10 @@ fn camera_view_lines(
 /// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
 /// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
 /// Trigger switch says which they are without colour).
-/// The selected objects' Effects Areas as their boxes' edges, in the accent colour, with the edge
-/// where their fade starts as a dashed box around them.
+/// The selected objects' Effects Areas and Baked Light Areas as their boxes' edges, in the accent
+/// colour, with the edge where an Effects Area's fade starts as a dashed box around it.
 fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::EffectsArea;
+    use bayleaf_engine::scene::components::{BakedLightArea, EffectsArea};
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
@@ -1120,11 +1120,15 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
         if editor.selected != Some(id) && !editor.also_selected.contains(&id) {
             continue;
         }
-        let Some(area) = scene.get::<EffectsArea>(id) else { continue };
+        let (size, fade) = match (scene.get::<EffectsArea>(id), scene.get::<BakedLightArea>(id)) {
+            (Some(area), _) => (area.size, area.fade_distance),
+            (None, Some(area)) => (area.size, 0.0),
+            (None, None) => continue,
+        };
         let (scale, rotation, translation) = world.to_scale_rotation_translation();
         let m = projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation));
-        let half = Vec3::from(area.size) * scale.abs().as_vec3() * 0.5;
-        for (grow, dashed) in [(0.0, false), (area.fade_distance, true)] {
+        let half = Vec3::from(size) * scale.abs().as_vec3() * 0.5;
+        for (grow, dashed) in [(0.0, false), (fade, true)] {
             if dashed && grow <= 0.0 {
                 continue;
             }

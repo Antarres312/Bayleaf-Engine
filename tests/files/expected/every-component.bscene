@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 44,
+  "version": 45,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -105,6 +105,17 @@
       "id": "00000000000000000000000000000002",
       "parent": "00000000000000000000000000000001",
       "components": {
+        "bakedLightArea": {
+          "baked": "scenes/cave light.bbake",
+          "bounces": 3,
+          "rays": 64,
+          "size": [
+            6.0,
+            3.0,
+            6.0
+          ],
+          "spacing": 1.5
+        },
         "directionalLight": {
           "color": [
             1.0,

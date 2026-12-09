@@ -4607,3 +4607,37 @@ fn numbered_frames_become_a_sprite_sheet_made_again_when_they_change_and_placed_
     std::fs::remove_dir_all(&outside).ok();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_inside_the_roots() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-bake-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err(), "a scene without an area has nothing to bake");
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1}}}));
+    let small = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
+    let area = create(&registry, &mut session, json!({"name": "Area", "components": {"bakedLightArea": small}}));
+    assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err(), "an unsaved scene has nowhere to put its light");
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+
+    let result = registry.execute(&mut session, "light.bake", &json!({})).unwrap();
+    let path = result["baked"][0]["path"].as_str().unwrap().to_owned();
+    assert!(path.ends_with(".bbake") && dir.join(&path).is_file(), "the light is written beside the scene: {path}");
+    let area = bayleaf_core::StableId::parse_hex(&area).unwrap();
+    let named = |session: &Session| session.scene().get::<bayleaf_scene::components::BakedLightArea>(area).unwrap().baked.clone();
+    assert_eq!(named(&session), path, "the area names its file");
+    let baked = bayleaf_scene::baked::BakedLight::load(&dir.join(&path)).unwrap();
+    assert_eq!(baked.points() as u64, result["baked"][0]["points"].as_u64().unwrap());
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(named(&session), "", "naming the file is one undo step");
+
+    // Agents only bake into their write roots; nothing is written on refusal.
+    std::fs::remove_file(dir.join(&path)).unwrap();
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), &[dir.join("elsewhere")]).unwrap()));
+    assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err());
+    assert!(!dir.join(&path).exists(), "a refused bake writes nothing");
+    std::fs::remove_dir_all(&dir).ok();
+}

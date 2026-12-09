@@ -471,14 +471,15 @@ lines"
     assert!(matches!(&layout[0], InspectorItem::Group { items, .. } if items.len() == 2));
 }
 
-/// What this engine writes back after reading `path` (a scene, lighting, post-processing, data shape,
-/// data or timeline file), or `refused` when it does not read it.
+/// What this engine writes back after reading `path` (a scene, lighting, post-processing, baked
+/// light, data shape, data or timeline file), or `refused` when it does not read it.
 fn rewrite(path: &std::path::Path) -> Option<String> {
     let refused = || "refused\n".to_owned();
     let text = match path.extension().and_then(|e| e.to_str())? {
         "bscene" => Scene::load(path).map(|s| format!("{}\n", serde_json::to_string_pretty(&s.to_doc()).unwrap_or_default())).unwrap_or_else(|_| refused()),
         "blight" => crate::lighting::Lighting::load(path).map(|l| l.to_text()).unwrap_or_else(|_| refused()),
         "bpost" => crate::post::PostProcessing::load(path).map(|p| p.to_text()).unwrap_or_else(|_| refused()),
+        "bbake" => crate::baked::BakedLight::load(path).map(|b| b.to_text()).unwrap_or_else(|_| refused()),
         "bshape" => crate::data::DataShape::load(path).map(|s| s.to_text()).unwrap_or_else(|_| refused()),
         "bdata" => crate::data::DataFile::load(path).map(|d| d.to_text()).unwrap_or_else(|_| refused()),
         "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),

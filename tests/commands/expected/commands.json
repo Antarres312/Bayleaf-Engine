@@ -611,6 +611,15 @@
     "enabled": true
   },
   {
+    "id": "light.bake",
+    "label": "Bake Light",
+    "menu": "Object/Bake Light",
+    "shortcut": "",
+    "params": "{id?}: bakes the light of the Baked Light Area on object id, or of every one in the scene, from the scene as it stands (its shapes, lights and sky), into each area's baked file (.bbake: the one it names, else one beside the scene, which it then names); returns {baked: [{id, path, points, seconds}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "data.shape.get",
     "label": "Read Data Shape",
     "menu": "",
@@ -1261,7 +1270,7 @@
     "label": "Place File",
     "menu": "",
     "shortcut": "",
-    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
+    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
     "prompt": "none",
     "enabled": true
   },
@@ -1687,6 +1696,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, from?: [x, y], to?: [x, y]}: the object's painted cells as [x, y, tile], all of them or those in the rectangle from..to; returns {cells, tileSet, cellSize}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.sequence.import",
+    "label": "Make Sprite Sheet",
+    "menu": "",
+    "shortcut": "",
+    "params": "{from?, path?, rate?, pivot?: [x, y], pixelsPerUnit?, viewWidth?}: packs numbered images (walk_0001.png, walk_0002.png, …; relative to the project folder) into one sprite sheet: from is a folder (each sequence in it a clip) or one frame (its sequence). The frames are trimmed of the clear border they share and laid out in a PNG beside the tile set (.btileset) at path (the sequence's or folder's name unless given), with a clip per sequence at rate frames a second (24 unless given); normal images rendered beside the frames (walk_normal_0001.png or walk_0001_normal.png) become its normal map. pivot is where the object stands in a rendered frame (shares of it, x from the left, y up from the bottom; its centre unless given). pixelsPerUnit sets how large a frame is placed (frame pixels to one scene unit), or viewWidth gives the scene units the render's camera saw across (an orthographic camera's scale). A sheet made from frames is made again over itself, keeping its settings unless given, and without from it reads its frames again; any other file there is refused. Returns {path, relative, image, normal, clips, frames, tileSize, columns, rows}",
     "prompt": "none",
     "enabled": true
   },

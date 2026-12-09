@@ -6,8 +6,8 @@ use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight, Sprite, SpriteAnimation,
-    TileMap, Transform,
+    BakedLightArea, Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight, Sprite,
+    SpriteAnimation, TileMap, Transform,
 };
 
 use bayleaf_assets::shading::Normals;
@@ -52,6 +52,10 @@ pub trait AssetSource {
     }
     /// A post-processing asset (`.bpost`) the scene's settings or a camera name.
     fn post(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
+        None
+    }
+    /// The light baked for a Baked Light Area (`.bbake`).
+    fn baked_light(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
         None
     }
     /// A tile set (`.btileset`) a Tile Map names.
@@ -124,6 +128,9 @@ impl AssetSource for FileAssets<'_> {
     }
     fn post(&mut self, path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         self.load(path, |s, full| s.materials.post(full))
+    }
+    fn baked_light(&mut self, path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
+        self.load(path, |s, full| s.materials.baked_light(full))
     }
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.load(path, |s, full| s.materials.tile_set(full))
@@ -563,6 +570,14 @@ pub struct SkyImage {
     pub ambient: f32,
 }
 
+/// The light baked for a Baked Light Area, and where its box is.
+#[derive(Clone, Debug)]
+pub struct BakedLightItem {
+    /// From the frame's space to the box, 0 to 1 along each side.
+    pub to_box: Mat4,
+    pub baked: Arc<bayleaf_scene::baked::BakedLight>,
+}
+
 /// Ambient light and background for a scene without an environment.
 const DEFAULT_AMBIENT: Vec3 = Vec3::new(0.22, 0.24, 0.28);
 const DEFAULT_CLEAR: Vec4 = Vec4::new(0.035, 0.04, 0.05, 1.0);
@@ -591,6 +606,9 @@ pub struct Frame {
     pub sky: Option<Sky>,
     /// An image of the surroundings that lights and is reflected, and is the sky when one is drawn.
     pub sky_image: Option<SkyImage>,
+    /// Light baked ahead from all around, which lights what is inside its box in place of the
+    /// sky's even light.
+    pub baked_light: Option<BakedLightItem>,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -936,8 +954,19 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
+    let mut baked_light = None;
     for (id, world) in followed_worlds(scene, options.time, assets) {
         let world = camera.relative(world);
+        // The first Baked Light Area with its light baked lights what is inside it.
+        if baked_light.is_none()
+            && let Some(area) = scene.get::<BakedLightArea>(id).filter(|a| !a.baked.is_empty())
+            && let Some(baked) = assets.baked_light(&area.baked)
+        {
+            let to_frame = crate::bake::box_to(world, area.size);
+            if to_frame.determinant().abs() > f32::EPSILON {
+                baked_light = Some(BakedLightItem { to_box: to_frame.inverse(), baked });
+            }
+        }
         if environment.is_none() {
             environment = scene.get::<Environment>(id).cloned();
         }
@@ -1141,6 +1170,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         clear_color,
         sky,
         sky_image,
+        baked_light,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1216,6 +1246,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         clear_color,
         sky,
         sky_image: None,
+        baked_light: None,
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,
