@@ -1153,6 +1153,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
             found(severity, message, Some(shown.clone()));
         }
     }
+    findings.extend(crate::game_text::export_findings(session));
     if mode == ScriptMode::Native && !scripts.iter().any(|s| s.runs == ScriptMode::Native) {
         let message =
             "There is no Rust script with its source in the project, so Native builds a player that runs the scripts as Compiled to machine code does.";

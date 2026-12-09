@@ -1,0 +1,213 @@
+use serde_json::{Value, json};
+
+use crate::{CommandRegistry, Session};
+
+/// A new project in a folder of its own, open in a fresh session.
+fn project(name: &str) -> (CommandRegistry, Session, std::path::PathBuf) {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "empty"})).unwrap();
+    (registry, session, dir)
+}
+
+fn set_languages(registry: &CommandRegistry, session: &mut Session, languages: &[&str], default: &str) -> Result<Value, crate::CommandError> {
+    let mut settings = registry.execute(session, "project.settings", &Value::Null).unwrap()["settings"].clone();
+    settings["text"] = json!({"languages": languages, "defaultLanguage": default});
+    registry.execute(session, "project.settings.set", &json!({ "settings": settings }))
+}
+
+#[test]
+fn the_projects_languages_are_checked_and_kept() {
+    let (registry, mut session, dir) = project("languages");
+    let settings = registry.execute(&mut session, "project.settings", &Value::Null).unwrap();
+    assert_eq!(settings["settings"]["text"]["defaultLanguage"], "en", "a project starts in English");
+    assert!(set_languages(&registry, &mut session, &[], "en").is_err(), "no language");
+    assert!(set_languages(&registry, &mut session, &["en", "pl"], "de").is_err(), "a default that is not one of them");
+    assert!(set_languages(&registry, &mut session, &["en", "EN"], "en").is_err(), "one language twice");
+    assert!(set_languages(&registry, &mut session, &["en", "polish"], "en").is_err(), "not a language code");
+    set_languages(&registry, &mut session, &["pl", "en"], "pl").unwrap();
+    let text = crate::project_cmds::settings_of(&session).text;
+    assert_eq!((text.languages, text.default_language), (vec!["pl".to_owned(), "en".to_owned()], "pl".to_owned()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A text table made with `asset.create` in the project's `text` folder.
+fn new_table(registry: &CommandRegistry, session: &mut Session, dir: &std::path::Path) -> String {
+    std::fs::create_dir_all(dir.join("text")).unwrap();
+    registry.execute(session, "asset.create", &json!({"kind": "gameText", "folder": "text", "name": "menu"})).unwrap();
+    "text/menu.btext".to_owned()
+}
+
+#[test]
+fn text_commands_edit_keys_and_texts_in_the_projects_languages() {
+    let (registry, mut session, dir) = project("edit");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    let read = |session: &mut Session| registry.execute(session, "text.table.get", &json!({"path": path})).unwrap();
+    assert_eq!(read(&mut session)["table"]["texts"]["menu.start"]["en"], "Start", "a new table starts with a key in the default language");
+    assert_eq!(read(&mut session)["missing"], json!([{"language": "pl", "key": "menu.start"}]));
+    registry.execute(&mut session, "text.set", &json!({"path": path, "key": "menu.start", "language": "PL", "text": "Rozpocznij"})).unwrap();
+    assert_eq!(read(&mut session)["table"]["texts"]["menu.start"]["pl"], "Rozpocznij", "the project's spelling of the language");
+    assert!(
+        registry.execute(&mut session, "text.set", &json!({"path": path, "key": "menu.start", "language": "de", "text": "Start"})).is_err(),
+        "a language the project does not have"
+    );
+    registry.execute(&mut session, "text.key.add", &json!({"path": path, "key": "menu.quit"})).unwrap();
+    assert!(registry.execute(&mut session, "text.key.add", &json!({"path": path, "key": "menu.quit"})).is_err(), "a key twice");
+    assert!(registry.execute(&mut session, "text.key.add", &json!({"path": path, "key": "menu quit"})).is_err(), "a space in a key");
+    registry.execute(&mut session, "text.key.rename", &json!({"path": path, "key": "menu.start", "to": "menu.play"})).unwrap();
+    assert!(registry.execute(&mut session, "text.key.rename", &json!({"path": path, "key": "menu.play", "to": "menu.quit"})).is_err(), "onto a key it has");
+    assert_eq!(read(&mut session)["table"]["texts"]["menu.play"]["pl"], "Rozpocznij", "a renamed key keeps its texts");
+    registry.execute(&mut session, "text.key.remove", &json!({"path": path, "key": "menu.quit"})).unwrap();
+    assert!(read(&mut session)["table"]["texts"].get("menu.quit").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn renaming_a_language_renames_it_in_every_table_and_removing_keeps_the_texts() {
+    let (registry, mut session, dir) = project("rename");
+    set_languages(&registry, &mut session, &["en", "pt"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    registry.execute(&mut session, "text.set", &json!({"path": path, "key": "menu.start", "language": "pt", "text": "Iniciar"})).unwrap();
+    let renamed = registry.execute(&mut session, "text.language.rename", &json!({"language": "pt", "to": "pt-BR"})).unwrap();
+    assert_eq!(renamed["languages"], json!(["en", "pt-BR"]));
+    assert_eq!(renamed["tables"], json!([path]));
+    let read = registry.execute(&mut session, "text.table.get", &json!({"path": path})).unwrap();
+    assert_eq!(read["table"]["texts"]["menu.start"], json!({"en": "Start", "pt-BR": "Iniciar"}));
+    assert!(registry.execute(&mut session, "text.language.remove", &json!({"language": "en"})).is_err(), "the default language stays");
+    registry.execute(&mut session, "text.language.setDefault", &json!({"language": "pt-br"})).unwrap();
+    let removed = registry.execute(&mut session, "text.language.remove", &json!({"language": "en"})).unwrap();
+    assert_eq!((removed["languages"].clone(), removed["defaultLanguage"].clone()), (json!(["pt-BR"]), json!("pt-BR")));
+    let read = registry.execute(&mut session, "text.table.get", &json!({"path": path})).unwrap();
+    assert_eq!(read["table"]["texts"]["menu.start"]["en"], "Start", "a removed language's texts stay in the tables");
+    registry.execute(&mut session, "text.language.add", &json!({"language": "de"})).unwrap();
+    assert!(registry.execute(&mut session, "text.language.add", &json!({"language": "DE"})).is_err(), "a language twice");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn tables_go_out_to_translators_and_come_back_inside_the_confinement() {
+    let (registry, mut session, dir) = project("translators");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    for to in ["text/menu.csv", "text/menu.tsv"] {
+        registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": {"texts": {"menu.start": {"en": "Start"}}}})).unwrap();
+        let out = registry.execute(&mut session, "text.export", &json!({"path": path, "to": to})).unwrap();
+        assert_eq!(out["keys"], 1, "{to}");
+        let written = std::fs::read_to_string(dir.join(to)).unwrap();
+        // A translator fills in the Polish column and adds a key.
+        let separator = if to.ends_with("csv") { "," } else { "\t" };
+        let translated = written.replace(&format!("menu.start{separator}Start{separator}"), &format!("menu.start{separator}Start{separator}Rozpocznij"))
+            + &format!("menu.quit{separator}{separator}Wyjdź\r\n");
+        std::fs::write(dir.join(to), translated).unwrap();
+        let back = registry.execute(&mut session, "text.import", &json!({"path": path, "from": to})).unwrap();
+        assert_eq!((back["keys"].clone(), back["added"].clone()), (json!(2), json!(1)), "{to}");
+        let read = registry.execute(&mut session, "text.table.get", &json!({"path": path})).unwrap();
+        assert_eq!(read["table"]["texts"]["menu.start"], json!({"en": "Start", "pl": "Rozpocznij"}), "{to}");
+        assert_eq!(read["table"]["texts"]["menu.quit"], json!({"pl": "Wyjdź"}), "{to}: an empty cell changes nothing");
+    }
+    std::fs::write(dir.join("text/german.csv"), "key,de\nmenu.start,Starten\n").unwrap();
+    assert!(
+        registry.execute(&mut session, "text.import", &json!({"path": path, "from": "text/german.csv"})).is_err(),
+        "a column the project has no language for"
+    );
+
+    let outside = std::env::temp_dir().join(format!("bayleaf-text-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("menu.csv"), "key,en\nmenu.start,Go\n").unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    assert!(registry.execute(&mut session, "text.export", &json!({"path": path, "to": outside.join("out.csv")})).is_err(), "writing outside is refused");
+    assert!(!outside.join("out.csv").exists());
+    assert!(registry.execute(&mut session, "text.import", &json!({"path": path, "from": outside.join("menu.csv")})).is_err(), "reading outside is refused");
+    assert!(registry.execute(&mut session, "text.table.get", &json!({"path": outside.join("menu.btext")})).is_err(), "a table outside is refused");
+    session.set_confinement(None);
+    std::fs::remove_dir_all(&outside).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_check_lists_missing_texts_clashing_keys_and_placeholders_that_differ() {
+    let (registry, mut session, dir) = project("check");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    let table = json!({"texts": {
+        "hud.score": {"en": "Score: {score}", "pl": "Wynik: {wynik}"},
+        "menu.start": {"en": "Start", "pl": "Start"},
+    }});
+    registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": table})).unwrap();
+    registry.execute(&mut session, "text.table.set", &json!({"path": "text/other.btext", "table": {"texts": {"menu.start": {"en": "Go"}}}})).unwrap();
+    let check = registry.execute(&mut session, "text.check", &Value::Null).unwrap();
+    assert_eq!((check["tables"].clone(), check["keys"].clone()), (json!(2), json!(2)));
+    assert_eq!(check["missing"], json!([{"language": "pl", "key": "menu.start", "table": "text/other.btext"}]));
+    assert_eq!(check["clashes"], json!([{"key": "menu.start", "tables": [path, "text/other.btext"]}]));
+    assert_eq!(check["placeholders"], json!([{"key": "hud.score", "language": "pl", "table": path}]));
+    // The export check warns of the same: the missing Polish text and the key two tables give.
+    let report = crate::export::check(&session, crate::export::Platform::current(), crate::export::ScriptMode::default(), None).unwrap();
+    let warnings: Vec<&str> = report.findings.iter().filter(|f| f.severity == crate::export::Severity::Warning).map(|f| f.message.as_str()).collect();
+    assert!(warnings.iter().any(|w| w.contains("no pl text")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("menu.start")), "{warnings:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An interface element bound to a game text shows it in the language the game plays in, and
+/// follows a change while playing; the choice is kept for the next play.
+#[test]
+fn interfaces_follow_the_language_and_the_choice_is_kept_for_the_next_play() {
+    let (registry, mut session, dir) = project("play");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    crate::game_text::write_language(&session, "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    let table = json!({"texts": {"menu.start": {"en": "Start", "pl": "Rozpocznij"}, "hud.score": {"en": "Score: {score}"}}});
+    registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": table})).unwrap();
+    let mut layout = bayleaf_interface::Layout::starter();
+    layout.root.children[1].bind = "text:menu.start".to_owned();
+    layout.root.children[0].bind = "text:hud.score".to_owned();
+    std::fs::write(dir.join("text/menu.bui"), layout.to_text()).unwrap();
+    let id = registry.execute(&mut session, "scene.object.create", &json!({"name": "Menu"})).unwrap()["id"].as_str().unwrap().to_owned();
+    registry.execute(&mut session, "scene.component.add", &json!({"id": id, "component": "interface"})).unwrap();
+    registry
+        .execute(
+            &mut session,
+            "scene.component.set",
+            &json!({"id": id, "component": "interface", "value": {"layout": "text/menu.bui", "visible": true, "order": 0}}),
+        )
+        .unwrap();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "game.state.set", &json!({"name": "score", "value": 12})).unwrap();
+    let shown = |session: &mut Session, name: &str| {
+        let state = registry.execute(session, "play.ui.state", &json!({"id": id})).unwrap();
+        state["elements"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap()["text"].clone()
+    };
+    assert_eq!(shown(&mut session, "Start"), "Start");
+    assert_eq!(shown(&mut session, "Title"), "Score: 12", "placeholders are filled from the game's values");
+    assert!(registry.execute(&mut session, "play.language.set", &json!({"language": "de"})).is_err(), "a language the project does not offer");
+    registry.execute(&mut session, "play.language.set", &json!({"language": "pl"})).unwrap();
+    assert_eq!(shown(&mut session, "Start"), "Rozpocznij", "the interface follows the language at once");
+    assert_eq!(shown(&mut session, "Title"), "Score: 12", "a key without Polish text shows the default language's");
+    let lookup = registry.execute(&mut session, "text.lookup", &json!({"key": "hud.score", "values": {"score": 3}})).unwrap();
+    assert_eq!((lookup["text"].clone(), lookup["language"].clone()), (json!("Score: 3"), json!("pl")));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert_eq!(registry.execute(&mut session, "play.language.get", &Value::Null).unwrap()["language"], "pl", "the next play starts in the player's choice");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_players_language_is_kept_between_plays_when_the_project_offers_it() {
+    let (registry, mut session, dir) = project("kept");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    crate::game_text::write_language(&session, "pl").unwrap();
+    assert_eq!(crate::game_text::starting_language(&session).0, "pl", "the earlier choice");
+    set_languages(&registry, &mut session, &["en", "de"], "de").unwrap();
+    let (language, problem) = crate::game_text::starting_language(&session);
+    assert!(problem.is_none());
+    assert!(["en", "de"].contains(&language.as_str()), "a language the project no longer offers is not used: {language}");
+    std::fs::write(dir.join(crate::game_text::LANGUAGE_FILE), "{\"format\": \"bayleaf.language\", \"version\": 1, \"language\": \"<x>\"}").unwrap();
+    assert!(crate::game_text::starting_language(&session).1.is_some(), "a file that does not read is said");
+    std::fs::remove_dir_all(&dir).ok();
+}

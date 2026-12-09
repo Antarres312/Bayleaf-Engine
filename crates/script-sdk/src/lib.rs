@@ -360,6 +360,69 @@ pub fn unload_scene(path: &str) -> bool {
     abi::scene_unload(path)
 }
 
+/// The game text of `key` (from the project's text tables, `.btext`) in the language the game
+/// plays in; a key without text in it gives the default language's text, and an unknown key gives
+/// the key itself.
+pub fn game_text(key: &str) -> String {
+    abi::text_get(key)
+}
+
+/// [`game_text`] with its `{name}` placeholders filled in from `values`; a name not among them
+/// stays as written, and `{{` and `}}` are a brace.
+pub fn game_text_with(key: &str, values: &[(&str, &str)]) -> String {
+    fill_text(&game_text(key), values)
+}
+
+/// `template` with each `{name}` put in from `values`, as game text fills its placeholders.
+pub fn fill_text(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find(['{', '}']) {
+        out.push_str(&rest[..at]);
+        let here = &rest[at..];
+        let after = &rest[at + 1..];
+        if here.starts_with("{{") || here.starts_with("}}") {
+            out.push_str(&here[..1]);
+            rest = &after[1..];
+            continue;
+        }
+        let filled = here
+            .starts_with('{')
+            .then(|| after.find('}'))
+            .flatten()
+            .filter(|end| (1..=64).contains(end) && !after[..*end].contains(['{', '}']))
+            .and_then(|end| values.iter().find(|(name, _)| *name == &after[..end]).map(|(_, value)| (end, *value)));
+        match filled {
+            Some((end, value)) => {
+                out.push_str(value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&here[..1]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The language the game plays in now, as the project writes its code (`en`, `pl`, `pt-BR`).
+pub fn language() -> String {
+    abi::language_get()
+}
+
+/// The project's languages, in the order Project Settings lists them.
+pub fn languages() -> Vec<String> {
+    abi::languages()
+}
+
+/// Plays in `code` from now on, which the game keeps for the next plays; game text and interfaces
+/// follow at once. False when the project does not offer that language.
+pub fn set_language(code: &str) -> bool {
+    abi::language_set(code)
+}
+
 /// An object kept from step to step, from [`Object::keep`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept(i32);
@@ -1883,6 +1946,16 @@ mod tests {
         let text = super::describe(&[], "", &[], &events, false);
         assert_eq!(text, r#"{"properties": [], "events": [{"name": "Died", "params": ["by:object", "amount:number"]}]}"#, "events as visual scripts list them");
         assert_eq!(super::describe(&[], "", &[], &[], true), r#"{"properties": [], "alone": true}"#, "a script that runs alone says so");
+    }
+
+    /// The same cases as the engine's own filling (`bayleaf_scene::text::fill`), so a text reads
+    /// the same in a script as in an interface.
+    #[test]
+    fn game_text_placeholders_fill_as_the_engine_fills_them() {
+        let values = [("score", "12")];
+        assert_eq!(super::fill_text("Score: {score}!", &values), "Score: 12!");
+        assert_eq!(super::fill_text("{other} and {score}", &values), "{other} and 12", "an unknown name stays as written");
+        assert_eq!(super::fill_text("{{score}} {", &values), "{score} {", "doubled braces are braces");
     }
 
     #[test]

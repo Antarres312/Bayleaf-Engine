@@ -494,6 +494,10 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     // Data files read as they were saved; play never writes them.
     let (data, data_problems) = crate::data_cmds::load_all(session);
     host.set_data(data);
+    // The game's text and the language it starts in.
+    let (text, text_problems) = crate::game_text::for_play(session);
+    host.set_game_text(text);
+    problems.extend(text_problems);
     problems.extend(data_problems);
     // Rays from scripts meet Tile Maps' solid tiles, as 2D physics does.
     if crate::modules::is_on(session, "tilemap") {
@@ -999,6 +1003,7 @@ fn step_parts(session: &mut Session, dt: f32) {
 
 /// Moves script output and errors into the console, labelled with the object's name.
 fn drain(session: &mut Session) {
+    crate::game_text::keep_language(session);
     let Some(play) = session.play.as_mut() else { return };
     let logs = play.host.take_logs();
     let faults: Vec<ScriptFault> = play.host.take_faults();

@@ -421,6 +421,57 @@ pub fn data_key(path: &str) -> String {
     path.trim_start_matches("./").to_owned()
 }
 
+/// The game's text in its languages (`text_get`) and the language it plays in now, which scripts
+/// read and change (`language_get`, `language_set`); shared by every script of a play session.
+#[derive(Debug, Default)]
+pub struct GameText {
+    texts: bayleaf_scene::text::GameTexts,
+    language: std::sync::Mutex<String>,
+    /// A script changed the language since the engine last asked ([`GameText::take_changed`]).
+    changed: std::sync::atomic::AtomicBool,
+}
+
+impl GameText {
+    /// The texts of every table, in `language` to start with.
+    pub fn new(texts: bayleaf_scene::text::GameTexts, language: String) -> Self {
+        Self { texts, language: std::sync::Mutex::new(language), changed: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    pub fn texts(&self) -> &bayleaf_scene::text::GameTexts {
+        &self.texts
+    }
+
+    /// The language the game plays in now.
+    pub fn language(&self) -> String {
+        self.language.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Plays in `code` from now on, written as the project writes it; false (and no change) when
+    /// the project does not offer it.
+    pub fn set_language(&self, code: &str) -> bool {
+        let Some(offered) = self.texts.offered(code) else { return false };
+        let mut language = self.language.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *language != offered {
+            offered.clone_into(&mut language);
+            self.changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Whether the language changed since the last call.
+    pub fn take_changed(&self) -> bool {
+        self.changed.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `key`'s text in the language now (else the default language's, else the key).
+    pub fn text(&self, key: &str) -> String {
+        self.texts.text(key, &self.language())
+    }
+}
+
+/// The game's text, shared by every script of a play session.
+pub type SharedText = Arc<GameText>;
+
 /// The state shared by every script of a play session.
 pub type SharedState = Arc<std::sync::Mutex<GameState>>;
 
@@ -994,6 +1045,8 @@ struct HostState<L> {
     state: SharedState,
     /// The project's data files as play read them when it started.
     data: SharedData,
+    /// The game's text and the language it plays in, for `text_get` and `language_*`.
+    text: SharedText,
     transform: [f32; 9],
     transform_changed: bool,
     properties: Properties,
@@ -1290,6 +1343,7 @@ impl<L> HostState<L> {
             input_maps: actions::SharedInput::default(),
             state: SharedState::default(),
             data: SharedData::default(),
+            text: crate::SharedText::default(),
             transform,
             transform_changed: false,
             properties,

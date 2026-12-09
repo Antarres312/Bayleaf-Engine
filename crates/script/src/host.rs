@@ -280,6 +280,8 @@ pub struct ScriptHost {
     state: SharedState,
     /// The project's data files, read when play started.
     data: SharedData,
+    /// The game's text and its language, set before scripts load.
+    text: crate::SharedText,
     /// A loaded script reads or sets component fields, so each step takes their values along.
     reads_fields: bool,
     /// Script properties set during the step, applied when it ends.
@@ -338,6 +340,7 @@ impl ScriptHost {
             input_maps: actions::SharedInput::default(),
             state: SharedState::default(),
             data: SharedData::default(),
+            text: crate::SharedText::default(),
             reads_fields: false,
             property_writes: Vec::new(),
             view: Arc::default(),
@@ -674,6 +677,7 @@ impl ScriptHost {
         state.state = Arc::clone(&self.state);
         state.input_maps = Arc::clone(&self.input_maps);
         state.data = Arc::clone(&self.data);
+        state.text = Arc::clone(&self.text);
         state.fuel = self.fuel;
         // The world view comes before each call (init, start, every step), so a script just loaded
         // keeps none: loading stays linear in the scene, not objects times scripts.
@@ -1198,6 +1202,17 @@ impl ScriptHost {
     /// folder. Scripts loaded after this see them; play sets them once, before any script loads.
     pub fn set_data(&mut self, data: HashMap<String, crate::DataValues>) {
         self.data = Arc::new(data);
+    }
+
+    /// The game's text and the language it starts in, as scripts read them (`text_get`,
+    /// `language_*`). Scripts loaded after this share it; play sets it once, before any loads.
+    pub fn set_game_text(&mut self, text: crate::SharedText) {
+        self.text = text;
+    }
+
+    /// The game's text and the language it plays in now.
+    pub fn game_text(&self) -> crate::SharedText {
+        Arc::clone(&self.text)
     }
 
     /// The tile sets of the scene's Tile Maps, by the path each map gives: their solid tiles are
@@ -1820,6 +1835,14 @@ fn write_guest(caller: &mut Caller<'_, HostState>, ptr: i32, bytes: &[u8], what:
     let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or_else(|| error("no memory"))?;
     let at = usize::try_from(ptr).map_err(|_| fault(caller, format!("{what}: negative pointer")))?;
     memory.write(&mut *caller, at, bytes).map_err(|_| fault(caller, format!("{what}: writing outside the script's memory")))
+}
+
+/// Writes as much of `text` as fits in `cap` bytes at `out`, and returns its whole length.
+fn write_text_out(caller: &mut Caller<'_, HostState>, out: i32, cap: i32, text: &str, what: &str) -> Result<i32, Error> {
+    let cap = usize::try_from(cap).map_err(|_| fault(caller, format!("{what}: the room must not be negative")))?;
+    let bytes = text.as_bytes();
+    write_guest(caller, out, &bytes[..bytes.len().min(cap)], what)?;
+    Ok(i32::try_from(bytes.len()).unwrap_or(i32::MAX))
 }
 
 fn fault(caller: &mut Caller<'_, HostState>, message: String) -> Error {
@@ -2998,6 +3021,24 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 interface_request(&mut caller, "ui_set_value", handle, (name_ptr, name_len), crate::InterfaceChange::Value(value))
             },
         )?;
+        linker.func_wrap("bayleaf", "text_get", |mut caller: Caller<'_, HostState>, key_ptr: i32, key_len: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let key = read_text(&mut caller, key_ptr, key_len, bayleaf_scene::text::MAX_KEY).map_err(|m| fault(&mut caller, format!("text_get: {m}")))?;
+            let text = caller.data().text.text(&key);
+            write_text_out(&mut caller, out, cap, &text, "text_get")
+        })?;
+        linker.func_wrap("bayleaf", "language_get", |mut caller: Caller<'_, HostState>, out: i32, cap: i32| -> Result<i32, Error> {
+            let language = caller.data().text.language();
+            write_text_out(&mut caller, out, cap, &language, "language_get")
+        })?;
+        linker.func_wrap("bayleaf", "language_at", |mut caller: Caller<'_, HostState>, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let language = usize::try_from(index).ok().and_then(|i| caller.data().text.texts().languages.get(i).cloned());
+            let Some(language) = language else { return Ok(-1) };
+            write_text_out(&mut caller, out, cap, &language, "language_at")
+        })?;
+        linker.func_wrap("bayleaf", "language_set", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let code = read_text(&mut caller, ptr, len, bayleaf_scene::text::MAX_LANGUAGE).map_err(|m| fault(&mut caller, format!("language_set: {m}")))?;
+            Ok(i32::from(caller.data().text.set_language(&code)))
+        })?;
         linker.func_wrap("bayleaf", "ui_value", |mut caller: Caller<'_, HostState>, handle: i32, name_ptr: i32, name_len: i32| -> Result<f64, Error> {
             let name = read_text(&mut caller, name_ptr, name_len, 64).map_err(|m| fault(&mut caller, format!("ui_value: {m}")))?;
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

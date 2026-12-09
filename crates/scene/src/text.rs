@@ -339,10 +339,13 @@ pub fn to_delimited(table: &TextTable, languages: &[String], separator: char) ->
     out
 }
 
+/// Each row of a table for translators: its key and its cells.
+pub type Rows = Vec<(String, Vec<String>)>;
+
 /// A table for translators read back: the language columns, and each row's key and its cells (in
 /// the columns' order). The first column is the key; the header names it `key` and the languages
 /// after it. A UTF-8 byte order mark at the start is skipped; blank rows are left out.
-pub fn from_delimited(text: &str, separator: char) -> Result<(Vec<String>, Vec<(String, Vec<String>)>), String> {
+pub fn from_delimited(text: &str, separator: char) -> Result<(Vec<String>, Rows), String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let rows = if separator == '\t' { tsv_rows(text)? } else { csv_rows(text, separator)? };
     let mut rows = rows.into_iter().filter(|r| r.iter().any(|c| !c.is_empty()));

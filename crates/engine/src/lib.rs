@@ -16,6 +16,7 @@ pub mod confine;
 mod data_cmds;
 mod enum_cmds;
 pub mod export;
+pub mod game_text;
 mod graph_cmds;
 pub mod import;
 pub mod input_cmds;
@@ -768,6 +769,7 @@ impl CommandRegistry {
         commands.extend(bake_cmds::commands());
         commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
+        commands.extend(game_text::commands());
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());
         commands.extend(graph_cmds::commands());

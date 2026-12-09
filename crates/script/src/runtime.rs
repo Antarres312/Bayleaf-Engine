@@ -209,6 +209,16 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_data(data))
     }
 
+    /// The game's text and the language it starts in; scripts loaded after this share it.
+    pub fn set_game_text(&mut self, text: crate::SharedText) {
+        each!(&mut self.0, host => host.set_game_text(text))
+    }
+
+    /// The game's text and the language it plays in now.
+    pub fn game_text(&self) -> crate::SharedText {
+        each!(&self.0, host => host.game_text())
+    }
+
     /// The tile sets of the scene's Tile Maps, by the path each map gives, so rays meet their solid tiles.
     pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
         each!(&mut self.0, host => host.set_tile_sets(tile_sets))

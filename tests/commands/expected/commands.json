@@ -722,6 +722,156 @@
     "enabled": true
   },
   {
+    "id": "text.table.get",
+    "label": "Read Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a text table (.btext, relative to the project folder or absolute); returns {table: {texts: {key: {language: text}}}, languages, defaultLanguage (the project's), missing: [{language, key}] (keys without text in a project language)}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.table.set",
+    "label": "Write Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, table: {texts: {key: {language: text}}}}: writes a text table (all of it). Keys are 1 to 128 bytes of letters, digits and . _ - /; languages are codes such as en, pl or pt-BR",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.set",
+    "label": "Set Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key, language, text}: sets one key's text in one of the project's languages, adding the key when it is new; an empty text removes that language's text",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.key.add",
+    "label": "Add Game Text Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key}: adds a key without texts to a text table; refuses one it has",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.key.rename",
+    "label": "Rename Game Text Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key, to}: renames a key of a text table, keeping its texts; refuses a name it has",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.key.remove",
+    "label": "Remove Game Text Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key}: removes a key and its texts from a text table",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.language.add",
+    "label": "Add Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: adds a language (a code such as de or pt-BR) to the project's languages, last",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.language.remove",
+    "label": "Remove Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: removes a language from the project's languages (not the default one, nor the last); text tables keep their texts in it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.language.rename",
+    "label": "Rename Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language, to}: changes a language's code in the project's languages and in every text table of the project; returns {tables} (the tables changed)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.language.setDefault",
+    "label": "Set Default Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: the language a key without text in the player's language shows instead",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.check",
+    "label": "Check Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; every text table of the project: {languages, defaultLanguage, tables, keys, missing: [{language, key, table}] (keys without text in a project language), clashes: [{key, tables}] (keys two tables give), placeholders: [{key, language, table}] (texts whose {name} placeholders differ from the default language's), problems: [text] (tables that do not read), complete}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.lookup",
+    "label": "Look Up Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{key, language?, values?: {name: text or number}}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; returns {text, language, found (some table has the key)}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.export",
+    "label": "Export Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, to}: writes a text table for translators to to: a .csv (comma-separated, quoted as spreadsheets do) or a .tsv (tab-separated; \\t, \\n and \\\\ in cells) file with a key column, then one column per project language. Returns {path, keys}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.import",
+    "label": "Import Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, from}: reads a .csv or .tsv file as text.export writes it into a text table: each row's non-empty cells set that key's text in the column's language (adding keys that are new); empty cells change nothing. Every column must be a project language. Returns {keys, texts, added}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.language.get",
+    "label": "Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; while playing, the language the game plays in and the project's languages: {language, languages, defaultLanguage}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "play.language.set",
+    "label": "Set Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: while playing, plays in one of the project's languages from now on, as a script's set_language does: game text and interfaces follow, and the game keeps it for the next plays",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
     "id": "enum.get",
     "label": "Read Enum",
     "menu": "",
@@ -1126,7 +1276,7 @@
     "label": "Project Settings",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}), or the defaults and project: false outside a project",
+    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
     "prompt": "none",
     "enabled": true
   },
@@ -1246,7 +1396,7 @@
     "label": "Create Asset",
     "menu": "",
     "shortcut": "",
-    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
     "prompt": "none",
     "enabled": true
   },

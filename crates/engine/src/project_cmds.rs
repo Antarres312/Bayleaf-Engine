@@ -98,7 +98,7 @@ impl TextSettings {
             return Err("the game has at least one language".to_owned());
         }
         bayleaf_scene::text::check_languages(&self.languages)?;
-        if !self.languages.iter().any(|l| *l == self.default_language) {
+        if !self.languages.contains(&self.default_language) {
             return Err(format!("the default language {:?} is not one of the languages", self.default_language));
         }
         Ok(())

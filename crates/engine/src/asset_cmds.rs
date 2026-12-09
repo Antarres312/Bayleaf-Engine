@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -178,6 +178,7 @@ fn asset_kind(path: &Path) -> &'static str {
         Some("bstyle") => "Interface Style",
         Some("bshape") => "Data Shape",
         Some("bdata") => "Data File",
+        Some("btext") => "Game Text",
         Some("bproject") => "Project",
         Some(e) if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => "Model",
         Some(e) if bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&e) => "Image",
@@ -293,6 +294,8 @@ pub enum AssetKind {
     /// A data file (`.bdata`), of the shape given, else with none chosen yet; `data.set` or the
     /// Inspector chooses one.
     DataFile,
+    /// A text table (`.btext`): the game's own text in its languages, starting with one key.
+    GameText,
 }
 
 impl AssetKind {
@@ -311,6 +314,7 @@ impl AssetKind {
             AssetKind::DataShape => Some(bayleaf_scene::data::SHAPE_EXTENSION),
             AssetKind::DataFile => Some(bayleaf_scene::data::DATA_EXTENSION),
             AssetKind::Enum => Some(bayleaf_scene::enums::EXTENSION),
+            AssetKind::GameText => Some(bayleaf_scene::text::TEXT_EXTENSION),
         }
     }
 }
@@ -382,8 +386,17 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::DataShape => std::fs::write(&path, bayleaf_scene::data::DataShape::starter().to_text()).map_err(failed)?,
         AssetKind::DataFile => std::fs::write(&path, data.to_text()).map_err(failed)?,
         AssetKind::Enum => std::fs::write(&path, bayleaf_scene::enums::EnumList::starter().to_text()).map_err(failed)?,
+        AssetKind::GameText => std::fs::write(&path, starter_text(session).to_text()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
+}
+
+/// A new text table: one key with its text in the project's default language, to change from.
+fn starter_text(session: &Session) -> bayleaf_scene::text::TextTable {
+    let mut table = bayleaf_scene::text::TextTable::default();
+    let language = crate::project_cmds::settings_of(session).text.default_language;
+    table.set("menu.start", &language, "Start");
+    table
 }
 
 /// A new style file: one rule for buttons, to change from.
