@@ -1,6 +1,6 @@
-# Graphs: materials, visual scripts and animation states
+# Graphs: materials, visual scripts, animation states and behaviour trees
 
-Materials, visual scripts and animation states are all node graphs. They use the same model (`crates/graph`), the same
+Materials, visual scripts, animation states and behaviour trees are all node graphs. They use the same model (`crates/graph`), the same
 file format, the same `graph.*` commands and the same editor panel (the **Graph** tab beside the
 scene view). What differs is the set of node kinds and what the graph compiles to:
 
@@ -9,6 +9,7 @@ scene view). What differs is the set of node kinds and what the graph compiles t
 | `material` | `.bmaterial` | a WGSL `surface` function in the mesh shader | `crates/render/src/material.rs` |
 | `script` | `.bscript` | a WebAssembly module with script ABI v1 | `crates/script/src/visual.rs` |
 | `animation` | `.banim` | animation states: states, motions and transitions an object runs | `crates/animation/src/states.rs` |
+| `behaviour` | `.bbehaviour` | a behaviour tree an object runs in play mode | `crates/behaviour` (catalog, compiler and runner); play in `crates/engine/src/behaviour.rs` |
 
 ## Model
 
@@ -136,6 +137,72 @@ or Layer missing a motion, a clip node without a clip. A Model Animation compone
 its States field; in play mode the object then runs it, and `animation.get` (its `state`) and `animation.state.set`
 read and change its state (see `docs/animation.md`). `cargo test -p bayleaf-animation` builds a graph
 with every node kind and runs it.
+
+## Behaviour trees
+
+A behaviour tree (`.bbehaviour`, domain `behaviour`) decides what an object does. An object runs one
+with a **Behaviour Tree** component (Add Component, Gameplay): Tree names the file and Rate how many
+times a second it decides (1 to 240; 0 every step). It runs in play mode only, and starts again each
+play.
+
+**The tree.** Each tree node has a Parent input; a node's Children (or Child) output links to the nodes
+under it. A node has one parent and its children run in their order on the canvas, top to bottom (then
+left to right). **Root** is where the tree starts and takes one child; a Root with none is a problem,
+since the tree would do nothing. Each time the tree decides (a tick), the nodes it reaches give
+Running, Succeeded or Failed; a node still running is carried on from where it was at the next tick.
+
+- *Flow*: **Sequence** runs its children in turn until one fails; **Selector** until one succeeds;
+  **Parallel** runs them all at once and succeeds when all do (or, with Succeeds When One, when the
+  first does), failing as soon as it can no longer succeed; **Random Choice** runs one child chosen at random;
+  **Weighted Choice** chooses by the weights typed in (`3, 1, 1`, one per child in order).
+- *Decorators* take one child: **Invert** swaps success and failure; **Repeat** runs its child Times
+  times (0: for ever), at most once a tick, and fails when the child does; **Retry** runs it again
+  after a failure, up to Tries times; **Cooldown** fails for Seconds after its child finished;
+  **Time Limit** fails its child after Seconds; **Run Once** runs its child once a play and then
+  gives what it gave; **Condition** runs its child while When is true and fails otherwise. Its Stops
+  setting says what a change of When stops: This Branch (its own child, when When turns false), Lower
+  Branches (under a Selector: the branches after it, when When turns true, so it takes over), Both or
+  Nothing (it is checked only when the tree comes to it).
+- *Tasks*: **Wait** (Seconds, plus up to Random Extra); **Move To** walks to an object (Target) or
+  a place (Position) at Speed and succeeds within Arrive Within; it fails when the target goes. It
+  goes straight there: it does not find a way around walls yet. An object with a Character walks
+  (gravity and collisions as when a script walks it), any other object moves; it turns to face the way
+  it goes. **Look At** turns the object about up to face a target or place at Turn Speed degrees a
+  second (0: at once). **Play Animation** plays a clip of the object's model or goes to a state of its
+  animation states, with a fade; **Play Sound** plays the object's Audio Source or a Sound File from
+  it, heard by trees within Heard Within; **Set Value** sets a tree value; **Send Event** sends a
+  message (Event, with a number) to an object's scripts, heard within Heard Within when that is above
+  0; **Spawn** places a prefab and keeps the new object in a value; **Run Function** asks the object's
+  scripts to run a function: a visual script's function without inputs of that name, or a Rust script's
+  answer to the message `call:` and the name. With Finishes At Once it succeeds then; with When the
+  Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
+  agent `behaviour.finish`.
+- *Senses*: **Sight** finds the nearest object it Looks For (by Tag, Name or Component, Named) within
+  Range and Cone Angle in front of the object, from Eye Height, with nothing between: when physics
+  runs, a ray from the eye stops at walls (any collider), and the objects it looks at are those with
+  colliders within range (or under one), found by the physics area query; without physics there are no
+  walls and every object is looked at. **Hearing** hears the latest sound or event within Range since
+  the tree last listened (Listens For an event's name, or empty for any; a sound carries as far as its
+  Heard Within, a script's sound from an object as far as its Audio Source's range, else 20). Both
+  give Found, the object and where; Keep Seen In (Keep Heard In) and Keep Place In keep them in tree
+  values.
+- *Values*: **Tree Value**, **This Object**, **Find Object** (the nearest by tag, name or component),
+  **Position Of**, **Distance**, **Compare**, **And**, **Or**, **Not** feed the inputs above.
+
+**Tree values** are the graph's variables, kept per object: a number, whole number, true/false,
+vector or object each (no text, files, lists or maps). The tree's panel (left of the canvas) adds,
+renames and removes them and places their nodes; renaming one renames it on its nodes and in the
+Keep settings. Scripts read them (`tree_number`, `tree_vector`, `tree_object`; Rust: `Object::tree_number`…)
+and set them (`tree_set_*`; Rust: `Object::set_tree_number`…) as of the last step (`docs/script-abi.md`).
+
+**Watching it run.** While playing, the tree's panel shows the objects running the open file, the
+chosen one's values now, and the canvas marks each node it reached: Running (a thick outline), or
+what it gave the last time it ran (Succeeded, Failed), in words under the node and in its name for
+screen readers. Agents read the same with `behaviour.get {id?}` and change it with
+`behaviour.value.set {id, name, value}` and `behaviour.finish {id, succeeded}` (play mode only).
+A tree that does not compile says why in the console when play starts, and its problems show on its
+nodes in the Graph panel. `cargo test -p bayleaf-behaviour` builds a tree with every node kind and
+runs it.
 
 ## Visual scripts
 
@@ -363,7 +430,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.comment.add` | `{position, size?, text?}`, returns `{comment}` | yes |
 | `graph.comment.set` | `{comment, text?, position?, size?}` | yes |
 | `graph.comment.remove` | `{comment}`; the nodes in it stay | yes |
-| `graph.variable.add` | `{name, type, start?}`: declares a visual script variable | yes |
+| `graph.variable.add` | `{name, type, start?}`: declares a visual script variable, or a behaviour tree's value | yes |
 | `graph.variable.set` | `{name, rename?, start?}`; a rename renames it on its nodes too | yes |
 | `graph.variable.remove` | `{name}`; its nodes keep the name and start from zero | yes |
 | `graph.property.add` | `{name, type, default?}`: declares a visual script property | yes |

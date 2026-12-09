@@ -85,6 +85,8 @@ enum Kind {
     Enum,
     /// Animation states (`.banim`).
     AnimationStates,
+    /// A behaviour tree (`.bbehaviour`).
+    BehaviourTree,
     Image,
     /// A sound file an Audio Source plays.
     Sound,
@@ -105,6 +107,7 @@ impl Kind {
             Some("bscript") => Kind::VisualScript,
             Some("bmaterial") => Kind::Material,
             Some("banim") => Kind::AnimationStates,
+            Some("bbehaviour") => Kind::BehaviourTree,
             Some(bayleaf_engine::input_cmds::INPUT_EXTENSION) => Kind::InputMap,
             Some(bayleaf_engine::scene::lighting::EXTENSION) => Kind::Lighting,
             Some(bayleaf_engine::scene::post::EXTENSION) => Kind::PostProcessing,
@@ -134,6 +137,7 @@ impl Kind {
             Kind::VisualScript => "Visual Script",
             Kind::Material => "Material",
             Kind::AnimationStates => "Animation States",
+            Kind::BehaviourTree => "Behaviour Tree",
             Kind::InputMap => "Input Map",
             Kind::Lighting => "Lighting",
             Kind::PostProcessing => "Post-processing",
@@ -298,6 +302,11 @@ impl ProjectView {
     /// Every animation states file (`.banim`) in the project.
     pub(crate) fn animation_states_files(&self) -> Vec<String> {
         self.files_of(&[Kind::AnimationStates])
+    }
+
+    /// Every behaviour tree (`.bbehaviour`) in the project.
+    pub(crate) fn behaviour_tree_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::BehaviourTree])
     }
 
     /// Every prefab (`.bprefab`) in the project.
@@ -1521,7 +1530,9 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             outcome.action = Some(Action::OpenScene(entry.path.clone()));
             ui.close();
         }
-        if matches!(entry.kind, Kind::Material | Kind::VisualScript | Kind::AnimationStates) && ui.button(tl("Open in Graph Editor")).clicked() {
+        if matches!(entry.kind, Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree)
+            && ui.button(tl("Open in Graph Editor")).clicked()
+        {
             outcome.action = Some(Action::OpenGraph(entry.path.clone()));
             ui.close();
         }
@@ -1614,7 +1625,7 @@ fn default_action(entry: &Entry) -> Option<Action> {
         | Kind::TileSet => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
-        Kind::Material | Kind::VisualScript | Kind::AnimationStates => Some(Action::OpenGraph(path)),
+        Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree => Some(Action::OpenGraph(path)),
         Kind::Prefab => Some(Action::OpenPrefab(path)),
         Kind::KeyframeAnimation => Some(Action::OpenKeyframes(path)),
         // A Rust script: its source, in the code editor.
@@ -1806,6 +1817,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::ScriptSource
         | Kind::VisualScript
         | Kind::AnimationStates
+        | Kind::BehaviourTree
         | Kind::InputMap
         | Kind::Lighting
         | Kind::PostProcessing
@@ -1823,6 +1835,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Script | Kind::ScriptSource => t.axis_z,
                 Kind::VisualScript => t.pin_any,
                 Kind::AnimationStates => t.pin_motion,
+                Kind::BehaviourTree => t.pin_behaviour,
                 Kind::InputMap => t.pin_bool,
                 Kind::Lighting => t.warning,
                 Kind::PostProcessing => t.pin_vector,

@@ -11,6 +11,8 @@
 //! the nodes: their title moves them with the nodes inside (arrows), Ctrl + arrows resize, Enter
 //! edits the text. A material graph shows a preview of the material on a sphere.
 
+use std::collections::HashMap;
+
 use crate::i18n::tl;
 use bayleaf_engine::graph::{Catalog, Graph, Node, NodeDef, PinDef, PinDefault, PinRef, PinType, Problem, SettingKind};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
@@ -65,6 +67,10 @@ pub(crate) struct GraphView {
     pub(crate) scene_rect: Rect,
     /// The visual script's panel of variables, properties and menu path.
     script_panel: crate::script_panel::ScriptPanel,
+    /// The behaviour tree's panel of values and, while playing, what the tree does.
+    tree_panel: crate::behaviour_panel::TreePanel,
+    /// While a behaviour tree plays: each node's mark (running, or what it gave last), by node id.
+    marks: HashMap<u32, crate::behaviour_panel::Mark>,
     /// The selected nodes; Ctrl + click adds or takes one out.
     selected: Vec<u32>,
     /// A link being dragged with the mouse.
@@ -320,6 +326,8 @@ impl Default for GraphView {
         Self {
             scene_rect: Rect::NOTHING,
             script_panel: crate::script_panel::ScriptPanel::default(),
+            tree_panel: crate::behaviour_panel::TreePanel::default(),
+            marks: HashMap::new(),
             selected: Vec::new(),
             drag: None,
             picked: None,
@@ -425,6 +433,7 @@ pub(crate) fn tab_title(doc: &bayleaf_engine::GraphDoc) -> String {
     let name = doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| match doc.graph.domain.as_str() {
         "material" => tl("New Material").to_owned(),
         "animation" => tl("New Animation States").to_owned(),
+        "behaviour" => tl("New Behaviour Tree").to_owned(),
         _ => tl("New Visual Script").to_owned(),
     });
     if doc.dirty { format!("{name} •") } else { name }
@@ -520,6 +529,19 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
             .show(ui, |ui| {
                 let center = if view.scene_rect.is_finite() && view.scene_rect.is_positive() { view.scene_rect.center() } else { egui::pos2(0.0, 0.0) };
                 crate::script_panel::show(editor, ui, &doc.graph, [center.x, center.y], &mut view.script_panel);
+            });
+    }
+    // A behaviour tree's values, and while playing what it does, beside its graph.
+    view.marks.clear();
+    if catalog.domain == bayleaf_engine::behaviour_tree::CATALOG.domain {
+        egui::Panel::left(ui.make_persistent_id("tree panel"))
+            .resizable(true)
+            .default_size(230.0)
+            .min_size(160.0)
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(6, 2)))
+            .show(ui, |ui| {
+                let center = if view.scene_rect.is_finite() && view.scene_rect.is_positive() { view.scene_rect.center() } else { egui::pos2(0.0, 0.0) };
+                view.marks = crate::behaviour_panel::show(editor, ui, &doc.graph, doc.path.as_deref(), [center.x, center.y], &mut view.tree_panel);
             });
     }
     let canvas_rect = egui::CentralPanel::default()
@@ -627,11 +649,12 @@ fn empty_state(editor: &mut Editor, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new(tl("No graph open")).heading().color(t.text));
         ui.add_space(theme::GAP);
         ui.label(
-            egui::RichText::new(tl("Make a material, a visual script or animation states, or double-click one in the Project panel.")).color(t.text_muted),
+            egui::RichText::new(tl("Make a material, a visual script, animation states or a behaviour tree, or double-click one in the Project panel."))
+                .color(t.text_muted),
         );
         ui.add_space(theme::GAP * 2.0);
         ui.horizontal(|ui| {
-            let width = 4.0 * 150.0 + 3.0 * ui.spacing().item_spacing.x;
+            let width = 5.0 * 150.0 + 4.0 * ui.spacing().item_spacing.x;
             ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
             if ui.add_sized([150.0, theme::ROW_HEIGHT], egui::Button::new(tl("New Material"))).clicked() {
                 editor.dispatch("graph.new", &json!({ "domain": "material" }), None);
@@ -642,8 +665,11 @@ fn empty_state(editor: &mut Editor, ui: &mut egui::Ui) {
             if ui.add_sized([150.0, theme::ROW_HEIGHT], egui::Button::new(tl("New Animation States"))).clicked() {
                 editor.dispatch("graph.new", &json!({ "domain": "animation" }), None);
             }
+            if ui.add_sized([150.0, theme::ROW_HEIGHT], egui::Button::new(tl("New Behaviour Tree"))).clicked() {
+                editor.dispatch("graph.new", &json!({ "domain": "behaviour" }), None);
+            }
             if ui.add_sized([150.0, theme::ROW_HEIGHT], egui::Button::new(tl("Open Graph…"))).clicked()
-                && let Some(path) = crate::dialog::FileDialog::new().add_filter("Graphs", &["bmaterial", "bscript", "banim"]).pick_file()
+                && let Some(path) = crate::dialog::FileDialog::new().add_filter("Graphs", &["bmaterial", "bscript", "banim", "bbehaviour"]).pick_file()
             {
                 editor.open_graph(&path);
             }
@@ -1261,6 +1287,8 @@ fn node_ui(
         title_text,
     );
 
+    let mark_note = view.marks.get(&node.id).map_or("", |mark| paint_mark(&painter, t, rect, *mark));
+
     // The title is the node's handle: click selects, drag moves, keys move and delete.
     let id = ui.scope_id().with(("graph node", node.id));
     let title = ui.interact(title_rect, id, Sense::click_and_drag());
@@ -1270,7 +1298,10 @@ fn node_ui(
             egui::Role::Button,
             true,
             selected,
-            crate::i18n::tf("{node} node {id}{problem_note}", &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note)]),
+            crate::i18n::tf(
+                "{node} node {id}{problem_note}{mark_note}",
+                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", mark_note)],
+            ),
         )
     });
     screen_bounds(ui, &title);
@@ -1427,6 +1458,21 @@ fn node_ui(
 
 /// Where the fields of a node's settings and inputs start: every label ends before this one
 /// column, between a third and half of the node's width.
+/// While a behaviour tree plays: an outline and a word under the card for what the node does now or
+/// gave last (the word, so colour is not the only sign). Returns what its name says of it.
+fn paint_mark(painter: &egui::Painter, t: &Tokens, rect: Rect, mark: crate::behaviour_panel::Mark) -> &'static str {
+    use crate::behaviour_panel::Mark;
+    let color = mark.color(t);
+    let width = if mark == Mark::Running { 3.0 } else { 2.0 };
+    painter.rect_stroke(rect.expand(2.0), theme::CARD_RADIUS, egui::Stroke::new(width, color), egui::StrokeKind::Outside);
+    painter.text(rect.left_bottom() + vec2(2.0, 6.0), egui::Align2::LEFT_TOP, tl(mark.label()), egui::FontId::proportional(12.0), color);
+    match mark {
+        Mark::Running => ", running",
+        Mark::Succeeded => ", succeeded last",
+        Mark::Failed => ", failed last",
+    }
+}
+
 fn field_column(def: &NodeDef, rect: Rect, text_width: impl Fn(&str) -> f32) -> f32 {
     let widest = def
         .settings

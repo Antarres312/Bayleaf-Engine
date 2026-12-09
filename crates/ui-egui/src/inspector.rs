@@ -1223,6 +1223,19 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             editable: true,
         });
     }
+    if let Some(tree) = scene.get::<bayleaf_engine::scene::components::BehaviourTree>(id) {
+        let missing = !tree.tree.is_empty() && !base.join(&tree.tree).is_file();
+        fields.push(FileField {
+            component: "behaviourTree",
+            field: "tree",
+            label: "Tree",
+            none: "None",
+            no_files: "No .bbehaviour files in the project folder",
+            files: editor.project.behaviour_tree_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &tree.tree.to_string())])),
+            editable: true,
+        });
+    }
     if let Some(camera) = camera {
         let missing = !camera.post_processing.is_empty() && !base.join(&camera.post_processing).is_file();
         fields.push(FileField {

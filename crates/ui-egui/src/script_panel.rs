@@ -41,7 +41,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, at: [f
 }
 
 /// A name for a new variable or property that nothing uses yet: `stem`, `stem2`, …
-fn free_name(stem: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn free_name(stem: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|n| if n == 1 { stem.to_owned() } else { format!("{stem}{n}") }).find(|name| !taken(name)).unwrap_or_else(|| stem.to_owned())
 }
 
@@ -159,7 +159,7 @@ fn field_size(ui: &egui::Ui, count: usize) -> [f32; 2] {
 
 /// An editor for a starting value of `ty`; a file's is chosen from `files` (the project's files of
 /// its kind) or dropped from the Project panel. Returns the new value when it changed.
-fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, files: &[String]) -> Option<Value> {
+pub(crate) fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, files: &[String]) -> Option<Value> {
     // Fields are sized to the row here; the theme's least width for a control would wrap them.
     ui.spacing_mut().interact_size.x = 32.0;
     match ty {
@@ -222,7 +222,7 @@ fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, 
 
 /// The project's files a value of `ty` may name: its prefabs, sounds, materials or data files; none
 /// for the types that are not files.
-fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
+pub(crate) fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
     match ty {
         VariableType::Prefab => editor.project.prefab_files(),
         VariableType::Sound => editor.project.sound_files(),
@@ -746,7 +746,7 @@ fn shape_hint(shape: Shape) -> &'static str {
 const ROW_LABEL_WIDTH: f32 = 62.0;
 
 /// A row's label, at the left of [`ROW_LABEL_WIDTH`].
-fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
+pub(crate) fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
     ui.allocate_ui_with_layout(egui::vec2(ROW_LABEL_WIDTH, ROW_HEIGHT - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(ROW_LABEL_WIDTH);
         ui.add(egui::Label::new(egui::RichText::new(tl(label)).color(t.text_muted)).truncate());

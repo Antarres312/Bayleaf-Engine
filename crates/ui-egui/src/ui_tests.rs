@@ -5710,3 +5710,47 @@ fn shift_ctrl_and_alt_reach_the_game_as_held_keys() {
     harness.state_mut().dispatch("play.stop", &json!({}), None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_behaviour_tree_keeps_values_and_shows_what_each_node_does_while_playing() {
+    let base = std::env::temp_dir().join(format!("bayleaf-ui-tree-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    let mut harness = graph_harness("behaviour");
+    harness.get_by_label("Add Value").click();
+    harness.run();
+    harness.get_by_label("Number").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables.first().map(|v| v.name.as_str()), Some("number"));
+    harness.get_by_label("Get number").click();
+    harness.run();
+    assert!(graph(&harness).nodes.iter().any(|n| n.kind == "value" && n.values["name"] == "number"), "Get places a Tree Value node of it");
+
+    // Under the starting Selector, a Wait; the tree saved and run by an object.
+    let find = |kind: &str| graph(&harness).nodes.iter().find(|n| n.kind == kind).map(|n| n.id).unwrap();
+    let (root, selector) = (find("root"), find("selector"));
+    assert!(harness.query_by_label_contains("the Root has no child").is_some(), "a Root with nothing under it says so");
+    let editor = harness.state_mut();
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": root, "pin": "child" }, "to": { "node": selector, "pin": "parent" } }), None);
+    let wait = editor.dispatch("graph.node.add", &json!({ "kind": "wait", "position": [260, 200] }), None).unwrap()["node"].clone();
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": selector, "pin": "children" }, "to": { "node": wait, "pin": "parent" } }), None);
+    editor.dispatch("graph.save", &json!({ "path": base.join("guard.bbehaviour") }), None);
+    editor.dispatch("scene.object.create", &json!({ "name": "Guard", "components": { "behaviourTree": { "tree": "guard.bbehaviour", "rate": 10 } } }), None);
+    editor.dispatch("scene.saveAs", &json!({ "path": base.join("guard.bscene") }), None);
+    harness.run();
+    assert!(harness.query_by_label_contains(", running").is_none(), "no marks before play");
+
+    harness.state_mut().dispatch("play.start", &serde_json::Value::Null, None);
+    harness.state_mut().dispatch("play.step", &serde_json::Value::Null, None);
+    // Play brings the game forward; the graph's tab comes back to watch the tree.
+    harness.run_steps(1);
+    let open = harness.state().session.graph().map_or(0, |g| g.id);
+    harness.state_mut().show_panel(crate::Panel::Graph(open));
+    harness.run_steps(2);
+    assert!(harness.query_by_label(&format!("Wait node {wait}, running")).is_some(), "the Wait says it runs");
+    assert!(harness.query_by_label_contains("Object whose tree to follow: Guard").is_some(), "the panel follows the object running it");
+    harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
+    harness.run();
+    assert!(harness.query_by_label_contains(", running").is_none(), "the marks go when play stops");
+    std::fs::remove_dir_all(&base).ok();
+}
