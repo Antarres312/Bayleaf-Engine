@@ -138,6 +138,8 @@ pub(crate) struct SceneView {
     pub show_skeletons: bool,
     /// Shows the scene's post-processing; off, the plain picture.
     pub show_effects: bool,
+    /// Draws the ground the Navigation Areas baked, and where each agent is going while the game plays.
+    pub show_navigation: bool,
     /// The selected emitter's particles while the game is not playing, paused or not.
     pub(crate) preview: bayleaf_engine::particles::Particles,
     preview_paused: bool,
@@ -390,6 +392,10 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
             .on_hover_text(tl("Draw the joints of every model with a skeleton; selected objects always show theirs"));
         ui.checkbox(&mut view.show_effects, tl("Effects"))
             .on_hover_text(tl("Show the scene's post-processing (its settings name the asset); off, the plain picture"));
+        if bayleaf_engine::modules::module("navigation").is_some_and(|m| m.built) {
+            ui.checkbox(&mut view.show_navigation, tl("Navigation"))
+                .on_hover_text(tl("Draw the ground the Navigation Areas baked, and the way each agent is going while the game plays"));
+        }
         snap_menu(ui, snap);
         ui.separator();
         // Shortened with an ellipsis when the view is narrow; hovering shows all of it.
@@ -683,6 +689,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
+    if view.show_navigation {
+        paint_navigation(ui, &bayleaf_engine::navigation::overlay(&editor.session), &projector, response.rect);
+    }
     let game =
         editor.game_view.size.map_or(bayleaf_render::Viewport::new(width as f32, height as f32), |(w, h)| bayleaf_render::Viewport::new(w as f32, h as f32));
     paint_camera_views(ui, editor, &projector, game, response.rect);
@@ -1433,6 +1442,47 @@ fn paint_skeletons(ui: &egui::Ui, projector: &gizmo::Projector, skeletons: &[(ba
                 painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
                 painter.circle_filled(b, 2.5, t.accent);
             }
+        }
+    }
+}
+
+/// The baked walkable ground as a see-through floor with its edges drawn, and each moving agent's way ahead.
+fn paint_navigation(ui: &egui::Ui, overlay: &bayleaf_engine::navigation::Overlay, projector: &gizmo::Projector, clip: egui::Rect) {
+    let t = crate::theme::tokens(ui);
+    let painter = ui.painter().with_clip_rect(clip);
+    let fill = t.accent.gamma_multiply(0.3);
+    for area in &overlay.areas {
+        let m = projector.relative(bayleaf_core::math::DMat4::from_translation(area.origin));
+        let mut mesh = egui::Mesh::default();
+        for cell in &area.cells {
+            let corners: Option<Vec<egui::Pos2>> = cell.iter().map(|c| projector.project(m.transform_point3(*c))).collect();
+            let Some(corners) = corners else { continue };
+            let first = mesh.vertices.len() as u32;
+            for p in corners {
+                mesh.colored_vertex(p, fill);
+            }
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
+        }
+        painter.add(mesh);
+        for [a, b] in &area.edges {
+            if let (Some(a), Some(b)) = (projector.project(m.transform_point3(*a)), projector.project(m.transform_point3(*b))) {
+                painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
+            }
+        }
+    }
+    for path in &overlay.paths {
+        let points: Vec<egui::Pos2> = path
+            .iter()
+            .filter_map(|p| projector.project(projector.relative(bayleaf_core::math::DMat4::from_translation(*p)).transform_point3(Vec3::ZERO)))
+            .collect();
+        for pair in points.windows(2) {
+            // A dark edge under the line keeps it visible over the floor and over light surfaces.
+            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(3.5, t.backdrop));
+            painter.line_segment([pair[0], pair[1]], egui::Stroke::new(2.0, t.warning));
+        }
+        for p in &points {
+            painter.circle_filled(*p, 3.0, t.warning);
         }
     }
 }

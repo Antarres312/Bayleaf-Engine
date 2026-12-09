@@ -334,13 +334,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
-                if *name == "bakedLightArea" {
-                    let bake = ui
-                        .add(egui::Button::new(tl("Bake Light")))
-                        .on_hover_text(tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"));
-                    if bake.clicked() {
-                        pending = Some(Pending::Command("light.bake", json!({ "id": id })));
-                    }
+                if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
+                    pending = Some(bake);
                 }
                 if *name == "mesh" && !model_morphs.is_empty() {
                     let (made, ended) = morph_rows(ui, t, &model_morphs, morphs.as_ref());
@@ -1501,6 +1496,23 @@ fn preview_rows(ui: &mut egui::Ui, t: &theme::Tokens, preview: &Preview) -> Opti
 /// The rows of a mesh's morph targets: each with its weight, the file's (shown muted) until a
 /// weight of its own holds it, and a button giving a held one back to the animations and the
 /// file. Returns the mesh's new `morphs` when one changed, and whether a drag ended.
+/// The button on a card whose component bakes something from the scene (light, walkable ground):
+/// the bake command to run when it is pressed.
+fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pending> {
+    let (label, hover, command) = match component {
+        "bakedLightArea" => {
+            (tl("Bake Light"), tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"), "light.bake")
+        }
+        "navigationArea" => (
+            tl("Bake Navigation"),
+            tl("Works out where agents can walk inside the box from the scene's colliders and writes it to the baked file"),
+            "navigation.bake",
+        ),
+        _ => return None,
+    };
+    ui.add(egui::Button::new(label)).on_hover_text(hover).clicked().then_some(Pending::Command(command, params))
+}
+
 fn morph_rows(ui: &mut egui::Ui, t: &crate::theme::Tokens, model: &[(String, f32)], held: Option<&Value>) -> (Option<Value>, bool) {
     let mut held: serde_json::Map<String, Value> = held.and_then(Value::as_object).cloned().unwrap_or_default();
     let (mut changed, mut ended) = (false, false);

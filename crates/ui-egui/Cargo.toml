@@ -56,3 +56,5 @@ pollster = { workspace = true }
 png = { workspace = true }
 # The app gets fonts through eframe; headless UI tests need them too.
 egui = { workspace = true, features = ["default_fonts"] }
+# The Navigation Area's card and the Scene view's Navigation overlay need the module built.
+bayleaf-engine = { path = "../engine", default-features = false, features = ["navigation"] }

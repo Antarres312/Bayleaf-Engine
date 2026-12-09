@@ -404,6 +404,26 @@ What a larger 3D scene needs to stay fast and look finished.
   spread along them; meshes bent along them (roads, fences, rails).
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
+  (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the
+  apps). A Navigation Area (a box with Agent Radius, Agent Height, Max Slope, Step Height and Cell
+  Size) bakes with `navigation.bake` or its card's Bake Navigation into `<scene> navigation.bnav`;
+  play bakes in memory when nothing is baked. The approach, from the public literature on
+  heightfield navigation: the still colliders' triangles are cut into the columns of a grid as solid
+  spans; a span's top is walkable where its slope is under Max Slope and the agent's height fits
+  above it; neighbouring floors join when the step between them is under Step Height; a distance
+  field wears the ground back from its edges by the agent's radius. 2D (Flat) areas use one floor per
+  cell of the XY plane, blocked under 2D colliders. Paths are A* over the cells (straight and diagonal
+  steps), pulled tight by walking straight lines across the grid. Navigation Agents steer to the next
+  corner, slow to arrive and avoid each other by looking 1.5 s ahead for the closest approach (with a
+  keep-right rule when head-on). Navigation Links join two points for a jump (crossed in an arc) or a
+  door (walked through, closed when not Open), one way or both. Scripts: `nav_move_to`, `nav_stop`,
+  `nav_status`, `nav_path` and the nodes Find Path, Move To, Stop Moving and Arrived; the commands
+  `navigation.path` and `navigation.agent.moveTo`/`stop`/`get`, and `navigation::move_to` for the
+  behaviour tree's Move To. The Scene view's Navigation switch draws the baked ground and the agents'
+  ways ahead. Still to come: finding a new way when a door closes under an agent; Tile Map solids in
+  2D areas; turned areas (the box follows the object's position and scale, not its rotation);
+  paths across several areas joined at their edges; 2D navigation for platformers (jumps between
+  ledges); agents moved by physics bodies and Characters; obstacles that move.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and

@@ -5552,6 +5552,33 @@ fn a_baked_light_area_s_card_bakes_its_light_into_a_file_it_then_names() {
 }
 
 #[test]
+fn a_navigation_area_s_card_bakes_the_walkable_ground_and_the_scene_view_draws_it() {
+    let (mut harness, dir) = project_harness("bake-navigation");
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let floor = json!({"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]});
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Floor", "components": { "collider": collider, "transform": floor } }), None).unwrap();
+    let made = harness
+        .state_mut()
+        .dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "navigationArea": {"size": [6, 2, 6]} } }), None)
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("yard.bscene") }), None).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    assert!(bayleaf_engine::navigation::overlay(&harness.state().session).areas.is_empty(), "nothing baked yet");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Navigation").click();
+    harness.run();
+    let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::NavigationArea>(id).unwrap().baked.clone();
+    assert!(baked.ends_with(".bnav") && dir.join(&baked).is_file(), "the area names the ground it baked: {baked:?}");
+    let overlay = bayleaf_engine::navigation::overlay(&harness.state().session);
+    assert!(overlay.areas.iter().any(|a| !a.cells.is_empty()), "the baked file holds walkable ground to draw");
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Navigation").click();
+    harness.run();
+    assert!(harness.state().scene_view.show_navigation, "the overlay is on and drawn");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_decal_s_card_lays_an_image_of_the_project() {
     let (mut harness, dir) = project_harness("decal");
     let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
