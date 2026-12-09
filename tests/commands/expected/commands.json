@@ -561,7 +561,7 @@
     "label": "Change Scene Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{lighting?, postProcessing?}: the lighting asset (.blight, relative to the project folder; empty for the engine's light) and the post-processing asset (.bpost; empty for none) the scene uses; returns the settings",
+    "params": "{lighting?, postProcessing?, packs?: [name]}: the lighting asset (.blight, relative to the project folder; empty for the engine's light) and the post-processing asset (.bpost; empty for none) the scene uses, and the content packs it needs (packs the project names; loading the scene loads those not loaded yet first); returns the settings",
     "prompt": "none",
     "enabled": true
   },

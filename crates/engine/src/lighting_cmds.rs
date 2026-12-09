@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "scene.settings.set",
             "Change Scene Settings",
-            "{lighting?, postProcessing?}: the lighting asset (.blight, relative to the project folder; empty for the engine's light) and the post-processing asset (.bpost; empty for none) the scene uses; returns the settings",
+            "{lighting?, postProcessing?, packs?: [name]}: the lighting asset (.blight, relative to the project folder; empty for the engine's light) and the post-processing asset (.bpost; empty for none) the scene uses, and the content packs it needs (packs the project names; loading the scene loads those not loaded yet first); returns the settings",
             Mutates::Scene,
             settings_set,
         ),
@@ -171,6 +171,8 @@ struct SettingsParams {
     lighting: Option<String>,
     #[serde(default, rename = "postProcessing")]
     post_processing: Option<String>,
+    #[serde(default)]
+    packs: Option<Vec<String>>,
 }
 
 fn settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -181,6 +183,19 @@ fn settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     }
     if let Some(post) = p.post_processing {
         settings.post_processing = post.trim().replace('\\', "/");
+    }
+    if let Some(packs) = p.packs {
+        let named = crate::packs::packs_of(session);
+        let mut listed: Vec<String> = Vec::with_capacity(packs.len());
+        for pack in packs {
+            if named.list.iter().all(|d| d.name != pack) {
+                return Err(CommandError::BadParams(format!("the project has no pack named {pack:?}; name it in Project Settings > Packs first")));
+            }
+            if !listed.contains(&pack) {
+                listed.push(pack);
+            }
+        }
+        settings.packs = listed;
     }
     settings.validate().map_err(CommandError::BadParams)?;
     session.scene.set_settings(settings)?;

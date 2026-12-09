@@ -232,11 +232,10 @@ fn game_files(project: &Path, choice: &SceneChoice) -> Result<GameFiles, Command
 
 /// What the game of the project in `project` takes along (relative to the project folder, with `/`),
 /// the scene it starts with, and the scenes it takes along.
-pub(crate) fn taken_along(project: &Path) -> Result<(std::collections::BTreeSet<String>, String, Vec<String>), CommandError> {
+pub(crate) fn taken_along(project: &Path) -> Result<(std::collections::BTreeSet<String>, String, Vec<SceneEntry>), CommandError> {
     let choice = scene_choice(project);
     let files = game_files(project, &choice)?;
-    let scenes = files.scenes.iter().filter(|s| s.included).map(|s| s.path.clone()).collect();
-    Ok((files.used.iter().map(|p| slashed(p)).collect(), choice.start, scenes))
+    Ok((files.used.iter().map(|p| slashed(p)).collect(), choice.start, files.scenes))
 }
 
 /// The `.bscene` paths a JSON file of the game names anywhere in it.

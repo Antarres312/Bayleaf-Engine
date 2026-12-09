@@ -5934,5 +5934,12 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     harness.get_by_label("Tagged with Forest").click();
     harness.run_steps(2);
     assert_eq!(tagged(&mut harness, "art/a.png"), json!([]), "the switch went through pack.tag");
+
+    // The scene's settings list the packs it needs.
+    harness.get_by_label("main scene").click();
+    harness.run_steps(2);
+    harness.get_by_label("Caves, a pack the scene needs").click();
+    harness.run();
+    assert_eq!(harness.state().session.scene().settings().packs, ["Caves"], "the switch went through scene.settings.set");
     std::fs::remove_dir_all(&dir).ok();
 }
