@@ -6393,7 +6393,7 @@ fn the_pack_check_starts_over_in_another_project() {
     let (mut harness, dir) = packs_harness("check-a", &["Forest"]);
     open_pack_settings(&mut harness);
     let found = |harness: &Harness<'static, Editor>, text: &str| harness.query_all_by_label_contains(text).count() > 0;
-    assert!(found(&harness, "No scene uses the pack Forest"), "the check finds the pack no scene uses");
+    assert!(found(&harness, "No scene lists the pack Forest"), "the check finds the pack no scene uses");
 
     let other = std::env::temp_dir().join(format!("bayleaf-ui-packs-check-b-{}", std::process::id()));
     std::fs::remove_dir_all(&other).ok();
@@ -6401,8 +6401,8 @@ fn the_pack_check_starts_over_in_another_project() {
     harness.state_mut().dispatch("pack.create", &json!({ "name": "Caves" }), None);
     harness.run_steps(2);
     assert!(found(&harness, "Name of the pack Caves"), "the other project's packs show");
-    assert!(!found(&harness, "No scene uses the pack Forest"), "what the check found in the first project does not stay");
-    assert!(found(&harness, "No scene uses the pack Caves"), "the check runs again for the other project");
+    assert!(!found(&harness, "No scene lists the pack Forest"), "what the check found in the first project does not stay");
+    assert!(found(&harness, "No scene lists the pack Caves"), "the check runs again for the other project");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&other).ok();
 }
