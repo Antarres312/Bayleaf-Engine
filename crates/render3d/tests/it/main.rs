@@ -950,6 +950,11 @@ fn a_target_without_multisampling_draws_the_same_scene_with_harder_edges() {
     let frame = extract(&scene, camera, OPTIONS);
     let four = gpu.render_with_samples(&frame, 96, 96, 4).unwrap();
     let one = gpu.render_with_samples(&frame, 96, 96, 1).unwrap();
+    if !gpu.supported_samples().contains(&4) {
+        // A device without multisampling (OpenGL) draws a target asked for 4 samples with 1.
+        assert_eq!(four.pixels, one.pixels, "a device without multisampling draws without it");
+        return;
+    }
     let centre = camera_pixel(&frame.camera, Vec3::new(0.0, 0.5, 0.5), 96);
     let light = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
     assert!(light(one.pixel(centre.0, centre.1).unwrap()).abs_diff(light(four.pixel(centre.0, centre.1).unwrap())) <= 6, "the same scene");

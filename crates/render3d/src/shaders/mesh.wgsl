@@ -6,8 +6,8 @@
 
 const PI: f32 = 3.14159265;
 
-@group(1) @binding(0) var shadow_map: texture_depth_2d_array;
-@group(1) @binding(1) var shadow_sampler: sampler_comparison;
+// The shadow map and `shadow_tap`, which reads it (shadow_tap.wgsl, or shadow_tap_gl.wgsl on OpenGL).
+// @shadow_tap
 
 // Images: a sprite's image in t0, or a material's Image nodes by slot. Unused slots hold a white pixel.
 @group(2) @binding(0) var t0: texture_2d<f32>;
@@ -177,7 +177,7 @@ fn shadow_factor(slot: u32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
             let offset = vec2<f32>(f32(x), f32(y)) * globals.shadow_count.y;
-            lit = lit + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, layer, ndc.z - bias);
+            lit = lit + shadow_tap(uv + offset, layer, ndc.z - bias);
         }
     }
     return lit / 9.0;

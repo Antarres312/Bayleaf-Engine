@@ -11,7 +11,7 @@ use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, Placed,
-    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
+    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
 
@@ -95,7 +95,7 @@ impl Path3d {
         let shadow_pipeline = shadow_pipeline(device, &shadow_pass_layout, &shadow_shader);
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf mesh shader"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(DEFAULT_SURFACE).into()),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(device, DEFAULT_SURFACE).into()),
         });
         let layout = layouts.scene;
         let mut pipelines = HashMap::new();
@@ -136,7 +136,7 @@ impl Path3d {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf material shader"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(&material.surface).into()),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(device, &material.surface).into()),
         });
         let samples = self.samples;
         let pipelines = (mesh_pipeline(device, &self.layout, &shader, false, samples), mesh_pipeline(device, &self.layout, &shader, true, samples));
@@ -688,9 +688,10 @@ const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;
 const OUTLINE: vec4<f32> = vec4<f32>(0.0);";
 
-/// The mesh shader with `surface` filled in.
-fn mesh_source(surface: &str) -> String {
-    with_common(&include_str!("shaders/mesh.wgsl").replace("// @surface", surface))
+/// The mesh shader with `surface` filled in, reading the shadow map as `device` can.
+fn mesh_source(device: &wgpu::Device, surface: &str) -> String {
+    let shadow_tap = if shadow_compare_in_shader(device) { include_str!("shaders/shadow_tap_gl.wgsl") } else { include_str!("shaders/shadow_tap.wgsl") };
+    with_common(&include_str!("shaders/mesh.wgsl").replace("// @shadow_tap", shadow_tap).replace("// @surface", surface))
 }
 
 fn material_key(item: &DrawItem) -> u64 {

@@ -15,7 +15,7 @@ use crate::material::CompiledMaterial;
 pub use crate::extract::item_bounds;
 pub use crate::gpu::{
     DEPTH_FORMAT, Globals, GpuMesh, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Light2dRaw, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, SHADOW_FORMAT,
-    TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
+    TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 pub use crate::mesh::Vertex;
 

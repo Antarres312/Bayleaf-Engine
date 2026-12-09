@@ -224,17 +224,18 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType, multisample
 }
 
 impl Post {
-    /// For a target of `samples` per pixel: its depth is read multisampled, or plain with 1 sample.
+    /// For a target of `samples` per pixel: its depth is read multisampled, or plain with 1 sample, and
+    /// as unfilterable floats rather than as a depth texture, which the OpenGL backend cannot load from.
     pub(crate) fn new(device: &wgpu::Device, globals_layout: &wgpu::BindGroupLayout, shader_source: String, samples: u32) -> Self {
         let multisampled = samples > 1;
-        let shader_source = if multisampled { shader_source } else { shader_source.replace("texture_depth_multisampled_2d", "texture_depth_2d") };
+        let shader_source = if multisampled { shader_source } else { shader_source.replace("texture_multisampled_2d<f32>", "texture_2d<f32>") };
         let float = wgpu::TextureSampleType::Float { filterable: true };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf post layout"),
             entries: &[
                 texture_entry(0, float, false),
                 texture_entry(1, float, false),
-                texture_entry(2, wgpu::TextureSampleType::Depth, multisampled),
+                texture_entry(2, wgpu::TextureSampleType::Float { filterable: false }, multisampled),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,

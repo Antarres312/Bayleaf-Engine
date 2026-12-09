@@ -23,7 +23,8 @@ struct Post {
 
 @group(1) @binding(0) var scene_color: texture_2d<f32>;
 @group(1) @binding(1) var bloom: texture_2d<f32>;
-@group(1) @binding(2) var scene_depth: texture_depth_multisampled_2d;
+// The depth read as plain numbers: GLSL (OpenGL, WebGL) cannot load texels from a depth texture.
+@group(1) @binding(2) var scene_depth: texture_multisampled_2d<f32>;
 @group(1) @binding(3) var post_sampler: sampler;
 @group(1) @binding(4) var<uniform> post: Post;
 // N squares of N by N side by side: blue picks the square, red runs across it and green down it.
@@ -100,7 +101,7 @@ fn graded(hdr: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
 fn depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(scene_depth));
     let p = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
-    return textureLoad(scene_depth, p, 0);
+    return textureLoad(scene_depth, p, 0).x;
 }
 
 // The world position a depth stands for at `uv`.

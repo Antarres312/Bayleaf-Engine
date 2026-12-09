@@ -25,8 +25,12 @@ pub const SAMPLE_COUNTS: [u32; 4] = [1, 2, 4, 8];
 
 /// The sample counts `device` can draw the scene with, fewest first: those of [`SAMPLE_COUNTS`] its
 /// adapter has for the scene's colour and depth, or 1 and 4 (every GPU's) when the device was made
-/// without `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`.
+/// without `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`. On OpenGL only 1: post-processing reads the
+/// scene's depth, and wgpu's OpenGL backend (and WebGL always) cannot read a multisampled texture.
 pub fn supported_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
+    if is_gl(device) {
+        return vec![1];
+    }
     if !device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
         return vec![1, DEFAULT_SAMPLES];
     }
@@ -40,6 +44,13 @@ pub fn supported_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<
 pub fn usable_samples(asked: u32, supported: &[u32]) -> u32 {
     supported.iter().copied().filter(|&n| n <= asked).max().unwrap_or(1)
 }
+
+/// The count `device` draws a target or renderer asked for `asked` samples with: as
+/// [`usable_samples`] gives from [`SAMPLE_COUNTS`], and 1 on OpenGL ([`supported_samples`]).
+fn device_samples(device: &wgpu::Device, asked: u32) -> u32 {
+    if is_gl(device) { 1 } else { usable_samples(asked, &SAMPLE_COUNTS) }
+}
+
 /// The selection mask: one channel, set where a selected shape is.
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
@@ -212,9 +223,10 @@ impl RenderTarget {
     }
 
     /// A target drawn with `samples` per pixel (multisampling): 1 for none. A count not in
-    /// [`SAMPLE_COUNTS`] becomes the next one below it; the device must have it ([`supported_samples`]).
+    /// [`SAMPLE_COUNTS`] becomes the next one below it, and on OpenGL 1; the device must have it
+    /// ([`supported_samples`]).
     pub fn with_samples(device: &wgpu::Device, width: u32, height: u32, samples: u32) -> Self {
-        let samples = usable_samples(samples, &SAMPLE_COUNTS);
+        let samples = device_samples(device, samples);
         let (width, height) = (width.max(1), height.max(1));
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = |label, format, samples, usage| {
@@ -380,7 +392,7 @@ impl Renderer {
     /// A renderer for targets of `samples` per pixel. [`Self::render`] makes it again for a target
     /// of another count.
     pub fn with_samples(device: &wgpu::Device, samples: u32, paths: &[PathMaker]) -> Self {
-        let samples = usable_samples(samples, &SAMPLE_COUNTS);
+        let samples = device_samples(device, samples);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bayleaf globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -492,7 +504,11 @@ impl Renderer {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: if shadow_compare_in_shader(device) {
+                            wgpu::TextureSampleType::Float { filterable: false }
+                        } else {
+                            wgpu::TextureSampleType::Depth
+                        },
                         view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
@@ -788,8 +804,8 @@ impl Renderer {
         let image_bytes = self
             .textures
             .values()
-            .map(|image| {
-                let texture = &image.texture;
+            .flat_map(|image| std::iter::once(&image.texture).chain(&image.color_copy))
+            .map(|texture| {
                 // The first level's bytes (a quarter or an eighth of four a pixel when compressed),
                 // and a third more for the smaller copies.
                 let first = texture.format().theoretical_memory_footprint(texture.size());
@@ -811,7 +827,7 @@ impl Renderer {
     /// image: a picture drawn on the GPU each frame (an interface standing in the world). Image
     /// groups made with an earlier texture of that id are made again.
     pub fn set_texture(&mut self, id: u64, texture: wgpu::Texture, view: wgpu::TextureView) {
-        self.textures.insert(id, GpuImage { texture, color: view.clone(), raw: view });
+        self.textures.insert(id, GpuImage { texture, color_copy: None, color: view.clone(), raw: view });
         self.texture_groups.retain(|key, _| !key.0.contains(&id));
     }
 
@@ -1129,9 +1145,12 @@ pub fn shadow_map(
     layers: u32,
 ) -> (wgpu::BindGroup, Vec<wgpu::TextureView>) {
     let layers = layers.max(1);
+    // OpenGL guesses how a texture is read from its layers: one as a plain image, a multiple of six
+    // as cube maps. The shapes read an array, so there the map gets a layer more when it needs one.
+    let made = if is_gl(device) && (layers == 1 || layers.is_multiple_of(6)) { layers + 1 } else { layers };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("bayleaf shadow map"),
-        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: made },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -1178,6 +1197,19 @@ fn globals_for(frame: &Frame) -> Globals {
     globals.grid_axes = [(-origin.z) as f32, (-origin.x) as f32, 0.0, 0.0];
     globals.origin = origin.as_vec3().extend(0.0).to_array();
     globals
+}
+
+/// Whether the shapes read the shadow map's depths as plain numbers and compare them themselves,
+/// rather than with the comparison sampler: on OpenGL (and WebGL), where some drivers (seen on AMD)
+/// offer the extension that sampling a layer of a depth map array at a set level needs, and then
+/// refuse the shader that uses it. The shader's comparison gives the same light as the sampler's.
+pub fn shadow_compare_in_shader(device: &wgpu::Device) -> bool {
+    is_gl(device)
+}
+
+/// Whether `device` draws with OpenGL (or WebGL), which some of the drawing works around.
+fn is_gl(device: &wgpu::Device) -> bool {
+    device.adapter_info().backend == wgpu::Backend::Gl
 }
 
 /// The comparison sampler shadow maps are read with.
@@ -1529,24 +1561,37 @@ fn upload_image(device: &wgpu::Device, queue: &wgpu::Queue, image: &bayleaf_asse
         }
     };
     let (raw_format, color_format) = formats;
-    let texture = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some("bayleaf image"),
-            size: wgpu::Extent3d { width: image.width.max(1), height: image.height.max(1), depth_or_array_layers: 1 },
-            mip_level_count: levels.max(1),
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: raw_format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: if color_format == raw_format { &[] } else { std::slice::from_ref(&color_format) },
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &data,
-    );
-    let view = |format| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
-    let (color, raw) = (view(color_format), view(raw_format));
-    GpuImage { texture, color, raw }
+    let upload = |format, view_formats: &[wgpu::TextureFormat]| {
+        device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("bayleaf image"),
+                size: wgpu::Extent3d { width: image.width.max(1), height: image.height.max(1), depth_or_array_layers: 1 },
+                mip_level_count: levels.max(1),
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &data,
+        )
+    };
+    // OpenGL cannot view a texture in another format: there the colour view reads a copy of its own.
+    let (texture, color_copy) = if color_format == raw_format {
+        (upload(raw_format, &[]), None)
+    } else if is_gl(device) {
+        (upload(raw_format, &[]), Some(upload(color_format, &[])))
+    } else {
+        (upload(raw_format, std::slice::from_ref(&color_format)), None)
+    };
+    let raw = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let color = match &color_copy {
+        Some(copy) => copy.create_view(&wgpu::TextureViewDescriptor::default()),
+        None => texture.create_view(&wgpu::TextureViewDescriptor { format: Some(color_format), ..Default::default() }),
+    };
+    GpuImage { texture, color_copy, color, raw }
 }
 
 /// A model on the GPU.
@@ -1639,6 +1684,8 @@ const FLAT_NORMAL: u64 = 2;
 /// An image on the GPU: one texture, read through two views, as colour and as plain numbers.
 struct GpuImage {
     texture: wgpu::Texture,
+    /// The colour view's own copy, where the device cannot view `texture` in another format.
+    color_copy: Option<wgpu::Texture>,
     color: wgpu::TextureView,
     raw: wgpu::TextureView,
 }
