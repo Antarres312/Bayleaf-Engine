@@ -5710,3 +5710,77 @@ fn shift_ctrl_and_alt_reach_the_game_as_held_keys() {
     harness.state_mut().dispatch("play.stop", &json!({}), None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The highest ground of object `id`'s Terrain, in world Y.
+fn terrain_highest(harness: &mut Harness<'static, Editor>, id: bayleaf_core::StableId) -> f64 {
+    let read = harness.state_mut().dispatch("terrain.get", &json!({ "id": id }), None).unwrap();
+    read["highest"].as_f64().unwrap()
+}
+
+#[test]
+fn a_terrain_card_makes_its_height_map_and_sculpts_without_a_mouse() {
+    let (mut harness, dir) = project_harness("terrain-card");
+    let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "terrain": {} } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Make Height Map").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let heights = harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Terrain>(id).unwrap().heights.clone();
+    assert!(!heights.is_empty() && dir.join(&heights).is_file(), "a height map beside the scene: {heights:?} ({})", harness.state().status);
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "flat at first");
+    harness.get_by_label("Sculpt Middle").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the middle is raised ({})", harness.state().status);
+    assert!(harness.query_by_label_contains("Sculpted: Raise").is_some(), "what happened is read out");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "undo flattens it again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_dragging_sculpt_terrain_over_the_ground_raises_it_in_one_step() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-terrain-drag-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 65, "size": [32, 32], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = false;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 12.0);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Paint Terrain").is_some() && harness.query_by_label("Paint Scatter").is_none(), "a Terrain's brushes, and no Scatter's");
+    harness.get_by_label("Sculpt Terrain").click();
+    // A small brush, so the drag is several dabs.
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let (from, to) = (view.center() - egui::vec2(240.0, 0.0), view.center() + egui::vec2(240.0, 0.0));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=8 {
+        harness.hover_at(from + (to - from) * (step as f32 / 8.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    keep_for_review(&picture(&mut harness), "scene-sculpt-terrain");
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the drag raised the ground ({})", harness.state().status);
+    assert_eq!(harness.state().selected, Some(id), "sculpting does not change the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "the stroke is one undo step");
+    harness.get_by_label("Move Tool").click();
+    harness.run_steps(2);
+    assert!(harness.state().scene_view.terrain_tool.is_none(), "a handle tool ends sculpting");
+    std::fs::remove_dir_all(&dir).ok();
+}
