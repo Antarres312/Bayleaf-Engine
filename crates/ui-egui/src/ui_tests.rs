@@ -3423,13 +3423,229 @@ fn the_game_text_panel_edits_texts_by_language_and_says_which_are_missing() {
     assert!(read().texts.contains_key("menu.quit"), "{}", harness.state().status);
     assert!(harness.get_by_label("menu.quit in en, missing").is_focused());
 
-    // Only Missing leaves the keys with a gap; Remove takes a key out of the table.
+    // Only Missing leaves the keys with a gap; Remove takes a key out of the table, once confirmed.
     harness.get_by_label("Only Missing").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Key menu.start").is_none(), "every text of menu.start is there");
     harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove Key menu.quit, which cannot be undone").click();
     harness.run_steps(3);
     assert!(!read().texts.contains_key("menu.quit"), "{}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project with English and the languages `extra`, and a text table `menu.btext` holding `texts`
+/// (key, language, text), open in the Game Text panel. Gives the project's folder and the table.
+fn game_text(harness: &mut Harness<'static, Editor>, name: &str, extra: &[&str], texts: &[(&str, &str, &str)]) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    for language in extra {
+        harness.state_mut().dispatch("text.language.add", &json!({ "language": language }), None);
+    }
+    let mut table = bayleaf_engine::scene::text::TextTable::default();
+    for (key, language, text) in texts {
+        table.set(key, language, text);
+    }
+    let file = dir.join("menu.btext");
+    table.save(&file).unwrap();
+    harness.state_mut().open_game_text(&file);
+    harness.run_steps(2);
+    (dir, file)
+}
+
+fn game_text_of(file: &std::path::Path, key: &str, language: &str) -> Option<String> {
+    bayleaf_engine::scene::text::TextTable::load(file).unwrap().get(key, language).map(str::to_owned)
+}
+
+#[test]
+fn a_game_text_cell_takes_what_the_table_holds_and_keeps_a_text_that_could_not_be_written() {
+    use bayleaf_engine::scene::text::MAX_TEXT;
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-bytes", &["pl", "de"], &[("menu.start", "en", "Start")]);
+
+    // Each of these letters takes two bytes: fewer characters than the table's limit, more bytes.
+    let typed = "\u{142}".repeat(3000);
+    assert!(typed.chars().count() < MAX_TEXT && typed.len() > MAX_TEXT);
+    harness.get_by_label("menu.start in pl, missing").click();
+    harness.run();
+    harness.get_by_label("menu.start in pl, missing").type_text(&typed);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let stored = game_text_of(&file, "menu.start", "pl").unwrap_or_default();
+    assert!(!stored.is_empty() && stored.len() <= MAX_TEXT && typed.starts_with(&stored), "{}", harness.state().status);
+
+    // A text that cannot be written (its language went meanwhile) stays in its cell, which says so.
+    harness.get_by_label("menu.start in de, missing").click();
+    harness.run();
+    harness.get_by_label("menu.start in de, missing").type_text("Spielen");
+    harness.run();
+    harness.state_mut().dispatch("text.language.remove", &json!({ "language": "de" }), None);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "de"), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "de" }), None);
+    harness.run_steps(2);
+    harness.get_by_label("menu.start in de, not written").click();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "de").as_deref(), Some("Spielen"), "written once it can be: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn removing_a_game_text_key_asks_first_and_escape_keeps_it() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-remove", &[], &[("menu.quit", "en", "Quit"), ("menu.start", "en", "Start")]);
+    let has = |key: &str| bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.contains_key(key);
+    let confirm = "Remove Key menu.quit, which cannot be undone";
+
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    assert!(has("menu.quit"), "Remove asks first");
+    assert!(harness.get_by_label(confirm).is_focused(), "the confirm button takes the keyboard");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(has("menu.quit"), "Escape keeps the key");
+    assert!(harness.query_by_label(confirm).is_none(), "and closes the question");
+    assert!(harness.get_by_label("Remove key menu.quit").is_focused(), "and gives Remove the keyboard back");
+
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label(confirm).click();
+    harness.run_steps(3);
+    assert!(!has("menu.quit") && has("menu.start"), "{}", harness.state().status);
+    assert!(harness.get_by_label("Remove key menu.start").is_focused(), "the row now in its place takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_game_text_cell_writes_only_what_was_typed_in_it() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-outside", &["pl"], &[("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")]);
+
+    // The cell has the keyboard while the table changes elsewhere; leaving it untouched writes nothing.
+    harness.get_by_label("menu.start in pl").click();
+    harness.run();
+    let mut table = bayleaf_engine::scene::text::TextTable::load(&file).unwrap();
+    table.set("menu.start", "pl", "Zagraj");
+    table.save(&file).unwrap();
+    harness.state_mut().game_text_view.stale();
+    harness.run_steps(2);
+    harness.get_by_label("Search").click();
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "pl").as_deref(), Some("Zagraj"), "the change made elsewhere stays");
+
+    // Escape leaves a cell and a key as they were.
+    harness.get_by_label("menu.start in en").click();
+    harness.run();
+    harness.get_by_label("menu.start in en").type_text("Strat");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "en").as_deref(), Some("Start"), "Escape keeps the text");
+    harness.get_by_label("Key menu.start").click();
+    harness.run();
+    harness.get_by_label("Key menu.start").type_text("x");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "en").as_deref(), Some("Start"), "Escape keeps the key's name: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_game_text_panel_lets_go_of_a_table_of_another_project() {
+    let mut harness = harness();
+    let (dir, _) = game_text(&mut harness, "game-text-project-a", &[], &[("menu.start", "en", "Start")]);
+    assert!(harness.query_by_label("Key menu.start").is_some());
+    let other = std::env::temp_dir().join(format!("bayleaf-ui-game-text-project-b-{}", std::process::id()));
+    std::fs::remove_dir_all(&other).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": other }), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "pl" }), None);
+    harness.run_steps(2);
+    assert!(harness.state().game_text_view.path.is_none(), "the table belongs to the other project");
+    assert!(harness.query_by_label("Key menu.start").is_none() && harness.query_by_label("menu.start in pl, missing").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn game_text_keeps_the_keyboard_where_the_person_is() {
+    let mut harness = harness();
+    let texts = [("a.one", "en", "One"), ("b.two", "en", "Two"), ("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")];
+    let (dir, file) = game_text(&mut harness, "game-text-focus", &["pl"], &texts);
+
+    // A key added while the search hides it does not take the keyboard when the search lets it show.
+    harness.get_by_label("Search").click();
+    harness.run();
+    harness.get_by_label("Search").type_text("menu");
+    harness.run();
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("hud.score");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.contains_key("hud.score"), "{}", harness.state().status);
+    harness.get_by_label("Search").click();
+    harness.run();
+    for _ in 0.."menu".len() {
+        harness.key_press(egui::Key::Backspace);
+    }
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Key hud.score").is_some(), "the new key shows");
+    assert!(harness.get_by_label("Search").is_focused(), "the search keeps the keyboard");
+
+    // A key renamed with Tab: its row's next cell keeps the keyboard under the new name.
+    harness.get_by_label("Key menu.start").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("Key menu.start").type_text("menu.play");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert_eq!(game_text_of(&file, "menu.play", "en").as_deref(), Some("Start"), "{}", harness.state().status);
+    assert!(harness.get_by_label("menu.play in en").is_focused(), "the renamed row keeps the keyboard");
+
+    // With Only Missing, filling a row's last gap takes the row away; the row now in its place
+    // takes the keyboard.
+    harness.get_by_label("Only Missing").click();
+    harness.run_steps(2);
+    harness.get_by_label("a.one in pl, missing").click();
+    harness.run();
+    harness.get_by_label("a.one in pl, missing").type_text("Jeden");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert_eq!(game_text_of(&file, "a.one", "pl").as_deref(), Some("Jeden"), "{}", harness.state().status);
+    assert!(harness.query_by_label("Key a.one").is_none(), "every text of a.one is there");
+    assert!(harness.get_by_label("Remove key b.two").is_focused(), "the next row takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_game_text_table_draws_the_rows_in_view_and_the_keyboard_reaches_every_row() {
+    let mut harness = harness();
+    let keys: Vec<String> = (0..500).map(|n| format!("key.{n:03}")).collect();
+    let texts: Vec<(&str, &str, &str)> = keys.iter().map(|k| (k.as_str(), "en", "Text")).collect();
+    let (dir, _) = game_text(&mut harness, "game-text-long", &[], &texts);
+    let drawn = harness.query_all_by_label_contains("Key key.").count();
+    assert!(drawn > 0 && drawn < keys.len(), "{drawn} of {} rows drawn", keys.len());
+
+    // Tab goes on past the rows drawn at first: each row is a key, a text and Remove.
+    harness.get_by_label("Key key.000").click();
+    harness.run();
+    let past = drawn + 3;
+    for _ in 0..past * 3 {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+    }
+    assert!(harness.get_by_label(&format!("Key key.{past:03}")).is_focused(), "a row not drawn at first");
+
+    // A key added at the end takes the keyboard, its row scrolled into view.
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("zz.last");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(harness.get_by_label("zz.last in en, missing").is_focused(), "{}", harness.state().status);
     std::fs::remove_dir_all(&dir).ok();
 }
 

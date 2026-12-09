@@ -1001,8 +1001,9 @@ impl Editor {
         self.show_panel(Panel::Interface);
     }
 
+    /// Opens a game text table in the Game Text panel, opening the panel when it is closed.
     pub(crate) fn open_game_text(&mut self, path: &std::path::Path) {
-        self.game_text_view = game_text_view::GameTextView::open(path);
+        self.game_text_view = game_text_view::GameTextView::open(path, self.session.project_dir());
         self.show_panel(Panel::GameText);
     }
 

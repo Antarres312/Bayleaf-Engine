@@ -219,13 +219,19 @@ pub(crate) fn tag(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) 
 /// Paints zebra stripes behind `rows` into a shape slot reserved before the rows were drawn, unless
 /// the personalization has them off.
 pub(crate) fn stripes(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rows: impl Iterator<Item = egui::Rect>, x: egui::Rangef) {
+    stripes_from(ui, slot, 0, rows, x);
+}
+
+/// As [`stripes`], for rows counted from `first`: a list that draws only the rows in view keeps
+/// each row's stripe as it scrolls.
+pub(crate) fn stripes_from(ui: &egui::Ui, slot: egui::layers::ShapeIdx, first: usize, rows: impl Iterator<Item = egui::Rect>, x: egui::Rangef) {
     if !crate::personalization::current(ui.ctx()).stripes {
         return;
     }
     let t = tokens(ui);
     let shapes: Vec<egui::Shape> = rows
         .enumerate()
-        .filter(|(i, _)| i % 2 == 1)
+        .filter(|(i, _)| (first + i) % 2 == 1)
         .map(|(_, r)| egui::Shape::rect_filled(egui::Rect::from_x_y_ranges(x, r.y_range()), 0.0, t.stripe))
         .collect();
     ui.painter().set(slot, egui::Shape::Vec(shapes));
