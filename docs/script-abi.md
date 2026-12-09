@@ -192,6 +192,21 @@ start. A file the project lacks, or a field its shape lacks, reads as nothing (`
 `data(path)` and `property_data(name)` give a `Data`, whose `number`, `whole`, `flag`, `vector`,
 `text`, `data`, `len`, `number_at`, `text_at`, `key_at`, `number_for` and `text_for` read fields.
 
+### Game text
+
+The game's own words in its languages live in text tables (`.btext`): keys such as `menu.start`,
+each with a text per language code. Play reads every table of the project when it starts, and a
+key means the same text whichever table holds it. The game plays in one of the project's languages
+(the Game Text panel's Languages): the player's choice from an earlier play, else the system's
+language (or one of its family) when the project offers it, else the default language.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `text_get` | `(key_ptr: i32, key_len: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the key's text in the language the game plays in (else the default language's, else the key itself) and returns its full length. Placeholders (`{name}`) are left as written. A key over 128 bytes is a fault. Rust: `game_text`, `game_text_with` (fills placeholders, as interfaces do) |
+| `language_get` | `(out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the code of the language the game plays in (`en`, `pt-BR`) and returns its full length. Rust: `language` |
+| `language_at` | `(index: i32, out: i32, cap: i32) -> i32` | the project's language at `index` (0 up, in Project Settings' order), as `language_get` writes it; `-1` past the last. Rust: `languages` |
+| `language_set` | `(ptr: i32, len: i32) -> i32` | plays in that language from now on (game text and interfaces follow at once, and the game keeps the choice for its next plays); `1` when the project offers it (in any letter case), else `0` and nothing changes. A code over 35 bytes is a fault. Rust: `set_language` |
+
 Besides number, whole, bool, vector, color, text and object, a property (and a field) may be of
 type `prefab`, `sound`, `material` or `data`: a path from the project folder of a file of that kind
 (`.bprefab`, a sound, `.bmaterial`, `.bdata`), or `""` for none. Scripts read it as text
