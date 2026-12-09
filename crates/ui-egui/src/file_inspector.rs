@@ -151,6 +151,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut solid_tile = None;
     let mut tile_normal = None;
     let mut make_sheet = None;
+    let mut pack_changes = Vec::new();
     let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
@@ -391,7 +392,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 });
             });
         }
+        // The packs it is tagged with, for a file of the project.
+        if file.path.is_file()
+            && let Ok(relative) = file.path.strip_prefix(&base)
+        {
+            ui.add_space(theme::SECTION_GAP);
+            pack_changes = crate::packs_view::file_section(editor, ui, t, &relative.to_string_lossy().replace('\\', "/"));
+        }
     });
+    crate::packs_view::apply(editor, pack_changes);
 
     // An edited Input Map is saved; its new time on disk is taken, so the edits are not read back.
     if let Some(asset) = save_input

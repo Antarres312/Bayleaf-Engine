@@ -22,6 +22,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let post_current = editor.session.scene().settings().post_processing.clone();
     let post_files = editor.project.post_files();
     let (mut post_chosen, mut post_edit, mut post_make) = (None, false, false);
+    crate::packs_view::refresh(editor);
+    let project_packs: Vec<String> = editor.packs.packs.list.iter().map(|p| p.name.clone()).collect();
+    let scene_packs = editor.session.scene().settings().packs.clone();
+    let mut packs_chosen: Option<Vec<String>> = None;
     theme::headed(t, "Scene Settings")
         .about(tl("Lighting: the sky, the light around everything, fog and a sun for scenes without one. Scenes that name the same lighting file share it."))
         .show(ui, |ui| {
@@ -53,6 +57,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 });
             });
             post_row(ui, t, &post_current, &post_files, &mut post_chosen, &mut post_edit, &mut post_make);
+            packs_chosen = packs_row(ui, t, &project_packs, &scene_packs);
             if !current.is_empty() && !base.join(&current).is_file() {
                 ui.label(
                     egui::RichText::new(tf("Warning: {file} is not there, so the scene shows the engine's light.", &[("file", &current)])).color(t.warning),
@@ -61,6 +66,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         });
     if let Some(lighting) = chosen {
         editor.dispatch("scene.settings.set", &json!({ "lighting": lighting }), None);
+    }
+    if let Some(packs) = packs_chosen {
+        editor.dispatch("scene.settings.set", &json!({ "packs": packs }), None);
     }
     if let Some(post) = post_chosen {
         editor.dispatch("scene.settings.set", &json!({ "postProcessing": post }), None);
@@ -77,6 +85,38 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if make {
         new_lighting(editor);
     }
+}
+
+/// The packs the scene needs, one switch for each pack the project names (and one for a pack the
+/// scene lists that the project no longer names, to take it off); returns the new list when one is
+/// switched.
+fn packs_row(ui: &mut egui::Ui, t: &theme::Tokens, project: &[String], listed: &[String]) -> Option<Vec<String>> {
+    let unknown = listed.iter().filter(|p| !project.contains(p));
+    let shown: Vec<String> = project.iter().cloned().chain(unknown.cloned()).collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let mut chosen = None;
+    row(ui, t, "Packs", |ui, label, _| {
+        ui.horizontal_wrapped(|ui| {
+            for pack in &shown {
+                let mut on = listed.contains(pack);
+                let response = ui.checkbox(&mut on, pack.as_str()).labelled_by(label).on_hover_text(tl("Loading the scene loads the packs it needs first"));
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tf("{pack}, a pack the scene needs", &[("pack", pack)])));
+                if response.changed() {
+                    let mut list: Vec<String> = listed.iter().filter(|p| *p != pack).cloned().collect();
+                    if on {
+                        list.push(pack.clone());
+                    }
+                    chosen = Some(list);
+                }
+                if !project.contains(pack) {
+                    ui.label(egui::RichText::new(tl("(not named by the project)")).small().color(t.warning));
+                }
+            }
+        });
+    });
+    chosen
 }
 
 /// Makes a lighting asset beside the scene (or in the project folder) and lets the scene use it.

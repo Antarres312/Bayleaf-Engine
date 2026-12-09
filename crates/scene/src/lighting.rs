@@ -204,7 +204,15 @@ pub struct SceneSettings {
     /// camera's own comes first.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_processing: String,
+    /// The content packs the scene needs, by name (the project names them): loading the scene
+    /// loads those not loaded yet first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
 }
+
+/// Most packs a scene lists, and the longest name of one.
+pub const MAX_SCENE_PACKS: usize = 256;
+pub const MAX_PACK_NAME: usize = 64;
 
 /// Whether `path` is empty or a short path of a file with `extension`.
 pub(crate) fn file_path(field: &str, path: &str, extension: &str) -> Result<(), String> {
@@ -222,6 +230,18 @@ impl SceneSettings {
 
     pub fn validate(&self) -> Result<(), String> {
         file_path("lighting", &self.lighting, EXTENSION)?;
-        file_path("postProcessing", &self.post_processing, crate::post::EXTENSION)
+        file_path("postProcessing", &self.post_processing, crate::post::EXTENSION)?;
+        if self.packs.len() > MAX_SCENE_PACKS {
+            return Err(format!("a scene lists at most {MAX_SCENE_PACKS} packs"));
+        }
+        for (n, pack) in self.packs.iter().enumerate() {
+            if pack.trim().is_empty() || pack.chars().count() > MAX_PACK_NAME {
+                return Err(format!("packs names a pack with an empty or too long name ({pack:?})"));
+            }
+            if self.packs[..n].contains(pack) {
+                return Err(format!("packs lists {pack} twice"));
+            }
+        }
+        Ok(())
     }
 }

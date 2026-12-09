@@ -50,6 +50,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
+        json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
         json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
         json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),
         json!({"id": real, "layer": -1, "points": [], "radius": 0, "count": 1_000_000_000_u64, "erase": "yes"}),

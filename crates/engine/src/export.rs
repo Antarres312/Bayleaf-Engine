@@ -22,13 +22,13 @@ use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, not_playing, pa
 /// values are written.
 pub const GAME_FOLDER: &str = "game";
 
-/// File extensions a game uses: projects, scenes, prefabs, terrain height maps, materials, scripts,
-/// input maps, models, images and sounds. Other files stay behind.
+/// File extensions a game uses: projects, scenes, prefabs, materials, scripts, input maps, models,
+/// interfaces, animation states, behaviour trees, timelines, tile sets, baked light, enums, navigation, terrain height maps,
+/// images and sounds. Other files stay behind.
 const GAME_EXTENSIONS: &[&str] = &[
     crate::project_cmds::PROJECT_EXTENSION,
     bayleaf_scene::doc::EXTENSION,
     crate::prefab_cmds::PREFAB_EXTENSION,
-    bayleaf_scene::terrain::EXTENSION,
     "bmaterial",
     bayleaf_script::VISUAL_EXTENSION,
     "wasm",
@@ -46,6 +46,14 @@ const GAME_EXTENSIONS: &[&str] = &[
     bayleaf_render::assets::import::SETTINGS_EXTENSION,
     bayleaf_interface::LAYOUT_EXTENSION,
     bayleaf_interface::STYLE_EXTENSION,
+    "banim",
+    "bbehaviour",
+    bayleaf_scene::timeline::EXTENSION,
+    bayleaf_scene::tiles::EXTENSION,
+    bayleaf_scene::baked::EXTENSION,
+    bayleaf_scene::enums::EXTENSION,
+    "bnav",
+    bayleaf_scene::terrain::EXTENSION,
 ];
 
 /// Folders whose files a game does not need: build output, saved values and version control.
@@ -223,6 +231,14 @@ fn game_files(project: &Path, choice: &SceneChoice) -> Result<GameFiles, Command
     Ok(GameFiles { used, left, scenes })
 }
 
+/// What the game of the project in `project` takes along (relative to the project folder, with `/`),
+/// the scene it starts with, and the scenes it takes along.
+pub(crate) fn taken_along(project: &Path) -> Result<(std::collections::BTreeSet<String>, String, Vec<SceneEntry>), CommandError> {
+    let choice = scene_choice(project);
+    let files = game_files(project, &choice)?;
+    Ok((files.used.iter().map(|p| slashed(p)).collect(), choice.start, files.scenes))
+}
+
 /// The `.bscene` paths a JSON file of the game names anywhere in it.
 fn named_scenes(path: &Path) -> Vec<String> {
     fn walk(value: &Value, found: &mut Vec<String>) {
@@ -299,8 +315,23 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     // modules of the scripts built in are not needed.
     let natives = crate::native_export::sources(&project, &files);
     let left_out: Vec<PathBuf> = if mode == ScriptMode::Native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
-    let game = crate::pack::pack(&packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out)?);
+    let (base, named) = split_packs(&project, packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out)?)?;
+    let game = crate::pack::pack(&base);
     std::fs::create_dir_all(&out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
+    // Each named pack in a file of its own; the report lists every pack, largest first.
+    let mut packs_report = vec![pack_report(crate::packs::BASE, crate::pack::PACK_FILE, game.len(), &base)];
+    if !named.is_empty() {
+        let folder = out.join(crate::pack::PACKS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = folder.display(), e = e)))?;
+        for (pack_name, pack_files) in &named {
+            let file = format!("{pack_name}.{}", crate::pack::PACK_EXTENSION);
+            let bytes = crate::pack::pack(pack_files);
+            let path = folder.join(&file);
+            std::fs::write(&path, &bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+            packs_report.push(pack_report(pack_name, &format!("{}/{file}", crate::pack::PACKS_FOLDER), bytes.len(), pack_files));
+        }
+    }
+    packs_report.sort_by(|a, b| b["bytes"].as_u64().cmp(&a["bytes"].as_u64()));
     let program = out.join(format!("{name}{}", if platform == Platform::Windows { ".exe" } else { "" }));
     // The plain player, or (native mode) one built with the game's Rust scripts in it.
     let mut pending = None;
@@ -352,7 +383,46 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
         "skipped": shown(&left),
         "native": if mode == ScriptMode::Native { natives.iter().map(|s| s.module.clone()).collect::<Vec<_>>() } else { Vec::new() },
         "build": pending,
+        "packs": packs_report,
     }))
+}
+
+/// Files of the game with their bytes, by their path relative to it.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// The game's files split into its packs: the base pack's, and each named pack's (a file two packs
+/// hold that neither builds on goes into both). Every file in the base when the project names no pack.
+type Split = (Files, Vec<(String, Files)>);
+
+fn split_packs(project: &Path, packed: Files) -> Result<Split, CommandError> {
+    let packs =
+        crate::project_cmds::project_file_in(project).and_then(|f| crate::project_cmds::ProjectFile::read(&f).ok()).map(|p| p.packs).unwrap_or_default();
+    if packs.list.is_empty() {
+        return Ok((packed, Vec::new()));
+    }
+    let game = crate::packs::game(project)?;
+    let plan = crate::packs::plan(project, &packs, &game, &crate::packs::scene_packs(project, &game.start));
+    let mut named: Vec<(String, Files)> = plan.packs.iter().map(|p| (p.name.clone(), Vec::new())).collect();
+    let mut base = Vec::new();
+    for (path, bytes) in packed {
+        let holders: Vec<usize> = plan.packs.iter().enumerate().filter(|(_, p)| p.holds.contains(&path)).map(|(n, _)| n).collect();
+        if plan.base.contains(&path) || holders.is_empty() {
+            base.push((path, bytes));
+            continue;
+        }
+        for n in holders {
+            named[n].1.push((path.clone(), bytes.clone()));
+        }
+    }
+    Ok((base, named))
+}
+
+/// What the export report says of one pack: its name, file and size, and its files, largest first.
+fn pack_report(name: &str, file: &str, bytes: usize, files: &[(String, Vec<u8>)]) -> Value {
+    let mut listed: Vec<(&str, usize)> = files.iter().map(|(path, b)| (path.as_str(), b.len())).collect();
+    listed.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let listed: Vec<Value> = listed.into_iter().map(|(path, bytes)| json!({ "path": path, "bytes": bytes })).collect();
+    json!({ "name": name, "file": file, "bytes": bytes, "files": listed })
 }
 
 /// The game's files for its pack: visual scripts compiled, the project file saying how scripts run
@@ -886,70 +956,21 @@ fn player_program(session: &Session, given: Option<&Path>) -> Result<PathBuf, Co
     }
 }
 
-/// File extensions a scene or prefab may name a file of the project by.
-const REFERENCED_EXTENSIONS: &[&str] = &[
-    "bscene",
-    "bui",
-    "blight",
-    "bpost",
-    "bprefab",
-    "bmaterial",
-    "bscript",
-    "banim",
-    "bbehaviour",
-    "wasm",
-    "binput",
-    "bdata",
-    "glb",
-    "gltf",
-    "obj",
-    "fbx",
-    "png",
-    "jpg",
-    "jpeg",
-    "exr",
-    "wav",
-    "flac",
-    "ogg",
-    "mp3",
-    "aif",
-    "aiff",
-    "opus",
-    "m4a",
-    "aac",
-];
-
-/// Every text in a scene file's components that names a project file, by its extension.
-fn referenced_files(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(text) => {
-            let lower = text.to_ascii_lowercase();
-            if !text.is_empty() && REFERENCED_EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}"))) {
-                out.push(text.clone());
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|v| referenced_files(v, out)),
-        Value::Object(map) => map.values().for_each(|v| referenced_files(v, out)),
-        _ => {}
-    }
-}
-
 /// What a scene or prefab file of the project needs: the files it names that are not there, and, for
 /// the web, what does not work in a browser.
 fn scene_findings(session: &Session, project: &Path, path: &Path, shown: &str, platform: Platform) -> Vec<(Severity, String)> {
     let Some(value) = std::fs::read_to_string(project.join(path)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
         return vec![(Severity::Error, format!("{shown} cannot be read."))];
     };
-    let mut named = Vec::new();
-    referenced_files(&value["objects"], &mut named);
-    // A scene's settings name its lighting asset.
-    referenced_files(&value["settings"], &mut named);
-    named.sort();
-    named.dedup();
-    let mut findings: Vec<(Severity, String)> = named
-        .into_iter()
-        .filter(|n| !project.join(n).is_file())
-        .map(|missing| (Severity::Error, format!("{shown} uses {missing}, which is not in the project.")))
+    // What it uses, through the files it names and those they name in turn (`crate::uses`).
+    let walked = crate::uses::walk(project, &[slashed(path)], |_| true);
+    let mut findings: Vec<(Severity, String)> = walked
+        .missing
+        .iter()
+        .map(|missing| {
+            let through = if missing.by == slashed(path) { String::new() } else { format!(" (through {})", missing.by) };
+            (Severity::Error, format!("{shown} uses {}{through}, which is not in the project.", missing.file))
+        })
         .collect();
     let streamed = <bayleaf_scene::components::StreamedArea as bayleaf_scene::components::SceneComponent>::NAME;
     if platform == Platform::Web && names_key(&value["objects"], streamed) {
@@ -1154,6 +1175,14 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
             found(severity, message, Some(shown.clone()));
         }
     }
+    // Files a scene uses that none of its packs nor the base holds, and packs no scene uses.
+    for finding in crate::packs::check(&project, &crate::packs::packs_of(session))? {
+        let severity = match finding.severity {
+            crate::packs::Severity::Warning => Severity::Warning,
+            crate::packs::Severity::Note => Severity::Note,
+        };
+        findings.push(Finding { severity, message: finding.message, file: finding.scene });
+    }
     if mode == ScriptMode::Native && !scripts.iter().any(|s| s.runs == ScriptMode::Native) {
         let message =
             "There is no Rust script with its source in the project, so Native builds a player that runs the scripts as Compiled to machine code does.";
@@ -1196,8 +1225,18 @@ pub fn packaged_game(program: &Path, embedded: Option<&[u8]>) -> Result<PathBuf,
     if let Some(bytes) = embedded {
         crate::pack::mount(&game, bytes)?;
     } else if beside.is_file() {
-        let bytes = std::fs::read(&beside).map_err(|e| format!("cannot read {}: {e}", beside.display()))?;
-        crate::pack::mount(&game, &bytes).map_err(|e| format!("{}: {e}", beside.display()))?;
+        // Its table of contents now, each file when the game asks for it.
+        crate::pack::mount_file(&game, &beside)?;
     }
-    crate::project_cmds::project_file_in(&game).ok_or_else(|| "no game was exported beside this program".to_owned())
+    let project = crate::project_cmds::project_file_in(&game).ok_or_else(|| "no game was exported beside this program".to_owned())?;
+    // The named packs beside it, and those the start scene needs loaded before it is read.
+    let folder = dir.join(crate::pack::PACKS_FOLDER);
+    if folder.is_dir() {
+        let file = crate::project_cmds::ProjectFile::read(&project).map_err(|e| e.to_string())?;
+        if !file.packs.list.is_empty() {
+            crate::pack::offer(&game, &folder, &file.packs)?;
+            crate::pack::load_for_scene(&game, &file.main_scene)?;
+        }
+    }
+    Ok(project)
 }

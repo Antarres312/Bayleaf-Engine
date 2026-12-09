@@ -28,6 +28,7 @@ pub mod modules;
 pub mod native_export;
 pub mod navigation;
 pub mod pack;
+pub mod packs;
 mod play;
 mod play_lighting;
 pub mod player;
@@ -43,6 +44,7 @@ pub mod terrain_cmds;
 mod tile_cmds;
 pub mod timeline_cmds;
 mod timeline_play;
+pub mod uses;
 pub mod web_export;
 
 /// Optional world streaming, present only with the `streaming` feature.
@@ -792,6 +794,8 @@ impl CommandRegistry {
         commands.extend(prefab_cmds::commands());
         commands.extend(code_scripts::commands());
         commands.extend(asset_info::commands());
+        commands.extend(uses::commands());
+        commands.extend(packs::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
         commands.extend(interface::commands());

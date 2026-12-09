@@ -640,6 +640,7 @@ dependencies = [
  "bayleaf-script",
  "bayleaf-streaming",
  "bayleaf-terrain",
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

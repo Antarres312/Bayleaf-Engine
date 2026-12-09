@@ -38,6 +38,7 @@ pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
 mod new_project_window;
+mod packs_view;
 pub mod personalization;
 pub mod pointer_lock;
 mod profiler_view;
@@ -204,6 +205,8 @@ pub struct Editor {
     gamepads: gamepad::Gamepads,
     /// The settings the Project Settings panel shows.
     project_settings: project_settings::Shown,
+    /// The open project's packs and what each holds, as last read.
+    packs: packs_view::PackCache,
 }
 
 /// `session`, drawing the game's interfaces into the pictures `scene.render` makes.
@@ -276,6 +279,7 @@ impl Default for Editor {
             sprite_clips: sprite_card::ClipEditing::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
+            packs: packs_view::PackCache::default(),
         }
     }
 }
