@@ -111,6 +111,18 @@ pub(crate) struct PrefabEdit {
     pub(crate) terrain: crate::terrain_cmds::Kept,
 }
 
+impl PrefabEdit {
+    /// The scene it stands in front of.
+    pub(crate) fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// The scene it stands in front of, whether that has unsaved changes, and its undo and redo steps.
+    pub(crate) fn underneath(&mut self) -> (&mut Scene, &mut bool, &mut Vec<crate::HistoryStep>, &mut Vec<crate::HistoryStep>) {
+        (&mut self.scene, &mut self.dirty, &mut self.undo, &mut self.redo)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenParams {

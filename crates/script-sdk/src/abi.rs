@@ -1849,8 +1849,16 @@ fn host_text(mut call: impl FnMut(*mut u8, usize) -> i32) -> Option<String> {
     Some(String::from_utf8_lossy(&room).into_owned())
 }
 
-/// `key`'s game text in the language the game plays in.
+/// Longest game text key, in bytes; the host stops a script that asks for a longer one.
+const MAX_TEXT_KEY: usize = 128;
+/// Longest language code, in bytes; the host stops a script that gives a longer one.
+const MAX_LANGUAGE_CODE: usize = 35;
+
+/// `key`'s game text in the language the game plays in; a key no table can hold gives itself.
 pub(crate) fn text_get(key: &str) -> String {
+    if key.len() > MAX_TEXT_KEY {
+        return key.to_owned();
+    }
     host_text(|out, cap| {
         // SAFETY: the pointer and length describe `key`, which the host only reads; `out` has
         // `cap` writable bytes.
@@ -1885,7 +1893,11 @@ pub(crate) fn languages() -> Vec<String> {
 /// Most languages a project has.
 const MAX_LANGUAGES: usize = 64;
 
+/// False, without asking the host, for a code no project offers.
 pub(crate) fn language_set(code: &str) -> bool {
+    if code.len() > MAX_LANGUAGE_CODE {
+        return false;
+    }
     crate::batch::sync();
     // SAFETY: the pointer and length describe `code`, which the host only reads.
     unsafe { raw::language_set(code.as_ptr(), code.len()) != 0 }

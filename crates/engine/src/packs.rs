@@ -212,10 +212,12 @@ pub fn game(project: &Path) -> Result<Game, CommandError> {
     Ok(Game { files, start, scenes, every_scene: entries.into_iter().map(|s| s.path).collect() })
 }
 
-/// What each pack holds. The base: the project file, what it names (not scenes), what the start
-/// scene uses (but what the packs it lists hold), and every file of the game no named pack holds,
-/// with what those use; a named pack: its tagged files and what they use, less the base and the
-/// packs it builds on. A file two packs bring that neither builds on is in both.
+/// What each pack holds. The base: the project file, what it names (not scenes), the game's text
+/// tables and what those use, whatever packs they are tagged with, as the game needs them whichever
+/// scene it is in; what the start scene uses (but what the packs it lists hold), and every file of
+/// the game no named pack holds, with what those use; a named pack: its tagged files and what they
+/// use, less the base and the packs it builds on. A file two packs bring that neither builds on is
+/// in both.
 pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) -> Plan {
     let in_game = |file: &String| game.files.contains(file);
     // What each pack's tagged files bring.
@@ -235,16 +237,22 @@ pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) 
     }
 
     let project_file = project_file_in(project).and_then(|f| crate::uses::relative_to(project, &f));
-    let mut base: BTreeSet<String> = BTreeSet::new();
-    let mut seeds: Vec<String> = project_file.iter().cloned().collect();
+    let is_scene = |f: &str| f.ends_with(&format!(".{}", bayleaf_scene::doc::EXTENSION));
+    // What the project file names (the input map, the icon) is read whichever scene the game is in,
+    // so it is never in a pack the game lets go of when it changes scene.
+    let mut kept: Vec<String> = project_file.iter().cloned().collect();
     if let Some(file) = &project_file {
-        seeds.extend(crate::uses::named_by(project, file).into_iter().filter(|n| !n.ends_with(&format!(".{}", bayleaf_scene::doc::EXTENSION))));
+        kept.extend(crate::uses::named_by(project, file).into_iter().filter(|n| !is_scene(n)));
     }
+    // So are the game's text tables, which play reads all of when it starts.
+    let text = format!(".{}", bayleaf_scene::text::TEXT_EXTENSION);
+    kept.extend(game.files.iter().filter(|f| f.to_ascii_lowercase().ends_with(&text)).cloned());
+    let kept = crate::uses::walk(project, &kept, |f| !is_scene(f));
+    let mut base: BTreeSet<String> = kept.files.into_iter().filter(|f| !is_scene(f)).collect();
     if !game.start.is_empty() {
-        seeds.push(game.start.clone());
+        let first = crate::uses::walk(project, std::slice::from_ref(&game.start), |f| !start_held.contains(&f.to_owned()));
+        base.extend(first.files.into_iter().filter(|f| !start_held.contains(f)));
     }
-    let first = crate::uses::walk(project, &seeds, |f| !start_held.contains(&f.to_owned()));
-    base.extend(first.files.into_iter().filter(|f| !start_held.contains(f)));
     let loose: Vec<String> = game.files.iter().filter(|f| !in_a_pack.contains(f) && !base.contains(*f)).cloned().collect();
     let second = crate::uses::walk(project, &loose, |f| !in_a_pack.contains(&f.to_owned()));
     base.extend(second.files.into_iter().filter(|f| !in_a_pack.contains(f)));
@@ -296,8 +304,9 @@ pub fn check_of(session: &Session) -> Vec<Finding> {
     session.project_dir().and_then(|dir| check(dir, &packs_of(session)).ok()).unwrap_or_default()
 }
 
-/// Changes the open project's packs with `change` and writes them, when they are still good.
-fn change_packs(session: &mut Session, change: impl FnOnce(&mut Packs) -> Result<(), CommandError>) -> Result<Packs, CommandError> {
+/// The open project's file, allowed to write, with its packs changed by `change` and checked; not
+/// written yet.
+fn changed_project(session: &Session, change: impl FnOnce(&mut Packs) -> Result<(), CommandError>) -> Result<(PathBuf, ProjectFile), CommandError> {
     let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let file = project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
@@ -305,6 +314,12 @@ fn change_packs(session: &mut Session, change: impl FnOnce(&mut Packs) -> Result
     change(&mut project.packs)?;
     project.packs.check().map_err(CommandError::BadParams)?;
     project.version = PROJECT_VERSION;
+    Ok((path, project))
+}
+
+/// Changes the open project's packs with `change` and writes them, when they are still good.
+fn change_packs(session: &mut Session, change: impl FnOnce(&mut Packs) -> Result<(), CommandError>) -> Result<Packs, CommandError> {
+    let (path, project) = changed_project(session, change)?;
     project.write(&path)?;
     Ok(project.packs)
 }
@@ -414,7 +429,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Check Packs",
             menu: "",
             shortcut: "",
-            params: "none; checks the open project's content packs against what its scenes use: {findings: [{severity: warning|note, message, scene?, file?, packs?: [name]}], ready}: a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses. A file a script names only while playing is not seen",
+            params: "none; checks the open project's content packs against what its scenes use: {findings: [{severity: error|warning|note, message, scene?, file?, packs?: [name]}], ready}: a scene that lists a pack the project does not name (an error: the game cannot load that scene), a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses (the game never loads it). A file a script names only while playing is not seen",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: in_project,
@@ -480,8 +495,7 @@ fn delete_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     let p: NameParams = parse(params)?;
     let (project, before) = project_packs(session)?;
     named(&before, &p.name)?;
-    change_scene_packs(session, &project, &game(&project)?.every_scene, |listed| listed.retain(|n| *n != p.name))?;
-    let packs = change_packs(session, |packs| {
+    let packs = change_packs_and_scenes(session, &project, &|listed| listed.retain(|n| *n != p.name), |packs| {
         named(packs, &p.name)?;
         packs.list.retain(|d| d.name != p.name);
         for pack in &mut packs.list {
@@ -518,8 +532,7 @@ fn rename_command(session: &mut Session, params: &Value) -> Result<Value, Comman
             name.clone_from(&p.to);
         }
     };
-    change_scene_packs(session, &project, &game(&project)?.every_scene, renamed)?;
-    let packs = change_packs(session, |packs| {
+    let packs = change_packs_and_scenes(session, &project, &renamed, |packs| {
         named(packs, &p.name)?;
         if packs.find(&p.to).is_some_and(|other| other.name != p.name) {
             return Err(CommandError::BadParams(format!("the project already has a pack named {}", p.to)));
@@ -583,11 +596,15 @@ fn yes() -> bool {
     true
 }
 
-/// A file of the open project, as `pack.*` names it: allowed to read, inside the project, there.
+/// A file of the open project, as `pack.*` names it: allowed to read, inside the project, there,
+/// spelled as the file system spells it (where it ignores case, a path given in another case names
+/// the same file, and the project lists it as the game's files do).
 fn project_file(session: &Session, project: &Path, path: &Path) -> Result<String, CommandError> {
     let full = session.allowed(&project.join(path), Access::Read)?;
-    let relative =
-        crate::uses::relative_to(project, &full).ok_or_else(|| CommandError::BadParams(format!("{} is not a file of the project", full.display())))?;
+    let spelled = std::fs::canonicalize(&full).ok().zip(std::fs::canonicalize(project).ok()).and_then(|(real, base)| crate::uses::relative_to(&base, &real));
+    let relative = spelled
+        .or_else(|| crate::uses::relative_to(project, &full))
+        .ok_or_else(|| CommandError::BadParams(format!("{} is not a file of the project", full.display())))?;
     if !full.is_file() {
         return Err(CommandError::BadParams(format!("{relative} is not a file of the project")));
     }
@@ -643,6 +660,8 @@ struct Params {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Severity {
+    /// The game cannot load a scene.
+    Error,
     /// The game may not find a file it needs.
     Warning,
     /// Worth knowing.
@@ -676,41 +695,70 @@ pub fn scene_packs(project: &Path, scene: &str) -> Vec<String> {
     read.map(|v| v["settings"]["packs"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
-/// Changes the pack names the project's scenes list with `change` (to rename or drop one): on
-/// disk for every scene but the open one, whose settings change in the editor and are saved with it.
-fn change_scene_packs(session: &mut Session, project: &Path, every_scene: &[String], change: impl Fn(&mut Vec<String>)) -> Result<(), CommandError> {
+/// A scene file rewritten to list other packs: its text before and after.
+struct Rewrite {
+    path: PathBuf,
+    before: String,
+    after: String,
+}
+
+/// Changes the open project's packs with `change`, and the pack names its scenes list with `listed`
+/// (to rename or drop one), all or nothing: the project file and each scene file to change are
+/// checked, read and changed first, then written (those written already are put back when one
+/// cannot be). The scenes the editor holds change last, in the editor and in their undo and redo
+/// steps, and are saved with them; the open scene's file is left to that save.
+fn change_packs_and_scenes(
+    session: &mut Session,
+    project: &Path,
+    listed: &dyn Fn(&mut Vec<String>),
+    change: impl FnOnce(&mut Packs) -> Result<(), CommandError>,
+) -> Result<Packs, CommandError> {
+    let (project_path, project_file) = changed_project(session, change)?;
     let open = session.scene_path().and_then(|p| crate::uses::relative_to(project, p));
-    for scene in every_scene {
-        // The open scene as the editor has it, which may differ from its file.
-        let in_editor = open.as_deref() == Some(scene.as_str()) && session.prefab_edits.is_empty();
-        let listed = if in_editor { session.scene.settings().packs.clone() } else { scene_packs(project, scene) };
-        let mut changed = listed.clone();
-        change(&mut changed);
-        if changed == listed {
+    let mut rewrites = Vec::new();
+    for scene in game(project)?.every_scene {
+        let before = scene_packs(project, &scene);
+        let mut after = before.clone();
+        listed(&mut after);
+        if after == before || open.as_deref() == Some(scene.as_str()) {
             continue;
         }
-        if in_editor {
-            let mut settings = session.scene.settings().clone();
-            settings.packs = changed;
-            session.scene.set_settings(settings)?;
-            session.dirty = true;
-            continue;
-        }
-        let path = session.allowed(&crate::uses::inside(project, scene), Access::Write)?;
+        let path = session.allowed(&crate::uses::inside(project, &scene), Access::Write)?;
         let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
         let mut value: Value =
             serde_json::from_str(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a scene: {e}", path = path.display(), e = e)))?;
-        if changed.is_empty() {
+        if after.is_empty() {
             if let Some(settings) = value["settings"].as_object_mut() {
                 settings.remove("packs");
             }
         } else {
-            value["settings"]["packs"] = json!(changed);
+            value["settings"]["packs"] = json!(after);
         }
         let written = serde_json::to_string_pretty(&value).map_err(|e| CommandError::Failed(e.to_string()))?;
-        std::fs::write(&path, written).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+        rewrites.push(Rewrite { path, before: text, after: written });
     }
-    Ok(())
+    session.check_listed_packs(listed)?;
+
+    let put_back = |done: &[&Rewrite]| {
+        for rewrite in done {
+            // Best effort: the error that stopped the change is the one reported.
+            let _ = std::fs::write(&rewrite.path, &rewrite.before);
+        }
+    };
+    let mut done: Vec<&Rewrite> = Vec::with_capacity(rewrites.len());
+    for rewrite in &rewrites {
+        if let Err(e) = std::fs::write(&rewrite.path, &rewrite.after) {
+            put_back(&done);
+            return Err(CommandError::Said(crate::msg!("cannot write {path}: {e}", path = rewrite.path.display(), e = e)));
+        }
+        done.push(rewrite);
+    }
+    if let Err(e) = project_file.write(&project_path) {
+        put_back(&done);
+        return Err(e);
+    }
+    session.change_listed_packs(listed)?;
+    Ok(project_file.packs)
 }
 
 /// The packs a scene loads with: those it lists and those holding the scene file itself.
@@ -722,8 +770,9 @@ fn loaded_with(project: &Path, plan: &Plan, scene: &str) -> Vec<String> {
     loaded
 }
 
-/// What the pack check finds for the project in `project`: files a scene uses that none of its
-/// packs nor the base holds, and packs no scene uses. Nothing when the project names no pack.
+/// What the pack check finds for the project in `project`: scenes listing a pack the project does
+/// not name, files a scene uses that none of its packs nor the base holds, and packs no scene uses.
+/// Nothing when the project names no pack and no scene lists one.
 pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError> {
     let game = game(project)?;
     if packs.list.is_empty() && game.scenes.iter().all(|s| scene_packs(project, s).is_empty()) {
@@ -735,8 +784,8 @@ pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError
     for scene in &game.scenes {
         for unknown in scene_packs(project, scene).iter().filter(|p| packs.list.iter().all(|d| d.name != **p)) {
             findings.push(Finding {
-                severity: Severity::Warning,
-                message: format!("{scene} needs the pack {unknown}, which the project does not name."),
+                severity: Severity::Error,
+                message: format!("{scene} needs the pack {unknown}, which the project does not name, so the game cannot load the scene."),
                 scene: Some(scene.clone()),
                 file: None,
                 packs: vec![unknown.clone()],
@@ -761,8 +810,8 @@ pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError
     }
     for pack in plan.packs.iter().filter(|p| !used.contains(&p.name)) {
         findings.push(Finding {
-            severity: Severity::Note,
-            message: format!("No scene uses the pack {}; a script may still load it by hand.", pack.name),
+            severity: Severity::Warning,
+            message: format!("No scene lists the pack {}, so the game never loads it and cannot find the files only it holds.", pack.name),
             scene: None,
             file: None,
             packs: vec![pack.name.clone()],
@@ -775,7 +824,7 @@ fn check_command(session: &mut Session, params: &Value) -> Result<Value, Command
     let _: serde_json::Map<String, Value> = parse(params)?;
     let (project, packs) = project_packs(session)?;
     let findings = check(&project, &packs)?;
-    let ready = findings.iter().all(|f| f.severity != Severity::Warning);
+    let ready = findings.iter().all(|f| f.severity == Severity::Note);
     Ok(json!({ "findings": findings, "ready": ready }))
 }
 
@@ -855,10 +904,9 @@ mod tests {
         let checked = run(&mut session, "pack.check", json!({})).unwrap();
         let about: Vec<&serde_json::Value> = checked["findings"].as_array().unwrap().iter().filter(|f| f["scene"] == "levels/two.bscene").collect();
         assert!(about.iter().any(|f| f["file"] == "chars/b.bprefab" && strings(&f["packs"]) == ["Characters"]), "{checked}");
-        assert!(
-            checked["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "note" && strings(&f["packs"]) == ["Characters"]),
-            "no scene uses it: {checked}"
-        );
+        let unused = checked["findings"].as_array().unwrap().iter().find(|f| f["file"].is_null() && strings(&f["packs"]) == ["Characters"]);
+        assert!(unused.is_some_and(|f| f["severity"] == "warning"), "no scene uses it, so the game never loads it: {checked}");
+        assert!(unused.and_then(|f| f["message"].as_str()).is_some_and(|m| !m.contains("script")), "nothing but a scene loads a pack yet: {checked}");
         let export = run(&mut session, "project.export.check", json!({})).unwrap();
         assert!(export["findings"].as_array().unwrap().iter().any(|f| f["message"].as_str().is_some_and(|m| m.contains("chars/b.bprefab"))), "{export}");
 
@@ -916,6 +964,13 @@ mod tests {
         std::fs::write(dir.join("levels/two.bscene"), r#"{"objects": [], "settings": {"packs": ["Gone"]}}"#).unwrap();
         let checked = run(&mut session, "pack.check", json!({})).unwrap();
         assert!(checked["findings"].as_array().unwrap().iter().any(|f| f["scene"] == "levels/two.bscene" && strings(&f["packs"]) == ["Gone"]), "{checked}");
+        assert_eq!(checked["ready"], false, "{checked}");
+        // The game could not load that scene, so the export does not go ahead.
+        let export = run(&mut session, "project.export.check", json!({})).unwrap();
+        assert_eq!(export["ready"], false, "{export}");
+        let blocking =
+            export["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "error" && f["message"].as_str().is_some_and(|m| m.contains("Gone")));
+        assert!(blocking, "{export}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -942,9 +997,158 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The pack shelf is the game's own, one per program: tests that offer packs take turns.
+    static SHELF_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_rename_the_project_file_cannot_take_changes_no_scene() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("rename-refused");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        run(&mut session, "pack.create", json!({"name": "Characters"})).unwrap();
+        for level in ["levels/two.bscene", "levels/three.bscene"] {
+            std::fs::write(dir.join(level), r#"{"objects": [], "settings": {"packs": ["Characters"]}}"#).unwrap();
+        }
+        run(&mut session, "scene.settings.set", json!({"packs": ["Characters"]})).unwrap();
+        run(&mut session, "scene.save", json!({})).unwrap();
+
+        // The scenes may be written, the project file not.
+        let levels = dir.join("levels");
+        session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&levels)).unwrap()));
+        assert!(run(&mut session, "pack.rename", json!({"name": "Characters", "to": "People"})).is_err());
+        assert!(run(&mut session, "pack.delete", json!({"name": "Characters"})).is_err());
+        session.set_confinement(None);
+        for level in ["levels/two.bscene", "levels/three.bscene"] {
+            assert_eq!(super::scene_packs(&dir, level), ["Characters"], "{level} is as it was");
+        }
+        assert_eq!(session.scene().settings().packs, ["Characters"], "the open scene is as it was");
+        assert!(!session.is_dirty());
+
+        // A scene that cannot be written stops the change, and those written before it go back.
+        let stuck = dir.join("levels/three.bscene");
+        let writable = std::fs::metadata(&stuck).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&stuck, read_only).unwrap();
+        let renamed = run(&mut session, "pack.rename", json!({"name": "Characters", "to": "People"}));
+        std::fs::set_permissions(&stuck, writable).unwrap();
+        assert!(renamed.is_err());
+        assert_eq!(super::scene_packs(&dir, "levels/two.bscene"), ["Characters"]);
+        assert_eq!(super::packs_of(&session).list[0].name, "Characters");
+        assert_eq!(session.scene().settings().packs, ["Characters"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_renamed_or_deleted_pack_stays_so_under_an_open_prefab_and_through_undo_and_redo() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("rename-held");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        run(&mut session, "pack.create", json!({"name": "Characters"})).unwrap();
+        run(&mut session, "scene.settings.set", json!({"packs": ["Characters"]})).unwrap();
+        let id = run(&mut session, "scene.object.create", json!({"name": "Crate"})).unwrap()["id"].clone();
+        run(&mut session, "scene.prefab.create", json!({"id": id, "path": "crate.bprefab"})).unwrap();
+        run(&mut session, "scene.save", json!({})).unwrap();
+        let main = crate::uses::relative_to(&dir, session.scene_path().unwrap()).unwrap();
+
+        // Renamed while a prefab is open: the scene underneath follows, and saves with the new name.
+        run(&mut session, "prefab.open", json!({"path": "crate.bprefab"})).unwrap();
+        run(&mut session, "pack.rename", json!({"name": "Characters", "to": "People"})).unwrap();
+        run(&mut session, "prefab.close", json!({})).unwrap();
+        assert_eq!(session.scene().settings().packs, ["People"]);
+        assert!(session.is_dirty(), "the scene underneath has the change to save");
+        run(&mut session, "scene.save", json!({})).unwrap();
+        assert_eq!(super::scene_packs(&dir, &main), ["People"]);
+
+        // Going back over steps taken before the rename does not bring the old name back, nor
+        // going forward again.
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert_eq!(session.scene().settings().packs, ["People"]);
+        run(&mut session, "edit.redo", json!({})).unwrap();
+        assert_eq!(session.scene().settings().packs, ["People"]);
+        run(&mut session, "pack.delete", json!({"name": "People"})).unwrap();
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert!(session.scene().settings().packs.is_empty(), "{:?}", session.scene().settings().packs);
+        run(&mut session, "edit.redo", json!({})).unwrap();
+        assert!(session.scene().settings().packs.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_the_project_file_names_stays_in_the_base_whatever_pack_it_is_tagged_with() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("project-named");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        let project = crate::project_cmds::ProjectFile::read(&crate::project_cmds::project_file_in(&dir).unwrap()).unwrap();
+        let map = project.settings.input.map.clone();
+        assert!(crate::uses::inside(&dir, &map).is_file(), "a new project has an Input Map: {map}");
+        run(&mut session, "pack.create", json!({"name": "Shared"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": [map], "pack": "Shared"})).unwrap();
+        // The start scene loads Shared; a later scene that does not list it lets it go.
+        run(&mut session, "scene.settings.set", json!({"packs": ["Shared"]})).unwrap();
+        run(&mut session, "scene.save", json!({})).unwrap();
+        let of = run(&mut session, "pack.of", json!({"path": map})).unwrap();
+        assert!(strings(&of["in"]).iter().any(|p| p == super::BASE), "{of}");
+        let listed = run(&mut session, "pack.list", json!({})).unwrap();
+        assert!(!strings(&listed["packs"][0]["files"]).contains(&map), "{listed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_tagged_in_another_case_is_tagged_as_the_file_system_spells_it() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("case");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        run(&mut session, "pack.create", json!({"name": "Characters"})).unwrap();
+        // Where the file system tells case apart, there is no such file.
+        if let Ok(tagged) = run(&mut session, "pack.tag", json!({"files": ["CHARS/B.PNG"], "pack": "Characters"})) {
+            assert_eq!(strings(&tagged["files"]), ["chars/b.png"], "{tagged}");
+            let of = run(&mut session, "pack.of", json!({"path": "chars/b.png"})).unwrap();
+            assert_eq!((strings(&of["tagged"]), strings(&of["in"])), (vec!["Characters".to_owned()], vec!["Characters".to_owned()]), "{of}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pack_two_scenes_live_in_stays_while_the_game_goes_from_one_to_the_other() {
+        use serde_json::json;
+        let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (registry, mut session, dir) = project_with_a_character("levels");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        std::fs::write(dir.join("levels/one.bscene"), r#"{"objects": []}"#).unwrap();
+        run(&mut session, "pack.create", json!({"name": "Levels"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["levels/one.bscene", "levels/two.bscene"], "pack": "Levels"})).unwrap();
+        let checked = run(&mut session, "pack.check", json!({})).unwrap();
+        assert_eq!(checked["ready"], true, "each scene loads with the pack holding it: {checked}");
+        let out = dir.with_extension("out");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let player = out.join("player-program");
+        std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+        run(&mut session, "project.export", json!({"folder": out, "player": player})).unwrap();
+
+        let name = dir.file_name().unwrap();
+        let program = out.join(name).join(format!("{}{}", name.to_string_lossy(), std::env::consts::EXE_SUFFIX));
+        let found = crate::export::packaged_game(&program, None).unwrap();
+        let game = found.parent().unwrap().to_path_buf();
+        let (one, two) = ("levels/one.bscene", "levels/two.bscene");
+        let picture = crate::uses::inside(&game, "chars/b.png");
+        assert_eq!(crate::pack::load_for_scene(&game, one).unwrap(), ["Levels"]);
+        // Level one goes on to level two, which takes its place.
+        crate::pack::load_for_scene(&game, two).unwrap();
+        crate::pack::release_scenes_except(&game, two);
+        assert!(bayleaf_core::files::is_file(crate::uses::inside(&game, two)) && bayleaf_core::files::is_file(&picture), "level two's files stay");
+        let holders = crate::pack::loaded().into_iter().find(|(name, _)| name == "Levels").map(|(_, h)| h).unwrap_or_default();
+        assert_eq!(holders, [crate::pack::scene_holder(two)]);
+        crate::pack::withdraw();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn each_pack_is_exported_to_its_own_file_and_the_game_loads_it_when_a_scene_needs_it() {
         use serde_json::json;
+        let _turn = SHELF_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (registry, mut session, dir) = project_with_a_character("export");
         let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
         std::fs::write(dir.join("chars/b.png"), b"a picture of a character ".repeat(200)).unwrap();

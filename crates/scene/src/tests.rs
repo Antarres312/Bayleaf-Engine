@@ -627,6 +627,79 @@ fn the_starting_language_is_the_saved_one_then_the_systems_then_the_default() {
     assert_eq!(choose_language(&offered, "en", Some("de"), Some("pl_PL.UTF-8")), "pl", "a choice the game no longer offers is passed over");
     assert_eq!(choose_language(&offered, "en", None, Some("pt-PT")), "pt-BR", "a language of the same family");
     assert_eq!(choose_language(&offered, "en", None, Some("ja-JP")), "en");
+    // Whichever of a family's scripts comes first, the system's own script is chosen.
+    for chinese in [["en", "zh-Hans", "zh-Hant"], ["en", "zh-Hant", "zh-Hans"]] {
+        let offered: Vec<String> = chinese.iter().map(|c| (*c).to_owned()).collect();
+        assert_eq!(choose_language(&offered, "en", None, Some("zh-Hant-TW")), "zh-Hant", "{offered:?}: a shorter form of the system's code");
+        assert_eq!(choose_language(&offered, "en", None, Some("zh_TW")), "zh-Hant", "{offered:?}: Taiwan writes Traditional characters");
+        assert_eq!(choose_language(&offered, "en", None, Some("zh-HK")), "zh-Hant", "{offered:?}");
+        assert_eq!(choose_language(&offered, "en", None, Some("zh-CN")), "zh-Hans", "{offered:?}");
+    }
+    let serbian = vec!["en".to_owned(), "sr-Cyrl".to_owned(), "sr-Latn".to_owned()];
+    assert_eq!(choose_language(&serbian, "en", None, Some("sr-Latn-RS")), "sr-Latn");
+}
+
+#[test]
+fn a_text_table_too_large_to_read_back_is_not_written() {
+    use crate::text::{MAX_TEXT, TextTable};
+    let dir = std::env::temp_dir().join(format!("bayleaf-scene-text-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.btext");
+    let mut small = TextTable::default();
+    small.set("menu.start", "en", "Start");
+    small.save(&path).unwrap();
+    // Every key and text within the limits, but the file larger than a table is read.
+    let mut big = TextTable::default();
+    let text = "x".repeat(MAX_TEXT);
+    for n in 0..=crate::data::MAX_FILE_BYTES as usize / MAX_TEXT {
+        big.set(&format!("line.{n}"), "en", &text);
+    }
+    assert!(big.validate().is_ok() && big.to_text().len() as u64 > crate::data::MAX_FILE_BYTES);
+    assert!(big.save(&path).is_err(), "a table that would not read back is refused");
+    assert_eq!(TextTable::load(&path).unwrap(), small, "and the old file is kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Spreadsheets save a tab-separated cell holding a quote in quotes, with its quotes doubled.
+#[test]
+fn tsv_cells_a_spreadsheet_quoted_come_back_as_they_were() {
+    use crate::text::{TextTable, from_delimited, to_delimited};
+    let (_, rows) = from_delimited("key\ten\r\nintro\t\"Say \"\"hi\"\"\"\r\nquit\tSay \"bye\"\r\n", '\t').unwrap();
+    assert_eq!(rows, vec![("intro".to_owned(), vec!["Say \"hi\"".to_owned()]), ("quit".to_owned(), vec!["Say \"bye\"".to_owned()])]);
+    let mut table = TextTable::default();
+    table.set("intro", "en", "\"Run!\" she said");
+    let written = to_delimited(&table, &["en".to_owned()], '\t');
+    assert!(written.contains("\"\"\"Run!\"\" she said\""), "a cell holding a quote goes out quoted, as a spreadsheet reads it: {written}");
+    let (_, rows) = from_delimited(&written, '\t').unwrap();
+    assert_eq!(rows[0].1, vec!["\"Run!\" she said".to_owned()]);
+}
+
+/// A file for translators is read a row at a time: blank rows are never kept, and reading stops at
+/// the first row refused, so a hostile file costs no more memory than a table may hold.
+#[test]
+fn tables_for_translators_are_read_a_row_at_a_time() {
+    use crate::text::{MAX_LANGUAGES, delimited_rows};
+    for separator in [',', '\t'] {
+        let blank = "\n".repeat(1 << 16);
+        let text = format!("key{separator}en{blank}a{separator}1{blank}b{separator}2\nc{separator}3\n");
+        let mut taken = Vec::new();
+        let result = delimited_rows(&text, separator, |row| {
+            taken.push(row);
+            if taken.len() == 3 { Err("enough".to_owned()) } else { Ok(()) }
+        });
+        assert_eq!(result, Err("enough".to_owned()), "{separator:?}");
+        assert_eq!(taken.len(), 3, "{separator:?}: no blank row is taken, and none after the one refused");
+        let wide = separator.to_string().repeat(1 << 16);
+        let mut cells = 0;
+        let refused = delimited_rows(&wide, separator, |row| {
+            cells = row.len();
+            Ok(())
+        });
+        assert!(refused.is_err(), "{separator:?}: a row of more cells than languages");
+        assert_eq!(cells, 0);
+        let widest = separator.to_string().repeat(MAX_LANGUAGES);
+        assert!(delimited_rows(&format!("key{widest}"), separator, |_| Ok(())).is_ok(), "{separator:?}: a key and every language");
+    }
 }
 
 #[test]

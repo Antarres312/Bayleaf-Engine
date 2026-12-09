@@ -199,6 +199,7 @@ fn new_pack_row(ui: &mut egui::Ui, changes: &mut Vec<Change>) {
 /// One finding of the pack check; a file a scene misses offers to tag it with a pack.
 fn finding_row(ui: &mut egui::Ui, t: &theme::Tokens, n: usize, finding: &Finding, names: &[String], changes: &mut Vec<Change>) {
     let (mark, color) = match finding.severity {
+        Severity::Error => (tl("Error"), t.error),
         Severity::Warning => (tl("Warning"), t.warning),
         Severity::Note => (tl("Note"), t.text_muted),
     };

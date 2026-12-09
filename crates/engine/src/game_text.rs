@@ -25,6 +25,8 @@ pub const MAX_TABLES: usize = 1024;
 pub const LANGUAGE_FILE: &str = "saves/language.json";
 const LANGUAGE_FORMAT: &str = "bayleaf.language";
 const LANGUAGE_VERSION: u32 = 1;
+/// Largest language file read, in bytes.
+const MAX_LANGUAGE_FILE: u64 = 4096;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,9 +46,17 @@ pub fn language_path(session: &Session) -> Option<PathBuf> {
 pub fn read_language(session: &Session) -> Result<Option<String>, String> {
     let Some(path) = language_path(session) else { return Ok(None) };
     let path = session.allowed(&path, Access::Read).map_err(|e| e.to_string())?;
+    // The size first, so a huge file is never read.
+    match bayleaf_core::files::len(&path) {
+        Ok(len) if len > MAX_LANGUAGE_FILE => {
+            return Err(format!("{} is larger than {MAX_LANGUAGE_FILE} bytes, so it is not a language file", path.display()));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
     let text = match bayleaf_core::files::read_to_string(&path) {
-        Ok(text) if text.len() <= 4096 => text,
-        Ok(_) => return Err(format!("{} is not a language file", path.display())),
+        Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
@@ -90,9 +100,10 @@ pub fn starting_language(session: &Session) -> (String, Option<String>) {
 
 /// The project's text tables, each with its path relative to the project folder (with `/`), at
 /// most [`MAX_TABLES`]; and whether that is all of them. Listed through the game's files, so an
-/// exported game finds them in its pack too. Hidden and build folders, and folders the session may
-/// not read, are skipped. A scene outside any project has none: the folder it would search is
-/// only where the scene, or the program, happens to be.
+/// exported game finds them in its pack too. Hidden and build folders, links to folders (which
+/// may lead back up, round and round), and folders and files the session may not read are
+/// skipped. A scene outside any project has none: the folder it would search is only where the
+/// scene, or the program, happens to be.
 fn table_files(session: &Session) -> (Vec<(PathBuf, String)>, bool) {
     let Some(base) = session.project_dir().map(Path::to_path_buf) else { return (Vec::new(), true) };
     let suffix = format!(".{TEXT_EXTENSION}");
@@ -108,9 +119,17 @@ fn table_files(session: &Session) -> (Vec<(PathBuf, String)>, bool) {
             if name.starts_with('.') || name == "target" {
                 continue;
             }
+            // A link on disk (a symbolic link or a junction) is not followed; a packed game's
+            // files are not on disk and have none.
+            let link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
             if bayleaf_core::files::is_dir(&path) {
-                pending.push(path);
+                if !link {
+                    pending.push(path);
+                }
             } else if name.to_ascii_lowercase().ends_with(&suffix) {
+                if session.allowed(&path, Access::Read).is_err() {
+                    continue;
+                }
                 if out.len() >= MAX_TABLES {
                     return (out, false);
                 }
@@ -256,7 +275,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         in_project(
             "text.language.rename",
             "Rename Game Language",
-            "{language, to}: changes a language's code in the project's languages and in every text table of the project; returns {tables} (the tables changed)",
+            "{language, to}: changes a language's code in the project's languages and in every text table of the project; refused, changing nothing, while a table does not read or a key has texts in both codes. Returns {tables} (the tables changed)",
             language_rename,
         ),
         in_project(
@@ -280,7 +299,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "text.export",
             "Export Game Text",
-            "{path, to}: writes a text table for translators to to: a .csv (comma-separated, quoted as spreadsheets do) or a .tsv (tab-separated; \\t, \\n and \\\\ in cells) file with a key column, then one column per project language. Returns {path, keys}",
+            "{path, to}: writes a text table for translators to to: a .csv (comma-separated, quoted as spreadsheets do) or a .tsv (tab-separated; \\t, \\n and \\\\ in cells, and a cell holding a quote quoted as spreadsheets do) file with a key column, then one column per project language. Returns {path, keys}",
             export,
         ),
         spec(
@@ -542,16 +561,41 @@ fn language_rename(session: &mut Session, params: &Value) -> Result<Value, Comma
         return Err(CommandError::BadParams(format!("{:?} is not a language code such as en, pl or pt-BR", p.to)));
     }
     let from = project_language(session, &p.language).map_err(CommandError::BadParams)?;
-    // Every table first, so a table that cannot be changed stops it before the project changes.
-    let (tables, _) = project_tables(session);
+    let same = from.eq_ignore_ascii_case(&p.to);
+    if !same && crate::project_cmds::settings_of(session).text.languages.iter().any(|l| l.eq_ignore_ascii_case(&p.to)) {
+        return Err(CommandError::BadParams(format!("the project has {} already", p.to)));
+    }
+    // Every table first, so a table that cannot be read or changed stops it before anything is
+    // written: one left out would keep its texts under a code the project no longer has.
+    let (tables, complete) = project_tables(session);
+    if !complete {
+        return Err(CommandError::Said(crate::msg!(
+            "the project has more than {max_tables} text tables, so not all of them could be renamed",
+            max_tables = MAX_TABLES
+        )));
+    }
+    let unread: Vec<String> = tables.iter().filter_map(|(relative, table)| table.as_ref().err().map(|why| format!("{relative} ({why})"))).collect();
+    if !unread.is_empty() {
+        return Err(CommandError::Said(crate::msg!(
+            "these text tables do not read, so their texts would stay in {from}: {tables}; mend or move them first",
+            from = from,
+            tables = unread.join(", ")
+        )));
+    }
     let mut changed = Vec::new();
+    let mut both = Vec::new();
     for (relative, table) in tables {
-        let Ok(mut table) = table else { continue };
+        let Ok(before) = table else { continue };
+        let mut table = before.clone();
         let mut touched = false;
-        for texts in table.texts.values_mut() {
-            if let Some(code) = texts.keys().find(|c| c.eq_ignore_ascii_case(&from)).cloned()
-                && let Some(text) = texts.remove(&code)
-            {
+        for (key, texts) in &mut table.texts {
+            let Some(code) = texts.keys().find(|c| c.eq_ignore_ascii_case(&from)).cloned() else { continue };
+            // A text the key has in the new code already would be lost.
+            if !same && texts.iter().any(|(c, t)| c.eq_ignore_ascii_case(&p.to) && !t.is_empty()) {
+                both.push(format!("{key} in {relative}"));
+                continue;
+            }
+            if let Some(text) = texts.remove(&code) {
                 texts.retain(|c, _| !c.eq_ignore_ascii_case(&p.to));
                 texts.insert(p.to.clone(), text);
                 touched = true;
@@ -559,11 +603,27 @@ fn language_rename(session: &mut Session, params: &Value) -> Result<Value, Comma
         }
         if touched {
             let path = table_path(session, Path::new(&relative), Access::Write)?;
-            changed.push((path, relative, table));
+            changed.push((path, relative, before, table));
         }
     }
+    if !both.is_empty() {
+        let shown = both.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+        let more = if both.len() > 10 { format!(" and {} more", both.len() - 10) } else { String::new() };
+        return Err(CommandError::BadParams(format!(
+            "these keys have texts in both {from} and {}, and renaming would lose the {} ones: {shown}{more}; remove one of the two first",
+            p.to, p.to
+        )));
+    }
+    // The tables, then the project; when a write fails, the tables written are put back.
+    let mut written: Vec<(PathBuf, String, TextTable)> = Vec::new();
+    for (path, relative, before, table) in changed {
+        if let Err(error) = save_table(&path, &table) {
+            return Err(put_back(&written, error));
+        }
+        written.push((path, relative, before));
+    }
     let settings = change_languages(session, |text| {
-        if !from.eq_ignore_ascii_case(&p.to) && text.languages.iter().any(|l| l.eq_ignore_ascii_case(&p.to)) {
+        if !same && text.languages.iter().any(|l| l.eq_ignore_ascii_case(&p.to)) {
             return Err(format!("the project has {} already", p.to));
         }
         for code in &mut text.languages {
@@ -575,15 +635,28 @@ fn language_rename(session: &mut Session, params: &Value) -> Result<Value, Comma
             text.default_language.clone_from(&p.to);
         }
         Ok(())
-    })?;
-    let mut written = Vec::new();
-    for (path, relative, table) in changed {
-        save_table(&path, &table)?;
-        written.push(relative);
-    }
+    });
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(error) => return Err(put_back(&written, error)),
+    };
     let mut out = languages_json(&settings);
-    out["tables"] = json!(written);
+    out["tables"] = json!(written.into_iter().map(|(_, relative, _)| relative).collect::<Vec<_>>());
     Ok(out)
+}
+
+/// Writes the tables a language rename wrote back as they were, after `error` stopped it; the
+/// error, with the tables that could not be put back.
+fn put_back(written: &[(PathBuf, String, TextTable)], error: CommandError) -> CommandError {
+    let lost: Vec<&str> = written.iter().filter(|(path, _, before)| before.save(path).is_err()).map(|(_, relative, _)| relative.as_str()).collect();
+    if lost.is_empty() {
+        return error;
+    }
+    CommandError::Said(crate::msg!(
+        "{error}; and these text tables could not be put back, so they have the new code: {tables}",
+        error = error,
+        tables = lost.join(", ")
+    ))
 }
 
 fn check(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

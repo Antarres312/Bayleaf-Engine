@@ -24,7 +24,7 @@ pub const GAME_FOLDER: &str = "game";
 
 /// File extensions a game uses: projects, scenes, prefabs, materials, scripts, input maps, models,
 /// interfaces, animation states, behaviour trees, timelines, tile sets, baked light, enums, navigation, terrain height maps,
-/// images and sounds. Other files stay behind.
+/// game text, images and sounds. Other files stay behind.
 const GAME_EXTENSIONS: &[&str] = &[
     crate::project_cmds::PROJECT_EXTENSION,
     bayleaf_scene::doc::EXTENSION,
@@ -54,6 +54,7 @@ const GAME_EXTENSIONS: &[&str] = &[
     bayleaf_scene::enums::EXTENSION,
     "bnav",
     bayleaf_scene::terrain::EXTENSION,
+    bayleaf_scene::text::TEXT_EXTENSION,
 ];
 
 /// Folders whose files a game does not need: build output, saved values and version control.
@@ -1175,9 +1176,11 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
             found(severity, message, Some(shown.clone()));
         }
     }
-    // Files a scene uses that none of its packs nor the base holds, and packs no scene uses.
+    // Scenes listing a pack the project does not name (the game cannot load them), files a scene
+    // uses that none of its packs nor the base holds, and packs no scene uses.
     for finding in crate::packs::check(&project, &crate::packs::packs_of(session))? {
         let severity = match finding.severity {
+            crate::packs::Severity::Error => Severity::Error,
             crate::packs::Severity::Warning => Severity::Warning,
             crate::packs::Severity::Note => Severity::Note,
         };
