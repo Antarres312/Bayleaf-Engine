@@ -906,6 +906,36 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "gameText",
+            label: "Game Text",
+            category: "Game",
+            description: "The text of Key from the project's text tables, in the language the game plays in; else the default language's text, else the key itself. Placeholders such as {score} are left as written.",
+            inputs: &[text("key", "Key", "menu.start")],
+            outputs: &[pin("text", "Text", PinType::Text)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "language",
+            label: "Language",
+            category: "Game",
+            description: "The code of the language the game plays in, such as en or pt-BR.",
+            inputs: &[],
+            outputs: &[pin("code", "Language", PinType::Text)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLanguage",
+            label: "Set Language",
+            category: "Game",
+            description: "Plays in the language whose code is Language from now on, when the project offers it (any letter case); game text and interfaces follow at once, and the choice is kept for the next plays. A code the project does not offer changes nothing.",
+            inputs: &[RUN, text("language", "Language", "en")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
             kind: "playParticles",
             label: "Play Particles",
             category: "Effects",
@@ -2905,6 +2935,10 @@ impl Compiler<'_> {
                 let won = self.input(next, "won").and_then(|v| as_bool(next, v))?;
                 let _ = writeln!(code, "{indent}(drop (call $game_end {won}))");
             }
+            "setLanguage" => {
+                let language = self.input(next, "language").and_then(|v| as_text(next, v))?;
+                let _ = writeln!(code, "{indent}(call $set_language {language})");
+            }
             "playParticles" | "stopParticles" | "burstParticles" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 match n.kind.as_str() {
@@ -3535,6 +3569,11 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
             "layerOf" => self.layer_value(node, pin)?,
+            "gameText" => {
+                let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
+                Val::T(format!("(call $game_text {key})"))
+            }
+            "language" => Val::T("(call $language_text)".to_owned()),
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
@@ -4117,6 +4156,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "state_get" (func $state_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "game_end" (func $game_end (param i32) (result i32)))
+  (import "bayleaf" "text_get" (func $text_get (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "language_get" (func $language_get (param i32 i32) (result i32)))
+  (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
   (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
@@ -4564,6 +4606,24 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $event_text (local.get $k) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  ;; The game text of key t in the language the game plays in; a key too long to be one is itself,
+  ;; as an unknown key is.
+  (func $game_text (param $t i64) (result i64) (local $n i32) (local $p i32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 128)) (then (return (local.get $t))))
+    (local.set $n (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; The code of the language the game plays in.
+  (func $language_text (result i64) (local $n i32) (local $p i32)
+    (local.set $n (call $language_get (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $language_get (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; Plays in language t when the project offers it; a code too long to be one changes nothing.
+  (func $set_language (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 35))
+      (then (drop (call $language_set (call $tp (local.get $t)) (call $tl (local.get $t)))))))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))
