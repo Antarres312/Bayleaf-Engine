@@ -65,6 +65,8 @@ egui_kittest = "0.37"
 toml = "0.9"
 # Edits a project's script workspace manifest, keeping its formatting and comments.
 toml_edit = "0.25"
+# Compresses each file of an exported game's packs on its own (deflate); already in the tree through png.
+miniz_oxide = "0.8"
 # Moves deleted project files to the system's Recycle Bin, so they can be restored.
 trash = "5"
 getrandom = "0.3"
