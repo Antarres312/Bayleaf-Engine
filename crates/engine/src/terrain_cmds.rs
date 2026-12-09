@@ -131,7 +131,9 @@ pub fn ground_under(session: &Session, id: bayleaf_core::StableId, at: [f64; 3])
     imp::ground_under(session, id, at)
 }
 #[cfg(feature = "terrain")]
-pub(crate) use imp::{draw, heightfields_of};
+pub(crate) use imp::draw;
+#[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
+pub(crate) use imp::heightfields_of;
 
 #[cfg(feature = "terrain")]
 mod imp {
@@ -674,6 +676,7 @@ mod imp {
     /// The height fields physics gives the scene's Terrains that collide: for each, its samples'
     /// heights in world units (rows along Z of samples along X), the samples along a side, and
     /// its size. A map that does not read is left out.
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
     pub(crate) fn heightfields_of(session: &Session) -> Vec<(StableId, Vec<f32>, u32, [f32; 3])> {
         let mut out = Vec::new();
         for (id, _) in session.scene.world_matrices() {
