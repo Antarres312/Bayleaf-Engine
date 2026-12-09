@@ -29,7 +29,7 @@ pub use extract::{
     skeleton_lines, skin_for,
 };
 pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer, SAMPLE_COUNTS, supported_samples, usable_samples};
-pub use headless::{HeadlessGpu, Image};
+pub use headless::{HeadlessGpu, Image, native_backends};
 pub use material::{CompiledMaterial, MaterialLibrary};
 pub use wgpu;
 

@@ -54,10 +54,15 @@ pub mod world_interface;
 
 /// The window's GPU settings: egui's own, also asking for timestamp queries where the adapter has
 /// them, so the Profiler can show the GPU's time, block-compressed images (BC) where it has those,
-/// and the adapter's own sample counts, so multisampling can use 2 or 8 where the GPU has them.
+/// and the adapter's own sample counts, so multisampling can use 2 or 8 where the GPU has them. On
+/// a computer, the backends are [`bayleaf_render::native_backends`] (OpenGL only without another).
 pub fn wgpu_configuration() -> egui_wgpu::WgpuConfiguration {
     let mut config = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            setup.instance_descriptor.backends = bayleaf_render::native_backends();
+        }
         let base = std::sync::Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = base(adapter);

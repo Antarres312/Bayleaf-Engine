@@ -10,7 +10,10 @@ mod keyframes;
 
 fn harness() -> Harness<'static, Editor> {
     // The size of a typical editor window, so panels have their real widths.
-    let mut harness = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
     harness.run();
     harness
 }
@@ -1094,6 +1097,21 @@ fn play_raises_the_game_view_which_shows_the_state_and_stop_returns_to_the_scene
     assert!(harness.query_by_label("State").is_none() && harness.query_by_label("Grid").is_some(), "stop brings the Scene tab back");
 }
 
+/// kittest's GPU setup on the editor's one backend ([`bayleaf_render::native_backends`]): a
+/// second backend in the same process crashes some drivers.
+fn test_wgpu_setup() -> egui_wgpu::WgpuSetup {
+    let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
+        new.instance_descriptor.backends = bayleaf_render::native_backends();
+    }
+    setup
+}
+
+/// Pictures of a harness drawn with [`test_wgpu_setup`], the GPU started for the first one.
+fn lazy_renderer() -> egui_kittest::LazyRenderer {
+    egui_kittest::LazyRenderer::new(|| egui_kittest::wgpu::WgpuTestRenderer::from_setup(test_wgpu_setup()))
+}
+
 /// The GPU tests take turns: two D3D12 devices drawing at once from two threads crash inside the
 /// driver (an access violation, not a test failure), which Vulkan and the editor's one device do
 /// not do. A test holds its turn until it ends.
@@ -1104,7 +1122,7 @@ static GPU_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn gpu_harness() -> Option<(std::sync::MutexGuard<'static, ()>, Harness<'static, Editor>)> {
     // A test that failed during its turn still lets the others have theirs.
     let turn = GPU_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let setup = test_wgpu_setup();
     let instance = pollster::block_on(setup.new_instance());
     let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
     let state = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::default())) {
@@ -1257,7 +1275,10 @@ fn with_a_gpu_the_game_tab_draws_the_game_through_the_scene_camera() {
 #[test]
 fn a_narrow_inspector_keeps_every_control_inside_its_panel() {
     // A small window leaves the Inspector about 230 points wide.
-    let mut harness = Harness::builder().with_size(egui::vec2(980.0, 760.0)).build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
+        .with_size(egui::vec2(980.0, 760.0))
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
     harness.run();
     let dir = std::env::temp_dir().join(format!("bayleaf-narrow-inspector-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -1804,6 +1825,7 @@ fn dragging_a_script_property_from_its_default_keeps_going_and_reset_turns_on_an
 fn a_component_folds_on_a_double_click_of_its_title_and_on_enter_and_says_whether_it_is_open() {
     // Frames as close as a real display's, so two clicks can be a double click.
     let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
         .with_size(egui::vec2(1440.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(64)
@@ -2122,6 +2144,7 @@ fn an_unlinked_text_input_is_typed_in_the_node() {
 fn a_tab_maximises_its_panel_and_restores_the_layout() {
     // Frames of 1/60 s, so two clicks a few frames apart make a double-click.
     let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
         .with_size(egui::vec2(1440.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(60)
@@ -2387,6 +2410,7 @@ fn the_pseudo_language_marks_menus_tabs_cards_and_command_labels() {
     // Text the pseudo language marks went through translation; plain English did not. The marks
     // (U+27E6, U+27E7) need a math face that only a craft-fonts build embeds.
     let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
         .with_size(egui::vec2(1440.0, 900.0))
         .allow_missing_glyphs()
         .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
@@ -4040,8 +4064,10 @@ fn the_interface_panels_keep_their_widths_while_the_mouse_moves_and_leave_the_pr
     for width in [1440.0_f32, 820.0] {
         let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-widths-{width}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
-        let mut harness =
-            Harness::builder().with_size(egui::vec2(width, 760.0)).build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+        let mut harness = Harness::builder()
+            .renderer(lazy_renderer())
+            .with_size(egui::vec2(width, 760.0))
+            .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
         harness.run();
         harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
         harness.state_mut().dispatch("asset.create", &json!({ "kind": "interface", "folder": "", "name": "menu" }), None);
