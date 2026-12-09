@@ -1,0 +1,16 @@
+[package]
+name = "bayleaf-behaviour"
+description = "L4: behaviour trees (.bbehaviour graphs): what a character does, decided by a tree of flow nodes, decorators, tasks and senses, run by an object's Behaviour Tree component."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bayleaf-core = { workspace = true }
+bayleaf-graph = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

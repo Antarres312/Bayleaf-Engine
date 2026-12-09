@@ -413,6 +413,7 @@ fn pin_color(t: &Tokens, ty: PinType) -> Color32 {
         PinType::Int => t.pin_int,
         PinType::Component => t.pin_component,
         PinType::Motion => t.pin_motion,
+        PinType::Behaviour => t.pin_behaviour,
         // A list or map has its item's colour; its shape says it is many.
         PinType::List(item) | PinType::Map(_, item) => pin_color(t, item.pin(bayleaf_engine::graph::Shape::Single, item)),
     }
@@ -1608,6 +1609,7 @@ fn pin_hint(pin: &PinDef) -> String {
         PinType::Int => "a whole number",
         PinType::Component => "a script on an object, or none",
         PinType::Motion => "what plays on a skeleton: a clip, a mix or a layer",
+        PinType::Behaviour => "a node of the tree and the nodes below it",
         PinType::List(_) => "values of one type in order, by index from 0",
         PinType::Map(..) => "values of one type under keys of one type",
     };
@@ -1697,7 +1699,7 @@ fn input_editor(ui: &mut egui::Ui, node: &Node, def: &NodeDef, pin: &PinDef, rec
             commit(&response, requests, || ("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": text })), key);
         }
         // An unlinked object input means the node's own choice (named in its settings, or this object).
-        PinType::Flow | PinType::Object | PinType::Component | PinType::Motion => {}
+        PinType::Flow | PinType::Object | PinType::Component | PinType::Motion | PinType::Behaviour => {}
         // A list or map comes only from a link; unlinked, the node works on the one it names.
         PinType::List(_) | PinType::Map(..) => {}
     }

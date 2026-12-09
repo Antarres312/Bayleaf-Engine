@@ -40,6 +40,7 @@ bayleaf-render = { workspace = true }
 bayleaf-render3d = { workspace = true, optional = true }
 bayleaf-render2d = { workspace = true, optional = true }
 bayleaf-animation = { workspace = true }
+bayleaf-behaviour = { workspace = true }
 bayleaf-script = { workspace = true }
 bayleaf-particles = { workspace = true }
 bayleaf-streaming = { workspace = true, optional = true }

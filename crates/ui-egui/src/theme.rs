@@ -60,6 +60,8 @@ pub(crate) struct Tokens {
     pub pin_component: Color32,
     /// Motions in animation states.
     pub pin_motion: Color32,
+    /// The links of a behaviour tree, from a node to the nodes below it.
+    pub pin_behaviour: Color32,
 }
 
 pub(crate) const DARK: Tokens = Tokens {
@@ -99,6 +101,7 @@ pub(crate) const DARK: Tokens = Tokens {
     pin_int: Color32::from_rgb(0xB5, 0xD9, 0x6A),
     pin_component: Color32::from_rgb(0xFF, 0xA8, 0x5C),
     pin_motion: Color32::from_rgb(0x9C, 0xC8, 0xFF),
+    pin_behaviour: Color32::from_rgb(0xE6, 0xC8, 0x5A),
 };
 
 pub(crate) const LIGHT: Tokens = Tokens {
@@ -138,6 +141,7 @@ pub(crate) const LIGHT: Tokens = Tokens {
     pin_int: Color32::from_rgb(0x4F, 0x6B, 0x12),
     pin_component: Color32::from_rgb(0xA8, 0x4A, 0x00),
     pin_motion: Color32::from_rgb(0x1F, 0x55, 0xA8),
+    pin_behaviour: Color32::from_rgb(0x7A, 0x5C, 0x00),
 };
 
 /// Corner radius of buttons and fields: nearly square, so short controls read as controls and not
@@ -375,6 +379,7 @@ mod tests {
             ("whole", t.pin_int),
             ("component", t.pin_component),
             ("motion", t.pin_motion),
+            ("behaviour", t.pin_behaviour),
         ];
         for (pin, color) in pins {
             // Pins sit on node cards; links run over the canvas backdrop.
