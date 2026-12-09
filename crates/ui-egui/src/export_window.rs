@@ -1,17 +1,30 @@
-//! The Export Game window: where a game goes (platform and folder), how its scripts run (the
-//! script mode, saved per platform in the project's settings), and what `project.export.check`
-//! says about the project for that choice, before `project.export` writes anything. It opens as a
+//! The Export Game window, laid out as New Project is. Across the top, four tabs: Platform, a tile
+//! for each system the game can go to (and the player for another system or for browsers); Scenes,
+//! which scenes go with the game and which one it starts with; Scripts, how its scripts run; and
+//! Check, what `project.export.check` says about these choices. The scenes and the script mode are
+//! kept in the project's settings (`game.scenes`, `game.startScene`, `game.scriptModes`). On the
+//! right, what the chosen tab's item is, then the verdict, the folder and Export. It opens as a
 //! window of its own, or inside the editor where a second window cannot open.
 
 use bayleaf_engine::export::{Platform, ScriptMode};
 use serde_json::{Value, json};
 
 use crate::Editor;
-use crate::i18n::{tf, tl};
-use crate::theme::{self, ROW_HEIGHT};
+use crate::i18n::{tf, tl, tn};
+use crate::theme::{self, ROW_HEIGHT, Tokens};
+
+/// What the left of the window shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Platform,
+    Scenes,
+    Scripts,
+    Check,
+}
 
 /// The window's choices and what the last check and export said.
 pub(crate) struct ExportWindow {
+    tab: Tab,
     platform: Platform,
     mode: ScriptMode,
     folder: String,
@@ -21,6 +34,14 @@ pub(crate) struct ExportWindow {
     report: Option<(CheckedFor, Result<Value, String>)>,
     /// What the last export said: where it went, or why not.
     outcome: Option<Result<String, String>>,
+    /// The game takes every scene, also ones added later (no `game.scenes` list), as the last check
+    /// found the settings.
+    every_scene: bool,
+    /// The project names a scene for the game to start with (`game.startScene`), as the last check
+    /// found the settings; else the game starts with the main scene.
+    start_chosen: bool,
+    /// The scene the details show on the Scenes tab: the one last ticked, chosen or reached.
+    scene: Option<String>,
 }
 
 /// A native player building in the background: the game's folder, how far the build is, and its
@@ -73,12 +94,30 @@ impl ExportWindow {
     pub(crate) fn new(editor: &Editor) -> Self {
         let platform = Platform::current();
         let mode = bayleaf_engine::export::chosen_mode(&editor.session, platform);
-        Self { platform, mode, folder: String::new(), player: String::new(), report: None, outcome: None }
+        Self {
+            tab: Tab::Platform,
+            platform,
+            mode,
+            folder: String::new(),
+            player: String::new(),
+            report: None,
+            outcome: None,
+            every_scene: true,
+            start_chosen: false,
+            scene: None,
+        }
     }
 }
 
 /// What a check was made for: the platform, the mode and the chosen player.
 type CheckedFor = (Platform, ScriptMode, String);
+
+/// Width of the details, the verdict, the folder and Export, on the right.
+const SIDE_WIDTH: f32 = 300.0;
+/// A platform's tile.
+const TILE: egui::Vec2 = egui::vec2(168.0, 84.0);
+/// The verdict, the folder and Export, before they are first drawn.
+const EXPORT_HEIGHT: f32 = 170.0;
 
 /// Runs the check again when the choices changed since the last one.
 fn refresh(editor: &mut Editor, window: &mut ExportWindow) {
@@ -89,6 +128,9 @@ fn refresh(editor: &mut Editor, window: &mut ExportWindow) {
     let params = check_params(window);
     let result = editor.registry.execute(&mut editor.session, "project.export.check", &params).map_err(|e| crate::i18n::failure(&e));
     window.report = Some((wanted, result));
+    let game = bayleaf_engine::project_cmds::settings_of(&editor.session).game;
+    window.every_scene = game.scenes.is_none();
+    window.start_chosen = !game.start_scene.is_empty();
 }
 
 /// The platform and mode, and a player for another system when one is chosen.
@@ -105,18 +147,88 @@ fn needs_player(platform: Platform) -> bool {
     platform != Platform::current() && platform != Platform::Web
 }
 
+/// The last check's report, when it ran.
+fn report(window: &ExportWindow) -> Option<&Value> {
+    match &window.report {
+        Some((_, Ok(report))) => Some(report),
+        _ => None,
+    }
+}
+
+/// How many errors the last check found.
+fn errors(report: &Value) -> u64 {
+    report["findings"].as_array().map_or(0, |f| f.iter().filter(|f| f["severity"] == "error").count() as u64)
+}
+
+/// One scene of the project as the last check saw it.
+struct SceneRow {
+    path: String,
+    included: bool,
+    start: bool,
+}
+
+fn scene_rows(window: &ExportWindow) -> Vec<SceneRow> {
+    let Some(report) = report(window) else { return Vec::new() };
+    report["scenes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| SceneRow { path: s["path"].as_str().unwrap_or_default().to_owned(), included: s["included"] == true, start: s["start"] == true })
+        .collect()
+}
+
 /// Shows the window while it is open.
 pub(crate) fn show(editor: &mut Editor, ctx: &egui::Context) {
     let Some(mut window) = editor.export_window.take() else { return };
     refresh(editor, &mut window);
     let mut keep = true;
-    let builder = egui::ViewportBuilder::default().with_title(tl("Export Game")).with_inner_size([560.0, 660.0]).with_min_inner_size([420.0, 420.0]);
+    let builder = egui::ViewportBuilder::default().with_title(tl("Export Game")).with_inner_size([900.0, 600.0]).with_min_inner_size([680.0, 460.0]);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("export game"), builder, |ui, _| {
-        if ui.ctx().input(|i| i.viewport().close_requested()) {
+        if ui.ctx().input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
             keep = false;
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::tokens(ui).panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| body(editor, ui, &mut window, &mut keep));
+        let t = theme::tokens(ui);
+        egui::Panel::top("export tabs")
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 0 }))
+            .show(ui, |ui| tabs(ui, t, &mut window));
+        egui::Panel::right("export side")
+            .resizable(false)
+            .exact_size(SIDE_WIDTH)
+            .frame(egui::Frame::new().fill(t.surface).inner_margin(egui::Margin::same(12)))
+            .show(ui, |ui| {
+                // The details scroll in what the verdict and Export leave (their height as last
+                // drawn), so those stay in sight at the bottom and the keyboard still reaches them
+                // in reading order.
+                let kept = ui.scope_id().with("export height");
+                let below = ui.ctx().data(|d| d.get_temp::<f32>(kept)).unwrap_or(EXPORT_HEIGHT);
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - below).max(ROW_HEIGHT * 3.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| details(ui, t, &window));
+                let spare = ui.available_height() - below;
+                if spare > 0.0 {
+                    ui.add_space(spare);
+                }
+                let top = ui.cursor().top();
+                export_and_close(editor, ui, t, &mut window, &mut keep);
+                let height = ui.cursor().top() - top;
+                if (height - below).abs() > 0.5 {
+                    ui.ctx().data_mut(|d| d.insert_temp(kept, height));
+                    // Laid out again before anything is shown, so Export never leaves the window.
+                    ui.ctx().request_discard("the Export window's lower part changed height");
+                }
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // Everything fits the width: long text wraps instead of widening the window.
+                ui.set_max_width(ui.available_width());
+                match window.tab {
+                    Tab::Platform => platforms(editor, ui, t, &mut window),
+                    Tab::Scenes => scenes(editor, ui, t, &mut window),
+                    Tab::Scripts => scripts(editor, ui, &mut window),
+                    Tab::Check => check(editor, ui, t, &mut window),
+                }
+            });
         });
     });
     if keep {
@@ -124,196 +236,391 @@ pub(crate) fn show(editor: &mut Editor, ctx: &egui::Context) {
     }
 }
 
-fn body(editor: &mut Editor, ui: &mut egui::Ui, window: &mut ExportWindow, keep: &mut bool) {
-    let t = theme::tokens(ui);
-    // Everything fits the window's width: long text wraps instead of widening it.
-    ui.set_max_width(ui.available_width());
-    // Where the game goes.
-    theme::headed(t, "Platform").show(ui, |ui| {
-        crate::value_editor::row(ui, t, "Platform", |ui, label, width| {
-            let shown = |p: Platform| {
-                if p == Platform::current() {
-                    tl(p.label()).to_owned()
-                } else if p == Platform::Web {
-                    tf("{platform} (in a browser)", &[("platform", tl(p.label()))])
-                } else {
-                    tf("{platform} (with a player built there)", &[("platform", tl(p.label()))])
-                }
-            };
-            craft_ui::ComboBox::from_id_salt("export platform")
-                .width(width)
-                .selected_text(shown(window.platform))
-                .show_ui(ui, |ui| {
-                    for platform in Platform::ALL {
-                        if ui.selectable_label(window.platform == platform, shown(platform)).clicked() && window.platform != platform {
-                            window.platform = platform;
-                            // A player chosen for one platform is not the one for another.
-                            window.player.clear();
-                            window.mode = bayleaf_engine::export::chosen_mode(&editor.session, platform);
-                        }
-                    }
-                })
-                .response
-                .labelled_by(label);
-        });
-        // Another system's player: this computer cannot build one, so it is chosen.
-        if needs_player(window.platform) {
-            crate::value_editor::row(ui, t, "Player", |ui, label, width| {
-                ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tl("Choose…")).clicked()
-                        && let Some(path) = crate::dialog::FileDialog::new().set_title(tl("Choose the player built for that system")).pick_file()
-                    {
-                        window.player = path.display().to_string();
-                    }
-                    ui.add_sized(
-                        [ui.available_width(), ROW_HEIGHT],
-                        egui::TextEdit::singleline(&mut window.player).hint_text(tl("bayleaf-player built on that system")),
-                    )
-                    .labelled_by(label);
-                });
-            });
-        }
-        // The player for browsers: the one built with cargo xtask web-player, or a folder chosen here.
-        if window.platform == Platform::Web {
-            crate::value_editor::row(ui, t, "Player for browsers", |ui, label, width| {
-                ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tl("Choose…")).clicked()
-                        && let Some(path) =
-                            crate::dialog::FileDialog::new().set_title(tl("Choose the folder the player for browsers was built into")).pick_folder()
-                    {
-                        window.player = path.display().to_string();
-                    }
-                    ui.add_sized(
-                        [ui.available_width(), ROW_HEIGHT],
-                        egui::TextEdit::singleline(&mut window.player).hint_text(tl("the one built with cargo xtask web-player")),
-                    )
-                    .labelled_by(label);
-                });
-            });
-        }
-    });
-    ui.add_space(theme::SECTION_GAP);
-
-    // How its scripts run, saved for the platform in the project's settings.
-    theme::headed(t, "Scripts").show(ui, |ui| {
-        for mode in ScriptMode::ALL {
-            let title = if mode.available_for(window.platform) {
-                tl(mode.label()).to_owned()
+/// Platform, Scenes, Scripts and Check, as tabs along the top. Check says how many errors it found.
+fn tabs(ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow) {
+    let found = report(window).map_or(0, errors);
+    let check = if found == 0 { tl("Check").to_owned() } else { tn(found, "Check: 1 error", "Check: {n} errors") };
+    ui.horizontal(|ui| {
+        for (tab, label) in
+            [(Tab::Platform, tl("Platform").to_owned()), (Tab::Scenes, tl("Scenes").to_owned()), (Tab::Scripts, tl("Scripts").to_owned()), (Tab::Check, check)]
+        {
+            let chosen = window.tab == tab;
+            let color = if tab == Tab::Check && found > 0 {
+                t.error
+            } else if chosen {
+                t.text
             } else {
-                tf("{mode} (not available here)", &[("mode", tl(mode.label()))])
+                t.text_muted
             };
-            let picked = ui.horizontal(|ui| {
-                let picked = ui.radio(window.mode == mode, title.as_str()).clicked();
-                crate::hint::info(ui, &title, tl(mode.summary()));
-                picked
-            });
-            if picked.inner && window.mode != mode {
-                window.mode = mode;
-                save_mode(editor, window.platform, mode);
+            let text = egui::RichText::new(&label).size(15.0).color(color);
+            let response = ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(0.0, ROW_HEIGHT + 6.0)));
+            // The chosen tab is underlined as well as brighter.
+            if chosen {
+                let r = response.rect;
+                ui.painter().line_segment([egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.bottom())], egui::Stroke::new(2.0, t.accent));
             }
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, &label));
+            if response.clicked() {
+                window.tab = tab;
+            }
+            ui.add_space(8.0);
         }
     });
-    ui.add_space(theme::SECTION_GAP);
+}
 
-    // What the check says about this choice.
-    theme::headed(t, "Check").show(ui, |ui| match &window.report {
+/// How a platform is reached from this computer, in a few words.
+fn platform_note(platform: Platform) -> &'static str {
+    if platform == Platform::current() {
+        "This computer"
+    } else if platform == Platform::Web {
+        "In a browser"
+    } else {
+        "With a player built there"
+    }
+}
+
+/// A tile for each platform: its name and how it is reached. The chosen one is outlined. Below, the
+/// player another system or browsers need.
+fn platforms(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        ui.horizontal_wrapped(|ui| {
+            for platform in Platform::ALL {
+                let chosen = window.platform == platform;
+                let (rect, response) = ui.allocate_exact_size(TILE, egui::Sense::click());
+                let fill = if chosen {
+                    t.surface_active
+                } else if response.hovered() {
+                    t.surface_hover
+                } else {
+                    t.surface
+                };
+                let painter = ui.painter();
+                painter.rect_filled(rect, theme::CARD_RADIUS, fill);
+                let outline = if chosen { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.divider) };
+                painter.rect_stroke(rect, theme::CARD_RADIUS, outline, egui::StrokeKind::Inside);
+                if response.has_focus() {
+                    painter.rect_stroke(rect.expand(2.0), theme::CARD_RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
+                }
+                let at = rect.left_top() + egui::vec2(12.0, 14.0);
+                painter.text(at, egui::Align2::LEFT_TOP, tl(platform.label()), egui::FontId::proportional(16.0), t.text);
+                painter.text(at + egui::vec2(0.0, 26.0), egui::Align2::LEFT_TOP, tl(platform_note(platform)), egui::FontId::proportional(11.0), t.text_muted);
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, tl(platform.label())));
+                if response.clicked() && !chosen {
+                    window.platform = platform;
+                    // A player chosen for one platform is not the one for another.
+                    window.player.clear();
+                    window.mode = bayleaf_engine::export::chosen_mode(&editor.session, platform);
+                }
+            }
+        });
+    });
+    ui.add_space(theme::SECTION_GAP);
+    // Another system's player: this computer cannot build one, so it is chosen.
+    let (label, title, hint, folder) = if needs_player(window.platform) {
+        ("Player", "Choose the player built for that system", "bayleaf-player built on that system", false)
+    } else if window.platform == Platform::Web {
+        ("Player for browsers", "Choose the folder the player for browsers was built into", "the one built with cargo xtask web-player", true)
+    } else {
+        return;
+    };
+    crate::value_editor::row(ui, t, label, |ui, label, width| {
+        ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(tl("Choose…")).clicked() {
+                let dialog = crate::dialog::FileDialog::new().set_title(tl(title));
+                if let Some(path) = if folder { dialog.pick_folder() } else { dialog.pick_file() } {
+                    window.player = path.display().to_string();
+                }
+            }
+            ui.add_sized([ui.available_width(), ROW_HEIGHT], egui::TextEdit::singleline(&mut window.player).hint_text(tl(hint))).labelled_by(label);
+        });
+    });
+}
+
+/// Every scene of the project: a box to tick for each one that goes with the game, and which one
+/// starts it. With Every Scene ticked the game takes them all, also ones added later.
+fn scenes(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow) {
+    if report(window).is_none() {
+        ui.add(egui::Label::new(egui::RichText::new(tl("The scenes show once the check has run; see Check.")).color(t.text_muted)).wrap());
+        return;
+    }
+    let rows = scene_rows(window);
+    if rows.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(tl("The project has no scenes yet.")).color(t.text_muted)).wrap());
+        return;
+    }
+    let mut every = window.every_scene;
+    let all = ui.checkbox(&mut every, tl("Every scene, also ones added later"));
+    if all.changed() {
+        // Unticked, the list starts as every scene there is now.
+        let list = (!every).then(|| rows.iter().map(|r| r.path.clone()).collect());
+        save_game(editor, window, |game| game.scenes = list);
+    }
+    ui.add_space(theme::GAP * 2.0);
+    for row in &rows {
+        let shown = window.scene.as_deref() == Some(row.path.as_str());
+        let tile = egui::UiBuilder::new().id_salt(("scene tile", &row.path)).sense(egui::Sense::CLICK);
+        let mut picked = false;
+        let scope = ui.scope_builder(tile, |ui| {
+            egui::Frame::new()
+                .fill(if shown { t.surface_active } else { t.surface })
+                .corner_radius(theme::SECTION_RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let mut included = row.included;
+                        // The start scene always goes, and with Every Scene ticked so does each one.
+                        let ticked = ui.add_enabled(!every && !row.start, egui::Checkbox::new(&mut included, &row.path)).on_disabled_hover_text(if row.start {
+                            tl("The game starts with it, so it always goes")
+                        } else {
+                            tl("Every scene goes")
+                        });
+                        if ticked.changed() {
+                            let list = rows.iter().filter(|r| if r.path == row.path { included } else { r.included }).map(|r| r.path.clone()).collect();
+                            save_game(editor, window, |game| game.scenes = Some(list));
+                        }
+                        picked |= ticked.clicked() || ticked.gained_focus();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let start = ui.radio(row.start, tl("Start"));
+                            // Its name says which scene it starts with, as every row has one.
+                            start.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, row.start, format!("{} {}", tl("Start"), row.path)));
+                            if start.clicked() && !row.start {
+                                let path = row.path.clone();
+                                save_game(editor, window, |game| {
+                                    if let Some(list) = game.scenes.as_mut()
+                                        && !list.contains(&path)
+                                    {
+                                        list.push(path.clone());
+                                    }
+                                    game.start_scene = path;
+                                });
+                            }
+                            picked |= start.clicked() || start.gained_focus();
+                        });
+                    });
+                })
+        });
+        if picked || scope.response.clicked() {
+            window.scene = Some(row.path.clone());
+        }
+        ui.add_space(theme::GAP);
+    }
+}
+
+/// The script modes, each with what it gives and what it gives up.
+fn scripts(editor: &mut Editor, ui: &mut egui::Ui, window: &mut ExportWindow) {
+    for mode in ScriptMode::ALL {
+        let title =
+            if mode.available_for(window.platform) { tl(mode.label()).to_owned() } else { tf("{mode} (not available here)", &[("mode", tl(mode.label()))]) };
+        let picked = ui.horizontal(|ui| {
+            let picked = ui.radio(window.mode == mode, title.as_str()).clicked();
+            crate::hint::info(ui, &title, tl(mode.summary()));
+            picked
+        });
+        if picked.inner && window.mode != mode {
+            window.mode = mode;
+            save_mode(editor, window.platform, mode);
+        }
+    }
+}
+
+/// What the check says about these choices, and a way to look again after changing the project.
+fn check(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow) {
+    match &window.report {
         Some((_, Ok(report))) => report_ui(ui, t, report),
         Some((_, Err(why))) => {
             ui.add(egui::Label::new(egui::RichText::new(tf("The check could not run: {problem}", &[("problem", why)])).color(t.error)).wrap());
         }
         None => {}
-    });
+    }
+    ui.add_space(theme::GAP);
     if ui.button(tl("Check Again")).on_hover_text(tl("Look at the project again, after changing it")).clicked() {
         window.report = None;
         refresh(editor, window);
     }
-    ui.add_space(theme::SECTION_GAP);
+}
 
-    // Where to, and the export itself.
-    let ready = matches!(&window.report, Some((_, Ok(report))) if report["ready"] == true) && editor.native_build.is_none();
-    theme::headed(t, "Export").show(ui, |ui| {
-        crate::value_editor::row(ui, t, "Folder", |ui, label, width| {
-            ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tl("Choose…")).clicked()
-                    && let Some(path) = crate::dialog::FileDialog::new().set_title(tl("Choose the folder to export the game into")).pick_folder()
-                {
-                    window.folder = path.display().to_string();
-                }
-                ui.add_sized(
-                    [ui.available_width(), ROW_HEIGHT],
-                    egui::TextEdit::singleline(&mut window.folder).hint_text(tl("A folder the game's own folder goes into")),
-                )
-                .labelled_by(label);
-            });
-        });
-        ui.add_space(theme::GAP);
-        ui.horizontal(|ui| {
-            let can = ready && !window.folder.trim().is_empty();
-            let export = ui
-                .add_enabled(can, egui::Button::new(egui::RichText::new(tl("Export")).color(t.on_accent)).fill(t.accent))
-                .on_disabled_hover_text(tl("Choose a folder, and fix the errors the check lists"));
-            if export.clicked() {
-                // A native player builds for minutes: the export returns when it can start, and it
-                // builds in the background while the editor stays in use.
-                let mut params = check_params(window);
-                params["folder"] = json!(window.folder.trim());
-                params["wait"] = json!(false);
-                match editor.registry.execute(&mut editor.session, "project.export", &params) {
-                    Ok(result) => {
-                        let path = result["path"].as_str().unwrap_or_default().to_owned();
-                        // Native mode: the player still to build (`build` is null otherwise).
-                        match serde_json::from_value::<bayleaf_engine::native_export::NativeBuild>(result["build"].clone()) {
-                            Ok(plan) => {
-                                let (sender, answer) = std::sync::mpsc::channel();
-                                let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::native_export::Progress::default()));
-                                let told = std::sync::Arc::clone(&progress);
-                                std::thread::spawn(move || {
-                                    let mut report = |now: &bayleaf_engine::native_export::Progress| {
-                                        if let Ok(mut shared) = told.lock() {
-                                            *shared = now.clone();
-                                        }
-                                    };
-                                    let _ = sender.send(bayleaf_engine::native_export::build_reporting(&plan, &mut report));
-                                });
-                                editor.native_build = Some(Building { path, progress, answer });
-                                window.outcome = None;
-                            }
-                            Err(_) => window.outcome = Some(Ok(path)),
-                        }
-                    }
-                    Err(e) => window.outcome = Some(Err(e.to_string())),
-                }
-                // The project may have changed meanwhile; check it again.
-                window.report = None;
-            }
-            if ui.button(tl("Close")).clicked() {
-                *keep = false;
-            }
-        });
-        if let Some(build) = &editor.native_build {
+/// What the chosen tab's item is.
+fn details(ui: &mut egui::Ui, t: &Tokens, window: &ExportWindow) {
+    ui.set_max_width(ui.available_width());
+    let muted = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
+    };
+    let heading = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(text).size(17.0).color(t.text)).wrap());
+    };
+    match window.tab {
+        Tab::Platform => {
+            heading(ui, tl(window.platform.label()));
+            muted(ui, tl(platform_note(window.platform)));
             ui.add_space(theme::GAP);
-            let progress = progress_bar(ui, build, ui.available_width());
-            if !progress.doing.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(tf("Now: {what}", &[("what", &progress.doing)])).color(t.text_muted)).truncate());
+            let about = if window.platform == Platform::Web {
+                "A page with the player for browsers and the game's files, to put on a web server."
+            } else if needs_player(window.platform) {
+                "This computer cannot build a player for that system: choose one built there (cargo build -p bayleaf-player)."
+            } else {
+                "A folder with the game's program and its files, for this computer's system."
+            };
+            ui.add(egui::Label::new(tl(about)).wrap());
+            ui.add_space(theme::GAP * 2.0);
+            muted(ui, &tf("Scripts: {mode}", &[("mode", tl(window.mode.label()))]));
+        }
+        Tab::Scenes => {
+            let rows = scene_rows(window);
+            match window.scene.as_deref().and_then(|s| rows.iter().find(|r| r.path == s)) {
+                Some(row) => {
+                    heading(ui, &row.path);
+                    let state = if row.start {
+                        tl("The game starts with it")
+                    } else if row.included {
+                        tl("Goes with the game")
+                    } else {
+                        tl("Left out of the game")
+                    };
+                    muted(ui, state);
+                }
+                None => heading(ui, tl("Scenes")),
             }
+            ui.add_space(theme::GAP);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("The game's player builds with its Rust scripts; the first build takes several minutes. You can close this window: the status bar shows how far it is."))
-                        .color(t.text),
-                )
+                egui::Label::new(tl("Only the scenes ticked go with the game, so a script cannot load one left out; the check names files that do.")).wrap(),
+            );
+            ui.add_space(theme::GAP * 2.0);
+            let going = rows.iter().filter(|r| r.included).count() as u64;
+            muted(ui, &tf("{going} of {total} scenes go with the game", &[("going", &going.to_string()), ("total", &rows.len().to_string())]));
+            if !window.start_chosen {
+                muted(ui, tl("Until a scene is chosen to start with, the game starts with the project's main scene."));
+            }
+        }
+        Tab::Scripts => {
+            heading(ui, tl(window.mode.label()));
+            if !window.mode.available_for(window.platform) {
+                ui.add(egui::Label::new(egui::RichText::new(tl("Not available for this platform here.")).small().color(t.warning)).wrap());
+            }
+            ui.add_space(theme::GAP);
+            ui.add(egui::Label::new(tl(window.mode.summary())).wrap());
+            ui.add_space(theme::GAP * 2.0);
+            muted(ui, tl("The choice is kept in the project's settings for each platform."));
+        }
+        Tab::Check => {
+            heading(ui, tl("Check"));
+            ui.add_space(theme::GAP);
+            ui.add(
+                egui::Label::new(tl(
+                    "What would stop the export, and what to know, for the chosen platform, scenes and script mode. Nothing is written until Export.",
+                ))
                 .wrap(),
             );
         }
-        match &window.outcome {
-            Some(Ok(path)) => {
-                ui.add(egui::Label::new(egui::RichText::new(tf("Exported to {path}", &[("path", path)])).color(t.text)).wrap());
-            }
-            Some(Err(why)) => {
-                ui.add(egui::Label::new(egui::RichText::new(tf("Not exported: {problem}", &[("problem", why)])).color(t.error)).wrap());
-            }
-            None => {}
+    }
+}
+
+/// The verdict, the folder, Export and Close; how far a native build is, and what the last export
+/// said.
+fn export_and_close(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow, keep: &mut bool) {
+    ui.separator();
+    let ready = report(window).is_some_and(|r| r["ready"] == true);
+    let verdict = match &window.report {
+        Some((_, Ok(report))) if ready => egui::RichText::new(tl("Ready to export.")).color(t.text),
+        Some((_, Ok(report))) => egui::RichText::new(tn(errors(report), "Not ready: 1 error to fix.", "Not ready: {n} errors to fix.")).color(t.error),
+        Some((_, Err(_))) => egui::RichText::new(tl("The check could not run.")).color(t.error),
+        None => egui::RichText::new(tl("Checking…")).color(t.text_muted),
+    };
+    ui.add(egui::Label::new(verdict.strong()).wrap());
+    if !ready && window.report.is_some() && window.tab != Tab::Check && ui.link(tl("See what to fix")).clicked() {
+        window.tab = Tab::Check;
+    }
+    ui.add_space(theme::GAP);
+    // The side is narrow, so the folder's name is above its field, which takes the whole width.
+    let label = ui.label(egui::RichText::new(tl("Folder")).color(t.text_muted)).id;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.button(tl("Choose…")).clicked()
+            && let Some(path) = crate::dialog::FileDialog::new().set_title(tl("Choose the folder to export the game into")).pick_folder()
+        {
+            window.folder = path.display().to_string();
+        }
+        ui.add_sized(
+            [ui.available_width(), ROW_HEIGHT],
+            egui::TextEdit::singleline(&mut window.folder).hint_text(tl("A folder the game's own folder goes into")),
+        )
+        .labelled_by(label);
+    });
+    ui.add_space(theme::GAP * 2.0);
+    ui.horizontal(|ui| {
+        let can = ready && editor.native_build.is_none() && !window.folder.trim().is_empty();
+        let export = ui
+            .add_enabled(
+                can,
+                egui::Button::new(egui::RichText::new(tl("Export")).color(t.on_accent)).fill(t.accent).min_size(egui::vec2(96.0, ROW_HEIGHT + 4.0)),
+            )
+            .on_disabled_hover_text(tl("Choose a folder, and fix the errors the check lists"));
+        if export.clicked() {
+            start_export(editor, window);
+        }
+        if ui.add(egui::Button::new(tl("Close")).min_size(egui::vec2(0.0, ROW_HEIGHT + 4.0))).clicked() {
+            *keep = false;
         }
     });
+    if let Some(build) = &editor.native_build {
+        ui.add_space(theme::GAP);
+        let progress = progress_bar(ui, build, ui.available_width());
+        if !progress.doing.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(tf("Now: {what}", &[("what", &progress.doing)])).color(t.text_muted)).truncate());
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl("The game's player builds with its Rust scripts; the first build takes several minutes. You can close this window: the status bar shows how far it is."))
+                    .small()
+                    .color(t.text_muted),
+            )
+            .wrap(),
+        );
+    }
+    match &window.outcome {
+        Some(Ok(path)) => {
+            ui.add(egui::Label::new(egui::RichText::new(tf("Exported to {path}", &[("path", path)])).color(t.text)).wrap());
+        }
+        Some(Err(why)) => {
+            ui.add(egui::Label::new(egui::RichText::new(tf("Not exported: {problem}", &[("problem", why)])).color(t.error)).wrap());
+        }
+        None => {}
+    }
+}
+
+/// Exports with the window's choices. A native player builds for minutes: the export returns when
+/// it can start, and it builds in the background while the editor stays in use.
+fn start_export(editor: &mut Editor, window: &mut ExportWindow) {
+    let mut params = check_params(window);
+    params["folder"] = json!(window.folder.trim());
+    params["wait"] = json!(false);
+    match editor.registry.execute(&mut editor.session, "project.export", &params) {
+        Ok(result) => {
+            let path = result["path"].as_str().unwrap_or_default().to_owned();
+            // Native mode: the player still to build (`build` is null otherwise).
+            match serde_json::from_value::<bayleaf_engine::native_export::NativeBuild>(result["build"].clone()) {
+                Ok(plan) => {
+                    let (sender, answer) = std::sync::mpsc::channel();
+                    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::native_export::Progress::default()));
+                    let told = std::sync::Arc::clone(&progress);
+                    std::thread::spawn(move || {
+                        let mut report = |now: &bayleaf_engine::native_export::Progress| {
+                            if let Ok(mut shared) = told.lock() {
+                                *shared = now.clone();
+                            }
+                        };
+                        let _ = sender.send(bayleaf_engine::native_export::build_reporting(&plan, &mut report));
+                    });
+                    editor.native_build = Some(Building { path, progress, answer });
+                    window.outcome = None;
+                }
+                Err(_) => window.outcome = Some(Ok(path)),
+            }
+        }
+        Err(e) => window.outcome = Some(Err(e.to_string())),
+    }
+    // The project may have changed meanwhile; check it again.
+    window.report = None;
 }
 
 /// The check's verdict, its findings (each says what it is in words, not only in colour) and how
@@ -361,4 +668,14 @@ fn save_mode(editor: &mut Editor, platform: Platform, mode: ScriptMode) {
         // The Project Settings panel reads them again.
         crate::project_settings::forget(editor);
     }
+}
+
+/// Changes the game's settings (its scenes) in the project's settings, then checks again.
+fn save_game(editor: &mut Editor, window: &mut ExportWindow, change: impl FnOnce(&mut bayleaf_engine::project_cmds::GameSettings)) {
+    let mut settings = bayleaf_engine::project_cmds::settings_of(&editor.session);
+    change(&mut settings.game);
+    if editor.dispatch("project.settings.set", &json!({ "settings": settings }), None).is_some() {
+        crate::project_settings::forget(editor);
+    }
+    window.report = None;
 }

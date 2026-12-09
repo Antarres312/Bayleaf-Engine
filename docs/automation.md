@@ -152,8 +152,11 @@ and warns of objects whose components belong to a module the project turned off 
 out). In native mode the player is built with only the project's modules.
 `platform` is `windows`, `linux`, `mac` or `web` (default: this computer's) and `mode` how scripts
 run: `interpreted`, `compiled` or `native` (default: the project's choice for the platform,
-`settings.game.scriptModes`). `project.export.check` (same params, without `folder`) writes nothing
-and returns `{ready, findings, scripts, files}`: each finding an `error`, `warning` or `note` with
+`settings.game.scriptModes`). The game takes the scenes `settings.game.scenes` lists (every scene when it is
+absent) and starts with `settings.game.startScene` (default: the project's main scene), which always goes;
+the export writes it as the packed project's main scene. `project.export.check` (same params, without `folder`) writes nothing
+and returns `{ready, findings, scripts, files, startScene, scenes}` (each scene's `path`, whether it is `included`
+and whether it is the `start`); it warns of a file that names a scene the game leaves out: each finding an `error`, `warning` or `note` with
 its message and file, and how each script would run. The export refuses while the check finds an
 error. For another desktop system, `player` must be a player built there (the check reads its first
 bytes to tell which system a program is for), since this computer cannot build one. A desktop player program carries the newest project and scene versions it reads, and the check refuses one that reads older versions than the editor writes, or that carries none (built before players said so): such a player would close as the game starts. A player that cannot open its game shows why in its window. For `web` the folder holds `index.html`, the web player

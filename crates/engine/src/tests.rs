@@ -2472,6 +2472,71 @@ fn the_export_check_says_what_stops_an_export_for_each_platform_and_script_mode(
     assert!(found.iter().any(|e| e.contains("unbuilt") && e.contains("not built")), "{found:?}");
     assert!(found.iter().any(|e| e.contains("not in the project")), "{found:?}");
     assert!(found.iter().any(|e| e.contains("daylight.blight") && e.contains("not in the project")), "a scene's lighting asset too: {found:?}");
+#[test]
+fn an_export_takes_the_chosen_scenes_and_starts_with_the_chosen_one() {
+    use bayleaf_graph::Graph;
+    use bayleaf_script::visual::CATALOG;
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-export-scenes-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Levels");
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    let main = std::fs::read(project.join("scenes/main.bscene")).unwrap();
+    for scene in ["scenes/menu.bscene", "scenes/secret.bscene"] {
+        std::fs::write(project.join(scene), &main).unwrap();
+    }
+    // A visual script that loads the scene the game will leave out.
+    let mut graph = Graph::empty(&CATALOG);
+    let start = graph.add_node(&CATALOG, "start", [0.0, 0.0]).unwrap();
+    let load = graph.add_node(&CATALOG, "loadScene", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, load, "scene", json!("scenes/secret.bscene")).unwrap();
+    graph.connect(&CATALOG, bayleaf_graph::Link { from: bayleaf_graph::PinRef::new(start, "then"), to: bayleaf_graph::PinRef::new(load, "run") }).unwrap();
+    std::fs::write(project.join("scripts/load.bscript"), graph.to_json()).unwrap();
+
+    let player = base.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+    // By default every scene goes, and the game starts with the main scene.
+    let check = registry.execute(&mut session, "project.export.check", &json!({"player": player})).unwrap();
+    assert_eq!(check["startScene"], "scenes/main.bscene");
+    assert!(check["scenes"].as_array().unwrap().iter().all(|s| s["included"] == true), "{}", check["scenes"]);
+
+    // The menu starts the game, and only the menu and the main scene go.
+    let mut settings = registry.execute(&mut session, "project.settings", &Value::Null).unwrap()["settings"].clone();
+    settings["game"]["startScene"] = json!("scenes/menu.bscene");
+    settings["game"]["scenes"] = json!(["scenes/main.bscene"]);
+    registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).unwrap();
+    let check = registry.execute(&mut session, "project.export.check", &json!({"player": player})).unwrap();
+    assert_eq!(check["startScene"], "scenes/menu.bscene");
+    let included = |path: &str| check["scenes"].as_array().unwrap().iter().find(|s| s["path"] == path).map(|s| (s["included"] == true, s["start"] == true));
+    assert_eq!(included("scenes/menu.bscene"), Some((true, true)), "the start scene always goes");
+    assert_eq!(included("scenes/main.bscene"), Some((true, false)));
+    assert_eq!(included("scenes/secret.bscene"), Some((false, false)));
+    let said = check["findings"].to_string();
+    assert!(said.contains("scripts/load.bscript names scenes/secret.bscene"), "a file naming a scene left out is named: {said}");
+    assert_eq!(check["ready"], true, "{said}");
+
+    let out = base.join("out");
+    let result = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player})).unwrap();
+    let skipped: Vec<&str> = result["skipped"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(skipped.contains(&"scenes/secret.bscene"), "the scene left out is listed: {skipped:?}");
+    let program = out.join("Levels").join(format!("Levels{}", std::env::consts::EXE_SUFFIX));
+    let found = crate::export::packaged_game(&program, None).unwrap();
+    let packed = crate::pack::unpack(&std::fs::read(out.join("Levels").join(crate::pack::PACK_FILE)).unwrap()).unwrap();
+    assert!(!packed.iter().any(|(p, _)| p == "scenes/secret.bscene"), "and stays behind");
+    let mut game = Session::default();
+    let opened = registry.execute(&mut game, "project.open", &json!({"path": found})).unwrap();
+    assert!(opened["scene"].as_str().unwrap().replace('\\', "/").ends_with("scenes/menu.bscene"), "the game opens with the start scene: {opened}");
+
+    // Paths outside the project are refused.
+    settings["game"]["scenes"] = json!(["../elsewhere.bscene"]);
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).is_err());
+    settings["game"]["scenes"] = Value::Null;
+    settings["game"]["startScene"] = json!("scenes/menu.txt");
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).is_err());
+    std::fs::remove_dir_all(&base).ok();
+}
+
 
     // The export refuses what the check refuses, and writes nothing.
     let out = base.join("out");

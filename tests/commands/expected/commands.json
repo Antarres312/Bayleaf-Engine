@@ -532,7 +532,7 @@
     "label": "Export Game…",
     "menu": "File/Export Game…",
     "shortcut": "",
-    "params": "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped}",
+    "params": "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped}",
     "prompt": "dialog",
     "enabled": false,
     "disabledReason": "open a project first"
@@ -542,7 +542,7 @@
     "label": "Check Export",
     "menu": "",
     "shortcut": "",
-    "params": "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files}",
+    "params": "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them)}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first"

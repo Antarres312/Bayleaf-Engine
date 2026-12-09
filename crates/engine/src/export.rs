@@ -66,7 +66,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Export Game…",
             menu: "File/Export Game…",
             shortcut: "",
-            params: "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped}",
+            params: "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped}",
             prompt: Prompt::Dialog,
             mutates: Mutates::No,
             enabled: exportable,
@@ -77,7 +77,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Check Export",
             menu: "",
             shortcut: "",
-            params: "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files}",
+            params: "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them)}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: exportable,
@@ -159,6 +159,86 @@ fn gather(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CommandError> {
     Ok((used, left))
 }
 
+/// The scenes a game takes along, as Project Settings choose them.
+struct SceneChoice {
+    /// The scene the game starts with, relative to the project folder; empty when the project names none.
+    start: String,
+    /// The scenes it takes along; `None` for every one.
+    included: Option<Vec<String>>,
+}
+
+/// What the open project's settings choose: the start scene (else its main scene) and the scenes to
+/// take along.
+fn scene_choice(project: &Path) -> SceneChoice {
+    let file = crate::project_cmds::project_file_in(project).and_then(|f| crate::project_cmds::ProjectFile::read(&f).ok());
+    let Some(file) = file else { return SceneChoice { start: String::new(), included: None } };
+    let game = file.settings.game;
+    let start = if game.start_scene.is_empty() { file.main_scene } else { game.start_scene };
+    SceneChoice { start, included: game.scenes }
+}
+
+/// A path relative to the project, with `/` between its parts.
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// One scene of the project and whether the game takes it along.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneEntry {
+    /// Relative to the project folder.
+    pub path: String,
+    pub included: bool,
+    /// The game starts with it.
+    pub start: bool,
+}
+
+/// The files a game takes along and the ones it leaves behind (scenes left out among them), and
+/// every scene of the project with whether it goes.
+struct GameFiles {
+    used: Vec<PathBuf>,
+    left: Vec<PathBuf>,
+    scenes: Vec<SceneEntry>,
+}
+
+fn game_files(project: &Path, choice: &SceneChoice) -> Result<GameFiles, CommandError> {
+    let (all, mut left) = gather(project)?;
+    let mut used = Vec::with_capacity(all.len());
+    let mut scenes = Vec::new();
+    for path in all {
+        if path.extension().is_some_and(|e| e == bayleaf_scene::doc::EXTENSION) {
+            let shown = slashed(&path);
+            let start = shown == choice.start;
+            let included = start || choice.included.as_ref().is_none_or(|list| list.contains(&shown));
+            scenes.push(SceneEntry { path: shown, included, start });
+            if !included {
+                left.push(path);
+                continue;
+            }
+        }
+        used.push(path);
+    }
+    scenes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(GameFiles { used, left, scenes })
+}
+
+/// The `.bscene` paths a JSON file of the game names anywhere in it.
+fn named_scenes(path: &Path) -> Vec<String> {
+    fn walk(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::String(s) if s.ends_with(&format!(".{}", bayleaf_scene::doc::EXTENSION)) => found.push(s.replace('\\', "/")),
+            Value::Array(items) => items.iter().for_each(|v| walk(v, found)),
+            Value::Object(fields) => fields.values().for_each(|v| walk(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    if let Some(value) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+        walk(&value, &mut found);
+    }
+    found
+}
+
 fn export_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ExportParams = parse(params)?;
     let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
@@ -188,7 +268,8 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
         return Err(CommandError::Said(crate::msg!("{out} already exists and is not empty; pick another folder", out = out.display())));
     }
 
-    let (files, left) = gather(&project)?;
+    let choice = scene_choice(&project);
+    let GameFiles { used: files, left, .. } = game_files(&project, &choice)?;
     // Compile every visual script first, so a broken one stops the export before anything is written.
     let mut compiled = Vec::new();
     for relative in files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_script::VISUAL_EXTENSION)) {
@@ -200,14 +281,24 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     if platform == Platform::Web {
         return export_web(
             session,
-            &WebExport { out: &out, name: &name, project: &project, files: &files, left: &left, compiled: &compiled, mode, player: p.player.as_deref() },
+            &WebExport {
+                out: &out,
+                name: &name,
+                project: &project,
+                files: &files,
+                left: &left,
+                compiled: &compiled,
+                mode,
+                start: &choice.start,
+                player: p.player.as_deref(),
+            },
         );
     }
     // The game's files in one pack: beside the program, or (native mode) built into it, where the
     // modules of the scripts built in are not needed.
     let natives = crate::native_export::sources(&project, &files);
     let left_out: Vec<PathBuf> = if mode == ScriptMode::Native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
-    let game = crate::pack::pack(&packed_files(&project, &files, &compiled, platform, mode, &left_out)?);
+    let game = crate::pack::pack(&packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out)?);
     std::fs::create_dir_all(&out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
     let program = out.join(format!("{name}{}", if platform == Platform::Windows { ".exe" } else { "" }));
     // The plain player, or (native mode) one built with the game's Rust scripts in it.
@@ -264,15 +355,16 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
 }
 
 /// The game's files for its pack: visual scripts compiled, the project file saying how scripts run
-/// on `platform`, and the modules in `left_out` (scripts built into a native player) left out.
+/// on the platform and which scene the game starts with (`how`: the platform, the mode and the
+/// start scene), and the modules in `left_out` (scripts built into a native player) left out.
 fn packed_files(
     project: &Path,
     files: &[PathBuf],
     compiled: &[(PathBuf, Vec<u8>)],
-    platform: Platform,
-    mode: ScriptMode,
+    how: (Platform, ScriptMode, &str),
     left_out: &[PathBuf],
 ) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
+    let (platform, mode, start) = how;
     let mut packed = Vec::with_capacity(files.len());
     for relative in files.iter().filter(|f| !left_out.contains(f)) {
         let full = project.join(relative);
@@ -282,7 +374,8 @@ fn packed_files(
         };
         if relative.extension().is_some_and(|e| e == crate::project_cmds::PROJECT_EXTENSION) && relative.parent() == Some(Path::new("")) {
             let text = String::from_utf8(bytes).map_err(|e| CommandError::Said(crate::msg!("{full} is not text: {e}", full = full.display(), e = e)))?;
-            bytes = with_mode(&text, platform, mode).map_err(|e| CommandError::Said(crate::msg!("{full}: {e}", full = full.display(), e = e)))?.into_bytes();
+            bytes =
+                for_game(&text, platform, mode, start).map_err(|e| CommandError::Said(crate::msg!("{full}: {e}", full = full.display(), e = e)))?.into_bytes();
         }
         packed.push((relative.to_string_lossy().replace('\\', "/"), bytes));
     }
@@ -298,6 +391,8 @@ struct WebExport<'a> {
     left: &'a [PathBuf],
     compiled: &'a [(PathBuf, Vec<u8>)],
     mode: ScriptMode,
+    /// The scene the game starts with.
+    start: &'a str,
     player: Option<&'a Path>,
 }
 
@@ -306,7 +401,7 @@ fn export_web(session: &mut Session, web: &WebExport<'_>) -> Result<Value, Comma
     let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot write {what}: {e}", what = what.display(), e = e));
     let folder = crate::web_export::player_folder(web.player).ok_or_else(|| CommandError::Failed(WEB_PLAYER_MISSING.to_owned()))?;
     let folder = session.allowed(&folder, Access::Read)?;
-    let packed = packed_files(web.project, web.files, web.compiled, Platform::Web, web.mode, &[])?;
+    let packed = packed_files(web.project, web.files, web.compiled, (Platform::Web, web.mode, web.start), &[])?;
     std::fs::create_dir_all(web.out).map_err(|e| failed(web.out, e))?;
     let page = web.out.join("index.html");
     std::fs::write(&page, crate::web_export::index_html(web.name)).map_err(|e| failed(&page, e))?;
@@ -474,6 +569,7 @@ pub struct ScriptPlan {
 
 /// What `project.export.check` found for a platform and a mode.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub platform: Platform,
     pub mode: ScriptMode,
@@ -483,6 +579,10 @@ pub struct Report {
     pub scripts: Vec<ScriptPlan>,
     /// Files the game would take along.
     pub files: usize,
+    /// The scene the game starts with, relative to the project folder.
+    pub start_scene: String,
+    /// Every scene of the project, and whether the game takes it along.
+    pub scenes: Vec<SceneEntry>,
 }
 
 /// The script mode Project Settings choose for `platform`.
@@ -491,9 +591,14 @@ pub fn chosen_mode(session: &Session, platform: Platform) -> ScriptMode {
 }
 
 /// A project file's text with the script mode for `platform` set to `mode`.
-fn with_mode(text: &str, platform: Platform, mode: ScriptMode) -> Result<String, String> {
+/// The project file as the game reads it: scripts run in `mode` on `platform`, and it opens with
+/// the `start` scene.
+fn for_game(text: &str, platform: Platform, mode: ScriptMode, start: &str) -> Result<String, String> {
     let mut project: crate::project_cmds::ProjectFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
     project.settings.game.script_modes.insert(platform, mode);
+    if !start.is_empty() {
+        project.main_scene = start.to_owned();
+    }
     serde_json::to_string_pretty(&project).map_err(|e| e.to_string())
 }
 
@@ -955,16 +1060,38 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
     for (severity, message) in player_findings(session, &project, platform, mode, player) {
         found(severity, message, None);
     }
-    // The scene the game starts with.
-    let file =
-        crate::project_cmds::project_file_in(&project).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    match file.as_ref().and_then(|f| f["mainScene"].as_str()).filter(|s| !s.is_empty()) {
-        Some(main) if project.join(main).is_file() => {}
-        Some(main) => found(Severity::Error, format!("The main scene {main} is not there."), Some(main.to_owned())),
-        None => found(Severity::Error, "The project names no main scene to start with.".to_owned(), None),
+    // The scene the game starts with, and the scenes it takes along.
+    let choice = scene_choice(&project);
+    let GameFiles { used: files, scenes, .. } = game_files(&project, &choice)?;
+    match choice.start.as_str() {
+        "" => found(Severity::Error, "The project names no scene for the game to start with.".to_owned(), None),
+        start if !project.join(start).is_file() => found(Severity::Error, format!("The start scene {start} is not there."), Some(start.to_owned())),
+        _ => {}
+    }
+    for listed in choice.included.iter().flatten().filter(|s| !scenes.iter().any(|e| e.path == **s)) {
+        found(Severity::Warning, format!("{listed} is chosen for the game but is not there."), Some(listed.clone()));
+    }
+    let left_out: Vec<&str> = scenes.iter().filter(|s| !s.included).map(|s| s.path.as_str()).collect();
+    if !left_out.is_empty() {
+        // What the game takes along may name a scene it leaves out: loading that one fails.
+        let names = [bayleaf_script::VISUAL_EXTENSION, bayleaf_scene::doc::EXTENSION, crate::prefab_cmds::PREFAB_EXTENSION];
+        for path in files.iter().filter(|f| f.extension().is_some_and(|e| names.iter().any(|n| e == *n))) {
+            let shown = slashed(path);
+            let mut named = named_scenes(&project.join(path));
+            named.sort();
+            named.dedup();
+            for scene in named.iter().filter(|n| left_out.contains(&n.as_str())) {
+                found(Severity::Warning, format!("{shown} names {scene}, which the game leaves out."), Some(shown.clone()));
+            }
+        }
+        let message = if left_out.len() == 1 {
+            "1 scene of the project is left out of the game.".to_owned()
+        } else {
+            format!("{} scenes of the project are left out of the game.", left_out.len())
+        };
+        found(Severity::Note, message, None);
     }
 
-    let (files, _) = gather(&project)?;
     let mut scripts = Vec::new();
     for path in &files {
         let full = project.join(path);
@@ -1035,7 +1162,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
         findings.push(Finding { severity: Severity::Note, message: mode.summary().to_owned(), file: None });
     }
     let ready = findings.iter().all(|f| f.severity != Severity::Error);
-    Ok(Report { platform, mode, ready, findings, scripts, files: files.len() })
+    Ok(Report { platform, mode, ready, findings, scripts, files: files.len(), start_scene: choice.start, scenes })
 }
 
 #[derive(Deserialize)]

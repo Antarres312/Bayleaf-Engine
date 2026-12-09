@@ -24,9 +24,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// `render2d`), which a version 11 list gains, as both drew before; version 13 multisampling as a
 /// sample count (1, 2, 4 or 8), where on was 4 and off 1; version 14 how long a script's call may
 /// run (`settings.game.scriptFuel`); version 15 what files brought in start with (`settings.import`);
-/// version 16 the layers and which meet which (`settings.layers`).
+/// version 16 the layers and which meet which (`settings.layers`); version 17 the scene an exported
+/// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`).
 /// Older files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 16;
+pub(crate) const PROJECT_VERSION: u32 = 17;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -251,12 +252,40 @@ pub struct GameSettings {
     /// have no limit.
     #[serde(default = "default_fuel", skip_serializing_if = "is_default_fuel")]
     pub script_fuel: u64,
+    /// The scene an exported game starts with, relative to the project folder; empty for the
+    /// project's main scene (the one the editor opens).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_scene: String,
+    /// The scenes an exported game takes along, relative to the project folder; `None` for every
+    /// scene of the project. The start scene is always one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenes: Option<Vec<String>>,
 }
 
 impl Default for GameSettings {
     fn default() -> Self {
-        Self { icon: String::new(), script_modes: Default::default(), script_threads: false, script_fuel: default_fuel() }
+        Self {
+            icon: String::new(),
+            script_modes: Default::default(),
+            script_threads: false,
+            script_fuel: default_fuel(),
+            start_scene: String::new(),
+            scenes: None,
+        }
     }
+}
+
+/// Most scenes `game.scenes` lists.
+const MAX_GAME_SCENES: usize = 10_000;
+
+/// Whether `path` is a scene file's path inside the project: relative, without `..`, ending in
+/// `.bscene`.
+fn scene_path(path: &str) -> bool {
+    let relative = Path::new(path);
+    path.len() <= 512
+        && path.ends_with(&format!(".{}", bayleaf_scene::doc::EXTENSION))
+        && relative.is_relative()
+        && relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 fn default_fuel() -> u64 {
@@ -372,6 +401,15 @@ impl ProjectSettings {
                 bayleaf_script::MIN_FUEL_PER_CALL,
                 bayleaf_script::MAX_FUEL_PER_CALL
             )));
+        }
+        let start = &self.game.start_scene;
+        if !(start.is_empty() || scene_path(start)) {
+            return Err(CommandError::BadParams("game.startScene must be the path of a .bscene file inside the project".to_owned()));
+        }
+        if let Some(scenes) = &self.game.scenes
+            && (scenes.len() > MAX_GAME_SCENES || !scenes.iter().all(|s| scene_path(s)))
+        {
+            return Err(CommandError::BadParams(format!("game.scenes must list at most {MAX_GAME_SCENES} paths of .bscene files inside the project")));
         }
         let map = &self.input.map;
         if !(map.is_empty() || (map.len() <= 512 && map.ends_with(&format!(".{}", crate::input_cmds::INPUT_EXTENSION)))) {

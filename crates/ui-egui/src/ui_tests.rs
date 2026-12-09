@@ -2718,14 +2718,22 @@ fn export_game_opens_its_own_window_that_checks_the_project_for_the_chosen_mode(
     harness.run();
     harness.query_all_by_label_contains("Export Game…").next().expect("File > Export Game").click();
     harness.run_steps(3);
-    assert!(harness.query_by_label_contains("How each script would run").is_some(), "the window lists the check's findings and scripts");
+    harness.query_all_by_label_contains("Check").next().expect("the Check tab, first of what names Check").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("How each script would run").is_some(), "the Check tab lists the check's findings and scripts");
 
     // Native says plainly what it gives up; a project with an error cannot export, and says why.
     std::fs::remove_file(dir.join("Game").join("scenes").join("main.bscene")).unwrap();
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scripts").click();
+    harness.run_steps(2);
     harness.query_all_by_label_contains("Native").next().expect("the modes").click();
     harness.run_steps(3);
+    let tab = harness.query_all_by_label_contains("Check: ").next().expect("the Check tab says how many errors it found");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&tab).label().is_some_and(|l| l.contains("error")), "in words");
+    tab.click();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("Warning: Native scripts run with no sandbox").next().is_some(), "warnings are named as warnings");
-    assert!(harness.query_all_by_label_contains("Error: The main scene").next().is_some(), "errors are named as errors, not only coloured");
+    assert!(harness.query_all_by_label_contains("Error: The start scene").next().is_some(), "errors are named as errors, not only coloured");
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("xported").next().is_none(), "nothing exports while the check finds errors");
@@ -2935,6 +2943,49 @@ fn the_script_panel_sets_how_a_property_shows_in_the_inspector() {
 }
 
 #[test]
+fn the_export_window_chooses_the_scenes_that_go_with_the_game_and_the_one_it_starts_with() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-scenes-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir.join("Game") }), None);
+    let scenes = dir.join("Game").join("scenes");
+    std::fs::copy(scenes.join("main.bscene"), scenes.join("menu.bscene")).unwrap();
+    harness.run();
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.query_all_by_label_contains("Export Game…").next().unwrap().click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scenes").click();
+    harness.run_steps(2);
+    let game = |harness: &Harness<'static, Editor>| bayleaf_engine::project_cmds::settings_of(&harness.state().session).game;
+
+    // The menu starts the game; it goes with it, whatever is ticked.
+    harness.get_by_label("Start scenes/menu.bscene").click();
+    harness.run_steps(3);
+    assert_eq!(game(&harness).start_scene, "scenes/menu.bscene", "kept in the project's settings");
+    assert!(harness.query_by_label_contains("The game starts with it").is_some(), "the details say what the chosen scene is");
+
+    // Only the scenes ticked go once Every Scene is off.
+    harness.get_by_label("Every scene, also ones added later").click();
+    harness.run_steps(3);
+    assert_eq!(game(&harness).scenes.map(|s| s.len()), Some(2), "the list starts as every scene there is");
+    harness.get_by_label("scenes/main.bscene").click();
+    harness.run_steps(3);
+    assert_eq!(game(&harness).scenes, Some(vec!["scenes/menu.bscene".to_owned()]), "the main scene is left out");
+    assert!(harness.query_by_label_contains("1 of 2 scenes go with the game").is_some());
+    assert!(
+        egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("scenes/menu.bscene")).is_disabled(),
+        "the start scene's box cannot be unticked"
+    );
+
+    // Esc closes the window, as New Project's does.
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.state().export_window.is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_export_window_keeps_its_width_for_every_mode() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-width-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -2944,6 +2995,8 @@ fn the_export_window_keeps_its_width_for_every_mode() {
     harness.get_by_label("File").click();
     harness.run();
     harness.query_all_by_label_contains("Export Game…").next().unwrap().click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scripts").click();
     harness.run_steps(3);
     let choose = |harness: &Harness<'static, Editor>| harness.get_by_role_and_label(egui::accesskit::Role::Button, "Choose…").rect();
     let opened = choose(&harness);
