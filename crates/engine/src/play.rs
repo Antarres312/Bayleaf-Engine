@@ -608,6 +608,11 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     if session.play.is_none() {
         return Err("play mode is not running".to_owned());
     }
+    // An exported game with packs first loads those the scene needs (`crate::pack`).
+    let newly = crate::pack::load_for_scene(&session.script_dir(), relative)?;
+    if !newly.is_empty() {
+        session.say(Level::Info, crate::msg!("Loaded the packs {packs} for {relative}.", packs = newly.join(", "), relative = relative));
+    }
     let loaded = read_scene(session, relative)?;
     if additive {
         let roots = add_scene(session, &loaded, None)?;
@@ -619,6 +624,8 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     }
     // What the scripts said so far reaches the console before their host goes.
     drain(session);
+    // The scenes it takes the place of let their packs go.
+    crate::pack::release_scenes_except(&session.script_dir(), relative);
     let state = session.play.as_ref().map(|p| p.host.state()).unwrap_or_default();
     session.scene = loaded;
     let input = std::sync::Arc::clone(&session.input);
@@ -679,6 +686,7 @@ pub(crate) fn unload_scene(session: &mut Session, relative: &str) -> Result<usiz
             removed += session.scene.delete_object(root).unwrap_or(0);
         }
     }
+    crate::pack::release_all(&session.script_dir(), &crate::pack::scene_holder(relative));
     session.say(Level::Info, crate::msg!("Removed the scene {relative}.", relative = relative));
     Ok(removed)
 }

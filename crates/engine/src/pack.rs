@@ -1,86 +1,492 @@
-//! A game's files in one file (`game.pack`): what an exported game ships instead of its project's
-//! files, read into memory when it starts (`bayleaf_core::files`), so the files are not left in its
-//! folder to read or change one by one. It is not encryption: the pack's format is plain.
+//! A game's files in packs: what an exported game ships instead of its project's files, so they are
+//! not left in its folder to read or change one by one. The base pack is `game.pack`, beside the
+//! game's program or `index.html` (or built into a native program); with content packs
+//! (`crate::packs`) each named pack is a file of its own in `packs/`. A pack starts with a table of
+//! contents (each file's path, size and place) and holds each file compressed on its own, so the
+//! player reads a pack's table when it opens it and then each file when the game asks for it, never
+//! the whole pack (`mount_file`); a pack in memory (built into the program, or fetched by a browser)
+//! is read the same way from memory. Packs written before (`BLPACK1`) are read whole. It is not
+//! encryption: the pack's format is plain.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-/// The pack's file name, beside the game's program or `index.html`.
+/// The base pack's file name, beside the game's program or `index.html`.
 pub const PACK_FILE: &str = "game.pack";
+/// The folder beside the program that holds the named packs, each `<name>.pack`.
+pub const PACKS_FOLDER: &str = "packs";
+/// A pack file's extension.
+pub const PACK_EXTENSION: &str = "pack";
 
 /// The first bytes of a pack, with its version.
-const MAGIC: &[u8; 8] = b"BLPACK1\n";
-/// Most files and the longest path a pack holds; a pack is read whole, so its size is the browser's limit.
+const MAGIC: &[u8; 8] = b"BLPACK2\n";
+/// The first bytes of a pack of the first version: a list of whole files, read whole.
+const MAGIC_V1: &[u8; 8] = b"BLPACK1\n";
+/// Most files and the longest path a pack holds.
 pub const MAX_FILES: usize = 100_000;
 const MAX_PATH: usize = 1024;
+/// The largest table of contents read.
+const MAX_TABLE: u64 = 64 * 1024 * 1024;
+/// How a file is kept in a pack.
+const STORED: u8 = 0;
+const DEFLATED: u8 = 1;
 
-/// Writes the files (paths relative to the game, with `/`) into one pack.
+/// One file of a pack, as its table of contents says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Relative to the game, with `/`.
+    pub path: String,
+    /// Where its bytes start, after the table of contents.
+    pub offset: u64,
+    /// How many bytes it takes in the pack.
+    pub stored: u64,
+    /// Its size once read.
+    pub size: u64,
+    pub compressed: bool,
+}
+
+/// Writes the files (paths relative to the game, with `/`) into one pack: the table of contents,
+/// then each file, compressed when that makes it smaller.
 pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let size = files.iter().map(|(p, b)| 12 + p.len() + b.len()).sum::<usize>();
-    let mut out = Vec::with_capacity(MAGIC.len() + 4 + size);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    let mut table = Vec::new();
+    let mut data = Vec::new();
+    table.extend_from_slice(&(files.len() as u32).to_le_bytes());
     for (path, bytes) in files {
-        out.extend_from_slice(&(path.len() as u32).to_le_bytes());
-        out.extend_from_slice(path.as_bytes());
-        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        out.extend_from_slice(bytes);
+        let squeezed = miniz_oxide::deflate::compress_to_vec(bytes, 6);
+        let (kept, method) = if squeezed.len() < bytes.len() { (squeezed.as_slice(), DEFLATED) } else { (bytes.as_slice(), STORED) };
+        table.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        table.extend_from_slice(path.as_bytes());
+        table.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        table.extend_from_slice(&(kept.len() as u64).to_le_bytes());
+        table.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        table.push(method);
+        data.extend_from_slice(kept);
     }
+    let mut out = Vec::with_capacity(MAGIC.len() + 8 + table.len() + data.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&(table.len() as u64).to_le_bytes());
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&data);
     out
 }
 
-/// The files in a pack. Refuses a pack that is cut short, too large, or names a path outside the
-/// game (absolute, or with `..`).
-pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or("this is not a Bayleaf game pack (or one from another version)")?;
-    let mut take = |n: usize| -> Result<&[u8], String> {
-        if rest.len() < n {
-            return Err("the game pack is cut short".to_owned());
+fn number(bytes: &[u8]) -> u64 {
+    bytes.iter().rev().fold(0u64, |n, byte| (n << 8) | u64::from(*byte))
+}
+
+/// Refuses a path outside the game (absolute, or with `..`), empty or too long.
+fn checked_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.len() > MAX_PATH {
+        return Err("the game pack names a file with an empty or too long path".to_owned());
+    }
+    if path.starts_with('/') || path.contains('\\') || path.contains(':') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(format!("the game pack names {path:?}, which is not a path inside the game"));
+    }
+    Ok(())
+}
+
+/// Reads `n` bytes off the front of `rest`.
+fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+    if rest.len() < n {
+        return Err("the game pack is cut short".to_owned());
+    }
+    let (head, tail) = rest.split_at(n);
+    *rest = tail;
+    Ok(head)
+}
+
+/// The entries of a table of contents, checked to lie within `data` bytes after it.
+fn read_table(mut rest: &[u8], data: u64) -> Result<Vec<Entry>, String> {
+    let count = number(take(&mut rest, 4)?) as usize;
+    if count > MAX_FILES {
+        return Err(format!("the game pack holds more than {MAX_FILES} files"));
+    }
+    let mut entries = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let length = number(take(&mut rest, 4)?) as usize;
+        if length == 0 || length > MAX_PATH {
+            return Err("the game pack names a file with an empty or too long path".to_owned());
         }
-        let (head, tail) = rest.split_at(n);
-        rest = tail;
-        Ok(head)
-    };
-    let number = |b: &[u8]| b.iter().rev().fold(0u64, |n, byte| (n << 8) | u64::from(*byte));
-    let count = number(take(4)?) as usize;
+        let path = std::str::from_utf8(take(&mut rest, length)?).map_err(|_| "the game pack names a file that is not UTF-8")?.to_owned();
+        checked_path(&path)?;
+        let (offset, stored, size) = (number(take(&mut rest, 8)?), number(take(&mut rest, 8)?), number(take(&mut rest, 8)?));
+        let method = take(&mut rest, 1)?[0];
+        if method != STORED && method != DEFLATED {
+            return Err(format!("the game pack keeps {path} in a way this player does not read"));
+        }
+        if offset.checked_add(stored).is_none_or(|end| end > data) || (method == STORED && stored != size) {
+            return Err(format!("the game pack's table puts {path} outside the pack"));
+        }
+        entries.push(Entry { path, offset, stored, size, compressed: method == DEFLATED });
+    }
+    Ok(entries)
+}
+
+/// A file's bytes as read from the pack, made whole again.
+fn unpacked(entry: &Entry, stored: &[u8]) -> Result<Vec<u8>, String> {
+    let size = usize::try_from(entry.size).map_err(|_| format!("{} is too large for this system", entry.path))?;
+    if !entry.compressed {
+        return Ok(stored.to_vec());
+    }
+    let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(stored, size).map_err(|_| format!("{} in the game pack is damaged", entry.path))?;
+    if bytes.len() != size {
+        return Err(format!("{} in the game pack is damaged", entry.path));
+    }
+    Ok(bytes)
+}
+
+/// The files in a pack held in memory. Refuses a pack that is cut short, too large, or names a
+/// path outside the game (absolute, or with `..`).
+pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if let Some(rest) = bytes.strip_prefix(MAGIC_V1.as_slice()) {
+        return unpack_v1(rest);
+    }
+    let (entries, data) = table_in(bytes)?;
+    entries
+        .iter()
+        .map(|entry| {
+            let start = usize::try_from(entry.offset).map_err(|_| "the game pack is too large for this system".to_owned())?;
+            let end = start + usize::try_from(entry.stored).map_err(|_| "the game pack is too large for this system".to_owned())?;
+            Ok((entry.path.clone(), unpacked(entry, &data[start..end])?))
+        })
+        .collect()
+}
+
+/// The table of contents of a pack in memory and the bytes after it.
+fn table_in(bytes: &[u8]) -> Result<(Vec<Entry>, &[u8]), String> {
+    let mut rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or("this is not a Bayleaf game pack (or one from another version)")?;
+    let length = number(take(&mut rest, 8)?);
+    if length > MAX_TABLE || length > rest.len() as u64 {
+        return Err("the game pack's table of contents is cut short or too large".to_owned());
+    }
+    let (table, data) = rest.split_at(length as usize);
+    Ok((read_table(table, data.len() as u64)?, data))
+}
+
+/// A first-version pack: whole files one after another.
+fn unpack_v1(mut rest: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let count = number(take(&mut rest, 4)?) as usize;
     if count > MAX_FILES {
         return Err(format!("the game pack holds more than {MAX_FILES} files"));
     }
     let mut files = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
-        let length = number(take(4)?) as usize;
+        let length = number(take(&mut rest, 4)?) as usize;
         if length == 0 || length > MAX_PATH {
             return Err("the game pack names a file with an empty or too long path".to_owned());
         }
-        let path = std::str::from_utf8(take(length)?).map_err(|_| "the game pack names a file that is not UTF-8")?.to_owned();
-        if path.starts_with('/') || path.contains('\\') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
-            return Err(format!("the game pack names {path:?}, which is not a path inside the game"));
-        }
-        let size = usize::try_from(number(take(8)?)).map_err(|_| "the game pack holds a file too large for this browser")?;
-        files.push((path, take(size)?.to_vec()));
+        let path = std::str::from_utf8(take(&mut rest, length)?).map_err(|_| "the game pack names a file that is not UTF-8")?.to_owned();
+        checked_path(&path)?;
+        let size = usize::try_from(number(take(&mut rest, 8)?)).map_err(|_| "the game pack holds a file too large for this browser")?;
+        files.push((path, take(&mut rest, size)?.to_vec()));
     }
     Ok(files)
 }
 
-/// Puts the pack's files in the game's file store under `root`, where the game reads them;
-/// returns how many.
+/// `path` (with `/`) inside `root`.
+fn inside(root: &Path, path: &str) -> PathBuf {
+    path.split('/').fold(root.to_path_buf(), |at, part| at.join(part))
+}
+
+/// Puts the files of a pack held in memory in the game's file store under `root`, where the game
+/// reads them; returns how many. Each is made whole when the game asks for it.
 pub fn mount(root: &Path, bytes: &[u8]) -> Result<usize, String> {
-    let files = unpack(bytes)?;
-    let count = files.len();
-    for (path, bytes) in files {
-        bayleaf_core::files::mount(&path.split('/').fold(root.to_path_buf(), |at, part| at.join(part)), bytes);
+    if bytes.starts_with(MAGIC_V1) {
+        let files = unpack(bytes)?;
+        let count = files.len();
+        for (path, bytes) in files {
+            bayleaf_core::files::mount(&inside(root, &path), bytes);
+        }
+        return Ok(count);
     }
-    Ok(count)
+    let (entries, data) = table_in(bytes)?;
+    let data: Arc<[u8]> = data.into();
+    for entry in &entries {
+        let (held, entry_read) = (data.clone(), entry.clone());
+        let read = move || -> std::io::Result<Vec<u8>> {
+            let start = entry_read.offset as usize;
+            let stored = held.get(start..start + entry_read.stored as usize).ok_or_else(|| damaged("the game pack is cut short"))?;
+            unpacked(&entry_read, stored).map_err(damaged)
+        };
+        bayleaf_core::files::mount_part(&inside(root, &entry.path), bayleaf_core::files::Part { len: entry.size, read: Arc::new(read) });
+    }
+    Ok(entries.len())
+}
+
+fn damaged(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message.into())
+}
+
+/// The table of contents of a pack file, read without the rest of it; `None` for a first-version
+/// pack, which has none.
+pub fn table(file: &Path) -> Result<Option<Vec<Entry>>, String> {
+    let shown = file.display();
+    let mut handle = std::fs::File::open(file).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    let total = handle.metadata().map_err(|e| format!("cannot read {shown}: {e}"))?.len();
+    let mut head = [0u8; 16];
+    let got = handle.read(&mut head).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    if got >= 8 && head[..8] == *MAGIC_V1 {
+        return Ok(None);
+    }
+    if got < 16 || head[..8] != *MAGIC {
+        return Err(format!("{shown} is not a Bayleaf game pack (or one from another version)"));
+    }
+    let length = number(&head[8..16]);
+    if length > MAX_TABLE || 16 + length > total {
+        return Err(format!("{shown}: the table of contents is cut short or too large"));
+    }
+    handle.seek(SeekFrom::Start(16)).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    let mut table = vec![0u8; length as usize];
+    handle.read_exact(&mut table).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    read_table(&table, total - 16 - length).map(Some).map_err(|e| format!("{shown}: {e}"))
+}
+
+/// Puts the files of a pack file in the game's file store under `root`: its table of contents is
+/// read now, each file from its place in the pack when the game asks for it. A first-version pack
+/// is read whole. Returns the paths mounted.
+pub fn mount_file(root: &Path, file: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(entries) = table(file)? else {
+        let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let files = unpack(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        return Ok(files
+            .into_iter()
+            .map(|(path, bytes)| {
+                let at = inside(root, &path);
+                bayleaf_core::files::mount(&at, bytes);
+                at
+            })
+            .collect());
+    };
+    let length = std::fs::File::open(file).and_then(|mut f| {
+        let mut head = [0u8; 16];
+        f.read_exact(&mut head).map(|()| number(&head[8..16]))
+    });
+    let start = 16 + length.map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let pack: Arc<Path> = file.into();
+    let mut mounted = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let at = inside(root, &entry.path);
+        let (pack, size) = (pack.clone(), entry.size);
+        let read = move || -> std::io::Result<Vec<u8>> {
+            let mut handle = std::fs::File::open(&pack)?;
+            handle.seek(SeekFrom::Start(start + entry.offset))?;
+            let mut stored = vec![0u8; usize::try_from(entry.stored).map_err(|_| damaged("too large for this system"))?];
+            handle.read_exact(&mut stored)?;
+            unpacked(&entry, &stored).map_err(damaged)
+        };
+        bayleaf_core::files::mount_part(&at, bayleaf_core::files::Part { len: size, read: Arc::new(read) });
+        mounted.push(at);
+    }
+    Ok(mounted)
+}
+
+/// The named packs a game has beside its program, and those loaded now with what holds them.
+#[derive(Default)]
+struct Shelf {
+    /// The game's folder, where pack files are mounted.
+    game: PathBuf,
+    /// Each pack the game has, by name: its file, what it builds on, and the files it holds.
+    packs: BTreeMap<String, Shelved>,
+    /// The packs loaded now, by name: what holds each (a scene, a script's load) and the paths it mounted.
+    loaded: BTreeMap<String, Loaded>,
+}
+
+struct Shelved {
+    file: PathBuf,
+    builds_on: Vec<String>,
+    files: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct Loaded {
+    holders: BTreeSet<String>,
+    mounted: Vec<PathBuf>,
+}
+
+static SHELF: Mutex<Option<Shelf>> = Mutex::new(None);
+
+fn shelf() -> std::sync::MutexGuard<'static, Option<Shelf>> {
+    SHELF.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Offers the game in `game` the named packs in `folder` (`<name>.pack`, as `packs` builds them on
+/// each other); each opens when loaded. Returns their names.
+pub fn offer(game: &Path, folder: &Path, packs: &crate::packs::Packs) -> Result<Vec<String>, String> {
+    let mut found = BTreeMap::new();
+    for pack in &packs.list {
+        let file = folder.join(format!("{}.{PACK_EXTENSION}", pack.name));
+        if !file.is_file() {
+            continue;
+        }
+        let files = table(&file)?.unwrap_or_default().into_iter().map(|e| e.path).collect();
+        found.insert(pack.name.clone(), Shelved { file, builds_on: pack.builds_on.clone(), files });
+    }
+    let names = found.keys().cloned().collect();
+    *shelf() = Some(Shelf { game: game.to_path_buf(), packs: found, loaded: BTreeMap::new() });
+    Ok(names)
+}
+
+/// Forgets the packs offered, as when the game stops (tests start afresh).
+pub fn withdraw() {
+    let taken = shelf().take();
+    for loaded in taken.into_iter().flat_map(|s| s.loaded.into_values()) {
+        for path in loaded.mounted {
+            bayleaf_core::files::unmount(&path);
+        }
+    }
+}
+
+/// Whether the game in `game` runs with packs offered (an exported game with named packs).
+pub fn offered(game: &Path) -> bool {
+    shelf().as_ref().is_some_and(|s| s.game == game)
+}
+
+/// The named packs holding a file of the game (relative, with `/`).
+pub fn holding(file: &str) -> Vec<String> {
+    shelf().as_ref().map(|s| s.packs.iter().filter(|(_, p)| p.files.contains(file)).map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+}
+
+/// Loads a pack and those it builds on, for `holder` (a scene, a script); a pack loaded already
+/// gains the holder. Returns the packs newly loaded.
+pub fn load(name: &str, holder: &str) -> Result<Vec<String>, String> {
+    let mut guard = shelf();
+    let shelf = guard.as_mut().ok_or("this game has no packs to load")?;
+    let mut order = Vec::new();
+    let mut pending = vec![name.to_owned()];
+    while let Some(next) = pending.pop() {
+        let pack = shelf.packs.get(&next).ok_or_else(|| format!("the game has no pack named {next}"))?;
+        if !order.contains(&next) {
+            order.push(next.clone());
+            pending.extend(pack.builds_on.iter().cloned());
+        }
+    }
+    let mut newly = Vec::new();
+    for name in order.iter().rev() {
+        if !shelf.loaded.contains_key(name) {
+            let file = shelf.packs.get(name).map(|p| p.file.clone()).unwrap_or_default();
+            let mounted = mount_file(&shelf.game, &file)?;
+            shelf.loaded.insert(name.clone(), Loaded { holders: BTreeSet::new(), mounted });
+            newly.push(name.clone());
+        }
+        if let Some(loaded) = shelf.loaded.get_mut(name) {
+            loaded.holders.insert(holder.to_owned());
+        }
+    }
+    Ok(newly)
+}
+
+/// Lets go of what `holder` holds of a pack (and those it builds on); a pack nothing holds any more
+/// is unloaded, its files freed unless another loaded pack has them too. Returns the packs unloaded.
+pub fn release(name: &str, holder: &str) -> Vec<String> {
+    let mut guard = shelf();
+    let Some(shelf) = guard.as_mut() else { return Vec::new() };
+    let mut names = vec![name.to_owned()];
+    let mut at = 0;
+    while at < names.len() {
+        let below = shelf.packs.get(&names[at]).map(|p| p.builds_on.clone()).unwrap_or_default();
+        names.extend(below.into_iter().filter(|b| !names.contains(b)).collect::<Vec<_>>());
+        at += 1;
+    }
+    let mut unloaded = Vec::new();
+    for name in names {
+        let empty = shelf.loaded.get_mut(&name).is_some_and(|l| {
+            l.holders.remove(holder);
+            l.holders.is_empty()
+        });
+        if empty && let Some(gone) = shelf.loaded.remove(&name) {
+            let kept: BTreeSet<&PathBuf> = shelf.loaded.values().flat_map(|l| &l.mounted).collect();
+            for path in gone.mounted.iter().filter(|p| !kept.contains(p)) {
+                bayleaf_core::files::unmount(path);
+            }
+            unloaded.push(name);
+        }
+    }
+    unloaded
+}
+
+/// Lets go of everything `holder` holds in the game in `game`. Returns the packs unloaded.
+pub fn release_all(game: &Path, holder: &str) -> Vec<String> {
+    if !offered(game) {
+        return Vec::new();
+    }
+    let held: Vec<String> =
+        shelf().as_ref().map(|s| s.loaded.iter().filter(|(_, l)| l.holders.contains(holder)).map(|(n, _)| n.clone()).collect()).unwrap_or_default();
+    held.iter().flat_map(|name| release(name, holder)).collect()
+}
+
+/// Lets go of what every scene of the game in `game` but `scene` holds, as when `scene` takes
+/// their place.
+pub fn release_scenes_except(game: &Path, scene: &str) -> Vec<String> {
+    if !offered(game) {
+        return Vec::new();
+    }
+    let keep = scene_holder(scene);
+    let holders: BTreeSet<String> = shelf()
+        .as_ref()
+        .map(|s| s.loaded.values().flat_map(|l| l.holders.iter().filter(|h| h.starts_with("scene ") && **h != keep).cloned()).collect())
+        .unwrap_or_default();
+    holders.iter().flat_map(|holder| release_all(game, holder)).collect()
+}
+
+/// The packs loaded now, each with what holds it.
+pub fn loaded() -> Vec<(String, Vec<String>)> {
+    shelf().as_ref().map(|s| s.loaded.iter().map(|(n, l)| (n.clone(), l.holders.iter().cloned().collect())).collect()).unwrap_or_default()
+}
+
+/// The holder name of a scene, for the packs it needs.
+pub fn scene_holder(scene: &str) -> String {
+    format!("scene {scene}")
+}
+
+/// Before a scene of the game (relative to `game`) is read: loads the pack holding its file when it
+/// is not there yet, then the packs it lists, held by the scene. Nothing when the game has no packs
+/// offered (the editor, or a game without named packs). Returns the packs newly loaded.
+pub fn load_for_scene(game: &Path, scene: &str) -> Result<Vec<String>, String> {
+    if !offered(game) {
+        return Ok(Vec::new());
+    }
+    let holder = scene_holder(scene);
+    let mut newly = Vec::new();
+    if !bayleaf_core::files::is_file(inside(game, scene))
+        && let Some(first) = holding(scene).into_iter().next()
+    {
+        newly.extend(load(&first, &holder)?);
+    }
+    for pack in crate::packs::scene_packs(game, scene) {
+        newly.extend(load(&pack, &holder)?);
+    }
+    Ok(newly)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pack, unpack};
+    use super::{MAGIC_V1, pack, unpack};
 
     #[test]
     fn a_pack_gives_back_the_files_it_was_written_with() {
-        let files =
-            vec![("game.bproject".to_owned(), b"{}".to_vec()), ("scenes/main.bscene".to_owned(), vec![0, 255, 7]), ("empty.bin".to_owned(), Vec::new())];
-        assert_eq!(unpack(&pack(&files)).unwrap(), files);
+        let repeated = b"grass ".repeat(400);
+        let files = vec![
+            ("game.bproject".to_owned(), b"{}".to_vec()),
+            ("scenes/main.bscene".to_owned(), vec![0, 255, 7]),
+            ("empty.bin".to_owned(), Vec::new()),
+            ("art/grass.txt".to_owned(), repeated.clone()),
+        ];
+        let packed = pack(&files);
+        assert_eq!(unpack(&packed).unwrap(), files);
+        assert!(packed.len() < repeated.len(), "each file is compressed on its own");
+    }
+
+    #[test]
+    fn a_first_version_pack_still_reads() {
+        let mut old = MAGIC_V1.to_vec();
+        old.extend_from_slice(&1u32.to_le_bytes());
+        old.extend_from_slice(&5u32.to_le_bytes());
+        old.extend_from_slice(b"a.txt");
+        old.extend_from_slice(&2u64.to_le_bytes());
+        old.extend_from_slice(b"hi");
+        assert_eq!(unpack(&old).unwrap(), [("a.txt".to_owned(), b"hi".to_vec())]);
     }
 
     #[test]
@@ -89,15 +495,46 @@ mod tests {
         for cut in 0..good.len() {
             assert!(unpack(&good[..cut]).is_err(), "cut at {cut}");
         }
-        for path in ["/etc/passwd", "../outside", "a/../../b", "a//b", "a\\b", ""] {
+        for path in ["/etc/passwd", "../outside", "a/../../b", "a//b", "a\\b", "C:/x", ""] {
             assert!(unpack(&pack(&[(path.to_owned(), Vec::new())])).is_err(), "{path:?} is outside the game");
         }
+        // The table starts after the magic and its length: the count, then the first entry.
+        let count_at = 16;
         let mut huge = good.clone();
-        huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        huge[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(unpack(&huge).is_err(), "a count past the limit");
-        let mut long = good;
-        let at = 8 + 4 + 4 + 8;
-        long[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        let stored_at = count_at + 4 + 4 + "a.bscene".len() + 8;
+        let mut long = good.clone();
+        long[stored_at..stored_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(unpack(&long).is_err(), "a size past the end");
+        let mut table = good.clone();
+        table[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(unpack(&table).is_err(), "a table past the end");
+        let mut lying = good;
+        let size_at = stored_at + 8;
+        lying[size_at..size_at + 8].copy_from_slice(&1_000_000u64.to_le_bytes());
+        assert!(unpack(&lying).is_err(), "a stored file whose size disagrees");
+    }
+
+    #[test]
+    fn a_pack_file_is_read_by_parts_and_its_files_only_when_asked() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-pack-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = vec![7u8; 100_000];
+        let file = dir.join("forest.pack");
+        std::fs::write(&file, pack(&[("trees/oak.glb".to_owned(), big.clone()), ("trees/oak.png".to_owned(), vec![1, 2])])).unwrap();
+        let table = super::table(&file).unwrap().unwrap();
+        assert_eq!(table.len(), 2);
+        assert!(table[0].stored < table[0].size, "kept compressed");
+        let game = dir.join("game");
+        let mounted = super::mount_file(&game, &file).unwrap();
+        assert_eq!(mounted.len(), 2);
+        assert_eq!(bayleaf_core::files::len(game.join("trees").join("oak.glb")).unwrap(), 100_000, "its size, without reading it");
+        assert_eq!(bayleaf_core::files::read(game.join("trees").join("oak.glb")).unwrap(), big);
+        for path in &mounted {
+            assert!(bayleaf_core::files::unmount(path));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

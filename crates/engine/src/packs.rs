@@ -941,4 +941,47 @@ mod tests {
         assert!(run(&mut session, "pack.of", json!({"path": dir.join("chars").join("b.png")})).is_err(), "outside the read roots");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn each_pack_is_exported_to_its_own_file_and_the_game_loads_it_when_a_scene_needs_it() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("export");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        std::fs::write(dir.join("chars/b.png"), b"a picture of a character ".repeat(200)).unwrap();
+        run(&mut session, "pack.create", json!({"name": "Characters"})).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["chars/b.bprefab"], "pack": "Characters"})).unwrap();
+        let level = r#"{"objects": [{"components": {"prefabInstance": {"path": "chars/b.bprefab"}}}], "settings": {"packs": ["Characters"]}}"#;
+        std::fs::write(dir.join("levels/two.bscene"), level).unwrap();
+        let out = dir.with_extension("out");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let player = out.join("player-program");
+        std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+        let result = run(&mut session, "project.export", json!({"folder": out, "player": player})).unwrap();
+
+        let game = out.join(dir.file_name().unwrap());
+        let in_pack = |file: &std::path::Path| -> Vec<String> { crate::pack::table(file).unwrap().unwrap().into_iter().map(|e| e.path).collect() };
+        let characters = in_pack(&game.join("packs/Characters.pack"));
+        assert!(characters.iter().any(|f| f == "chars/b.png") && characters.iter().any(|f| f == "chars/b.bprefab"), "{characters:?}");
+        let base = in_pack(&game.join(crate::pack::PACK_FILE));
+        assert!(!base.iter().any(|f| f.starts_with("chars/")) && base.iter().any(|f| f == "levels/two.bscene"), "{base:?}");
+        let sizes: Vec<u64> = result["packs"].as_array().unwrap().iter().filter_map(|p| p["bytes"].as_u64()).collect();
+        assert!(sizes.len() == 2 && sizes[0] >= sizes[1], "every pack, largest first: {result}");
+        let reported = &result["packs"].as_array().unwrap().iter().find(|p| p["name"] == "Characters").unwrap()["files"];
+        assert_eq!(reported[0]["path"], "chars/b.png", "its files, largest first: {reported}");
+
+        // The game reads the base; the pack opens only when a scene needs it, and closes after.
+        let program = game.join(format!("{}{}", dir.file_name().unwrap().to_string_lossy(), std::env::consts::EXE_SUFFIX));
+        let found = crate::export::packaged_game(&program, None).unwrap();
+        let game = found.parent().unwrap().to_path_buf();
+        let picture = crate::uses::inside(&game, "chars/b.png");
+        assert!(crate::pack::offered(&game) && !bayleaf_core::files::is_file(&picture), "the start scene needs no pack");
+        assert_eq!(crate::pack::load_for_scene(&game, "levels/two.bscene").unwrap(), ["Characters"]);
+        assert!(bayleaf_core::files::is_file(&picture));
+        assert_eq!(crate::pack::release_all(&game, &crate::pack::scene_holder("levels/two.bscene")), ["Characters"]);
+        assert!(!bayleaf_core::files::is_file(&picture), "unloading takes its files away");
+        crate::pack::withdraw();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+    }
 }

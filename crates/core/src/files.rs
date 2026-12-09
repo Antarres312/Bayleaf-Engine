@@ -13,7 +13,7 @@ use std::time::SystemTime;
 mod imp {
     use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-    use super::memory::Store;
+    use super::memory::{Part, Store};
     use super::{Path, PathBuf, SystemTime, io};
 
     static PACK: RwLock<Store> = RwLock::new(Store::new());
@@ -27,8 +27,23 @@ mod imp {
         PACK.write().unwrap_or_else(PoisonError::into_inner).mount(path, bytes);
     }
 
+    /// Puts a file of a game's pack where reads find it before the disk, read by `part` when asked.
+    pub fn mount_part(path: &Path, part: Part) {
+        PACK.write().unwrap_or_else(PoisonError::into_inner).mount_part(path, part);
+    }
+
+    /// Takes a mounted file away; whether there was one.
+    pub fn unmount(path: &Path) -> bool {
+        PACK.write().unwrap_or_else(PoisonError::into_inner).unmount(path)
+    }
+
     pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-        pack().read(path).or_else(|_| std::fs::read(path))
+        // A part is read with the store let go, so other reads need not wait for it.
+        let held = pack().held(path);
+        match held {
+            Some(held) => held.read(),
+            None => std::fs::read(path),
+        }
     }
 
     pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -84,9 +99,39 @@ mod memory {
 
     use super::{Path, PathBuf, io, plain};
 
+    /// A file of a pack read only when asked: its size, and how to read it (a part of a pack file).
+    #[derive(Clone)]
+    pub struct Part {
+        pub len: u64,
+        pub read: Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>,
+    }
+
+    /// A file the store holds: its bytes, or a part read when asked.
+    #[derive(Clone)]
+    pub enum Held {
+        Bytes(Arc<[u8]>),
+        Part(Part),
+    }
+
+    impl Held {
+        pub fn read(&self) -> io::Result<Vec<u8>> {
+            match self {
+                Held::Bytes(bytes) => Ok(bytes.to_vec()),
+                Held::Part(part) => (part.read)(),
+            }
+        }
+
+        fn len(&self) -> u64 {
+            match self {
+                Held::Bytes(bytes) => bytes.len() as u64,
+                Held::Part(part) => part.len,
+            }
+        }
+    }
+
     #[derive(Default)]
     pub struct Store {
-        files: BTreeMap<PathBuf, Arc<[u8]>>,
+        files: BTreeMap<PathBuf, Held>,
         /// Files written since [`Store::take_written`] was last asked.
         #[cfg(any(target_arch = "wasm32", test))]
         written: Vec<PathBuf>,
@@ -106,7 +151,20 @@ mod memory {
         }
 
         pub fn mount(&mut self, path: &Path, bytes: Vec<u8>) {
-            self.files.insert(plain(path), bytes.into());
+            self.files.insert(plain(path), Held::Bytes(bytes.into()));
+        }
+
+        pub fn mount_part(&mut self, path: &Path, part: Part) {
+            self.files.insert(plain(path), Held::Part(part));
+        }
+
+        pub fn unmount(&mut self, path: &Path) -> bool {
+            self.files.remove(&plain(path)).is_some()
+        }
+
+        /// What the store holds at `path`, to read with the store let go.
+        pub fn held(&self, path: &Path) -> Option<Held> {
+            self.files.get(&plain(path)).cloned()
         }
 
         #[cfg(any(target_arch = "wasm32", test))]
@@ -114,21 +172,22 @@ mod memory {
             std::mem::take(&mut self.written)
         }
 
+        #[cfg(test)]
         pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-            self.files.get(&plain(path)).map(|b| b.to_vec()).ok_or_else(|| missing(path))
+            self.files.get(&plain(path)).ok_or_else(|| missing(path))?.read()
         }
 
         #[cfg(any(target_arch = "wasm32", test))]
         pub fn write(&mut self, path: &Path, bytes: &[u8]) {
             let path = plain(path);
-            self.files.insert(path.clone(), bytes.into());
+            self.files.insert(path.clone(), Held::Bytes(bytes.into()));
             if !self.written.contains(&path) {
                 self.written.push(path);
             }
         }
 
         pub fn len(&self, path: &Path) -> io::Result<u64> {
-            self.files.get(&plain(path)).map(|b| b.len() as u64).ok_or_else(|| missing(path))
+            self.files.get(&plain(path)).map(Held::len).ok_or_else(|| missing(path))
         }
 
         pub fn is_file(&self, path: &Path) -> bool {
@@ -164,7 +223,7 @@ mod memory {
 mod imp {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::memory::Store;
+    use super::memory::{Part, Store};
     use super::{Path, PathBuf, SystemTime, io};
 
     static STORE: Mutex<Store> = Mutex::new(Store::new());
@@ -178,6 +237,16 @@ mod imp {
         store().mount(path, bytes);
     }
 
+    /// Puts a file in the store, read by `part` when asked.
+    pub fn mount_part(path: &Path, part: Part) {
+        store().mount_part(path, part);
+    }
+
+    /// Takes a file away; whether there was one.
+    pub fn unmount(path: &Path) -> bool {
+        store().unmount(path)
+    }
+
     /// The files written since this was last asked, so the player can keep them (saved values).
     pub fn take_written() -> Vec<PathBuf> {
         store().take_written()
@@ -185,7 +254,8 @@ mod imp {
 
     pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         let path = path.as_ref();
-        store().read(path)
+        let held = store().held(path);
+        held.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("the game has no file {}", path.display())))?.read()
     }
 
     pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -229,9 +299,10 @@ mod imp {
     }
 }
 
-pub use imp::mount;
 #[cfg(target_arch = "wasm32")]
 pub use imp::take_written;
+pub use imp::{mount, mount_part, unmount};
+pub use memory::Part;
 
 /// The whole file.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
@@ -391,6 +462,23 @@ mod tests {
         assert!(!settled.unchanged(&file), "a write after the stamp is a change");
         assert!(!super::Stamp::of(dir.join("missing")).unchanged(dir.join("missing")), "no time, never trusted");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_part_is_read_only_when_asked_and_unmounting_takes_it_away() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let mut store = Store::new();
+        let path = Path::new("/game/models/big.glb");
+        store.mount_part(path, super::Part { len: 3, read: Arc::new(move || Ok(vec![counted.fetch_add(1, Ordering::SeqCst) as u8; 3])) });
+        assert!(store.is_file(path) && store.is_dir(Path::new("/game/models")));
+        assert_eq!(store.len(path).unwrap(), 3);
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing is read to list or measure it");
+        assert_eq!(store.read(path).unwrap(), [0, 0, 0]);
+        assert_eq!(store.read(path).unwrap(), [1, 1, 1], "read again each time it is asked");
+        assert!(store.unmount(path) && !store.is_file(path) && !store.unmount(path));
     }
 
     #[test]

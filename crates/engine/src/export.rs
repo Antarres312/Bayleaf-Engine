@@ -314,8 +314,23 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
     // modules of the scripts built in are not needed.
     let natives = crate::native_export::sources(&project, &files);
     let left_out: Vec<PathBuf> = if mode == ScriptMode::Native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
-    let game = crate::pack::pack(&packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out)?);
+    let (base, named) = split_packs(&project, packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out)?)?;
+    let game = crate::pack::pack(&base);
     std::fs::create_dir_all(&out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
+    // Each named pack in a file of its own; the report lists every pack, largest first.
+    let mut packs_report = vec![pack_report(crate::packs::BASE, crate::pack::PACK_FILE, game.len(), &base)];
+    if !named.is_empty() {
+        let folder = out.join(crate::pack::PACKS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = folder.display(), e = e)))?;
+        for (pack_name, pack_files) in &named {
+            let file = format!("{pack_name}.{}", crate::pack::PACK_EXTENSION);
+            let bytes = crate::pack::pack(pack_files);
+            let path = folder.join(&file);
+            std::fs::write(&path, &bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+            packs_report.push(pack_report(pack_name, &format!("{}/{file}", crate::pack::PACKS_FOLDER), bytes.len(), pack_files));
+        }
+    }
+    packs_report.sort_by(|a, b| b["bytes"].as_u64().cmp(&a["bytes"].as_u64()));
     let program = out.join(format!("{name}{}", if platform == Platform::Windows { ".exe" } else { "" }));
     // The plain player, or (native mode) one built with the game's Rust scripts in it.
     let mut pending = None;
@@ -367,7 +382,46 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
         "skipped": shown(&left),
         "native": if mode == ScriptMode::Native { natives.iter().map(|s| s.module.clone()).collect::<Vec<_>>() } else { Vec::new() },
         "build": pending,
+        "packs": packs_report,
     }))
+}
+
+/// Files of the game with their bytes, by their path relative to it.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// The game's files split into its packs: the base pack's, and each named pack's (a file two packs
+/// hold that neither builds on goes into both). Every file in the base when the project names no pack.
+type Split = (Files, Vec<(String, Files)>);
+
+fn split_packs(project: &Path, packed: Files) -> Result<Split, CommandError> {
+    let packs =
+        crate::project_cmds::project_file_in(project).and_then(|f| crate::project_cmds::ProjectFile::read(&f).ok()).map(|p| p.packs).unwrap_or_default();
+    if packs.list.is_empty() {
+        return Ok((packed, Vec::new()));
+    }
+    let game = crate::packs::game(project)?;
+    let plan = crate::packs::plan(project, &packs, &game, &crate::packs::scene_packs(project, &game.start));
+    let mut named: Vec<(String, Files)> = plan.packs.iter().map(|p| (p.name.clone(), Vec::new())).collect();
+    let mut base = Vec::new();
+    for (path, bytes) in packed {
+        let holders: Vec<usize> = plan.packs.iter().enumerate().filter(|(_, p)| p.holds.contains(&path)).map(|(n, _)| n).collect();
+        if plan.base.contains(&path) || holders.is_empty() {
+            base.push((path, bytes));
+            continue;
+        }
+        for n in holders {
+            named[n].1.push((path.clone(), bytes.clone()));
+        }
+    }
+    Ok((base, named))
+}
+
+/// What the export report says of one pack: its name, file and size, and its files, largest first.
+fn pack_report(name: &str, file: &str, bytes: usize, files: &[(String, Vec<u8>)]) -> Value {
+    let mut listed: Vec<(&str, usize)> = files.iter().map(|(path, b)| (path.as_str(), b.len())).collect();
+    listed.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let listed: Vec<Value> = listed.into_iter().map(|(path, bytes)| json!({ "path": path, "bytes": bytes })).collect();
+    json!({ "name": name, "file": file, "bytes": bytes, "files": listed })
 }
 
 /// The game's files for its pack: visual scripts compiled, the project file saying how scripts run
@@ -1170,8 +1224,18 @@ pub fn packaged_game(program: &Path, embedded: Option<&[u8]>) -> Result<PathBuf,
     if let Some(bytes) = embedded {
         crate::pack::mount(&game, bytes)?;
     } else if beside.is_file() {
-        let bytes = std::fs::read(&beside).map_err(|e| format!("cannot read {}: {e}", beside.display()))?;
-        crate::pack::mount(&game, &bytes).map_err(|e| format!("{}: {e}", beside.display()))?;
+        // Its table of contents now, each file when the game asks for it.
+        crate::pack::mount_file(&game, &beside)?;
     }
-    crate::project_cmds::project_file_in(&game).ok_or_else(|| "no game was exported beside this program".to_owned())
+    let project = crate::project_cmds::project_file_in(&game).ok_or_else(|| "no game was exported beside this program".to_owned())?;
+    // The named packs beside it, and those the start scene needs loaded before it is read.
+    let folder = dir.join(crate::pack::PACKS_FOLDER);
+    if folder.is_dir() {
+        let file = crate::project_cmds::ProjectFile::read(&project).map_err(|e| e.to_string())?;
+        if !file.packs.list.is_empty() {
+            crate::pack::offer(&game, &folder, &file.packs)?;
+            crate::pack::load_for_scene(&game, &file.main_scene)?;
+        }
+    }
+    Ok(project)
 }
