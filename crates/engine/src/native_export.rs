@@ -334,7 +334,7 @@ pub fn set_icon(folder: &Path, icon: Option<&[u8]>) -> Result<(), String> {
 
 /// The player's cargo features for the modules `modules` (ids): the 2D modules come with 2D Drawing.
 pub fn player_features(modules: &[&str]) -> Vec<&'static str> {
-    const FEATURES: [(&str, &str); 10] = [
+    const FEATURES: [(&str, &str); 11] = [
         ("render3d", "render3d"),
         ("render2d", "render2d"),
         ("lights2d", "render2d"),
@@ -345,6 +345,7 @@ pub fn player_features(modules: &[&str]) -> Vec<&'static str> {
         ("gameplay", "gameplay"),
         ("audio", "audio"),
         ("streaming", "streaming"),
+        ("terrain", "terrain"),
     ];
     let mut features: Vec<&'static str> = FEATURES.iter().filter(|(id, _)| modules.contains(id)).map(|(_, feature)| *feature).collect();
     features.dedup();

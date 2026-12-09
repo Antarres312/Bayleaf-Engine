@@ -1816,5 +1816,68 @@
     "params": "{ids: [id], layer: name | number}: puts the objects on a layer of the project (Project Settings > Layers; 0 \"Default\", 1 \"Player\", 2 \"Triggers\", others as the project names them, by name or number 0 to 31). Physics meets only the layers the project's table says meet, and queries take the layers they look on. On Default an object needs no layer component, and it loses its own",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "terrain.create",
+    "label": "Make Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?, name?, resolution?: n, size?: [w, d], height?, path?}: gives the object (a new one named name, \"Terrain\" unless given, without id) a Terrain with a new flat height map of resolution samples a side (129 unless given, 2 to 4097), written to path (a .bterrain file relative to the project folder; next to the scene, named after it, unless given; a file already there is refused). The scene must be saved first. Returns {id, heights, resolution}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.sculpt",
+    "label": "Sculpt Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tool: \"raise\"|\"lower\"|\"smooth\"|\"flatten\", points: [[x, z]] or [[x, y, z]], radius, strength, falloff?: 0 to 1 (0.5 unless given), height?}: applies the brush at each point in turn (world coordinates, at most 4096 points), one undo step for them all. Raise and lower move the middle of the brush by strength world units a point; smooth and flatten pull toward the neighbours' average or toward height (world Y; the ground at the first point unless given) by strength, 0 to 1. Falloff is how much of the radius fades. Returns {changed} (samples changed)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.paint",
+    "label": "Paint Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, layer: n | name, points: [[x, z]] or [[x, y, z]], radius, strength, falloff?}: paints the Terrain's material layer (its index or name) at each point in turn (world coordinates), by strength 0 to 1, the other layers less so each sample's weights still add up to 1; one undo step. Returns {changed}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.get",
+    "label": "Read Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest} (lowest and highest in world Y)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.sample",
+    "label": "Read Terrain Heights",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, points: [[x, z]]}: the ground under each point (world X and Z), at most 4096: {samples: [{y, weights}]}, y the world height (null past the terrain's edge) and weights each layer's share there by name",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scatter.paint",
+    "label": "Paint Scatter",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, layer: n | name, points: [[x, y, z]], radius, count?: n, erase?: bool}: places count (5 unless given, at most 1000) of the Scatter's layer at random within radius of each point (world coordinates), on the object's Terrain when it has one, else at the point's height; with erase, takes away that layer's painted ones within radius instead (layer null: every layer's). Returns {placed} or {erased}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scatter.get",
+    "label": "Read Scatter",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: how many of each of the object's Scatter layers there are: {layers: [{name, scattered, painted}]}",
+    "prompt": "none",
+    "enabled": true
   }
 ]

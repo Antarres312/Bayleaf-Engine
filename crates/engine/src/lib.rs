@@ -37,6 +37,7 @@ mod scene_cmds;
 pub mod sequence_cmds;
 mod sound;
 mod stream;
+pub mod terrain_cmds;
 mod tile_cmds;
 pub mod timeline_cmds;
 mod timeline_play;
@@ -147,6 +148,9 @@ enum Snapshot {
     Graph(u64, Vec<u8>),
     /// The open timeline.
     Timeline(Vec<u8>),
+    /// A Terrain's height map, by its full path (see [`terrain_cmds`]).
+    #[cfg(feature = "terrain")]
+    Terrain(PathBuf, Vec<u8>),
 }
 
 /// Undo and redo together keep at most this many bytes of snapshots; the oldest steps go first.
@@ -169,6 +173,8 @@ impl Snapshot {
         match (self, other) {
             (Self::Scene(a), Self::Scene(b)) | (Self::Timeline(a), Self::Timeline(b)) => a == b,
             (Self::Graph(x, a), Self::Graph(y, b)) => x == y && a == b,
+            #[cfg(feature = "terrain")]
+            (Self::Terrain(x, a), Self::Terrain(y, b)) => x == y && a == b,
             _ => false,
         }
     }
@@ -176,6 +182,8 @@ impl Snapshot {
     fn len(&self) -> usize {
         match self {
             Self::Scene(bytes) | Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
+            #[cfg(feature = "terrain")]
+            Self::Terrain(_, bytes) => bytes.len(),
         }
     }
 
@@ -208,6 +216,9 @@ pub enum Mutates {
     Graph,
     /// Changes the open timeline; one undo step, and the timeline file is marked modified.
     Timeline,
+    /// Changes the height map of the Terrain on the object `id` names; one undo step, and the
+    /// scene is marked modified (saving it writes the map).
+    Terrain,
 }
 
 /// State that commands read and change: the open scene, its file, the undo history and play mode.
@@ -253,6 +264,8 @@ pub struct Session {
     animation: animation::Animation,
     /// Paints the game's interfaces into `scene.render`'s pictures, where the program has one.
     interface_painter: Option<Box<dyn InterfacePainter>>,
+    /// The Terrains' height maps while they are sculpted, and what the views drew of them.
+    terrain: terrain_cmds::Terrains,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -557,6 +570,10 @@ impl Session {
     /// problems with files that cannot be read are returned.
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) -> Vec<String> {
         self.scene = scene;
+        // Its height maps are read again from their files.
+        self.terrain.clear();
+        #[cfg(feature = "terrain")]
+        self.forget(|s| matches!(s, Snapshot::Terrain(..)));
         self.set_scene_path(path);
         let mut problems = prefab_cmds::refresh_all(self);
         self.dirty = false;
@@ -775,6 +792,7 @@ impl CommandRegistry {
         commands.extend(animation::commands());
         commands.extend(modules::commands());
         commands.extend(layers::commands());
+        commands.extend(terrain_cmds::commands());
         Self { commands }
     }
 
@@ -827,6 +845,11 @@ impl CommandRegistry {
                 Snapshot::graph(doc.id, &doc.graph)
             }
             Mutates::Timeline => Snapshot::timeline(session.timeline.as_ref().ok_or_else(|| CommandError::Failed(timeline_cmds::NO_TIMELINE.to_owned()))?),
+            #[cfg(feature = "terrain")]
+            Mutates::Terrain => terrain_cmds::snapshot(session, params)?,
+            // Every terrain command refuses without the module.
+            #[cfg(not(feature = "terrain"))]
+            Mutates::Terrain => return (spec.run)(session, params),
         };
         match (spec.run)(session, params) {
             // A timeline edit that changed nothing is no undo step.
@@ -867,6 +890,11 @@ impl CommandRegistry {
                     open.graph = graph;
                 } else if let (Ok(timeline), Some(open)) = (before.to_timeline(), session.timeline.as_mut()) {
                     open.timeline = timeline;
+                } else {
+                    #[cfg(feature = "terrain")]
+                    if let Snapshot::Terrain(path, bytes) = &before {
+                        let _ = terrain_cmds::put_back(session, path, bytes);
+                    }
                 }
                 Err(error)
             }
@@ -894,3 +922,6 @@ mod tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(all(test, feature = "terrain"))]
+mod terrain_tests;

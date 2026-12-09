@@ -396,6 +396,7 @@ fn scene_save(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let path = session.scene_path.clone().ok_or_else(|| CommandError::Said(crate::msg!("the scene has no file yet; use Save Scene As")))?;
     let path = session.allowed(&path, crate::confine::Access::Write)?;
     session.scene.save(&path)?;
+    crate::terrain_cmds::save_all(session)?;
     session.dirty = false;
     Ok(json!({ "path": path }))
 }
@@ -405,6 +406,7 @@ fn scene_save_as(session: &mut Session, params: &Value) -> Result<Value, Command
     let p: PathParams = parse(params)?;
     let path = session.allowed(&p.path, crate::confine::Access::Write)?;
     session.scene.save(&path)?;
+    crate::terrain_cmds::save_all(session)?;
     session.set_scene_path(Some(path.clone()));
     session.dirty = false;
     Ok(json!({ "path": path }))

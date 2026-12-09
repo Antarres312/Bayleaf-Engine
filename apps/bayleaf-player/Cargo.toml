@@ -39,7 +39,7 @@ png = { workspace = true }
 # smallest player that holds the project's modules: the sets below are built beside the editor by
 # `cargo xtask players`, and a native export builds its own with just the project's.
 [features]
-default = ["render3d", "render2d", "physics", "physics2d", "gameplay", "audio", "streaming"]
+default = ["render3d", "render2d", "physics", "physics2d", "gameplay", "audio", "streaming", "terrain"]
 render3d = ["bayleaf-engine/render3d", "bayleaf-ui-egui/render3d"]
 render2d = ["bayleaf-engine/render2d", "bayleaf-ui-egui/render2d"]
 physics = ["bayleaf-engine/physics"]
@@ -47,9 +47,10 @@ physics2d = ["bayleaf-engine/physics2d"]
 gameplay = ["bayleaf-engine/gameplay"]
 audio = ["bayleaf-engine/audio"]
 streaming = ["bayleaf-engine/streaming"]
+terrain = ["bayleaf-engine/terrain"]
 # A 2D game's player and a 3D game's.
 set-2d = ["render2d", "physics2d", "gameplay", "audio"]
-set-3d = ["render3d", "physics", "gameplay", "audio", "streaming"]
+set-3d = ["render3d", "physics", "gameplay", "audio", "streaming", "terrain"]
 
 [lints]
 workspace = true

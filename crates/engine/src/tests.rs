@@ -48,6 +48,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
+        json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
+        json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),
+        json!({"id": real, "layer": -1, "points": [], "radius": 0, "count": 1_000_000_000_u64, "erase": "yes"}),
+        json!({"id": real, "layer": "No Such Layer", "points": [[0, 0, 0]], "radius": 1, "strength": 0.5}),
+        json!({"resolution": u32::MAX, "size": [-1, 0], "height": f64::NAN, "path": "../../outside.bterrain"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
