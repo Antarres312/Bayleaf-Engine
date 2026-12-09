@@ -382,6 +382,14 @@ What a larger 3D scene needs to stay fast and look finished.
   depth buffer, and shapes and material graphs as GPU particles.)
 - **Image streaming.** Large images load their smaller mip levels first and the rest as the camera
   nears.
+  (Done on the GPU's side: an image more than 1024 pixels on its longer side keeps on the GPU only
+  the sizes the frame sees it at, worked out from how large its objects show on screen (a level
+  finer, for slanted and repeated surfaces). It starts no larger than 256 pixels unless something
+  already needs more, gains a finer size a frame as the camera nears (up to 32 MB written a
+  frame), and lets sizes go 120 frames after nothing needs them; the profiler's `imageBytes` shows
+  it. A single picture, as `scene.render` draws, starts with the sizes it needs. Still to come: the
+  file itself is still read and decoded whole, and its sizes kept on the CPU; reading only the
+  small sizes from a prepared file first, off the main thread, would make loading faster too.)
 
 ## M15 Building worlds
 

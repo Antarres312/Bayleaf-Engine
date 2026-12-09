@@ -1730,3 +1730,52 @@ fn particles_on_the_gpu_are_drawn_where_their_motion_takes_them_while_they_live(
     assert!(red(at(&second, Vec3::new(0.0, 1.5, 0.0))), "the new one shows: {:?}", at(&second, Vec3::new(0.0, 1.5, 0.0)));
     assert!(red(at(&second, Vec3::new(-1.5, 0.0, 0.0))), "and the first stays");
 }
+
+#[test]
+fn a_large_image_keeps_on_the_gpu_only_the_sizes_the_camera_needs() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [16, 1, 16]})).unwrap();
+    // Black and white a pixel each: grey in every smaller size, so only the full size shows it.
+    let side = 2048u32;
+    let pixels = (0..side * side).flat_map(|i| if (i % side + i / side).is_multiple_of(2) { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+    let checker = Arc::new(bayleaf_render::assets::Image::new(77, side, side, pixels));
+    let frame_from = |height: f32| {
+        let mut frame = extract(&scene, CameraView::look_at(Vec3::new(0.0, height, 0.01), Vec3::ZERO, 60.0, 1.0), OPTIONS);
+        for item in &mut frame.items {
+            item.textures = vec![Some(checker.clone())];
+            item.unlit = true;
+            item.color = Vec4::ONE;
+        }
+        frame
+    };
+    let (far, near) = (frame_from(200.0), frame_from(0.1));
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let full = u64::from(side * side * 4);
+    renderer.render(&gpu.device, &gpu.queue, &target, &far);
+    let far_bytes = renderer.stats().image_bytes;
+    assert!(far_bytes < full / 8, "far away, a small size of it is enough: {far_bytes} bytes");
+    // Near, the finer sizes come a step a frame, until the full one shows each pixel.
+    for _ in 0..6 {
+        renderer.render(&gpu.device, &gpu.queue, &target, &near);
+    }
+    let near_bytes = renderer.stats().image_bytes;
+    assert!(near_bytes >= full, "near, the full size is on the GPU: {near_bytes} bytes");
+    let spread = |picture: &bayleaf_render::Image| {
+        let levels: Vec<u32> = (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).map(|(x, y)| brightness(picture.pixel(x, y).unwrap())).collect();
+        levels.iter().max().unwrap() - levels.iter().min().unwrap()
+    };
+    let shown = spread(&gpu.read_back(&target).unwrap());
+    assert!(shown > 400, "the pixels of the full size show, black and white: spread {shown}");
+    // A single picture (a render to a file) starts with the size it needs.
+    let once = spread(&gpu.render(&near, 64, 64).unwrap());
+    assert!(once > 400, "a single picture near shows the full size: spread {once}");
+    // Far again for a while, the finer sizes are let go.
+    for _ in 0..=bayleaf_render::image_stream::KEEP_FRAMES + 2 {
+        renderer.render(&gpu.device, &gpu.queue, &target, &far);
+    }
+    let after = renderer.stats().image_bytes;
+    assert!(after < near_bytes / 8, "the sizes no longer needed are let go: {after} bytes");
+}

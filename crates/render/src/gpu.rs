@@ -359,6 +359,9 @@ pub struct Renderer {
     textures: HashMap<u64, GpuImage>,
     /// Texture bind groups by the images in their slots and which slots read plain numbers.
     texture_groups: HashMap<TextureKey, wgpu::BindGroup>,
+    /// Large images whose GPU copies hold only the sizes the frames need (see
+    /// [`crate::image_stream`]), by image id.
+    streamed: HashMap<u64, crate::image_stream::Streamed>,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -614,6 +617,7 @@ impl Renderer {
             sharp_sampler,
             textures: HashMap::new(),
             texture_groups: HashMap::new(),
+            streamed: HashMap::new(),
             joints,
             joint_rows: 1,
             cluster_textures,
@@ -693,7 +697,7 @@ impl Renderer {
             globals.baked_view = [1.0, x as f32, y as f32, z as f32];
         }
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        self.upload_assets(device, queue, frame);
+        self.upload_assets(device, queue, frame, target.size().1);
 
         // Each path's items of each stage, in the order they draw; their instances follow it.
         let mut placed: Vec<Vec<Placed<'_>>> = self.paths.iter().map(|_| Vec::new()).collect();
@@ -831,18 +835,36 @@ impl Renderer {
         self.texture_groups.retain(|key, _| !key.0.contains(&id));
     }
 
-    /// Puts the frame's images and models on the GPU the first time they are drawn, and makes
-    /// the image groups its items need.
-    fn upload_assets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
+    /// Puts the frame's images and models on the GPU the first time they are drawn (large images
+    /// only at the sizes they are seen at, on a picture `height` pixels high), and makes the image
+    /// groups its items need.
+    fn upload_assets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, height: u32) {
         self.textures.entry(0).or_insert_with(|| upload_image(device, queue, &bayleaf_assets::Image::new(0, 1, 1, vec![255; 4])));
         // A normal straight out of the surface: (0.5, 0.5, 1) read as plain numbers.
         self.textures.entry(FLAT_NORMAL).or_insert_with(|| {
             upload_image(device, queue, &bayleaf_assets::Image { data: true, ..bayleaf_assets::Image::new(FLAT_NORMAL, 1, 1, vec![128, 128, 255, 255]) })
         });
+        let needed = crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed);
+        self.stream_images(device, queue, &needed);
         let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
-                self.textures.entry(image.id).or_insert_with(|| upload_image(device, queue, image));
+                if self.textures.contains_key(&image.id) {
+                    continue;
+                }
+                let gpu = if crate::image_stream::streams(image) {
+                    // From the size it is seen at, or a small one; finer ones come as it nears.
+                    let levels = image_levels(device, image);
+                    let mut streamed = crate::image_stream::Streamed { levels, resident: 0, idle: 0 };
+                    let first = streamed.first_level();
+                    streamed.resident = streamed.levels.start_near(needed.get(&image.id).map_or(first, |l| (*l).min(first)));
+                    let gpu = upload_levels(device, queue, &streamed.levels, streamed.resident);
+                    self.streamed.insert(image.id, streamed);
+                    gpu
+                } else {
+                    upload_image(device, queue, image)
+                };
+                self.textures.insert(image.id, gpu);
             }
             if let Some(mesh) = &item.mesh {
                 match self.meshes.models.get_mut(&mesh.id) {
@@ -884,6 +906,23 @@ impl Renderer {
                 ],
             });
             self.texture_groups.insert(key, group);
+        }
+    }
+
+    /// Moves each streaming image's GPU copy a step toward the sizes `needed` this frame, and makes
+    /// the image groups of those that changed again.
+    fn stream_images(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, needed: &HashMap<u64, usize>) {
+        let mut budget = crate::image_stream::BYTES_PER_FRAME;
+        let mut changed = Vec::new();
+        for (id, streamed) in &mut self.streamed {
+            if let Some(level) = crate::image_stream::next_level(streamed, needed.get(id).copied(), &mut budget) {
+                self.textures.insert(*id, upload_levels(device, queue, &streamed.levels, level));
+                streamed.resident = level;
+                changed.push(*id);
+            }
+        }
+        if !changed.is_empty() {
+            self.texture_groups.retain(|key, _| !key.0.iter().any(|id| changed.contains(id)));
         }
     }
 
@@ -1533,41 +1572,55 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 /// 1, else its 4 x 4 blocks when it has them and the device reads them, else its pixels. Its colour
 /// view reads the stored numbers as sRGB colour (light is linear already), its raw view as they are.
 fn upload_image(device: &wgpu::Device, queue: &wgpu::Queue, image: &bayleaf_assets::Image) -> GpuImage {
+    upload_levels(device, queue, &image_levels(device, image), 0)
+}
+
+/// An image's sizes as the GPU stores them (see [`upload_image`]).
+fn image_levels(device: &wgpu::Device, image: &bayleaf_assets::Image) -> crate::image_stream::ImageLevels {
     use bayleaf_assets::import::Compression;
+    let (width, height) = (image.width.max(1), image.height.max(1));
     let blocks = image.blocks.as_deref().filter(|_| device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC));
-    let (formats, levels, data) = match (image.light.as_deref(), blocks) {
+    let (raw, color, levels, blocks) = match (image.light.as_deref(), blocks) {
         (Some(light), _) => {
-            let levels = if image.mipmaps { bayleaf_assets::light_levels(image) } else { Vec::new() };
-            let mut data: Vec<u8> = bytemuck::cast_slice(light).to_vec();
-            for (_, _, values) in &levels {
-                data.extend_from_slice(bytemuck::cast_slice(values));
+            let mut levels = vec![(width, height, bytemuck::cast_slice(light).to_vec())];
+            if image.mipmaps {
+                levels.extend(bayleaf_assets::light_levels(image).into_iter().map(|(w, h, values)| (w, h, bytemuck::cast_slice(&values).to_vec())));
             }
-            ((wgpu::TextureFormat::Rgba16Float, wgpu::TextureFormat::Rgba16Float), levels.len() as u32 + 1, data)
+            (wgpu::TextureFormat::Rgba16Float, wgpu::TextureFormat::Rgba16Float, levels, false)
         }
         (None, Some(blocks)) => {
-            let formats = match blocks.compression {
+            let (raw, color) = match blocks.compression {
                 Compression::Bc1 | Compression::None => (wgpu::TextureFormat::Bc1RgbaUnorm, wgpu::TextureFormat::Bc1RgbaUnormSrgb),
                 Compression::Bc3 => (wgpu::TextureFormat::Bc3RgbaUnorm, wgpu::TextureFormat::Bc3RgbaUnormSrgb),
             };
-            (formats, blocks.levels.len() as u32, blocks.levels.concat())
+            let levels = blocks.levels.iter().enumerate().map(|(k, bytes)| ((width >> k).max(1), (height >> k).max(1), bytes.clone())).collect();
+            (raw, color, levels, true)
         }
         (None, None) => {
-            let levels = if image.mipmaps { bayleaf_assets::mip_levels(image) } else { Vec::new() };
-            let mut data = image.rgba.clone();
-            for (_, _, pixels) in &levels {
-                data.extend_from_slice(pixels);
+            let mut levels = vec![(width, height, image.rgba.clone())];
+            if image.mipmaps {
+                levels.extend(bayleaf_assets::mip_levels(image));
             }
-            ((wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb), levels.len() as u32 + 1, data)
+            (wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb, levels, false)
         }
     };
-    let (raw_format, color_format) = formats;
+    crate::image_stream::ImageLevels { raw, color, levels, blocks }
+}
+
+/// An image on the GPU from its level `from` down (see [`upload_image`]).
+fn upload_levels(device: &wgpu::Device, queue: &wgpu::Queue, image: &crate::image_stream::ImageLevels, from: usize) -> GpuImage {
+    let from = from.min(image.levels.len().saturating_sub(1));
+    let (width, height) = image.levels.get(from).map_or((1, 1), |(w, h, _)| (*w, *h));
+    let levels = image.levels.len().saturating_sub(from).max(1) as u32;
+    let data: Vec<u8> = image.levels.iter().skip(from).flat_map(|(_, _, bytes)| bytes.iter().copied()).collect();
+    let (raw_format, color_format) = (image.raw, image.color);
     let upload = |format, view_formats: &[wgpu::TextureFormat]| {
         device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
                 label: Some("bayleaf image"),
-                size: wgpu::Extent3d { width: image.width.max(1), height: image.height.max(1), depth_or_array_layers: 1 },
-                mip_level_count: levels.max(1),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,

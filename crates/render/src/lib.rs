@@ -13,6 +13,7 @@ pub mod decal;
 mod extract;
 mod gpu;
 mod headless;
+pub mod image_stream;
 pub mod material;
 pub mod particle_system;
 pub mod path;
