@@ -204,3 +204,162 @@ fn a_baked_file_reads_back_the_same_and_damaged_files_are_refused() {
         }
     }
 }
+
+#[test]
+fn flat_paths_and_agents_keep_their_own_z_not_the_areas_back_face() {
+    let s = BakeSettings { flat: true, ..settings() };
+    // An area as deep along Z as a 3D box would be, around a 2D scene at Z = 0.
+    let grid = bake(&s, DVec3::new(-10.0, -3.0, -10.0), DVec3::new(10.0, 3.0, 10.0), &Geometry::default()).unwrap();
+    let grids = std::slice::from_ref(&grid);
+    // The agent stands off the area's middle along Z (and the point it goes to is elsewhere again),
+    // so keeping its own Z is told apart from taking the area's.
+    let (from, to) = (DVec3::new(-6.0, 0.0, 2.5), DVec3::new(6.0, 1.0, -4.0));
+    assert!((from.z - grid.origin.z).abs() > 1.0, "the agent's Z differs from the area's middle");
+    let path = find_path(grids, from, to, &[]).expect("open ground");
+    assert!(path.iter().all(|w| (w.position.z - from.z).abs() < 1e-9), "{path:?}");
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, from);
+    assert!(crowd.move_to(1, to, grids, &[]));
+    for _ in 0..(6 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+        let p = crowd.agents[&1].position;
+        assert!((p.z - from.z).abs() < 1e-9, "the agent left its plane: {p}");
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+}
+
+#[test]
+fn an_agent_starting_closer_to_a_wall_than_its_radius_does_not_walk_along_inside_it() {
+    let mut tris = floor_20();
+    tris.extend(block(DVec3::new(0.0, 1.0, 0.0), DVec3::new(6.0, 1.0, 0.25), 0.0));
+    let grid = baked(tris, &settings());
+    let grids = std::slice::from_ref(&grid);
+    let radius = 0.4;
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius, stopping_distance: 0.1, avoid_others: true };
+    let (lo, hi) = (DVec2::new(-6.0, -0.25), DVec2::new(6.0, 0.25));
+    // Starts 0.3 from the wall's face, inside the ground worn away for its radius, and is sent along it.
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, DVec3::new(-4.0, 0.0, 0.55));
+    assert!(crowd.move_to(1, DVec3::new(4.0, 0.0, 0.55), grids, &[]));
+    for _ in 0..(6 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+        let p = crowd.agents[&1].position;
+        assert!(apart(DVec2::new(p.x, p.z), lo, hi) >= radius, "it walks within its radius of the wall at {p}");
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+}
+
+#[test]
+fn huge_or_broken_points_find_no_path_and_do_not_crash() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let near = DVec3::ZERO;
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    for far in [1.0e30, -1.0e30, f64::MAX, f64::MIN, f64::INFINITY, f64::NAN, 1.0e18] {
+        for p in [DVec3::new(far, 0.0, 0.0), DVec3::new(0.0, far, 0.0), DVec3::new(0.0, 0.0, far), DVec3::splat(far)] {
+            assert!(find_path(grids, near, p, &[]).is_none(), "to {p}");
+            assert!(find_path(grids, p, near, &[]).is_none(), "from {p}");
+            let link = Link { from: near, to: p, both_ways: true, kind: LinkKind::Jump };
+            let _ = find_path(grids, near, DVec3::new(5.0, 0.0, 5.0), &[link]);
+            let mut crowd = Crowd::new();
+            crowd.place(1u32, params, near);
+            crowd.place(2u32, params, p);
+            let _ = crowd.move_to(1, p, grids, &[]);
+            let _ = crowd.move_to(2, near, grids, &[]);
+            crowd.step(grids, 1.0 / 60.0);
+        }
+    }
+}
+
+/// Two platforms with a gap, a one-way jump across it, and an agent sent from one to the other.
+fn jumping() -> (NavGrid, Link, Crowd<u32>) {
+    let mut tris = block(DVec3::new(0.0, -0.5, -5.0), DVec3::new(4.0, 0.5, 4.0), 0.0);
+    tris.extend(block(DVec3::new(0.0, -0.5, 5.0), DVec3::new(4.0, 0.5, 4.0), 0.0));
+    let grid = baked(tris, &settings());
+    let jump = Link { from: DVec3::new(0.0, 0.0, -0.5), to: DVec3::new(0.0, 0.0, 0.5), both_ways: false, kind: LinkKind::Jump };
+    let params = AgentParams { speed: 3.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, DVec3::new(0.0, 0.0, -5.0));
+    assert!(crowd.move_to(1, DVec3::new(0.0, 0.0, 5.0), std::slice::from_ref(&grid), &[jump]));
+    (grid, jump, crowd)
+}
+
+/// Steps until the agent is up in the air over the gap.
+fn until_mid_air(crowd: &mut Crowd<u32>, grids: &[NavGrid]) {
+    for _ in 0..(10 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+        if crowd.agents[&1].position.y > 0.2 {
+            return;
+        }
+    }
+    panic!("the agent never jumped");
+}
+
+#[test]
+fn an_agent_stopped_or_sent_elsewhere_mid_jump_lands_instead_of_hanging_in_the_air() {
+    // Stopped halfway: it lands, then stands still on the ground.
+    let (grid, jump, mut crowd) = jumping();
+    let grids = std::slice::from_ref(&grid);
+    until_mid_air(&mut crowd, grids);
+    crowd.stop(1);
+    assert_eq!(crowd.agents[&1].status, Status::Idle);
+    for _ in 0..(3 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+    }
+    let a = &crowd.agents[&1];
+    assert!(a.position.y.abs() < 0.05 && a.position.z > 0.0, "it landed across the gap: {}", a.position);
+    assert_eq!(a.status, Status::Idle);
+
+    // Sent elsewhere halfway: it lands, then goes on to the new point.
+    let (grid, jump2, mut crowd) = jumping();
+    assert_eq!(jump, jump2);
+    let grids = std::slice::from_ref(&grid);
+    until_mid_air(&mut crowd, grids);
+    let elsewhere = DVec3::new(2.0, 0.0, 4.0);
+    assert!(crowd.move_to(1, elsewhere, grids, &[jump]));
+    for _ in 0..(8 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+    }
+    let a = &crowd.agents[&1];
+    assert_eq!(a.status, Status::Arrived);
+    assert!(a.position.distance(elsewhere) < 0.3, "it went on to the new point: {}", a.position);
+
+    // Sent back the way it cannot go (the jump is one way): it lands and has no way.
+    let (grid, _, mut crowd) = jumping();
+    let grids = std::slice::from_ref(&grid);
+    until_mid_air(&mut crowd, grids);
+    assert!(!crowd.move_to(1, DVec3::new(0.0, 0.0, -5.0), grids, &[jump]));
+    for _ in 0..(3 * 60) {
+        crowd.step(grids, 1.0 / 60.0);
+    }
+    let a = &crowd.agents[&1];
+    assert!(a.position.y.abs() < 0.05, "it landed: {}", a.position);
+    assert_eq!(a.status, Status::NoPath);
+}
+
+#[test]
+fn an_agent_sent_from_well_off_the_ground_walks_onto_it_instead_of_jumping_there() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    // Beyond the floor's edge, about 2.5 from the nearest walkable cell (within reach of it).
+    let from = DVec3::new(12.2, 0.0, 0.0);
+    let edge = (0..grid.cells.len()).map(|c| grid.position(c).x).fold(f64::MIN, f64::max);
+    assert!(from.x - edge > 2.3, "the agent starts well off the ground ({edge})");
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, from);
+    let to = DVec3::new(0.0, 0.0, 0.0);
+    assert!(crowd.move_to(1, to, grids, &[]));
+    let dt = 1.0 / 60.0;
+    let mut last = crowd.agents[&1].position;
+    assert!(last.distance(from) < 1e-9, "sending it does not move it");
+    for _ in 0..(6 * 60) {
+        crowd.step(grids, dt);
+        let p = crowd.agents[&1].position;
+        assert!(p.distance(last) <= params.speed * dt + 1e-6, "it jumped from {last} to {p}");
+        last = p;
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(last.distance(to) < 0.3, "it walked on to the point: {last}");
+}

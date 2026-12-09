@@ -5095,6 +5095,324 @@ fn run_function_reads_the_tree_now_and_what_the_script_sets_counts_in_the_same_t
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Builds a behaviour tree for the tests below: nodes top to bottom in the order they are added.
+struct TreeBuild {
+    graph: bayleaf_graph::Graph,
+    y: f32,
+}
+
+impl TreeBuild {
+    fn new() -> Self {
+        Self { graph: bayleaf_graph::Graph::empty(&bayleaf_behaviour::CATALOG), y: 0.0 }
+    }
+
+    fn value(&mut self, name: &str, ty: bayleaf_graph::VariableType) {
+        self.graph.add_variable(name, ty, None).unwrap();
+    }
+
+    fn node(&mut self, kind: &str, values: Value) -> u32 {
+        self.y += 100.0;
+        let id = self.graph.add_node(&bayleaf_behaviour::CATALOG, kind, [0.0, self.y]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            self.graph.set_value(&bayleaf_behaviour::CATALOG, id, k, v.clone()).unwrap();
+        }
+        id
+    }
+
+    /// A Tree Value or Set Value node of the true-or-false value `name`.
+    fn flag(&mut self, kind: &str, name: &str, values: Value) -> u32 {
+        let id = self.node(kind, json!({"name": name, "item": bayleaf_behaviour::catalog::item_value(bayleaf_graph::VariableType::TrueFalse)}));
+        for (k, v) in values.as_object().unwrap() {
+            self.graph.set_value(&bayleaf_behaviour::CATALOG, id, k, v.clone()).unwrap();
+        }
+        id
+    }
+
+    fn link(&mut self, from: u32, out: &str, to: u32, input: &str) {
+        let link = bayleaf_graph::Link { from: bayleaf_graph::PinRef::new(from, out), to: bayleaf_graph::PinRef::new(to, input) };
+        self.graph.connect(&bayleaf_behaviour::CATALOG, link).unwrap();
+    }
+
+    fn under(&mut self, parent: u32, pin: &str, children: &[u32]) {
+        for child in children {
+            self.link(parent, pin, *child, "parent");
+        }
+    }
+}
+
+/// A folder for a behaviour test, with the tree `tree.bbehaviour` written in it.
+fn behaviour_dir(name: &str, tree: &TreeBuild) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bayleaf-behaviour-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tree.bbehaviour"), tree.graph.to_json()).unwrap();
+    dir
+}
+
+#[test]
+fn a_script_finishes_the_run_function_that_called_it_from_inside_the_call() {
+    // The tree calls `attack` and waits for the script; then it sets `done`.
+    let mut b = TreeBuild::new();
+    b.value("done", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "attack", "finish": "When the Script Says"}));
+    let set = b.flag("setValue", "done", json!({"value": true}));
+    b.under(sequence, "children", &[call, set]);
+    let dir = behaviour_dir("finish", &b);
+    // Its script finishes the task as soon as it is called.
+    let finisher = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "tree_finish" (func $finish (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "call:attack")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 11))
+                (then (drop (call $finish (call $me) (i32.const 1)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("finisher.wasm"), finisher).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let guard = create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": tree, "scripts": [{"module": "finisher.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("guard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": guard})).unwrap();
+    assert_eq!(report["values"]["done"], json!(true), "the script finished the task, so the tree went on: {report}");
+    let refused: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("cannot change the behaviour tree")).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn loading_a_scene_in_the_playing_scene_s_place_starts_its_behaviour_trees_over() {
+    let mut b = TreeBuild::new();
+    b.value("alerted", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let wait = b.node("wait", json!({"seconds": 100.0}));
+    b.under(root, "child", &[wait]);
+    let dir = behaviour_dir("reload", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let guard = create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": {"tree": "tree.bbehaviour", "rate": 10}}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("level.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 2})).unwrap();
+    let alerted = |session: &mut Session| registry.execute(session, "behaviour.get", &json!({"id": guard})).unwrap()["values"]["alerted"].clone();
+    let start = alerted(&mut session);
+    registry.execute(&mut session, "behaviour.value.set", &json!({"id": guard, "name": "alerted", "value": start != json!(true)})).unwrap();
+    assert_ne!(alerted(&mut session), start);
+
+    // The same scene again, in its place: the same objects, but their trees start over.
+    registry.execute(&mut session, "play.scene.load", &json!({"path": "level.bscene"})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 2})).unwrap();
+    assert_eq!(alerted(&mut session), start, "the tree's values are back where they started");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn trees_hear_each_other_whichever_ticks_first() {
+    // Each object shouts once, then keeps in `heard` whether it heard the other.
+    let mut b = TreeBuild::new();
+    b.value("heard", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let once = b.node("runOnce", json!({}));
+    let shout = b.node("sendEvent", json!({"event": "alarm", "heard": 30.0}));
+    b.under(once, "child", &[shout]);
+    let listen = b.node("condition", json!({}));
+    let set = b.flag("setValue", "heard", json!({"value": true}));
+    b.under(listen, "child", &[set]);
+    b.under(sequence, "children", &[once, listen]);
+    let hearing = b.node("hearing", json!({"listen": "alarm", "range": 30.0}));
+    b.link(hearing, "found", listen, "when");
+    let dir = behaviour_dir("hearing", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let placed = |x: f64| json!({"position": [x, 0.0, 0.0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    // Both tick in the same steps, one after the other.
+    let one = create(&registry, &mut session, json!({"name": "One", "components": {"behaviourTree": tree, "transform": placed(0.0)}}));
+    let two = create(&registry, &mut session, json!({"name": "Two", "components": {"behaviourTree": tree, "transform": placed(2.0)}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    for id in [&one, &two] {
+        let report = registry.execute(&mut session, "behaviour.get", &json!({"id": id})).unwrap();
+        assert_eq!(report["values"]["heard"], json!(true), "each heard the other: {report}");
+    }
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sounds_and_events_trees_make_are_kept_only_while_they_can_be_heard() {
+    // Every step the tree sends an event heard around it.
+    let mut b = TreeBuild::new();
+    let root = b.node("root", json!({}));
+    let shout = b.node("sendEvent", json!({"event": "step", "heard": 20.0}));
+    b.under(root, "child", &[shout]);
+    let dir = behaviour_dir("noises", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    create(&registry, &mut session, json!({"name": "Walker", "components": {"behaviourTree": {"tree": "tree.bbehaviour", "rate": 0}}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let steps = 60;
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": steps})).unwrap();
+    let kept = crate::behaviour::noises_kept(&session);
+    assert!(kept > 0 && kept < steps, "the old ones went: {kept} of {steps} kept");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "physics")]
+#[test]
+fn a_character_a_tree_walked_stops_when_the_tree_goes() {
+    let mut b = TreeBuild::new();
+    let root = b.node("root", json!({}));
+    let go = b.node("moveTo", json!({"position": [50.0, 0.0, 0.0], "speed": 2.0}));
+    b.under(root, "child", &[go]);
+    let dir = behaviour_dir("character", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [200, 1, 200]}}}),
+    );
+    let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let hero = create(
+        &registry,
+        &mut session,
+        json!({"name": "Hero", "components": {"characterBody": character, "behaviourTree": tree, "transform": {"position": [0, 1, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("walk.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(&hero).unwrap();
+    let x = |session: &Session| session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position[0];
+    assert!(x(&session) > 0.5, "the tree walks the Character: x = {}", x(&session));
+
+    registry.execute(&mut session, "scene.component.remove", &json!({"id": hero, "component": "behaviourTree"})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 4})).unwrap();
+    let stopped = x(&session);
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    assert!((x(&session) - stopped).abs() < 0.1, "without its tree it stops: from {stopped} to {}", x(&session));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_scene_a_tree_s_script_loads_in_the_playing_scene_s_place_stops_the_tree_at_once() {
+    // The tree calls `leave`, whose script loads another scene in this one's place, then spawns a
+    // Coin: the Coin must not land in the new scene.
+    let mut b = TreeBuild::new();
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "leave"}));
+    let spawn = b.node("spawn", json!({"prefab": "coin.bprefab"}));
+    b.under(sequence, "children", &[call, spawn]);
+    let dir = behaviour_dir("leave", &b);
+    let leaver = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "scene_load" (func $load (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "call:leave")
+            (data (i32.const 120) "other.bscene")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 10))
+                (then (drop (call $load (i32.const 120) (i32.const 12) (i32.const 0)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("leaver.wasm"), leaver).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    // The other scene holds only a Room.
+    let room = create(&registry, &mut session, json!({"name": "Room"}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("other.bscene")})).unwrap();
+    registry.execute(&mut session, "scene.object.delete", &json!({"id": room})).unwrap();
+    let coin = create(&registry, &mut session, json!({"name": "Coin"}));
+    registry.execute(&mut session, "scene.prefab.create", &json!({"id": coin, "path": "coin.bprefab"})).unwrap();
+    registry.execute(&mut session, "scene.object.delete", &json!({"id": coin})).unwrap();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": tree, "scripts": [{"module": "leaver.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("level.bscene")})).unwrap();
+    let named = |session: &Session, name: &str| session.scene().world_matrices().into_iter().filter(|(id, _)| session.scene().name(*id) == Some(name)).count();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 3})).unwrap();
+    assert!(named(&session, "Room") > 0 && named(&session, "Guard") == 0, "the script loaded the other scene");
+    assert_eq!(named(&session, "Coin"), 0, "the old tree stopped at once: it spawned nothing into the new scene");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_slow_tree_hears_what_was_made_since_its_last_tick() {
+    // The listener ticks every 4 seconds and keeps in `heard` whether it heard the alarm.
+    let mut b = TreeBuild::new();
+    b.value("heard", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let listen = b.node("condition", json!({}));
+    b.under(root, "child", &[listen]);
+    let set = b.flag("setValue", "heard", json!({"value": true}));
+    b.under(listen, "child", &[set]);
+    let hearing = b.node("hearing", json!({"listen": "alarm", "range": 30.0}));
+    b.link(hearing, "found", listen, "when");
+    let dir = behaviour_dir("slow-hearing", &b);
+    // The shouter, every step: a footstep; once, after half a second, the alarm.
+    let mut s = TreeBuild::new();
+    let root = s.node("root", json!({}));
+    let sequence = s.node("sequence", json!({}));
+    s.under(root, "child", &[sequence]);
+    let step = s.node("sendEvent", json!({"event": "step", "heard": 30.0}));
+    let once = s.node("runOnce", json!({}));
+    s.under(sequence, "children", &[step, once]);
+    let later = s.node("sequence", json!({}));
+    s.under(once, "child", &[later]);
+    let wait = s.node("wait", json!({"seconds": 0.5}));
+    let alarm = s.node("sendEvent", json!({"event": "alarm", "heard": 30.0}));
+    s.under(later, "children", &[wait, alarm]);
+    std::fs::write(dir.join("shouter.bbehaviour"), s.graph.to_json()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let placed = |x: f64| json!({"position": [x, 0.0, 0.0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    let listener = create(
+        &registry,
+        &mut session,
+        json!({"name": "Listener", "components": {"behaviourTree": {"tree": "tree.bbehaviour", "rate": 0.25}, "transform": placed(0.0)}}),
+    );
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Shouter", "components": {"behaviourTree": {"tree": "shouter.bbehaviour", "rate": 0}, "transform": placed(2.0)}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let heard = |session: &mut Session| registry.execute(session, "behaviour.get", &json!({"id": listener})).unwrap()["values"]["heard"].clone();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 30})).unwrap();
+    assert_ne!(heard(&mut session), json!(true), "it has not listened since the alarm");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 15})).unwrap();
+    assert_eq!(heard(&mut session), json!(true), "at its next tick it hears the alarm, though it was made long before");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Navigation: baking writes the area's file and names it, a path goes round a wall, and an agent a
 /// script sends (`nav_move_to`) walks round it to the point, while the script reads its status and
 /// finds paths itself (`nav_status`, `nav_path`).
@@ -5266,4 +5584,97 @@ fn without_navigation_its_commands_say_this_build_has_none() {
     let mut session = Session::default();
     let refused = registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0, 0], "to": [1, 0, 0]}));
     assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("no Navigation")), "{refused:?}");
+}
+
+/// A copy of a baked Navigation Area names the same baked file; baking gives the copy a file of its
+/// own, so the original's ground is not overwritten with the copy's.
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_bake_gives_a_copied_area_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]}}}),
+    );
+    let original = create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0])}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("copies.bscene")})).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({})).unwrap();
+    let named = |session: &Session, id: &str| {
+        session.scene().get::<bayleaf_scene::components::NavigationArea>(bayleaf_core::StableId::parse_hex(id).unwrap()).unwrap().baked.clone()
+    };
+    let first = named(&session, &original);
+    let ground = std::fs::read(dir.join(&first)).unwrap();
+    // The copy: a smaller area elsewhere, naming the original's file.
+    let copy = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ground copy", "components": {"navigationArea": {"size": [6, 6, 6], "baked": first}, "transform": placed([5.0, 1.0, 5.0])}}),
+    );
+    registry.execute(&mut session, "navigation.bake", &json!({"id": copy})).unwrap();
+    assert_ne!(named(&session, &copy), first, "the copy gets a file of its own");
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    assert!(dir.join(named(&session, &copy)).is_file());
+    // Baking every area keeps them apart too, the first in the hierarchy keeping its name.
+    let again = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ground copy 2", "components": {"navigationArea": {"size": [6, 6, 6], "baked": first}, "transform": placed([-5.0, 1.0, -5.0])}}),
+    );
+    registry.execute(&mut session, "navigation.bake", &json!({})).unwrap();
+    let names = [named(&session, &original), named(&session, &copy), named(&session, &again)];
+    assert_eq!(names[0], first);
+    assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{names:?}");
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A copy of a baked Navigation Area pasted before the original in the hierarchy, then baked alone,
+/// gets a file of its own: which area keeps a shared file does not hang on hierarchy order.
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_bake_gives_a_copy_pasted_before_the_original_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-paste-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]}}}),
+    );
+    let original = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ground", "components": {"navigationArea": {}, "transform": {"position": [0, 1, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("pasted.bscene")})).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({})).unwrap();
+    let named = |session: &Session, id: &str| {
+        session.scene().get::<bayleaf_scene::components::NavigationArea>(bayleaf_core::StableId::parse_hex(id).unwrap()).unwrap().baked.clone()
+    };
+    let first = named(&session, &original);
+    let ground = std::fs::read(dir.join(&first)).unwrap();
+    // The copy goes first in the hierarchy, smaller and elsewhere, still naming the original's file.
+    let clipboard = registry.execute(&mut session, "scene.object.copy", &json!({"ids": [original]})).unwrap();
+    let pasted = registry.execute(&mut session, "scene.object.paste", &json!({"objects": clipboard, "index": 0})).unwrap();
+    let copy = pasted["ids"][0].as_str().unwrap().to_owned();
+    let copy_id = bayleaf_core::StableId::parse_hex(&copy).unwrap();
+    assert_eq!(session.scene().children(None).first(), Some(&copy_id), "the copy is before the original");
+    assert_eq!(named(&session, &copy), first);
+    let smaller = json!({"id": copy, "component": "navigationArea", "value": {"size": [6, 6, 6], "baked": first}});
+    registry.execute(&mut session, "scene.component.set", &smaller).unwrap();
+    let elsewhere = json!({"id": copy, "component": "transform", "value": {"position": [5, 1, 5], "rotation": [0, 0, 0], "scale": [1, 1, 1]}});
+    registry.execute(&mut session, "scene.component.set", &elsewhere).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({"id": copy})).unwrap();
+    assert_ne!(named(&session, &copy), first, "the copy gets a file of its own");
+    assert_eq!(named(&session, &original), first);
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    std::fs::remove_dir_all(&dir).ok();
 }

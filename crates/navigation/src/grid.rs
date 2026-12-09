@@ -15,6 +15,9 @@ pub const DIRECTIONS: [(i64, i64); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
 pub const MAX_COLUMNS: u64 = 1 << 24;
 /// Most walkable cells a grid has.
 pub const MAX_CELLS: usize = 1 << 25;
+/// Grid coordinates of points far off the grid are kept within this, so stepping from them cannot
+/// overflow.
+const FAR: f64 = (1u64 << 40) as f64;
 
 /// One walkable place: a column's floor at a height, with the cells beside it an agent can step to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +105,7 @@ impl NavGrid {
     /// The grid coordinates of the column a plane point is over (perhaps off the grid).
     pub fn coords_at(&self, q: DVec2) -> (i64, i64) {
         let local = (q - self.origin_plane()) / self.cell;
-        (local.x.floor() as i64, local.y.floor() as i64)
+        (local.x.floor().clamp(-FAR, FAR) as i64, local.y.floor().clamp(-FAR, FAR) as i64)
     }
 
     /// The cells of a column, as a range of indices into `cells`.
@@ -151,9 +154,30 @@ impl NavGrid {
         if self.flat { 0.0 } else { self.origin.y + self.cells.get(cell).map_or(0.0, |c| f64::from(c.y) * self.step) }
     }
 
-    /// The point `p` moved onto the floor of `cell`, keeping where it is across the plane.
+    /// The point `p` moved onto the floor of `cell`, keeping where it is across the plane (flat, `p`
+    /// itself: it keeps its own Z).
     pub fn on_floor(&self, cell: usize, p: DVec3) -> DVec3 {
-        self.world(self.plane(p), self.floor(cell))
+        if self.flat { p } else { DVec3::new(p.x, self.floor(cell), p.z) }
+    }
+
+    /// Whether `p` is over the column of `cell`.
+    pub fn is_over(&self, cell: usize, p: DVec3) -> bool {
+        self.cells.get(cell).is_some_and(|c| {
+            let (a, b) = self.coords_at(self.plane(p));
+            self.column(a, b) == Some(c.column)
+        })
+    }
+
+    /// The point of `cell`'s floor nearest `p`: `p` on the floor when it is over the cell, else the
+    /// nearest point just inside the cell's edge (flat, keeping `p`'s Z).
+    pub fn onto(&self, cell: usize, p: DVec3) -> DVec3 {
+        let Some(c) = self.cells.get(cell) else { return p };
+        let (a, b) = self.coords(c.column);
+        let lo = self.origin_plane() + DVec2::new(a as f64, b as f64) * self.cell;
+        let inset = self.cell * 0.01;
+        let q = self.plane(p).max(lo + DVec2::splat(inset)).min(lo + DVec2::splat(self.cell - inset));
+        let moved = if self.flat { DVec3::new(q.x, q.y, p.z) } else { DVec3::new(q.x, p.y, q.y) };
+        self.on_floor(cell, moved)
     }
 
     /// Whether the plane point `q` is over the grid.
