@@ -3,6 +3,8 @@
 use bayleaf_ecs::{Entity, World};
 use serde_json::Value;
 
+use crate::terrain::{Scatter, Terrain};
+
 use crate::components::{
     AudioSource, BakedLightArea, Camera, CharacterBody, CharacterBody2d, Collider, Collider2d, Decal, DirectionalLight, EffectsArea, Environment, FollowJoint,
     GameRules, InputMap, Interface, Joint, Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, ParticleEmitter, PlayerControl, PlayerStart,
@@ -144,6 +146,8 @@ impl ComponentRegistry {
                 ComponentKind::of::<ParticleEmitter>(),
                 ComponentKind::of::<Interface>(),
                 ComponentKind::of::<StreamedArea>(),
+                ComponentKind::of::<Terrain>(),
+                ComponentKind::of::<Scatter>(),
                 ComponentKind::of::<PlayerControl>(),
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),
