@@ -5874,7 +5874,10 @@ fn a_behaviour_tree_keeps_values_and_shows_what_each_node_does_while_playing() {
     // The Guard (selected when made) shows its own tree values in the Inspector.
     harness.state_mut().show_panel(crate::Panel::Inspector);
     harness.run_steps(2);
-    assert!(harness.query_by_label("Tree Values Now").is_some() && harness.query_by_label("number").is_some(), "the Inspector shows the tree's values");
+    assert!(
+        harness.query_by_label("Tree Values Now").is_some() && harness.query_all_by_label("number").next().is_some(),
+        "the Inspector shows the tree's values"
+    );
     harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
     harness.run();
     assert!(harness.query_by_label_contains(", running").is_none(), "the marks go when play stops");
