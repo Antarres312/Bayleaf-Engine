@@ -26,7 +26,8 @@ pub enum Panel {
     Profiler,
     /// A game interface layout edited visually, a tab beside the scene view.
     Interface,
-    /// The project's languages and a game text table's keys by language, a tab beside the scene view.
+    /// The project's languages and a game text table's keys by language, a tab beside the scene view
+    /// that opens with a table or from the Window menu.
     GameText,
     /// The open keyframe animation's tracks under a time ruler, below the scene view.
     Keyframes,
@@ -98,7 +99,8 @@ impl Layout {
     }
 
     pub fn build(self) -> DockState<Panel> {
-        let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::GameText, Panel::ProjectSettings]);
+        // Game Text is not among them: it opens with a text table, or from the Window menu.
+        let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::ProjectSettings]);
         let surface = state.main_surface_mut();
         match self {
             Layout::Standard => {
@@ -351,13 +353,24 @@ mod tests {
     use super::{Layout, Panel, from_text, is_open, set_open, to_text};
 
     #[test]
-    fn every_layout_contains_every_panel_once() {
+    fn every_layout_contains_every_panel_once_but_game_text_opens_when_asked() {
         for layout in Layout::ALL {
             let dock = layout.build();
             for panel in Panel::ALL {
-                assert_eq!(dock.iter_all_tabs().filter(|(_, p)| **p == panel).count(), 1, "{layout:?} / {panel:?}");
+                let wanted = usize::from(panel != Panel::GameText);
+                assert_eq!(dock.iter_all_tabs().filter(|(_, p)| **p == panel).count(), wanted, "{layout:?} / {panel:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_saved_layout_keeps_game_text_and_showing_it_puts_it_beside_the_scene() {
+        let mut dock = Layout::Standard.build();
+        set_open(&mut dock, Panel::GameText, true);
+        let scene = dock.find_tab(&Panel::Scene).map(|path| path.node_path());
+        assert_eq!(dock.find_tab(&Panel::GameText).map(|path| path.node_path()), scene, "a tab beside the scene view");
+        let (restored, _) = from_text(&to_text(&dock, Default::default()).unwrap()).unwrap();
+        assert!(is_open(&restored, Panel::GameText), "a layout saved with it open keeps it");
     }
 
     #[test]

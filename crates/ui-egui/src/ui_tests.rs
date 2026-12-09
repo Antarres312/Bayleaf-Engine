@@ -3423,13 +3423,229 @@ fn the_game_text_panel_edits_texts_by_language_and_says_which_are_missing() {
     assert!(read().texts.contains_key("menu.quit"), "{}", harness.state().status);
     assert!(harness.get_by_label("menu.quit in en, missing").is_focused());
 
-    // Only Missing leaves the keys with a gap; Remove takes a key out of the table.
+    // Only Missing leaves the keys with a gap; Remove takes a key out of the table, once confirmed.
     harness.get_by_label("Only Missing").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Key menu.start").is_none(), "every text of menu.start is there");
     harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove Key menu.quit, which cannot be undone").click();
     harness.run_steps(3);
     assert!(!read().texts.contains_key("menu.quit"), "{}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project with English and the languages `extra`, and a text table `menu.btext` holding `texts`
+/// (key, language, text), open in the Game Text panel. Gives the project's folder and the table.
+fn game_text(harness: &mut Harness<'static, Editor>, name: &str, extra: &[&str], texts: &[(&str, &str, &str)]) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    for language in extra {
+        harness.state_mut().dispatch("text.language.add", &json!({ "language": language }), None);
+    }
+    let mut table = bayleaf_engine::scene::text::TextTable::default();
+    for (key, language, text) in texts {
+        table.set(key, language, text);
+    }
+    let file = dir.join("menu.btext");
+    table.save(&file).unwrap();
+    harness.state_mut().open_game_text(&file);
+    harness.run_steps(2);
+    (dir, file)
+}
+
+fn game_text_of(file: &std::path::Path, key: &str, language: &str) -> Option<String> {
+    bayleaf_engine::scene::text::TextTable::load(file).unwrap().get(key, language).map(str::to_owned)
+}
+
+#[test]
+fn a_game_text_cell_takes_what_the_table_holds_and_keeps_a_text_that_could_not_be_written() {
+    use bayleaf_engine::scene::text::MAX_TEXT;
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-bytes", &["pl", "de"], &[("menu.start", "en", "Start")]);
+
+    // Each of these letters takes two bytes: fewer characters than the table's limit, more bytes.
+    let typed = "\u{142}".repeat(3000);
+    assert!(typed.chars().count() < MAX_TEXT && typed.len() > MAX_TEXT);
+    harness.get_by_label("menu.start in pl, missing").click();
+    harness.run();
+    harness.get_by_label("menu.start in pl, missing").type_text(&typed);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let stored = game_text_of(&file, "menu.start", "pl").unwrap_or_default();
+    assert!(!stored.is_empty() && stored.len() <= MAX_TEXT && typed.starts_with(&stored), "{}", harness.state().status);
+
+    // A text that cannot be written (its language went meanwhile) stays in its cell, which says so.
+    harness.get_by_label("menu.start in de, missing").click();
+    harness.run();
+    harness.get_by_label("menu.start in de, missing").type_text("Spielen");
+    harness.run();
+    harness.state_mut().dispatch("text.language.remove", &json!({ "language": "de" }), None);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "de"), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "de" }), None);
+    harness.run_steps(2);
+    harness.get_by_label("menu.start in de, not written").click();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "de").as_deref(), Some("Spielen"), "written once it can be: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn removing_a_game_text_key_asks_first_and_escape_keeps_it() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-remove", &[], &[("menu.quit", "en", "Quit"), ("menu.start", "en", "Start")]);
+    let has = |key: &str| bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.contains_key(key);
+    let confirm = "Remove Key menu.quit, which cannot be undone";
+
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    assert!(has("menu.quit"), "Remove asks first");
+    assert!(harness.get_by_label(confirm).is_focused(), "the confirm button takes the keyboard");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(has("menu.quit"), "Escape keeps the key");
+    assert!(harness.query_by_label(confirm).is_none(), "and closes the question");
+    assert!(harness.get_by_label("Remove key menu.quit").is_focused(), "and gives Remove the keyboard back");
+
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label(confirm).click();
+    harness.run_steps(3);
+    assert!(!has("menu.quit") && has("menu.start"), "{}", harness.state().status);
+    assert!(harness.get_by_label("Remove key menu.start").is_focused(), "the row now in its place takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_game_text_cell_writes_only_what_was_typed_in_it() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-outside", &["pl"], &[("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")]);
+
+    // The cell has the keyboard while the table changes elsewhere; leaving it untouched writes nothing.
+    harness.get_by_label("menu.start in pl").click();
+    harness.run();
+    let mut table = bayleaf_engine::scene::text::TextTable::load(&file).unwrap();
+    table.set("menu.start", "pl", "Zagraj");
+    table.save(&file).unwrap();
+    harness.state_mut().game_text_view.stale();
+    harness.run_steps(2);
+    harness.get_by_label("Search").click();
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "pl").as_deref(), Some("Zagraj"), "the change made elsewhere stays");
+
+    // Escape leaves a cell and a key as they were.
+    harness.get_by_label("menu.start in en").click();
+    harness.run();
+    harness.get_by_label("menu.start in en").type_text("Strat");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "en").as_deref(), Some("Start"), "Escape keeps the text");
+    harness.get_by_label("Key menu.start").click();
+    harness.run();
+    harness.get_by_label("Key menu.start").type_text("x");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "en").as_deref(), Some("Start"), "Escape keeps the key's name: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_game_text_panel_lets_go_of_a_table_of_another_project() {
+    let mut harness = harness();
+    let (dir, _) = game_text(&mut harness, "game-text-project-a", &[], &[("menu.start", "en", "Start")]);
+    assert!(harness.query_by_label("Key menu.start").is_some());
+    let other = std::env::temp_dir().join(format!("bayleaf-ui-game-text-project-b-{}", std::process::id()));
+    std::fs::remove_dir_all(&other).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": other }), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "pl" }), None);
+    harness.run_steps(2);
+    assert!(harness.state().game_text_view.path.is_none(), "the table belongs to the other project");
+    assert!(harness.query_by_label("Key menu.start").is_none() && harness.query_by_label("menu.start in pl, missing").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn game_text_keeps_the_keyboard_where_the_person_is() {
+    let mut harness = harness();
+    let texts = [("a.one", "en", "One"), ("b.two", "en", "Two"), ("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")];
+    let (dir, file) = game_text(&mut harness, "game-text-focus", &["pl"], &texts);
+
+    // A key added while the search hides it does not take the keyboard when the search lets it show.
+    harness.get_by_label("Search").click();
+    harness.run();
+    harness.get_by_label("Search").type_text("menu");
+    harness.run();
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("hud.score");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.contains_key("hud.score"), "{}", harness.state().status);
+    harness.get_by_label("Search").click();
+    harness.run();
+    for _ in 0.."menu".len() {
+        harness.key_press(egui::Key::Backspace);
+    }
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Key hud.score").is_some(), "the new key shows");
+    assert!(harness.get_by_label("Search").is_focused(), "the search keeps the keyboard");
+
+    // A key renamed with Tab: its row's next cell keeps the keyboard under the new name.
+    harness.get_by_label("Key menu.start").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("Key menu.start").type_text("menu.play");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert_eq!(game_text_of(&file, "menu.play", "en").as_deref(), Some("Start"), "{}", harness.state().status);
+    assert!(harness.get_by_label("menu.play in en").is_focused(), "the renamed row keeps the keyboard");
+
+    // With Only Missing, filling a row's last gap takes the row away; the row now in its place
+    // takes the keyboard.
+    harness.get_by_label("Only Missing").click();
+    harness.run_steps(2);
+    harness.get_by_label("a.one in pl, missing").click();
+    harness.run();
+    harness.get_by_label("a.one in pl, missing").type_text("Jeden");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert_eq!(game_text_of(&file, "a.one", "pl").as_deref(), Some("Jeden"), "{}", harness.state().status);
+    assert!(harness.query_by_label("Key a.one").is_none(), "every text of a.one is there");
+    assert!(harness.get_by_label("Remove key b.two").is_focused(), "the next row takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_game_text_table_draws_the_rows_in_view_and_the_keyboard_reaches_every_row() {
+    let mut harness = harness();
+    let keys: Vec<String> = (0..500).map(|n| format!("key.{n:03}")).collect();
+    let texts: Vec<(&str, &str, &str)> = keys.iter().map(|k| (k.as_str(), "en", "Text")).collect();
+    let (dir, _) = game_text(&mut harness, "game-text-long", &[], &texts);
+    let drawn = harness.query_all_by_label_contains("Key key.").count();
+    assert!(drawn > 0 && drawn < keys.len(), "{drawn} of {} rows drawn", keys.len());
+
+    // Tab goes on past the rows drawn at first: each row is a key, a text and Remove.
+    harness.get_by_label("Key key.000").click();
+    harness.run();
+    let past = drawn + 3;
+    for _ in 0..past * 3 {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+    }
+    assert!(harness.get_by_label(&format!("Key key.{past:03}")).is_focused(), "a row not drawn at first");
+
+    // A key added at the end takes the keyboard, its row scrolled into view.
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("zz.last");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(harness.get_by_label("zz.last in en, missing").is_focused(), "{}", harness.state().status);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -5951,7 +6167,8 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     harness.run_steps(2);
     let packs = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap()["packs"].clone();
     assert_eq!(packs(&mut harness)[1]["name"], "Caves", "the pack went through pack.create into the project file");
-    harness.get_by_label("Caves builds on Forest").click();
+    // The switch's name starts with the pack shown beside it.
+    harness.get_by_label("Forest, a pack Caves builds on").click();
     harness.run_steps(2);
     assert_eq!(packs(&mut harness)[1]["buildsOn"], json!(["Forest"]), "the switch went through pack.buildsOn");
 
@@ -5978,10 +6195,11 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     // The Inspector shows a file's packs and takes a tag off.
     harness.key_press(egui::Key::Escape);
     harness.run();
-    harness.get_by_label("a, Image").click();
+    harness.get_by_label("a, Image, in Forest").click();
     harness.run_steps(2);
-    assert_eq!(harness.get_by_label("Tagged with Forest").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    harness.get_by_label("Tagged with Forest").click();
+    let switch = "Forest, a pack to tag this file with";
+    assert_eq!(harness.get_by_label(switch).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label(switch).click();
     harness.run_steps(2);
     assert_eq!(tagged(&mut harness, "art/a.png"), json!([]), "the switch went through pack.tag");
 
@@ -5991,6 +6209,213 @@ fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from
     harness.get_by_label("Caves, a pack the scene needs").click();
     harness.run();
     assert_eq!(harness.state().session.scene().settings().packs, ["Caves"], "the switch went through scene.settings.set");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An editor with a new project in a temporary folder that holds `art/a.png`, `art/b.png` and
+/// `art/c.png` and names `packs`.
+fn packs_harness(name: &str, packs: &[&str]) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-packs-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    for file in ["a", "b", "c"] {
+        std::fs::write(dir.join(format!("art/{file}.png")), b"").unwrap();
+    }
+    for pack in packs {
+        harness.state_mut().dispatch("pack.create", &json!({ "name": pack }), None);
+    }
+    harness.run();
+    (harness, dir)
+}
+
+/// Tags `file` with `pack` the way an agent would, and has the editor read the packs again.
+fn tag_with(harness: &mut Harness<'static, Editor>, file: &str, pack: &str) {
+    harness.state_mut().dispatch("pack.tag", &json!({ "files": [file], "pack": pack }), None);
+    harness.state_mut().packs.forget();
+    harness.run();
+}
+
+fn open_pack_settings(harness: &mut Harness<'static, Editor>) {
+    use egui_kittest::kittest::By;
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Packs"))).next().unwrap().click();
+    harness.run_steps(2);
+}
+
+fn pack_names(harness: &mut Harness<'static, Editor>) -> Vec<String> {
+    let list = harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap();
+    list["packs"].as_array().map(|packs| packs.iter().filter_map(|p| p["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+fn tags_of(harness: &mut Harness<'static, Editor>, file: &str) -> serde_json::Value {
+    harness.state_mut().dispatch("pack.of", &json!({ "path": file }), None).unwrap()["tagged"].clone()
+}
+
+#[test]
+fn deleting_a_pack_asks_in_place_first_and_escape_or_cancel_keeps_it() {
+    let (mut harness, dir) = packs_harness("delete", &["Forest"]);
+    tag_with(&mut harness, "art/a.png", "Forest");
+    open_pack_settings(&mut harness);
+    let delete = "Delete the pack Forest";
+    let confirm = "Delete Pack Forest, which cannot be undone";
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Delete only asks");
+    assert!(harness.query_by_label_contains("This cannot be undone").is_some(), "the question says what is lost");
+    assert!(harness.get_by_label(confirm).is_focused(), "the button that deletes takes the keyboard");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_by_label(confirm).is_none(), "Escape closes the question");
+    assert!(harness.get_by_label(delete).is_focused(), "and gives the keyboard back to Delete");
+    assert_eq!((pack_names(&mut harness), tags_of(&mut harness, "art/a.png")), (vec!["Forest".to_owned()], json!(["Forest"])), "the pack and its tags stay");
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    harness.get_by_label("Cancel, keep the pack Forest").click();
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Cancel keeps it");
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(pack_names(&mut harness).is_empty(), "confirming deletes it through pack.delete");
+    assert_eq!(tags_of(&mut harness, "art/a.png"), json!([]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn escape_in_a_packs_name_keeps_the_old_name_and_enter_renames_it() {
+    let (mut harness, dir) = packs_harness("rename", &["Forest"]);
+    open_pack_settings(&mut harness);
+    let field = "Name of the pack Forest";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Escape keeps the old name");
+    assert!(harness.query_by_label(field).is_some_and(|f| !f.is_focused()), "and leaves the field");
+
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let names = pack_names(&mut harness);
+    assert!(names.len() == 1 && names[0] != "Forest", "Enter renames it: {names:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_pack_filter_follows_a_renamed_pack_and_lets_go_of_a_deleted_one() {
+    let (mut harness, dir) = packs_harness("filter", &["Forest", "Caves"]);
+    tag_with(&mut harness, "art/a.png", "Forest");
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("a, Image, in Forest").is_some(), "a tile's name says which packs hold its file, as a list row's does");
+    harness.get_by_label("Every pack, the pack whose files show").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("b, Image").is_none(), "only the files Forest holds show");
+
+    open_pack_settings(&mut harness);
+    let field = "Name of the pack Forest";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let renamed = pack_names(&mut harness).into_iter().find(|n| n != "Caves").unwrap();
+    assert_ne!(renamed, "Forest");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    assert!(harness.query_by_label(&format!("{renamed}, the pack whose files show")).is_some(), "the filter follows the renamed pack");
+    assert!(harness.query_by_label(&format!("a, Image, in {renamed}")).is_some() && harness.query_by_label("b, Image").is_none(), "and still shows its files");
+
+    // Deleted by an agent: the filter lets go of it, rather than showing no files.
+    harness.state_mut().dispatch("pack.delete", &json!({ "name": renamed }), None);
+    harness.state_mut().packs.forget();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Every pack, the pack whose files show").is_some(), "every file shows again");
+    assert!(harness.query_by_label("b, Image").is_some() && harness.query_by_label("No files").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn files_picked_together_that_are_then_deleted_are_left_out_when_the_rest_are_tagged() {
+    let (mut harness, dir) = packs_harness("picked", &["Forest"]);
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().project.delete_permanently = true;
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    for tile in ["b, Image", "c, Image"] {
+        harness.get_by_label(tile).focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
+        harness.run();
+    }
+    // c has the keyboard: Delete asks, and Enter confirms.
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(!dir.join("art/c.png").exists(), "c is deleted");
+
+    harness.get_by_label("a, Image").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Packs of 3 Files").is_none(), "the deleted file is no longer picked");
+    harness.get_by_label("Packs of 2 Files").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    assert_eq!(
+        (tags_of(&mut harness, "art/a.png"), tags_of(&mut harness, "art/b.png")),
+        (json!(["Forest"]), json!(["Forest"])),
+        "the files still there are tagged"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_pack_check_starts_over_in_another_project() {
+    let (mut harness, dir) = packs_harness("check-a", &["Forest"]);
+    open_pack_settings(&mut harness);
+    let found = |harness: &Harness<'static, Editor>, text: &str| harness.query_all_by_label_contains(text).count() > 0;
+    assert!(found(&harness, "No scene uses the pack Forest"), "the check finds the pack no scene uses");
+
+    let other = std::env::temp_dir().join(format!("bayleaf-ui-packs-check-b-{}", std::process::id()));
+    std::fs::remove_dir_all(&other).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": other }), None);
+    harness.state_mut().dispatch("pack.create", &json!({ "name": "Caves" }), None);
+    harness.run_steps(2);
+    assert!(found(&harness, "Name of the pack Caves"), "the other project's packs show");
+    assert!(!found(&harness, "No scene uses the pack Forest"), "what the check found in the first project does not stay");
+    assert!(found(&harness, "No scene uses the pack Caves"), "the check runs again for the other project");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn when_what_the_packs_hold_cannot_be_worked_out_the_packs_still_show_and_say_why() {
+    let (mut harness, dir) = packs_harness("problem", &["Forest"]);
+    open_pack_settings(&mut harness);
+    // As when a folder of the project cannot be read: the packs are read, what they hold is not.
+    harness.state_mut().packs.problem = Some("cannot read art: access is denied".to_owned());
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Name of the pack Forest").is_some(), "the packs still show, to rename, delete or tag");
+    assert!(harness.query_all_by_label_contains("cannot be worked out: cannot read art").count() > 0, "with why what they hold is not shown");
     std::fs::remove_dir_all(&dir).ok();
 }
 

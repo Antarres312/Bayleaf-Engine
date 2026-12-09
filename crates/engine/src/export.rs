@@ -125,7 +125,7 @@ fn file_name(name: &str) -> String {
 
 /// Whether a folder of the project is one a game leaves behind: hidden, build output, saved values,
 /// or a Rust script's crate (its built module sits beside it).
-fn skipped_folder(dir: &Path) -> bool {
+pub(crate) fn skipped_folder(dir: &Path) -> bool {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     name.starts_with('.') || SKIPPED_FOLDERS.contains(&name.as_str()) || dir.join("Cargo.toml").is_file()
 }
