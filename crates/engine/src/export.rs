@@ -23,6 +23,7 @@ use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, not_playing, pa
 pub const GAME_FOLDER: &str = "game";
 
 /// File extensions a game uses: projects, scenes, prefabs, materials, scripts, input maps, models,
+/// interfaces, animation states, behaviour trees, timelines, tile sets, baked light, enums, navigation,
 /// images and sounds. Other files stay behind.
 const GAME_EXTENSIONS: &[&str] = &[
     crate::project_cmds::PROJECT_EXTENSION,
@@ -45,6 +46,13 @@ const GAME_EXTENSIONS: &[&str] = &[
     bayleaf_render::assets::import::SETTINGS_EXTENSION,
     bayleaf_interface::LAYOUT_EXTENSION,
     bayleaf_interface::STYLE_EXTENSION,
+    "banim",
+    "bbehaviour",
+    bayleaf_scene::timeline::EXTENSION,
+    bayleaf_scene::tiles::EXTENSION,
+    bayleaf_scene::baked::EXTENSION,
+    bayleaf_scene::enums::EXTENSION,
+    "bnav",
 ];
 
 /// Folders whose files a game does not need: build output, saved values and version control.
