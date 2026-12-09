@@ -2544,6 +2544,15 @@ fn the_export_check_says_what_stops_an_export_for_each_platform_and_script_mode(
     assert!(found.iter().any(|e| e.contains("unbuilt") && e.contains("not built")), "{found:?}");
     assert!(found.iter().any(|e| e.contains("not in the project")), "{found:?}");
     assert!(found.iter().any(|e| e.contains("daylight.blight") && e.contains("not in the project")), "a scene's lighting asset too: {found:?}");
+
+    // The export refuses what the check refuses, and writes nothing.
+    let out = base.join("out");
+    let refused = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player}));
+    assert!(matches!(&refused, Err(CommandError::Said(m)) if m.to_string().contains("cannot be exported yet")), "{refused:?}");
+    assert!(!out.exists());
+    std::fs::remove_dir_all(&base).ok();
+}
+
 #[test]
 fn an_export_takes_the_chosen_scenes_and_starts_with_the_chosen_one() {
     use bayleaf_graph::Graph;
@@ -2606,15 +2615,6 @@ fn an_export_takes_the_chosen_scenes_and_starts_with_the_chosen_one() {
     settings["game"]["scenes"] = Value::Null;
     settings["game"]["startScene"] = json!("scenes/menu.txt");
     assert!(registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).is_err());
-    std::fs::remove_dir_all(&base).ok();
-}
-
-
-    // The export refuses what the check refuses, and writes nothing.
-    let out = base.join("out");
-    let refused = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player}));
-    assert!(matches!(&refused, Err(CommandError::Said(m)) if m.to_string().contains("cannot be exported yet")), "{refused:?}");
-    assert!(!out.exists());
     std::fs::remove_dir_all(&base).ok();
 }
 
