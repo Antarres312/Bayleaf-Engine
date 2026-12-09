@@ -46,6 +46,13 @@ mod raw {
         pub fn animation_trigger(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn animation_state(handle: i32, out: *mut u8, cap: usize) -> i32;
         pub fn joint_transform(handle: i32, ptr: *const u8, len: usize, out: *mut f32) -> i32;
+        pub fn tree_number(handle: i32, ptr: *const u8, len: usize) -> f64;
+        pub fn tree_vector(handle: i32, ptr: *const u8, len: usize, out: *mut f32) -> i32;
+        pub fn tree_object(handle: i32, ptr: *const u8, len: usize) -> i32;
+        pub fn tree_set_number(handle: i32, ptr: *const u8, len: usize, value: f64) -> i32;
+        pub fn tree_set_vector(handle: i32, ptr: *const u8, len: usize, x: f32, y: f32, z: f32) -> i32;
+        pub fn tree_set_object(handle: i32, ptr: *const u8, len: usize, target: i32) -> i32;
+        pub fn tree_finish(handle: i32, succeeded: i32) -> i32;
         pub fn ui_set_text(handle: i32, name_ptr: *const u8, name_len: usize, text_ptr: *const u8, text_len: usize) -> i32;
         pub fn ui_set_value(handle: i32, name_ptr: *const u8, name_len: usize, value: f64) -> i32;
         pub fn ui_show(handle: i32, name_ptr: *const u8, name_len: usize, visible: i32) -> i32;
@@ -549,6 +556,47 @@ mod raw {
             x.call("ui_remove", &[I32(handle), at, len(name.len())])?.i32()
         })
         .unwrap_or(0)
+    }
+    pub unsafe fn tree_number(handle: i32, ptr: *const u8, n: usize) -> f64 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("tree_number", &[I32(handle), at, len(name.len())])?.f64()
+        })
+        .unwrap_or(0.0)
+    }
+    pub unsafe fn tree_vector(handle: i32, ptr: *const u8, n: usize, out: *mut f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (found, data) = run(|x| {
+            let at = x.put(name)?;
+            let (found, data) = with_out::<f32>("tree_vector", &[I32(handle), at, len(name.len())], 3, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 3 f32.
+        unsafe { numbers_out(out, &data) }
+        found
+    }
+    pub unsafe fn tree_object(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_object", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
+    }
+    pub unsafe fn tree_set_number(handle: i32, ptr: *const u8, n: usize, value: f64) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_set_number", unsafe { bytes(ptr, n) }, &[I32(handle)], &[F64(value)])
+    }
+    pub unsafe fn tree_set_vector(handle: i32, ptr: *const u8, n: usize, x: f32, y: f32, z: f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_set_vector", unsafe { bytes(ptr, n) }, &[I32(handle)], &[F32(x), F32(y), F32(z)])
+    }
+    pub unsafe fn tree_set_object(handle: i32, ptr: *const u8, n: usize, target: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_set_object", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(target)])
+    }
+    pub unsafe fn tree_finish(handle: i32, succeeded: i32) -> i32 {
+        plain("tree_finish", &[I32(handle), I32(succeeded)])
     }
     pub unsafe fn ui_value(handle: i32, name_ptr: *const u8, name_len: usize) -> f64 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1380,6 +1428,50 @@ pub(crate) fn joint_transform(handle: i32, joint: &str) -> Option<[f32; 9]> {
     // SAFETY: the pointer and length describe `joint`; `out` is 9 writable f32, what the host writes.
     let found = unsafe { raw::joint_transform(handle, joint.as_ptr(), joint.len(), out.as_mut_ptr()) };
     (found != 0).then_some(out)
+}
+
+pub(crate) fn tree_number(handle: i32, name: &str) -> f64 {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_number(handle, name.as_ptr(), name.len()) }
+}
+
+pub(crate) fn tree_vector(handle: i32, name: &str) -> Option<[f32; 3]> {
+    crate::batch::sync();
+    let mut out = [0.0f32; 3];
+    // SAFETY: the pointer and length describe `name`; `out` is 3 writable f32, what the host writes.
+    let found = unsafe { raw::tree_vector(handle, name.as_ptr(), name.len(), out.as_mut_ptr()) };
+    (found != 0).then_some(out)
+}
+
+pub(crate) fn tree_object(handle: i32, name: &str) -> i32 {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_object(handle, name.as_ptr(), name.len()) }
+}
+
+pub(crate) fn tree_set_number(handle: i32, name: &str, value: f64) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_set_number(handle, name.as_ptr(), name.len(), value) != 0 }
+}
+
+pub(crate) fn tree_set_vector(handle: i32, name: &str, [x, y, z]: [f32; 3]) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_set_vector(handle, name.as_ptr(), name.len(), x, y, z) != 0 }
+}
+
+pub(crate) fn tree_set_object(handle: i32, name: &str, target: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_set_object(handle, name.as_ptr(), name.len(), target) != 0 }
+}
+
+pub(crate) fn tree_finish(handle: i32, succeeded: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::tree_finish(handle, i32::from(succeeded)) != 0 }
 }
 
 pub(crate) fn ui_set_text(handle: i32, element: &str, text: &str) -> bool {

@@ -424,7 +424,7 @@ What a larger 3D scene needs to stay fast and look finished.
     succeeds), Parallel, Random choice and weighted choice.
   - *Decorators* on a node: Invert, Repeat, Retry, Cooldown, Time Limit, Run Once, and conditions
     that stop a running branch when they change (a target seen, health low).
-  - *Task nodes*: Wait, Move To (along a navigation path, M15), Look At, Play Animation (clips and
+  - *Task nodes*: Wait, Move To (straight to its target for now; along a navigation path with M15), Look At, Play Animation (clips and
     animation states), Play Sound, Set Value, Send Event, Spawn, and Run Function, which calls a
     function of the object's visual script or Rust script, so a game adds its own tasks.
   - *Senses*: nodes that see (a cone and a ray against walls) and hear (sounds and events within a
@@ -433,6 +433,22 @@ What a larger 3D scene needs to stay fast and look finished.
     readable and writable from scripts.
   - While playing, the Graph panel shows the running branch and each node's last result (running,
     succeeded, failed), and the values' current contents. Agents read the same through a command.
+  (Done: the `behaviour` graph domain (`.bbehaviour`, crate `bayleaf-behaviour` at layer 4: catalog,
+  compiler and a tick-based runner), the Behaviour Tree component (Tree, Rate; scene version 50), every
+  node above, and the live view: the tree's panel follows one object and its values, the canvas marks
+  each node Running, Succeeded or Failed (in words too), and `behaviour.get`, `behaviour.value.set`
+  and `behaviour.finish` give agents the same; `docs/graphs.md`. Decisions: tree links are their own
+  pin type (Parent input, Children or Child output), and children run in canvas order, top to bottom;
+  tree values are the graph's variables, one number, whole number, true/false, vector or object each;
+  Stops on a Condition stops its own branch when it turns false, and the lower branches of a Selector
+  when it turns true (on the change, not while it holds); Repeat and Retry run their child at most once
+  a tick; Run Function sends the message `call:<name>`, which a visual script's function without
+  inputs answers, and waits, when asked, for a script's `finish_tree_task`; senses are value nodes
+  that also keep what they found in tree values; hearing hears tree sounds and events and the sounds
+  scripts play. Move To goes straight to its target, walking a Character or moving the object: it does
+  not find a way around walls yet. Sight without physics has no walls.
+  Still to come: Move To along a navigation path (M15); Run Function with inputs and outputs; more
+  value types (text, files) and lists; objects' own tree values in the Inspector at play.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target.

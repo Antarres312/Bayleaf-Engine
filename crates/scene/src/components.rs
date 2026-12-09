@@ -2690,6 +2690,41 @@ impl SceneComponent for PlayerStart {
     const REMOVABLE: bool = true;
 }
 
+/// Runs a behaviour tree (`.bbehaviour`) in play mode: it decides what the object does, a few times
+/// a second or every step (version 50).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BehaviourTree {
+    /// The `.bbehaviour` file, relative to the project folder; empty for none.
+    pub tree: String,
+    /// Ticks a second; 0 ticks every step.
+    pub rate: f32,
+}
+
+impl Default for BehaviourTree {
+    fn default() -> Self {
+        Self { tree: String::new(), rate: 10.0 }
+    }
+}
+
+/// Most ticks a second a Behaviour Tree asks for.
+pub const MAX_TREE_RATE: f32 = 240.0;
+
+impl SceneComponent for BehaviourTree {
+    const NAME: &'static str = "behaviourTree";
+    const LABEL: &'static str = "Behaviour Tree";
+    const MENU: &'static str = "Gameplay/Behaviour Tree";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("tree", &self.tree, &["bbehaviour"])?;
+        if !(self.rate.is_finite() && (0.0..=MAX_TREE_RATE).contains(&self.rate)) {
+            return Err(format!("rate must be from 0 (every step) to {MAX_TREE_RATE} ticks a second"));
+        }
+        Ok(())
+    }
+}
+
 /// This object's own Input Map: its scripts and Player Control read their actions from this
 /// asset instead of the project's (Project Settings), with its own active map.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

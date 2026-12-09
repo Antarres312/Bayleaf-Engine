@@ -1,0 +1,493 @@
+//! The node kinds of behaviour trees (domain `behaviour`, files `.bbehaviour`).
+//!
+//! A tree's nodes link by their Behaviour pins: a node's Children (or, for the Root and the
+//! decorators, its one Child) output links into the Parent input of each node below it. A node's
+//! children run in the order they sit on the canvas, top to bottom (left to right where two are
+//! level). Data nodes (values, comparisons and the senses) feed the tasks' and conditions' inputs.
+
+use bayleaf_graph::{Catalog, Node, NodeDef, PinDef, PinDefault, PinType, SettingDef, SettingKind, VariableType};
+
+const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
+    PinDef::new(name, label, ty)
+}
+
+const fn number(name: &'static str, label: &'static str, value: f32) -> PinDef {
+    PinDef::with(name, label, PinType::Float, PinDefault::Float(value))
+}
+
+const fn setting(name: &'static str, label: &'static str, kind: SettingKind) -> SettingDef {
+    SettingDef { name, label, kind }
+}
+
+const PARENT: PinDef = pin("parent", "Parent", PinType::Behaviour);
+const PARENT_IN: &[PinDef] = &[PARENT];
+const CHILDREN: &[PinDef] = &[pin("children", "Children", PinType::Behaviour)];
+const CHILD: &[PinDef] = &[pin("child", "Child", PinType::Behaviour)];
+const RESULT: &[PinDef] = &[pin("result", "Result", PinType::Bool)];
+const BOOLS: &[PinDef] = &[PinDef::with("a", "A", PinType::Bool, PinDefault::Bool(false)), PinDef::with("b", "B", PinType::Bool, PinDefault::Bool(false))];
+/// How Sight and Find Object pick objects.
+pub const FIND: &[&str] = &["Tag", "Name", "Component"];
+/// What a Condition stops when its When changes.
+pub const STOPS: &[&str] = &["Nothing", "This Branch", "Lower Branches", "Both"];
+/// The tests of Compare.
+pub const TESTS: &[&str] = &["Greater", "Less", "At Least", "At Most", "Equal", "Not Equal"];
+const NAME_ITEM: &[SettingDef] = &[setting("name", "Name", SettingKind::Text("")), setting("item", "Type", SettingKind::Names)];
+const SENSE_OUT: &[PinDef] = &[pin("found", "Found", PinType::Bool), pin("object", "Object", PinType::Object), pin("at", "At", PinType::Vec3)];
+
+/// The node kinds that read or set a tree value by their `name` (and hold its type in `item`):
+/// Tree Value and Set Value.
+pub const VALUE_KINDS: [&str; 2] = ["value", "setValue"];
+
+/// The types a tree value may have.
+pub const VALUE_TYPES: [VariableType; 5] =
+    [VariableType::Number, VariableType::WholeNumber, VariableType::TrueFalse, VariableType::Vector, VariableType::Object];
+
+/// The node kinds of behaviour trees.
+pub const CATALOG: Catalog = Catalog {
+    domain: "behaviour",
+    label: "Behaviour Tree",
+    extension: "bbehaviour",
+    starter: &[("root", [40.0, 40.0]), ("selector", [260.0, 40.0])],
+    variant,
+    upgrade: bayleaf_graph::no_upgrade,
+    fractional: &[],
+    nodes: &[
+        NodeDef {
+            kind: "root",
+            label: "Root",
+            category: "Tree",
+            description: "Where the tree starts. Its child runs again each time it finishes.",
+            inputs: &[],
+            outputs: CHILD,
+            settings: &[],
+            unique: true,
+        },
+        // Flow.
+        NodeDef {
+            kind: "sequence",
+            label: "Sequence",
+            category: "Flow",
+            description: "Runs its children in turn while each succeeds. Fails when one fails; succeeds when the last succeeds.",
+            inputs: PARENT_IN,
+            outputs: CHILDREN,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "selector",
+            label: "Selector",
+            category: "Flow",
+            description: "Runs its children in turn until one succeeds, and succeeds then. Fails when every child fails.",
+            inputs: PARENT_IN,
+            outputs: CHILDREN,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "parallel",
+            label: "Parallel",
+            category: "Flow",
+            description: "Runs every child at once. With Succeeds When at All, it succeeds when all succeed and fails when one fails; at One, it succeeds when one succeeds and fails when all fail. Children still running then stop.",
+            inputs: PARENT_IN,
+            outputs: CHILDREN,
+            settings: &[setting("succeed", "Succeeds When", SettingKind::Choice(&["All", "One"]))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "random",
+            label: "Random Choice",
+            category: "Flow",
+            description: "Picks one child at random each time it starts, runs it, and gives its result.",
+            inputs: PARENT_IN,
+            outputs: CHILDREN,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "weighted",
+            label: "Weighted Choice",
+            category: "Flow",
+            description: "Picks one child each time it starts, the more often the more weight it has, runs it, and gives its result. Weights are numbers in the children's order, separated by commas (\"3, 1, 1\"); a child without one weighs 1.",
+            inputs: PARENT_IN,
+            outputs: CHILDREN,
+            settings: &[setting("weights", "Weights", SettingKind::Text(""))],
+            unique: false,
+        },
+        // Decorators.
+        NodeDef {
+            kind: "invert",
+            label: "Invert",
+            category: "Decorators",
+            description: "Runs its child and gives the opposite result: success for failure, failure for success.",
+            inputs: PARENT_IN,
+            outputs: CHILD,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "repeat",
+            label: "Repeat",
+            category: "Decorators",
+            description: "Runs its child again each time it succeeds, Times times in all, then succeeds; 0 repeats for ever. Fails when the child fails. The child runs at most once a tick.",
+            inputs: PARENT_IN,
+            outputs: CHILD,
+            settings: &[setting("times", "Times", SettingKind::Float(0.0))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "retry",
+            label: "Retry",
+            category: "Decorators",
+            description: "Runs its child again each time it fails, up to Tries times in all, then fails. Succeeds when the child succeeds.",
+            inputs: PARENT_IN,
+            outputs: CHILD,
+            settings: &[setting("tries", "Tries", SettingKind::Float(3.0))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "cooldown",
+            label: "Cooldown",
+            category: "Decorators",
+            description: "After its child finishes, fails for Seconds without running it; then lets it run again.",
+            inputs: &[PARENT, number("seconds", "Seconds", 2.0)],
+            outputs: CHILD,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "timeLimit",
+            label: "Time Limit",
+            category: "Decorators",
+            description: "Stops its child and fails when the child has run for longer than Seconds.",
+            inputs: &[PARENT, number("seconds", "Seconds", 5.0)],
+            outputs: CHILD,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "runOnce",
+            label: "Run Once",
+            category: "Decorators",
+            description: "Runs its child once in a play; after that it gives the result the child gave, without running it.",
+            inputs: PARENT_IN,
+            outputs: CHILD,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "condition",
+            label: "Condition",
+            category: "Decorators",
+            description: "Runs its child only when When is true; otherwise it fails. Stops says what a change of When stops: This Branch stops the running child when When turns false; Lower Branches, under a Selector, stops a later child running when When turns true, and runs this one; Both does both.",
+            inputs: &[PARENT, PinDef::with("when", "When", PinType::Bool, PinDefault::Bool(true))],
+            outputs: CHILD,
+            settings: &[setting("stops", "Stops", SettingKind::Choice(STOPS))],
+            unique: false,
+        },
+        // Tasks.
+        NodeDef {
+            kind: "wait",
+            label: "Wait",
+            category: "Tasks",
+            description: "Succeeds after Seconds, plus up to Random Extra more seconds picked each time it starts.",
+            inputs: &[PARENT, number("seconds", "Seconds", 1.0), number("random", "Random Extra", 0.0)],
+            outputs: &[],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "moveTo",
+            label: "Move To",
+            category: "Tasks",
+            description: "Moves the object towards Target (when linked, else Position) at Speed, and succeeds within Arrive Within of it; fails when the target is gone. It walks the object's Character when it has one, else moves the object. It goes in a straight line: it does not find a way around walls yet.",
+            inputs: &[
+                PARENT,
+                pin("target", "Target", PinType::Object),
+                PinDef::with("position", "Position", PinType::Vec3, PinDefault::Vec3([0.0; 3])),
+                number("speed", "Speed", 3.0),
+                number("within", "Arrive Within", 0.5),
+            ],
+            outputs: &[],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "lookAt",
+            label: "Look At",
+            category: "Tasks",
+            description: "Turns the object about its up axis to face Target (when linked, else Position), at Turn Speed degrees a second (0: at once), and succeeds when it faces it.",
+            inputs: &[
+                PARENT,
+                pin("target", "Target", PinType::Object),
+                PinDef::with("position", "Position", PinType::Vec3, PinDefault::Vec3([0.0; 3])),
+                number("turnSpeed", "Turn Speed", 360.0),
+            ],
+            outputs: &[],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "playAnimation",
+            label: "Play Animation",
+            category: "Tasks",
+            description: "Plays one of the object's clips by its name, or with Plays at State goes to a state of its animation states, fading over Fade seconds. Succeeds once it has started.",
+            inputs: PARENT_IN,
+            outputs: &[],
+            settings: &[
+                setting("plays", "Plays", SettingKind::Choice(&["Clip", "State"])),
+                setting("name", "Name", SettingKind::Text("")),
+                setting("fade", "Fade", SettingKind::Float(0.25)),
+                setting("repeat", "Clip Plays", SettingKind::Choice(&["Loop", "Once"])),
+            ],
+            unique: false,
+        },
+        NodeDef {
+            kind: "playSound",
+            label: "Play Sound",
+            category: "Tasks",
+            description: "Plays Sound File from the object at Volume, or with no file the object's Audio Source. Hearing nodes within Heard Within hear it (0: none do). Succeeds once it has started.",
+            inputs: &[PARENT, number("volume", "Volume", 1.0)],
+            outputs: &[],
+            settings: &[setting("sound", "Sound File", SettingKind::Text("")), setting("heard", "Heard Within", SettingKind::Float(20.0))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setValue",
+            label: "Set Value",
+            category: "Tasks",
+            description: "Sets the tree value named in Name to Value, and succeeds.",
+            inputs: &[PARENT, number("value", "Value", 0.0)],
+            outputs: &[],
+            settings: NAME_ITEM,
+            unique: false,
+        },
+        NodeDef {
+            kind: "sendEvent",
+            label: "Send Event",
+            category: "Tasks",
+            description: "Sends the event (a script message) named in Event, with Value, to the scripts of To (when linked, else this object), and succeeds. Hearing nodes within Heard Within hear it (0: none do).",
+            inputs: &[PARENT, pin("to", "To", PinType::Object), number("value", "Value", 0.0)],
+            outputs: &[],
+            settings: &[setting("event", "Event", SettingKind::Text("")), setting("heard", "Heard Within", SettingKind::Float(0.0))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "spawn",
+            label: "Spawn",
+            category: "Tasks",
+            description: "Places a copy of Prefab at Position (unlinked: this object's place), keeps the new object in the object value named in Keep In (when one is named), and succeeds. Fails when the prefab cannot be placed.",
+            inputs: &[PARENT, PinDef::with("position", "Position", PinType::Vec3, PinDefault::Implicit("this object's position"))],
+            outputs: &[],
+            settings: &[setting("prefab", "Prefab", SettingKind::Text("")), setting("keep", "Keep In", SettingKind::Text(""))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "runFunction",
+            label: "Run Function",
+            category: "Tasks",
+            description: "Calls the function named in Function of the object's scripts: a visual script's function without inputs, or a Rust script's answer to the message \"call:\" and the name. With Finishes at At Once it then succeeds; at When the Script Says it runs until a script finishes it (Finish Task), with success or failure.",
+            inputs: PARENT_IN,
+            outputs: &[],
+            settings: &[
+                setting("function", "Function", SettingKind::Text("")),
+                setting("finish", "Finishes", SettingKind::Choice(&["At Once", "When the Script Says"])),
+            ],
+            unique: false,
+        },
+        // Senses.
+        NodeDef {
+            kind: "sight",
+            label: "Sight",
+            category: "Senses",
+            description: "Whether the object sees an object it looks for (by tag, name or component) within Range, inside a cone of Cone Angle degrees ahead of it, with nothing in between: a ray from Eye Height above the object to the other's middle meets no wall. Gives the nearest such object and where it is, and keeps them in the values named in Keep Seen In and Keep Place In.",
+            inputs: &[],
+            outputs: SENSE_OUT,
+            settings: &[
+                setting("find", "Looks For", SettingKind::Choice(FIND)),
+                setting("what", "Named", SettingKind::Text("Player")),
+                setting("range", "Range", SettingKind::Float(15.0)),
+                setting("angle", "Cone Angle", SettingKind::Float(120.0)),
+                setting("eye", "Eye Height", SettingKind::Float(1.6)),
+                setting("keepObject", "Keep Seen In", SettingKind::Text("")),
+                setting("keepPlace", "Keep Place In", SettingKind::Text("")),
+            ],
+            unique: false,
+        },
+        NodeDef {
+            kind: "hearing",
+            label: "Hearing",
+            category: "Senses",
+            description: "Whether the object heard a sound or event since its last tick, made within Range and within the distance it carries (its Heard Within). Listens For names the event to hear; empty hears every sound and event. Gives who made the latest and where, and keeps them in the values named in Keep Heard In and Keep Place In.",
+            inputs: &[],
+            outputs: SENSE_OUT,
+            settings: &[
+                setting("range", "Range", SettingKind::Float(20.0)),
+                setting("listen", "Listens For", SettingKind::Text("")),
+                setting("keepObject", "Keep Heard In", SettingKind::Text("")),
+                setting("keepPlace", "Keep Place In", SettingKind::Text("")),
+            ],
+            unique: false,
+        },
+        // Values.
+        NodeDef {
+            kind: "value",
+            label: "Tree Value",
+            category: "Values",
+            description: "A value the tree keeps, by its name: declared in the tree's Values with a type and what it starts at; scripts read and set it too.",
+            inputs: &[],
+            outputs: &[pin("value", "Value", PinType::Float)],
+            settings: NAME_ITEM,
+            unique: false,
+        },
+        NodeDef {
+            kind: "thisObject",
+            label: "This Object",
+            category: "Values",
+            description: "The object running the tree, and where it is.",
+            inputs: &[],
+            outputs: &[pin("object", "Object", PinType::Object), pin("position", "Position", PinType::Vec3)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "findObject",
+            label: "Find Object",
+            category: "Values",
+            description: "The nearest object with the tag, name or component in Named. Found is false when there is none.",
+            inputs: &[],
+            outputs: &[pin("object", "Object", PinType::Object), pin("found", "Found", PinType::Bool)],
+            settings: &[setting("find", "Looks For", SettingKind::Choice(FIND)), setting("what", "Named", SettingKind::Text("Player"))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "positionOf",
+            label: "Position Of",
+            category: "Values",
+            description: "Where an object is. Found is false when no object is linked in or it is gone.",
+            inputs: &[pin("object", "Object", PinType::Object)],
+            outputs: &[pin("position", "Position", PinType::Vec3), pin("found", "Found", PinType::Bool)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "distance",
+            label: "Distance",
+            category: "Values",
+            description: "How far apart two places are.",
+            inputs: &[PinDef::with("a", "A", PinType::Vec3, PinDefault::Vec3([0.0; 3])), PinDef::with("b", "B", PinType::Vec3, PinDefault::Vec3([0.0; 3]))],
+            outputs: &[pin("distance", "Distance", PinType::Float)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "compare",
+            label: "Compare",
+            category: "Values",
+            description: "Whether A is greater than, less than, at least, at most, equal to or not equal to B.",
+            inputs: &[number("a", "A", 0.0), number("b", "B", 0.0)],
+            outputs: RESULT,
+            settings: &[setting("test", "Test", SettingKind::Choice(TESTS))],
+            unique: false,
+        },
+        NodeDef {
+            kind: "and",
+            label: "And",
+            category: "Values",
+            description: "True when A and B are both true.",
+            inputs: BOOLS,
+            outputs: RESULT,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "or",
+            label: "Or",
+            category: "Values",
+            description: "True when A or B (or both) is true.",
+            inputs: BOOLS,
+            outputs: RESULT,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "not",
+            label: "Not",
+            category: "Values",
+            description: "True when In is false.",
+            inputs: &[PinDef::with("in", "In", PinType::Bool, PinDefault::Bool(false))],
+            outputs: RESULT,
+            settings: &[],
+            unique: false,
+        },
+    ],
+};
+
+/// The type a Tree Value or Set Value node holds (its `item`); a number when it says none.
+pub fn item_type(node: &Node) -> VariableType {
+    node.values.get("item").and_then(|v| v.as_array()?.first()?.as_str().and_then(VariableType::from_code)).unwrap_or(VariableType::Number)
+}
+
+/// The `item` value of a node holding `ty`.
+pub fn item_value(ty: VariableType) -> serde_json::Value {
+    serde_json::json!([ty.code()])
+}
+
+const fn value_out(ty: PinType) -> [PinDef; 1] {
+    [pin("value", "Value", ty)]
+}
+
+const fn value_in(ty: PinType, default: PinDefault) -> [PinDef; 2] {
+    [PARENT, PinDef::with("value", "Value", ty, default)]
+}
+
+const GET_WHOLE: [PinDef; 1] = value_out(PinType::Int);
+const GET_BOOL: [PinDef; 1] = value_out(PinType::Bool);
+const GET_VECTOR: [PinDef; 1] = value_out(PinType::Vec3);
+const GET_OBJECT: &[PinDef] = &[pin("value", "Value", PinType::Object), pin("found", "Found", PinType::Bool)];
+const SET_WHOLE: [PinDef; 2] = value_in(PinType::Int, PinDefault::Int(0));
+const SET_BOOL: [PinDef; 2] = value_in(PinType::Bool, PinDefault::Bool(false));
+const SET_VECTOR: [PinDef; 2] = value_in(PinType::Vec3, PinDefault::Vec3([0.0; 3]));
+const SET_OBJECT: [PinDef; 2] = value_in(PinType::Object, PinDefault::None);
+
+const fn with_pins(base: &NodeDef, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
+    NodeDef { inputs, outputs, ..*base }
+}
+
+const fn find_def(kind: &str) -> usize {
+    let mut i = 0;
+    while i < CATALOG.nodes.len() {
+        let k = CATALOG.nodes[i].kind.as_bytes();
+        let want = kind.as_bytes();
+        if k.len() == want.len() {
+            let mut j = 0;
+            while j < k.len() && k[j] == want[j] {
+                j += 1;
+            }
+            if j == k.len() {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    0
+}
+
+const GET: &NodeDef = &CATALOG.nodes[find_def("value")];
+const SET: &NodeDef = &CATALOG.nodes[find_def("setValue")];
+
+/// Tree Value and Set Value of each type but a number (the catalog's own), in the order of
+/// [`VALUE_TYPES`] after the number.
+static TYPED: [[NodeDef; 2]; 4] = [
+    [with_pins(GET, &[], &GET_WHOLE), with_pins(SET, &SET_WHOLE, &[])],
+    [with_pins(GET, &[], &GET_BOOL), with_pins(SET, &SET_BOOL, &[])],
+    [with_pins(GET, &[], &GET_VECTOR), with_pins(SET, &SET_VECTOR, &[])],
+    [with_pins(GET, &[], GET_OBJECT), with_pins(SET, &SET_OBJECT, &[])],
+];
+
+/// A Tree Value or Set Value node's pins take the type it holds.
+fn variant(node: &Node) -> Option<&'static NodeDef> {
+    let at = VALUE_KINDS.iter().position(|k| *k == node.kind)?;
+    let ty = item_type(node);
+    let index = VALUE_TYPES.iter().position(|t| *t == ty)?.checked_sub(1)?;
+    TYPED.get(index).map(|pair| &pair[at])
+}

@@ -552,6 +552,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bayleaf-behaviour"
+version = "0.4.0"
+dependencies = [
+ "bayleaf-core",
+ "bayleaf-graph",
+ "serde_json",
+]
+
+[[package]]
 name = "bayleaf-bench"
 version = "0.4.0"
 dependencies = [
@@ -616,6 +625,7 @@ version = "0.4.0"
 dependencies = [
  "bayleaf-animation",
  "bayleaf-audio",
+ "bayleaf-behaviour",
  "bayleaf-core",
  "bayleaf-gameplay",
  "bayleaf-graph",

@@ -273,6 +273,7 @@ pub struct ScriptHost {
     grounded: Arc<HashSet<StableId>>,
     carried: Arc<Velocities>,
     animation: Arc<crate::AnimationView>,
+    behaviour: Arc<crate::BehaviourView>,
     interface: Arc<crate::InterfaceValues>,
     input_maps: actions::SharedInput,
     state: SharedState,
@@ -330,6 +331,7 @@ impl ScriptHost {
             grounded: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             animation: Arc::new(crate::AnimationView::default()),
+            behaviour: Arc::new(crate::BehaviourView::default()),
             interface: Arc::new(crate::InterfaceValues::new()),
             input_maps: actions::SharedInput::default(),
             state: SharedState::default(),
@@ -769,6 +771,7 @@ impl ScriptHost {
             grounded: &self.grounded,
             carried: &self.carried,
             animation: &self.animation,
+            behaviour: &self.behaviour,
             interface: &self.interface,
             input_maps: &self.input_maps,
             state: &self.state,
@@ -991,6 +994,7 @@ impl ScriptHost {
             grounded: &self.grounded,
             carried: &self.carried,
             animation: &self.animation,
+            behaviour: &self.behaviour,
             interface: &self.interface,
             input_maps: &self.input_maps,
             state: &self.state,
@@ -1171,6 +1175,11 @@ impl ScriptHost {
         self.animation = Arc::new(view);
     }
 
+    /// The behaviour trees' values, as scripts read them in the next calls.
+    pub fn set_behaviour(&mut self, view: crate::BehaviourView) {
+        self.behaviour = Arc::new(view);
+    }
+
     /// The characters standing on something, as scripts see them in the next calls.
     pub fn set_grounded(&mut self, grounded: impl IntoIterator<Item = StableId>) {
         self.grounded = Arc::new(grounded.into_iter().collect());
@@ -1294,6 +1303,7 @@ struct Shares<'a> {
     grounded: &'a Arc<HashSet<StableId>>,
     carried: &'a Arc<Velocities>,
     animation: &'a Arc<crate::AnimationView>,
+    behaviour: &'a Arc<crate::BehaviourView>,
     interface: &'a Arc<crate::InterfaceValues>,
     input_maps: &'a actions::SharedInput,
     state: &'a SharedState,
@@ -1323,6 +1333,7 @@ impl Shares<'_> {
         share(&mut state.grounded, self.grounded);
         share(&mut state.carried, self.carried);
         share(&mut state.animation, self.animation);
+        share(&mut state.behaviour, self.behaviour);
         share(&mut state.interface, self.interface);
         share(&mut state.input_maps, self.input_maps);
         share(&mut state.state, self.state);
@@ -1839,6 +1850,29 @@ fn animation_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
     let by = state.object;
     state.requests.push(Request::Animation { by, object, action });
     Ok(1)
+}
+
+/// Longest tree value name a script reads or sets.
+const MAX_TREE_NAME: usize = 256;
+
+/// The object `handle` names and the tree value name at `ptr`, for the `tree_*` host functions.
+fn tree_target(caller: &mut Caller<'_, HostState>, what: &str, handle: i32, ptr: i32, len: i32) -> Result<(StableId, String), Error> {
+    let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+        return Err(fault(caller, format!("{what}: there is no object with handle {handle}")));
+    };
+    let name = read_text(caller, ptr, len, MAX_TREE_NAME).map_err(|m| fault(caller, format!("{what}: {m}")))?;
+    Ok((object, name))
+}
+
+/// Records a behaviour tree change for `object`, done after the step.
+fn behaviour_request(caller: &mut Caller<'_, HostState>, object: StableId, request: crate::BehaviourRequest) -> i32 {
+    let state = caller.data_mut();
+    if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return 0;
+    }
+    let by = state.object;
+    state.requests.push(Request::Behaviour { by, object, request });
+    1
 }
 
 /// Longest text a script sets on an Interface element, as layouts allow.
@@ -2837,6 +2871,75 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(result)
             },
         )?;
+        linker.func_wrap("bayleaf", "tree_number", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<f64, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_number", handle, ptr, len)?;
+            Ok(match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::Number(n)) => n,
+                _ => 0.0,
+            })
+        })?;
+        linker.func_wrap("bayleaf", "tree_vector", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, out: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_vector", handle, ptr, len)?;
+            let (values, found) = match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::Vector(v)) => (v, 1),
+                _ => ([0.0; 3], 0),
+            };
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "tree_vector")?;
+            Ok(found)
+        })?;
+        linker.func_wrap("bayleaf", "tree_object", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_object", handle, ptr, len)?;
+            let state = caller.data();
+            Ok(match state.behaviour.value(object, &name) {
+                Some(crate::TreeValue::Object(Some(id))) => state.world.handle_of(id),
+                _ => 0,
+            })
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_number",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, value: f64| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_number", handle, ptr, len)?;
+                if !value.is_finite() {
+                    return Err(fault(&mut caller, "tree_set_number: the value must be a finite number".to_owned()));
+                }
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Number(value) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_vector",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_vector", handle, ptr, len)?;
+                if ![x, y, z].iter().all(|v| v.is_finite()) {
+                    return Err(fault(&mut caller, "tree_set_vector: the vector must be finite".to_owned()));
+                }
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Vector([x, y, z]) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_object",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, target: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_object", handle, ptr, len)?;
+                let value = if target == 0 {
+                    None
+                } else {
+                    let Some(id) = caller.data().world.get(target).map(|(id, _)| id) else {
+                        return Err(fault(&mut caller, format!("tree_set_object: there is no object with handle {target}")));
+                    };
+                    Some(id)
+                };
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Object(value) }))
+            },
+        )?;
+        linker.func_wrap("bayleaf", "tree_finish", |mut caller: Caller<'_, HostState>, handle: i32, succeeded: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("tree_finish: there is no object with handle {handle}")));
+            };
+            Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Finish { succeeded: succeeded != 0 }))
+        })?;
         linker.func_wrap(
             "bayleaf",
             "ui_set_text",

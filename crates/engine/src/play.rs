@@ -27,7 +27,7 @@ pub(crate) struct Play {
     since_reload_check: f32,
     /// Bodies of the objects with a Rigid Body or a Collider; `None` when the project turns physics off.
     #[cfg(any(feature = "physics", feature = "physics2d"))]
-    physics: Option<bayleaf_physics::Physics>,
+    pub(crate) physics: Option<bayleaf_physics::Physics>,
     /// Whether play mode already said physics is not there.
     told_no_physics: bool,
     /// Input Map assets read in this session, by path: their maps, or why they could not be read.
@@ -57,6 +57,8 @@ pub(crate) struct Play {
     pub(crate) interface_roots: std::collections::HashMap<bayleaf_core::StableId, (String, Option<bayleaf_interface::Element>)>,
     /// The Keyframe Animations playing.
     pub(crate) timelines: crate::timeline_play::Players,
+    /// The objects running behaviour trees, and what their trees asked of the world.
+    pub(crate) behaviours: crate::behaviour::Behaviours,
     /// The scene's lighting asset as play started.
     pub(crate) lighting_file: Option<bayleaf_scene::lighting::Lighting>,
     /// The lighting scripts (or `play.lighting`) gave the scene; `None` until one changes it.
@@ -393,6 +395,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         interfaces: std::collections::HashMap::new(),
         interface_roots: std::collections::HashMap::new(),
         timelines: crate::timeline_play::Players::default(),
+        behaviours: crate::behaviour::Behaviours::default(),
         paused: false,
         since_reload_check: 0.0,
         loaded: Vec::new(),
@@ -927,6 +930,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         play.host.update(&mut session.scene, dt, play.time, &input);
         session.profiler.add(Part::Scripts, scripts.elapsed());
         apply_requests(session);
+        // Behaviour trees decide after the scripts, and steer their objects before physics moves them.
+        timed(session, Part::Scripts, |session| crate::behaviour::step(session, dt));
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.
         crate::timeline_play::step(session, dt);
         crate::animation::step(session, dt);
@@ -1081,12 +1086,12 @@ fn apply_requests(session: &mut Session) {
                 }
             }
             Request::Animation { by, object, action } => crate::animation::apply_script(session, by, object, action),
+            Request::Behaviour { by, object, request } => crate::behaviour::apply_script(session, by, object, request),
             Request::Interface { by, object, element, change } => crate::interface::apply(session, by, object, element, change),
-            Request::PlaySound { by, object } => {
-                if let Err(error) = crate::sound::play_object(session, object) {
-                    sound_problem(session, by, object, &error);
-                }
-            }
+            Request::PlaySound { by, object } => match crate::sound::play_object(session, object) {
+                Ok(_) => crate::behaviour::script_sound(session, object, None),
+                Err(error) => sound_problem(session, by, object, &error),
+            },
             Request::StopSound { by, object } => {
                 if let Err(error) = crate::sound::stop_object(session, object) {
                     sound_problem(session, by, object, &error);
@@ -1108,12 +1113,13 @@ fn apply_requests(session: &mut Session) {
                     );
                 }
             }
-            Request::PlaySoundAt { by, path, position, volume } => {
-                if let Err(error) = crate::sound::play_at(session, &path, position, volume) {
+            Request::PlaySoundAt { by, path, position, volume } => match crate::sound::play_at(session, &path, position, volume) {
+                Ok(_) => crate::behaviour::script_sound(session, by, Some(position)),
+                Err(error) => {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
                     session.say(Level::Error, crate::msg!("[{who}] cannot play {path}: {error}", who = who, path = path, error = error));
                 }
-            }
+            },
             Request::LoadScene { by, path, additive } => {
                 if let Err(error) = load_scene(session, &path, additive) {
                     let who = session.scene.name(by).unwrap_or("Object").to_owned();
@@ -1774,7 +1780,7 @@ fn contact_name(kind: bayleaf_physics::ContactKind) -> &'static str {
 }
 
 /// Places a linked copy of a prefab at a world position and starts its scripts.
-fn spawn(session: &mut Session, prefab: &str, position: [f32; 3]) -> Result<bayleaf_core::StableId, String> {
+pub(crate) fn spawn(session: &mut Session, prefab: &str, position: [f32; 3]) -> Result<bayleaf_core::StableId, String> {
     spawn_with(session, prefab, |transform| transform.position = position.map(f64::from))
 }
 

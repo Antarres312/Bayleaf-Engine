@@ -2444,6 +2444,27 @@ fn a_plain_message_such_as_an_interface_click_runs_on_event_with_its_values_at_z
 }
 
 #[test]
+fn a_function_without_inputs_runs_when_a_behaviour_tree_calls_it() {
+    let mut b = Builder::new();
+    // dig() logs and gives back a number, which the call drops; aim(x) has an input, so no tree calls it.
+    declare(&mut b, "dig", &[], &[("depth", VariableType::Number)]);
+    let dig = function_node(&mut b, "functionStart", "dig");
+    let log = b.node("log", json!({ "message": "digging" }));
+    b.link(dig, "then", log, "run");
+    declare(&mut b, "aim", &[("x", VariableType::Number)], &[]);
+    let aim = function_node(&mut b, "functionStart", "aim");
+    let aimed = b.node("log", json!({ "message": "aiming" }));
+    b.link(aim, "then", aimed, "run");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    let input = Arc::new(Input::default());
+    host.send(&mut scene, id, "call:dig", 0.0, 0.0, &input);
+    host.send(&mut scene, id, "call:aim", 0.0, 0.0, &input);
+    host.send(&mut scene, id, "dig", 0.0, 0.0, &input);
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["digging"], "only call:dig runs a function");
+}
+
+#[test]
 fn a_script_subscribes_to_a_components_event_hears_it_with_its_source_and_values_and_can_stop() {
     use bayleaf_scene::components::Scripts;
     let died = vec![bayleaf_graph::Param::new("amount".to_owned(), VariableType::Number)];

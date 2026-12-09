@@ -169,6 +169,7 @@ fn asset_kind(path: &Path) -> &'static str {
         Some("bmaterial") => "Material",
         Some("bscript") => "Visual Script",
         Some("banim") => "Animation States",
+        Some("bbehaviour") => "Behaviour Tree",
         Some("wasm") => "Script",
         Some("binput") => "Input Map",
         Some("blight") => "Lighting",

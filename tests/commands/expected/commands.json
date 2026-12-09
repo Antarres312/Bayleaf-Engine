@@ -741,7 +741,7 @@
     "label": "Graph Node Kinds",
     "menu": "",
     "shortcut": "",
-    "params": "{domain: \"material\" | \"script\" | \"animation\"}",
+    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}",
     "prompt": "none",
     "enabled": true
   },
@@ -750,7 +750,7 @@
     "label": "New Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{domain: \"material\" | \"script\" | \"animation\"}",
+    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}",
     "prompt": "none",
     "enabled": true
   },
@@ -759,7 +759,7 @@
     "label": "Open Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{path} (.bmaterial or .bscript)",
+    "params": "{path} (.bmaterial, .bscript, .banim or .bbehaviour)",
     "prompt": "none",
     "enabled": true
   },
@@ -934,7 +934,7 @@
     "label": "Add Variable",
     "menu": "",
     "shortcut": "",
-    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...})",
+    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector or object",
     "prompt": "none",
     "enabled": true
   },
@@ -1788,6 +1788,36 @@
     "params": "{id, state, fade?: seconds}: an object running animation states goes to that state now, fading over `fade` (default 0.25)",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "behaviour.get",
+    "label": "Read Behaviour Tree",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}} (an object value is its id, or null), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "behaviour trees run in play mode"
+  },
+  {
+    "id": "behaviour.value.set",
+    "label": "Set Tree Value",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, or an object's id or null), as its type holds it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "behaviour trees run in play mode"
+  },
+  {
+    "id": "behaviour.finish",
+    "label": "Finish Tree Task",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, succeeded: true/false}: in play mode, finishes the object's Run Function that waits for its script, with success or failure",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "behaviour trees run in play mode"
   },
   {
     "id": "project.modules",

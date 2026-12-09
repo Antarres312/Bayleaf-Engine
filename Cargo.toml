@@ -26,6 +26,7 @@ bayleaf-render = { path = "crates/render" }
 bayleaf-render3d = { path = "crates/render3d" }
 bayleaf-render2d = { path = "crates/render2d" }
 bayleaf-animation = { path = "crates/animation" }
+bayleaf-behaviour = { path = "crates/behaviour" }
 bayleaf-script = { path = "crates/script" }
 bayleaf-script-sdk = { path = "crates/script-sdk" }
 bayleaf-particles = { path = "crates/particles" }
