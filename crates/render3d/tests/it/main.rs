@@ -1672,3 +1672,56 @@ fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_li
     let dim = wide(gpu.render(&frame, 64, 64).unwrap().pixel(inside.0, inside.1).unwrap());
     assert!(dim[0] + 40 < red[0], "the decal is lit like the floor: {dim:?} against {red:?}");
 }
+
+#[test]
+fn particles_on_the_gpu_are_drawn_where_their_motion_takes_them_while_they_live() {
+    use bayleaf_render::particle_system::{GpuParticle, Motion, OVER_LIFE_STEPS, ParticleRing, ParticleSystem};
+    let Some(gpu) = gpu() else { return };
+    let scene = Scene::new();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let start = |position: [f32; 3], velocity: [f32; 3], life: f32| GpuParticle { position, born: 0.0, velocity, life, rotation: 0.0, spin: 0.0 };
+    // One that has moved from the left a unit to the right; one at the right whose life is over.
+    let mut ring = ParticleRing { slots: vec![GpuParticle::EMPTY; 4], started: 2 };
+    ring.slots[0] = start([-2.5, 0.0, 0.0], [1.0, 0.0, 0.0], 5.0);
+    ring.slots[1] = start([1.5, 0.0, 0.0], [0.0, 0.0, 0.0], 0.5);
+    let mut over_life = vec![[1.0, 0.0, 0.0, 1.0]; OVER_LIFE_STEPS];
+    over_life.extend(vec![[0.8, 0.0, 0.0, 0.0]; OVER_LIFE_STEPS]);
+    let mut system = ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::from_translation(-frame.camera.origin.as_vec3()),
+        time: 1.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(over_life),
+        over_life_key: 1,
+        image: Arc::new(bayleaf_render::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive: false,
+        stretched: false,
+    };
+    frame.particle_systems.push(system.clone());
+    let red = |p: [u8; 4]| u32::from(p[0]) > u32::from(p[1]) + 80 && u32::from(p[0]) > u32::from(p[2]) + 80;
+    let at = |image: &bayleaf_render::Image, point: Vec3| {
+        let (x, y) = camera_pixel(&frame.camera, point, 64);
+        image.pixel(x, y).unwrap()
+    };
+    // One renderer for both frames, so the second writes only the new particle.
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let first = gpu.read_back(&target).unwrap();
+    assert!(red(at(&first, Vec3::new(-1.5, 0.0, 0.0))), "the moving one is where it got to: {:?}", at(&first, Vec3::new(-1.5, 0.0, 0.0)));
+    assert!(!red(at(&first, Vec3::new(-2.5, 0.0, 0.0))), "and no longer where it started");
+    assert!(!red(at(&first, Vec3::new(1.5, 0.0, 0.0))), "the one whose life is over is not drawn");
+    // A particle started later is written to the GPU and drawn too.
+    let mut ring = (*system.ring).clone();
+    ring.slots[2] = start([0.0, 1.5, 0.0], [0.0, 0.0, 0.0], 5.0);
+    ring.started = 3;
+    system.ring = Arc::new(ring);
+    frame.particle_systems = vec![system];
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let second = gpu.read_back(&target).unwrap();
+    assert!(red(at(&second, Vec3::new(0.0, 1.5, 0.0))), "the new one shows: {:?}", at(&second, Vec3::new(0.0, 1.5, 0.0)));
+    assert!(red(at(&second, Vec3::new(-1.5, 0.0, 0.0))), "and the first stays");
+}

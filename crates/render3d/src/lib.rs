@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+mod particles;
+
 use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
@@ -47,6 +49,8 @@ struct Path3d {
     shadow_pipeline: wgpu::RenderPipeline,
     /// This frame's lights that cast shadows, with their faces.
     views: Vec<ShadowView>,
+    /// Particle systems the GPU moves.
+    particles: particles::ParticlePath,
 }
 
 impl Path3d {
@@ -119,6 +123,7 @@ impl Path3d {
             shadow_group,
             shadow_pipeline,
             views: Vec::new(),
+            particles: particles::ParticlePath::new(device, layouts),
         }
     }
 
@@ -210,7 +215,8 @@ impl Path3d {
 }
 
 impl DrawPath for Path3d {
-    fn prepare(&mut self, device: &wgpu::Device, layouts: &Layouts<'_>, frame: &Frame) {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layouts<'_>, frame: &Frame) {
+        self.particles.prepare(device, queue, frame);
         // The shadow map as large as the settings ask, with a layer for each face the frame's
         // shadow-casting lights use (a sun one per cascade, a point light six).
         let settings = frame.shadows.clamped();
@@ -380,6 +386,8 @@ impl DrawPath for Path3d {
                         drawn.1 += u64::from(indices(item, mesh).len() as u32 / 3);
                     }
                 }
+                // Particle systems on the GPU after the blended shapes, each in one call.
+                self.particles.draw(pass, shared.frame, drawn);
             }
             Stage::World | Stage::Overlay => {}
         }

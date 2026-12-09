@@ -101,8 +101,8 @@ pub struct Placed<'a> {
 /// One drawing path.
 pub trait DrawPath {
     /// Before anything is drawn: makes what this frame needs (pipelines of new materials, a shadow
-    /// map of the asked size).
-    fn prepare(&mut self, _device: &wgpu::Device, _layouts: &Layouts<'_>, _frame: &Frame) {}
+    /// map of the asked size) and writes what changed to the GPU.
+    fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _layouts: &Layouts<'_>, _frame: &Frame) {}
 
     /// Writes this path's part of the frame's values.
     fn globals(&self, _frame: &Frame, _globals: &mut Globals) {}

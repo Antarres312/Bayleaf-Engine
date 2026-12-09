@@ -314,7 +314,7 @@ fn add_particles(
     let scene = editor.session.scene();
     let particles = editor.session.particles().unwrap_or(preview);
     let as_sprites = bayleaf_engine::draw_paths(&editor.session).particles_as_sprites();
-    frame.items.extend(particles.draw_items(scene, &frame.camera, assets, as_sprites));
+    particles.add_to(frame, scene, assets, as_sprites);
 }
 
 /// Moves the selected emitter's preview on by the time since the last frame (unless it is paused

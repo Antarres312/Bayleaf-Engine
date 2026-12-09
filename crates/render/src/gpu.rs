@@ -648,7 +648,7 @@ impl Renderer {
         };
         let layouts = Layouts { scene: &self.layout, globals: &self.globals_layout, light: &self.light_layout, samples: self.samples };
         for path in &mut self.paths {
-            path.prepare(device, &layouts, frame);
+            path.prepare(device, queue, &layouts, frame);
         }
         let mut globals = globals_for(frame);
         for path in &self.paths {

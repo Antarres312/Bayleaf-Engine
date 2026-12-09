@@ -374,6 +374,12 @@ What a larger 3D scene needs to stay fast and look finished.
   for decals that overlap.)
 - **Particles on the GPU** for effects with many thousands of particles; the CPU path stays for the
   web and for tests.
+  (Done: a Particle Emitter's On GPU keeps up to a million particles. The CPU only starts them, into
+  a ring of slots the renderer writes to the GPU a few new ones at a time; the vertex shader works
+  out where each is, its size, colour and flipbook frame from its start and age alone, as motion
+  under gravity and drag has a closed form, so no compute shaders are needed (WebGL has none; not
+  yet tried in a browser). Still to come: sorting blended particles back to front, collisions with the
+  depth buffer, and shapes and material graphs as GPU particles.)
 - **Image streaming.** Large images load their smaller mip levels first and the rest as the camera
   nears.
 

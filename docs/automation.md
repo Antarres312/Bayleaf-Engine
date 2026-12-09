@@ -341,7 +341,10 @@ plays: its cycle (`playing`, `looping`, `duration`, `rate`, `burst`, `maxParticl
 their life; `sizeKeys` and `colorKeys`, points `{at, size}` and `{at, color}`, replace start, middle
 and end when there are any; `shape: surface` starts them on the object's own mesh) and how they draw (`render`: `sprite`, `stretched` or `mesh` with `meshShape`; `image`,
 `flipbookColumns`/`flipbookRows`, `material`, `blend`: `alpha` or `additive`; `space`: `world` or
-`local`). `play.status` counts the particles alive; scripts start, stop and burst emitters.
+`local`). `onGpu` (scene version 47) moves and draws them on the GPU, so `maxParticles` and `burst`
+go up to 1,000,000 and `rate` to 1,000,000 a second; an emitter drawn as `mesh`, with a `material`,
+or in a game without 3D Drawing (as sprites) stays on the CPU. `play.status` counts the particles
+alive; scripts start, stop and burst emitters.
 
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
 `profile.frames` (`{last?}`) returning each play step's milliseconds by part (`scripts` with

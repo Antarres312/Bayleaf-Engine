@@ -475,7 +475,12 @@ fn number(x: f32) -> Value {
 }
 
 pub(crate) fn title_case(key: &str) -> String {
-    // camelCase keys become words: "directionalLight" -> "Directional Light".
+    // camelCase keys become words: "directionalLight" -> "Directional Light", "onGpu" -> "On GPU".
+    let words = title_words(key);
+    words.split(' ').map(|word| if word == "Gpu" { "GPU" } else { word }).collect::<Vec<_>>().join(" ")
+}
+
+fn title_words(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 4);
     for (i, c) in key.chars().enumerate() {
         if i == 0 {
@@ -1013,6 +1018,7 @@ mod tests {
     #[test]
     fn camel_case_keys_become_words() {
         assert_eq!(title_case("directionalLight"), "Directional Light");
+        assert_eq!(title_case("onGpu"), "On GPU");
         assert_eq!(title_case("fov"), "Fov");
     }
 

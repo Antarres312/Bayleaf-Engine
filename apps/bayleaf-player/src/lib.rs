@@ -152,7 +152,7 @@ impl Player {
         };
         if let Some(particles) = self.session.particles() {
             let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
-            frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets, as_sprites));
+            particles.add_to(&mut frame, scene, &mut assets, as_sprites);
         }
         let extract = gathering.elapsed();
         // Interfaces standing in the world, answering the pointer where it meets them.

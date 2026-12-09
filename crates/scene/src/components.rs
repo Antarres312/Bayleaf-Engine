@@ -2754,6 +2754,18 @@ pub struct ParticleEmitter {
     pub layer: i32,
     #[serde(default)]
     pub order: i32,
+    /// Moves and draws the particles on the GPU, so an emitter can keep up to
+    /// [`MAX_GPU_PARTICLES`] alive: the CPU only starts them. Particles drawn as shapes, with a
+    /// material graph, or as sprites in a game without 3D Drawing stay on the CPU.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_gpu: bool,
+}
+
+impl ParticleEmitter {
+    /// Whether its particles move and draw on the GPU (see [`ParticleEmitter::on_gpu`]).
+    pub fn runs_on_gpu(&self) -> bool {
+        self.on_gpu && self.render != "mesh" && self.material.is_empty()
+    }
 }
 
 impl Default for ParticleEmitter {
@@ -2792,6 +2804,7 @@ impl Default for ParticleEmitter {
             space: "world".to_owned(),
             layer: 0,
             order: 0,
+            on_gpu: false,
         }
     }
 }
@@ -2820,6 +2833,9 @@ pub const MAX_KEYS: usize = 16;
 /// Most particles one emitter may keep alive.
 pub const MAX_PARTICLES: u32 = 10_000;
 
+/// Most particles one emitter on the GPU may keep alive.
+pub const MAX_GPU_PARTICLES: u32 = 1_000_000;
+
 impl SceneComponent for ParticleEmitter {
     const NAME: &'static str = "particleEmitter";
     const LABEL: &'static str = "Particle Emitter";
@@ -2831,9 +2847,10 @@ impl SceneComponent for ParticleEmitter {
             if v.is_finite() && (low..=high).contains(&v) { Ok(()) } else { Err(format!("{name} must be between {low} and {high}")) }
         };
         range("duration", self.duration, 0.01, 3600.0)?;
-        range("rate", self.rate, 0.0, 10_000.0)?;
-        if self.burst > MAX_PARTICLES || self.max_particles > MAX_PARTICLES {
-            return Err(format!("burst and maxParticles are at most {MAX_PARTICLES}"));
+        let (most, fastest) = if self.on_gpu { (MAX_GPU_PARTICLES, 1_000_000.0) } else { (MAX_PARTICLES, 10_000.0) };
+        range("rate", self.rate, 0.0, fastest)?;
+        if self.burst > most || self.max_particles > most {
+            return Err(format!("burst and maxParticles are at most {most}{}", if self.on_gpu { "" } else { " (more on the GPU)" }));
         }
         range("radius", self.radius, 0.0, 10_000.0)?;
         range("angle", self.angle, 0.0, 180.0)?;

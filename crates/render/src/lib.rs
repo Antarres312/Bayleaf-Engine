@@ -14,6 +14,7 @@ mod extract;
 mod gpu;
 mod headless;
 pub mod material;
+pub mod particle_system;
 pub mod path;
 mod post;
 pub mod sky_light;

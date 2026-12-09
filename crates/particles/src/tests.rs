@@ -192,3 +192,45 @@ fn without_3d_drawing_particles_draw_among_sprites_by_their_layer() {
     let under = middle(&scene, &particles);
     assert!(under[0] > 200 && under[1] < 60, "the sprite covers particles of a lower layer: {under:?}");
 }
+
+#[test]
+fn an_emitter_on_the_gpu_keeps_more_particles_than_the_cpu_may_and_leaves_drawing_them_to_the_gpu() {
+    let many = json!({"rate": 15_000.0, "maxParticles": 20_000, "lifetime": [5.0, 5.0], "onGpu": true});
+    let (mut scene, id) = scene_with(many);
+    let mut particles = Particles::new();
+    run(&mut particles, &scene, 1.0);
+    let count = particles.count(Some(id));
+    assert!(count > bayleaf_scene::components::MAX_PARTICLES as usize, "more alive than an emitter on the CPU may keep: {count}");
+    // Drawn by the GPU: no item a particle, one system holding them all.
+    assert!(particles.draw_items(&scene, &camera(), &mut NoAssets, false).is_empty());
+    let systems = particles.systems(&scene, &camera(), &mut NoAssets, false);
+    assert_eq!(systems.len(), 1);
+    let alive = systems[0].ring.slots.iter().filter(|p| p.alive(systems[0].time)).count();
+    assert_eq!(alive, count, "the system holds every particle alive");
+    // A game drawing them as sprites draws them from here instead.
+    assert!(particles.systems(&scene, &camera(), &mut NoAssets, true).is_empty());
+    assert!(!particles.draw_items(&scene, &camera(), &mut NoAssets, true).is_empty());
+    // As many are refused on the CPU.
+    let mut value = scene.component(id, "particleEmitter").unwrap();
+    value["onGpu"] = json!(false);
+    assert!(scene.set_component(id, "particleEmitter", value).is_err(), "the CPU keeps at most {}", bayleaf_scene::components::MAX_PARTICLES);
+}
+
+#[test]
+fn particles_on_the_gpu_move_as_those_on_the_cpu_do() {
+    let settings = |gpu: bool| json!({"rate": 0.0, "burst": 200, "lifetime": [3.0, 3.0], "speed": [2.0, 4.0], "gravity": 0.2, "drag": 0.8, "onGpu": gpu});
+    let mean_height = |gpu: bool| {
+        let (scene, id) = scene_with(settings(gpu));
+        let mut particles = Particles::new();
+        particles.step(&scene, 0.0);
+        particles.burst(&scene, id, 200);
+        run(&mut particles, &scene, 1.0);
+        // Drawn as sprites, those on the GPU come back as items, moved as the GPU moves them.
+        let items = particles.draw_items(&scene, &camera(), &mut NoAssets, true);
+        assert!(items.len() >= 200, "{} alive", items.len());
+        items.iter().map(|i| i.model.w_axis.y).sum::<f32>() / items.len() as f32
+    };
+    let (cpu, gpu) = (mean_height(false), mean_height(true));
+    assert!(gpu > 0.5, "they rose: {gpu}");
+    assert!((cpu - gpu).abs() < 0.1 * cpu.abs().max(0.1), "the GPU's motion agrees with the CPU's steps: {gpu} against {cpu}");
+}

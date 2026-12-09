@@ -499,7 +499,7 @@ fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandE
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
-    frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets, crate::draw_paths(session).particles_as_sprites()));
+    particles.add_to(&mut frame, scene, &mut assets, crate::draw_paths(session).particles_as_sprites());
     let mut warnings = assets.warnings;
     // The interfaces, by the painter the program installed: those in the world into the frame,
     // the screen's over the picture.

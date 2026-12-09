@@ -609,6 +609,8 @@ pub struct Frame {
     /// Light baked ahead from all around, which lights what is inside its box in place of the
     /// sky's even light.
     pub baked_light: Option<BakedLightItem>,
+    /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
+    pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -1182,6 +1184,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         sky,
         sky_image,
         baked_light,
+        particle_systems: Vec::new(),
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1258,6 +1261,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         sky,
         sky_image: None,
         baked_light: None,
+        particle_systems: Vec::new(),
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,

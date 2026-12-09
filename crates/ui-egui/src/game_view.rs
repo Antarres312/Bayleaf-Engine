@@ -136,7 +136,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     if let Some(particles) = editor.session.particles() {
-        frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets, particles_as_sprites));
+        particles.add_to(&mut frame, scene, &mut assets, particles_as_sprites);
     }
     let extract = gathering.elapsed();
     // Interfaces standing in the world: drawn into their pictures, then on their panels. Where the
