@@ -106,6 +106,9 @@ pub(crate) struct PrefabEdit {
     dirty: bool,
     undo: Vec<crate::HistoryStep>,
     redo: Vec<crate::HistoryStep>,
+    /// The height maps sculpted while it is open, as they were before (the session holds one copy
+    /// of each map, which the scene underneath shares).
+    pub(crate) terrain: crate::terrain_cmds::Kept,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +149,7 @@ fn prefab_open(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         dirty: std::mem::take(&mut session.dirty),
         undo: std::mem::take(&mut session.undo),
         redo: std::mem::take(&mut session.redo),
+        terrain: crate::terrain_cmds::Kept::default(),
     };
     session.prefab_edits.push(edit);
     // Copies of other prefabs inside it come from their own files.
@@ -166,6 +170,8 @@ fn prefab_save(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         return Err(CommandError::Said(crate::msg!("a prefab has one root object, and this one has {roots}: put the others under one", roots = roots.len())));
     };
     let path = write_prefab(session, &session.script_dir().join(&source), &session.scene, *root)?;
+    // Its Terrains' height maps are files of their own.
+    crate::terrain_cmds::save_kept(session)?;
     session.dirty = false;
     Ok(json!({ "path": path }))
 }
@@ -183,6 +189,10 @@ fn prefab_close(session: &mut Session, params: &Value) -> Result<Value, CommandE
         return Err(CommandError::Said(crate::msg!("the prefab has unsaved changes: save it (prefab.save), or go back with discard")));
     }
     let edit = session.prefab_edits.pop().ok_or_else(|| CommandError::Said(crate::msg!("no prefab is open")))?;
+    // Sculpting since the last save goes too, as the prefab's undo steps do.
+    if session.dirty {
+        crate::terrain_cmds::discard_kept(session, edit.terrain);
+    }
     session.scene = edit.scene;
     session.dirty = edit.dirty;
     session.undo = edit.undo;

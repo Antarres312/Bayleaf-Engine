@@ -857,8 +857,15 @@ impl CommandRegistry {
                 Snapshot::graph(doc.id, &doc.graph)
             }
             Mutates::Timeline => Snapshot::timeline(session.timeline.as_ref().ok_or_else(|| CommandError::Failed(timeline_cmds::NO_TIMELINE.to_owned()))?),
+            // A stroke's later calls merge into its first undo step, which already holds the map as
+            // it was: they need no copy of the whole map.
             #[cfg(feature = "terrain")]
-            Mutates::Terrain => terrain_cmds::snapshot(session, params)?,
+            Mutates::Terrain => {
+                let path = terrain_cmds::target(session, params)?;
+                let joins = merge_key.is_some()
+                    && session.undo.last().is_some_and(|s| s.merge_key.as_deref() == merge_key && matches!(&s.before, Snapshot::Terrain(p, _) if *p == path));
+                if joins { Snapshot::Terrain(path, Vec::new()) } else { terrain_cmds::snapshot(session, path)? }
+            }
             // Every terrain command refuses without the module.
             #[cfg(not(feature = "terrain"))]
             Mutates::Terrain => return (spec.run)(session, params),
@@ -904,7 +911,10 @@ impl CommandRegistry {
                     open.timeline = timeline;
                 } else {
                     #[cfg(feature = "terrain")]
-                    if let Snapshot::Terrain(path, bytes) = &before {
+                    // A stroke's later call kept no copy; it fails before changing the map.
+                    if let Snapshot::Terrain(path, bytes) = &before
+                        && !bytes.is_empty()
+                    {
                         let _ = terrain_cmds::put_back(session, path, bytes);
                     }
                 }

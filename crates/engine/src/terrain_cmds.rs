@@ -99,10 +99,28 @@ fn points(value: &[Vec<f64>]) -> Result<Vec<[f64; 3]>, CommandError> {
         .collect()
 }
 
-/// The undo step a terrain command makes: its map's bytes before it.
+/// The full path of the height map a terrain command's `params` name (checked for writing).
 #[cfg(feature = "terrain")]
-pub(crate) fn snapshot(session: &mut Session, params: &Value) -> Result<crate::Snapshot, CommandError> {
-    imp::snapshot(session, params)
+pub(crate) fn target(session: &Session, params: &Value) -> Result<std::path::PathBuf, CommandError> {
+    imp::target(session, params)
+}
+
+/// The undo step a terrain command on the map at `path` (from [`target`]) makes: its bytes before it.
+#[cfg(feature = "terrain")]
+pub(crate) fn snapshot(session: &mut Session, path: std::path::PathBuf) -> Result<crate::Snapshot, CommandError> {
+    imp::snapshot(session, path)
+}
+
+pub(crate) use imp::Kept;
+
+/// Puts back the maps the prefab edit `kept` was taken for changed: prefab.close with discard.
+pub(crate) fn discard_kept(session: &mut Session, kept: Kept) {
+    imp::discard_kept(session, kept);
+}
+
+/// Writes the maps the open prefab edit changed to their files: with prefab.save.
+pub(crate) fn save_kept(session: &mut Session) -> Result<usize, CommandError> {
+    imp::save_kept(session)
 }
 
 /// Puts a map back as `bytes` held it; returns its bytes before, for the opposite step.
@@ -227,16 +245,63 @@ mod imp {
         id: StableId,
     }
 
-    pub(crate) fn snapshot(session: &mut Session, params: &Value) -> Result<Snapshot, CommandError> {
+    pub(crate) fn target(session: &Session, params: &Value) -> Result<PathBuf, CommandError> {
         let id = params.get("id").cloned().map(serde_json::from_value::<StableId>).transpose().map_err(|e| CommandError::BadParams(e.to_string()))?;
         let id = id.ok_or_else(|| CommandError::BadParams("give the id of the object with the Terrain".to_owned()))?;
         let terrain = terrain_of(session, id)?;
         if terrain.heights.is_empty() {
             return Err(no_file(id));
         }
-        let path = map_path(session, &terrain, Access::Write)?;
+        map_path(session, &terrain, Access::Write)
+    }
+
+    pub(crate) fn snapshot(session: &mut Session, path: PathBuf) -> Result<Snapshot, CommandError> {
         let bytes = with_map(session, &path, |held| held.map.to_bytes())?;
         Ok(Snapshot::Terrain(path, bytes))
+    }
+
+    /// The maps a prefab edit (`prefab.open`) changed, as they were before it: the bytes of one
+    /// the session held with unsaved changes, `None` for one that was as its file is.
+    #[derive(Default)]
+    pub(crate) struct Kept(HashMap<PathBuf, Option<Vec<u8>>>);
+
+    /// Remembers the map at `path` as it is, the first time the open prefab edit changes it.
+    fn keep_for_prefab(session: &mut Session, path: &Path) {
+        let Some(edit) = session.prefab_edits.last_mut() else { return };
+        if edit.terrain.0.contains_key(path) {
+            return;
+        }
+        let before = match lock(&session.terrain.maps).get(path) {
+            Some(Ok(held)) if held.dirty => Some(held.map.to_bytes()),
+            _ => None,
+        };
+        edit.terrain.0.insert(path.to_path_buf(), before);
+    }
+
+    pub(crate) fn discard_kept(session: &mut Session, kept: Kept) {
+        for (path, before) in kept.0 {
+            match before.map(|bytes| HeightMap::from_bytes(&bytes)) {
+                Some(Ok(map)) => {
+                    let generation = session.terrain.generation();
+                    lock(&session.terrain.maps).insert(path, Ok(Held { map, generation, dirty: true }));
+                }
+                // As its file is: read again when next needed.
+                _ => {
+                    lock(&session.terrain.maps).remove(&path);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn save_kept(session: &mut Session) -> Result<usize, CommandError> {
+        let Some(edit) = session.prefab_edits.last() else { return Ok(0) };
+        let paths: Vec<PathBuf> = edit.terrain.0.keys().cloned().collect();
+        let written = save_maps(session, &paths)?;
+        // Now as their files are, which is what discarding later goes back to.
+        if let Some(edit) = session.prefab_edits.last_mut() {
+            edit.terrain.0.values_mut().for_each(|before| *before = None);
+        }
+        Ok(written)
     }
 
     pub(crate) fn put_back(session: &mut Session, path: &Path, bytes: &[u8]) -> Result<Vec<u8>, CommandError> {
@@ -252,7 +317,16 @@ mod imp {
     }
 
     pub(crate) fn save_all(session: &mut Session) -> Result<usize, CommandError> {
-        let dirty: Vec<PathBuf> = lock(&session.terrain.maps).iter().filter(|(_, h)| h.as_ref().is_ok_and(|h| h.dirty)).map(|(p, _)| p.clone()).collect();
+        let held: Vec<PathBuf> = lock(&session.terrain.maps).keys().cloned().collect();
+        save_maps(session, &held)
+    }
+
+    /// Writes those of the maps at `paths` that changed since read or written; returns how many.
+    fn save_maps(session: &mut Session, paths: &[PathBuf]) -> Result<usize, CommandError> {
+        let dirty: Vec<PathBuf> = {
+            let maps = lock(&session.terrain.maps);
+            paths.iter().filter(|p| maps.get(*p).is_some_and(|h| h.as_ref().is_ok_and(|h| h.dirty))).cloned().collect()
+        };
         for path in &dirty {
             let path = session.allowed(path, Access::Write)?;
             with_map(session, &path, |held| {
@@ -353,15 +427,21 @@ mod imp {
     }
 
     /// World points and a world radius in the object's space (its X and Z, and how its scale
-    /// along them stretches the radius).
-    fn local(scene: &Scene, id: StableId, points: &[[f64; 3]], radius: f32) -> (Vec<[f32; 3]>, f32) {
+    /// along them stretches the radius). Refused when the object's transform cannot be undone
+    /// (a scale of 0 flattens it), as its points would not be numbers.
+    fn local(scene: &Scene, id: StableId, points: &[[f64; 3]], radius: f32) -> Result<(Vec<[f32; 3]>, f32), CommandError> {
         let (world, inverse) = placement(scene, id);
-        let local = points.iter().map(|p| inverse.transform_point3(DVec3::from(*p)).as_vec3().to_array()).collect();
+        let local: Vec<[f32; 3]> = points.iter().map(|p| inverse.transform_point3(DVec3::from(*p)).as_vec3().to_array()).collect();
         let stretch = ((world.x_axis.truncate().length() + world.z_axis.truncate().length()) * 0.5).max(1e-9);
-        (local, (f64::from(radius) / stretch) as f32)
+        let radius = (f64::from(radius) / stretch) as f32;
+        if !(world.determinant() != 0.0 && inverse.is_finite() && local.iter().flatten().all(|v| v.is_finite())) {
+            return Err(CommandError::Said(crate::msg!("object {id}'s transform flattens it (a scale of 0), so brushes cannot find points on it", id = id)));
+        }
+        Ok((local, radius))
     }
 
     fn brush_on(session: &mut Session, id: StableId, tool: Tool, points: &[[f32; 2]], radius: f32, strength: f32, falloff: f32) -> Result<Value, CommandError> {
+        use bayleaf_terrain::brush::{MAX_WORK, apply, work};
         let terrain = terrain_of(session, id)?;
         if terrain.heights.is_empty() {
             return Err(no_file(id));
@@ -369,18 +449,25 @@ mod imp {
         let brush = Brush { tool, radius, strength, falloff };
         brush.check().map_err(CommandError::BadParams)?;
         let path = map_path(session, &terrain, Access::Write)?;
+        keep_for_prefab(session, &path);
         let changed = with_map(session, &path, |held| {
-            let changed = bayleaf_terrain::brush::apply(&mut held.map, terrain.size, terrain.height, &brush, points);
+            let cost = work(&held.map, terrain.size, &brush, points);
+            if cost > MAX_WORK {
+                return Err(CommandError::BadParams(format!(
+                    "the brush would reach {cost} samples in all, more than {MAX_WORK}: give fewer points or a smaller radius"
+                )));
+            }
+            let changed = apply(&mut held.map, terrain.size, terrain.height, &brush, points);
             held.dirty |= changed > 0;
-            changed
-        })?;
+            Ok(changed)
+        })??;
         Ok(json!({ "changed": changed }))
     }
 
     pub(crate) fn sculpt(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         let p: SculptParams = parse(params)?;
         let world = super::points(&p.points)?;
-        let (local, radius) = local(&session.scene, p.id, &world, p.radius);
+        let (local, radius) = local(&session.scene, p.id, &world, p.radius)?;
         let flat: Vec<[f32; 2]> = local.iter().map(|q| [q[0], q[2]]).collect();
         let tool = match p.tool.as_str() {
             "raise" => Tool::Raise,
@@ -448,7 +535,7 @@ mod imp {
         let names: Vec<&str> = terrain.layers.iter().map(|l| l.name.as_str()).collect();
         let layer = layer_of(&p.layer, &names)?;
         let world = super::points(&p.points)?;
-        let (local, radius) = local(&session.scene, p.id, &world, p.radius);
+        let (local, radius) = local(&session.scene, p.id, &world, p.radius)?;
         let flat: Vec<[f32; 2]> = local.iter().map(|q| [q[0], q[2]]).collect();
         brush_on(session, p.id, Tool::Paint(layer), &flat, radius, p.strength, p.falloff)
     }
@@ -549,7 +636,7 @@ mod imp {
         let names: Vec<&str> = scatter.layers.iter().map(|l| l.name.as_str()).collect();
         let layer = if p.erase && p.layer.is_null() { None } else { Some(layer_of(&p.layer, &names)?) };
         let world = super::points(&p.points)?;
-        let (local, radius) = local(&session.scene, p.id, &world, p.radius);
+        let (local, radius) = local(&session.scene, p.id, &world, p.radius)?;
         let result = if p.erase {
             json!({ "erased": placing::erase(&mut scatter, layer, &local, radius) })
         } else {
@@ -714,6 +801,16 @@ mod imp {
     }
 
     pub(crate) fn save_all(_: &mut Session) -> Result<usize, CommandError> {
+        Ok(0)
+    }
+
+    /// Without the module no prefab edit changes a map.
+    #[derive(Default)]
+    pub(crate) struct Kept {}
+
+    pub(crate) fn discard_kept(_: &mut Session, _: Kept) {}
+
+    pub(crate) fn save_kept(_: &mut Session) -> Result<usize, CommandError> {
         Ok(0)
     }
 

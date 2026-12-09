@@ -33,6 +33,10 @@ pub struct Brush {
 /// Largest brush strength for raising and lowering, in world units a point.
 pub const MAX_STRENGTH: f32 = 10_000.0;
 
+/// Most sample visits one [`apply`] may make, all its points together (see [`work`]): a few
+/// dabs over the largest map, so one request cannot keep the session busy for long.
+pub const MAX_WORK: u64 = 1 << 27;
+
 impl Brush {
     pub fn check(&self) -> Result<(), String> {
         if !(self.radius.is_finite() && self.radius > 0.0 && self.radius <= 100_000.0) {
@@ -82,11 +86,27 @@ fn reach_rect(ground: &Ground, brush: &Brush, x: f32, z: f32) -> Option<([u32; 2
     Some(([x0 as u32, z0 as u32], [x1 as u32, z1 as u32]))
 }
 
-/// Applies `brush` at each of `points` (the object's X and Z) in turn. Returns how many samples it
-/// changed.
+/// How many samples [`apply`] would visit for `brush` at `points`: the sizes of the rectangles
+/// each point reaches, added up. Compare with [`MAX_WORK`] before applying.
+pub fn work(map: &HeightMap, size: [f32; 2], brush: &Brush, points: &[[f32; 2]]) -> u64 {
+    let ground = Ground { map, size, height: 0.0 };
+    points
+        .iter()
+        .filter(|[x, z]| x.is_finite() && z.is_finite())
+        .filter_map(|&[x, z]| reach_rect(&ground, brush, x, z))
+        .map(|(from, to)| u64::from(to[0] - from[0] + 1) * u64::from(to[1] - from[1] + 1))
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Applies `brush` at each of `points` (the object's X and Z) in turn; a point that is not a
+/// finite number is skipped. Returns how many samples it changed.
 pub fn apply(map: &mut HeightMap, size: [f32; 2], height: f32, brush: &Brush, points: &[[f32; 2]]) -> usize {
     let mut changed = 0;
     for &[x, z] in points {
+        // A NaN point would reach the whole map (its rectangle's bounds clamp to the edges).
+        if !(x.is_finite() && z.is_finite()) {
+            continue;
+        }
         let ground = Ground { map: &*map, size, height };
         let Some((from, to)) = reach_rect(&ground, brush, x, z) else { continue };
         let [dx, dz] = ground.spacing();

@@ -7,7 +7,8 @@ use bayleaf_scene::terrain::{MAX_PAINTED, Scatter, ScatterLayer, Terrain};
 
 use crate::Ground;
 
-/// Most things density scattering places for one layer; past it the spacing widens.
+/// Most things density scattering places for a whole Scatter, all its layers together; past it
+/// every layer's spacing widens alike, so the layers keep their share.
 pub const MAX_SCATTERED: usize = 400_000;
 
 /// One thing placed, in the object's space.
@@ -75,16 +76,25 @@ fn place(surface: &Surface, layer: usize, settings: &ScatterLayer, x: f32, z: f3
 pub fn scattered(scatter: &Scatter, surface: &Surface) -> Vec<Placed> {
     let mut out = Vec::new();
     let [w, d] = surface.size();
+    let cells = |s: f32| ((w / s).ceil() as usize).saturating_mul((d / s).ceil() as usize);
+    // One cell each, jittered within it: a layer's spacing from its density, all of them wider
+    // alike when the layers together would place more than [`MAX_SCATTERED`].
+    let spacing = |density: f32| (100.0 / density).sqrt();
+    let used = || scatter.layers.iter().filter(|l| l.density > 0.0).map(|l| spacing(l.density));
+    let mut widen = 1.0f32;
+    for _ in 0..64 {
+        let total = used().fold(0usize, |sum, s| sum.saturating_add(cells(s * widen)));
+        if total <= MAX_SCATTERED {
+            break;
+        }
+        // A thin strip shrinks only along its length, so this may take more than one step.
+        widen *= (total as f32 / MAX_SCATTERED as f32).sqrt().max(1.01) * 1.01;
+    }
     for (layer, settings) in scatter.layers.iter().enumerate() {
         if settings.density <= 0.0 || w <= 0.0 || d <= 0.0 {
             continue;
         }
-        // One cell each, jittered within it.
-        let mut spacing = (100.0 / settings.density).sqrt();
-        let cells = |s: f32| ((w / s).ceil() as usize).saturating_mul((d / s).ceil() as usize);
-        if cells(spacing) > MAX_SCATTERED {
-            spacing *= (cells(spacing) as f32 / MAX_SCATTERED as f32).sqrt() * 1.01;
-        }
+        let spacing = spacing(settings.density) * widen;
         let (nx, nz) = ((w / spacing).ceil() as u32, (d / spacing).ceil() as u32);
         let only = match surface {
             Surface::Terrain(_, terrain) if !settings.on_layer.is_empty() => match terrain.layers.iter().position(|l| l.name == settings.on_layer) {
@@ -109,6 +119,9 @@ pub fn scattered(scatter: &Scatter, surface: &Surface) -> Vec<Placed> {
                     && unit(h, 5) >= ground.weights_at(x, z)[index]
                 {
                     continue;
+                }
+                if out.len() >= MAX_SCATTERED {
+                    return out;
                 }
                 out.push(placed);
             }

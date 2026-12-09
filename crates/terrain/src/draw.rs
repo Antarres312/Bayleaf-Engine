@@ -52,7 +52,7 @@ impl Default for DrawCache {
 }
 
 struct TerrainEntry {
-    /// The map's generation and the chunking the chunks were made for.
+    /// The map's generation and the chunking, size and height the chunks were made for.
     key: (u64, u32, u32, [u32; 2], [u32; 2]),
     chunks: Vec<ChunkEntry>,
     material_key: String,
@@ -68,14 +68,50 @@ struct ChunkEntry {
 
 struct ScatterEntry {
     key: u64,
-    /// The density-scattered things in cells, each with the box round them.
-    cells: Vec<(Vec3, Vec3, Vec<Placed>)>,
+    /// The density-scattered things in cells.
+    cells: Vec<Cell>,
+}
+
+/// Scattered things kept together: the box round where they stand, and the largest of their sizes.
+struct Cell {
+    min: Vec3,
+    max: Vec3,
+    scale: f32,
+    placed: Vec<Placed>,
 }
 
 /// A number naming `id`'s things in caches.
 fn object_key(id: StableId) -> u64 {
     let v = id.as_u128();
     mix(&[v as u64, (v >> 64) as u64])
+}
+
+/// The id of chunk (`cx`, `cz`) of the object `key` names. It stays the same while the chunk is
+/// made again (by brushes, another map, size or chunking), so the renderer's copy of the chunk is
+/// written over rather than another one kept beside it; its version tells the copies apart.
+fn chunk_id(key: u64, cx: usize, cz: usize) -> u64 {
+    mix(&[key, cx as u64, cz as u64]) | 1
+}
+
+/// A chunk's version: what it was made from (the terrain's `key`) and the latest edit in it.
+fn chunk_version(key: (u64, u32, u32, [u32; 2], [u32; 2]), stamp: u64) -> u64 {
+    let (generation, resolution, cells, [w, d], [height, _]) = key;
+    mix(&[generation, u64::from(resolution), u64::from(cells), u64::from(w), u64::from(d), u64::from(height), stamp])
+}
+
+/// How far from where it stands a scattered thing of size 1 reaches: round the model's box, or
+/// the shape's unit cube standing on the ground.
+fn reach(model: Option<&MeshData>) -> f32 {
+    let (lo, hi) = model.map_or((Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)), |m| (Vec3::from(m.min), Vec3::from(m.max)));
+    lo.abs().max(hi.abs()).length()
+}
+
+/// For each side of the view (left, right, bottom, top), the length of the normal of the plane
+/// through it that `view_proj`'s rows give: a point is more than `r` outside the left side when
+/// `clip.w + clip.x` is below `-r` times it, and likewise for the others.
+fn side_scales(view_proj: Mat4) -> [f32; 4] {
+    let (x, y, w) = (view_proj.row(0), view_proj.row(1), view_proj.row(3));
+    [w + x, w - x, w + y, w - y].map(|plane| plane.truncate().length())
 }
 
 /// Whether the box from `min` to `max`, placed by `world`, is wholly outside the view.
@@ -119,9 +155,9 @@ impl DrawCache {
             for (cz, z) in spans.iter().enumerate() {
                 for (cx, x) in spans.iter().enumerate() {
                     let (from, to) = ([x[0], z[0]], [x[1], z[1]]);
-                    let chunk_id = mix(&[object_key(id), cx as u64, cz as u64, map.generation]) | 1;
                     let stamp = map.map.stamp_in(from, to);
-                    entry.chunks.push(ChunkEntry { from, to, stamp, mesh: mesh::chunk(&ground, from, to, chunk_id, stamp) });
+                    let mesh = mesh::chunk(&ground, from, to, chunk_id(object_key(id), cx, cz), chunk_version(key, stamp));
+                    entry.chunks.push(ChunkEntry { from, to, stamp, mesh });
                 }
             }
         }
@@ -130,7 +166,7 @@ impl DrawCache {
             let stamp = map.map.stamp_in(chunk.from, chunk.to);
             if stamp != chunk.stamp {
                 chunk.stamp = stamp;
-                chunk.mesh = mesh::chunk(&ground, chunk.from, chunk.to, chunk.mesh.id, stamp);
+                chunk.mesh = mesh::chunk(&ground, chunk.from, chunk.to, chunk.mesh.id, chunk_version(key, stamp));
             }
         }
         if entry.material_key != material_key {
@@ -183,7 +219,10 @@ impl DrawCache {
             entry.cells = into_cells(scattered(scatter, &surface));
         }
         let models: Vec<Option<Arc<MeshData>>> = scatter.layers.iter().map(|l| if l.model.is_empty() { None } else { out.assets.model(&l.model) }).collect();
+        let reaches: Vec<f32> = models.iter().map(|m| reach(m.as_deref())).collect();
+        let farthest_reach = reaches.iter().copied().fold(0.0f32, f32::max);
         let view_proj = camera.view_proj();
+        let sides = side_scales(view_proj);
         let eye = camera.position;
         let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
         let draw = |placed: &Placed, items: &mut Vec<DrawItem>| {
@@ -193,15 +232,11 @@ impl DrawCache {
                 return;
             }
             let model = models[placed.layer].clone();
-            let (lo, hi) = model.as_ref().map_or((Vec3::splat(-0.5), Vec3::splat(0.5)), |m| (Vec3::from(m.min), Vec3::from(m.max)));
-            let radius = lo.abs().max(hi.abs()).length() * placed.scale * scale;
+            // Outside a side of the view by more than the sphere round the thing, turned any way.
+            let radius = reaches[placed.layer] * placed.scale * scale;
             let clip = view_proj * at.extend(1.0);
-            if clip.w < -radius
-                || clip.x < -clip.w - radius * 2.0
-                || clip.x > clip.w + radius * 2.0
-                || clip.y < -clip.w - radius * 2.0
-                || clip.y > clip.w + radius * 2.0
-            {
+            let past = [clip.w + clip.x, clip.w - clip.x, clip.w + clip.y, clip.w - clip.y];
+            if clip.w < -radius || past.iter().zip(sides).any(|(past, side)| *past < -radius * side) {
                 return;
             }
             let up = Vec3::from(placed.up).normalize_or(Vec3::Y);
@@ -232,15 +267,18 @@ impl DrawCache {
             };
             bayleaf_render::push_parts(items, item, mesh.as_ref());
         };
-        for (min, max, placed) in &entry.cells {
+        for cell in &entry.cells {
             // The nearest point of the cell's box, for the farthest fade of its layers.
-            let farthest = placed.iter().filter_map(|p| scatter.layers.get(p.layer)).map(|l| l.fade[1]).fold(0.0f32, f32::max);
-            let centre = world.transform_point3((*min + *max) * 0.5);
-            let half = (*max - *min).length() * 0.5 * scale;
-            if centre.distance(eye) - half > farthest || outside(view_proj, world, *min - Vec3::splat(2.0), *max + Vec3::splat(2.0)) {
+            let farthest = cell.placed.iter().filter_map(|p| scatter.layers.get(p.layer)).map(|l| l.fade[1]).fold(0.0f32, f32::max);
+            let centre = world.transform_point3((cell.min + cell.max) * 0.5);
+            let half = (cell.max - cell.min).length() * 0.5 * scale;
+            // The box round the things themselves: as far round where they stand as the largest
+            // of them reaches.
+            let round = Vec3::splat(farthest_reach * cell.scale);
+            if centre.distance(eye) - half > farthest || outside(view_proj, world, cell.min - round, cell.max + round) {
                 continue;
             }
-            for p in placed {
+            for p in &cell.placed {
                 draw(p, out.items);
             }
         }
@@ -259,9 +297,9 @@ fn hash_text(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// `placed` sorted into [`CELL`]-wide cells, each with the box round its things (a unit of their
-/// size round each, enough for a shape and most small models).
-fn into_cells(placed: Vec<Placed>) -> Vec<(Vec3, Vec3, Vec<Placed>)> {
+/// `placed` sorted into [`CELL`]-wide cells, each with the box round where its things stand and
+/// the largest of their sizes (how far round that the things reach depends on their models).
+fn into_cells(placed: Vec<Placed>) -> Vec<Cell> {
     let mut cells: HashMap<(i64, i64), Vec<Placed>> = HashMap::new();
     for p in placed {
         let key = ((p.position[0] / CELL).floor() as i64, (p.position[2] / CELL).floor() as i64);
@@ -270,16 +308,19 @@ fn into_cells(placed: Vec<Placed>) -> Vec<(Vec3, Vec3, Vec<Placed>)> {
     let mut out: Vec<_> = cells
         .into_iter()
         .map(|(key, placed)| {
-            let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            let (mut min, mut max, mut scale) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0.0f32);
             for p in &placed {
                 let at = Vec3::from(p.position);
-                min = min.min(at - Vec3::splat(p.scale));
-                max = max.max(at + Vec3::splat(p.scale * 2.0));
+                (min, max, scale) = (min.min(at), max.max(at), scale.max(p.scale));
             }
-            (key, (min, max, placed))
+            (key, Cell { min, max, scale, placed })
         })
         .collect();
     // In a steady order, so frames list the same things the same way.
     out.sort_by_key(|(key, _)| *key);
     out.into_iter().map(|(_, cell)| cell).collect()
 }
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod tests;

@@ -97,8 +97,11 @@ const MOST_DABS: usize = 64;
 /// A stroke being dragged.
 #[derive(Clone, Debug)]
 pub(crate) struct Stroke {
-    /// Where the last dab went (world).
-    last: DVec3,
+    /// The object and the brush it dabs with: another tool chosen mid-drag starts a new stroke.
+    target: (StableId, Kind),
+    /// Where the last dab went (world); none after the pointer left the ground, so the stroke
+    /// goes on where it comes back instead of drawing a line from where it left.
+    last: Option<DVec3>,
     /// The height Flatten pulls toward: the ground where the stroke began.
     flatten: f64,
 }
@@ -179,19 +182,36 @@ pub(crate) fn stroke(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui, r
     let opposite = response.dragged_by(egui::PointerButton::Secondary) || response.secondary_clicked();
     let dabbing = opposite || response.dragged_by(egui::PointerButton::Primary) || response.clicked();
     let brush = editor.terrain_brush.clone();
-    if dabbing && let Some(hit) = hit {
-        let step = f64::from(brush.radius) * SPACING;
-        let (points, flatten) = match &view.terrain_stroke {
-            Some(stroke) => (dabs(stroke.last, hit, step), stroke.flatten),
-            None => (vec![hit], hit.y),
-        };
-        if let Some(last) = points.last() {
-            view.terrain_stroke = Some(Stroke { last: *last, flatten });
-            let points: Vec<[f64; 3]> = points.iter().map(|p| p.to_array()).collect();
-            let (command, params) = brush.command(kind, id, &points, opposite, flatten);
-            let key = format!("terrain {}", editor.gesture);
-            editor.dispatch(command, &params, Some(&key));
+    // Each undo step keeps what one command changes: a stroke that goes on with another tool (or
+    // object) would merge another command into it, which its undo would not take back.
+    if view.terrain_stroke.as_ref().is_some_and(|stroke| stroke.target != (id, kind)) {
+        view.terrain_stroke = None;
+        editor.gesture += 1;
+    }
+    match hit {
+        Some(hit) if dabbing => {
+            let step = f64::from(brush.radius) * SPACING;
+            let (points, flatten) = match &view.terrain_stroke {
+                Some(Stroke { last: Some(last), flatten, .. }) => (dabs(*last, hit, step), *flatten),
+                Some(Stroke { last: None, flatten, .. }) => (vec![hit], *flatten),
+                None => (vec![hit], hit.y),
+            };
+            if let Some(last) = points.last() {
+                view.terrain_stroke = Some(Stroke { target: (id, kind), last: Some(*last), flatten });
+                let points: Vec<[f64; 3]> = points.iter().map(|p| p.to_array()).collect();
+                let (command, params) = brush.command(kind, id, &points, opposite, flatten);
+                let key = format!("terrain {}", editor.gesture);
+                editor.dispatch(command, &params, Some(&key));
+            }
         }
+        // Off the ground the stroke goes on (one undo step, the same flatten height), but its
+        // next dab is where the pointer comes back.
+        None if dabbing => {
+            if let Some(stroke) = &mut view.terrain_stroke {
+                stroke.last = None;
+            }
+        }
+        _ => {}
     }
     if !response.dragged() && view.terrain_stroke.take().is_some() {
         editor.gesture += 1;

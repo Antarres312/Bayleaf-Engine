@@ -6010,3 +6010,91 @@ fn with_a_gpu_dragging_sculpt_terrain_over_the_ground_raises_it_in_one_step() {
     assert!(harness.state().scene_view.terrain_tool.is_none(), "a handle tool ends sculpting");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A GPU harness with a saved scene in a new folder named `name`, and a small flat Terrain object
+/// selected, looked at from close by. Gives the folder and the object.
+fn ground_harness(harness: &mut Harness<'static, Editor>, name: &str) -> (std::path::PathBuf, bayleaf_core::StableId) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 65, "size": [8, 8], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    // After the view first frames the scene, so it stays where the test puts it.
+    harness.run_steps(2);
+    let editor = harness.state_mut();
+    editor.scene_view.orbit.flat = false;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 15.0);
+    harness.run_steps(2);
+    (dir, id)
+}
+
+/// The ground of object `id`'s Terrain under world X and Z `at`.
+fn terrain_at(harness: &mut Harness<'static, Editor>, id: bayleaf_core::StableId, at: [f64; 2]) -> f64 {
+    let read = harness.state_mut().dispatch("terrain.sample", &json!({ "id": id, "points": [at] }), None).unwrap();
+    read["samples"][0]["y"].as_f64().unwrap()
+}
+
+/// Drags in the Scene view through `path` (offsets from its middle), a frame each step between.
+fn drag_through(harness: &mut Harness<'static, Editor>, path: &[egui::Vec2], mut between: impl FnMut(&mut Harness<'static, Editor>, usize)) {
+    let middle = harness.get_by_label("Scene view").rect().center();
+    harness.hover_at(middle + path[0]);
+    harness.run();
+    harness.drag_at(middle + path[0]);
+    harness.run();
+    for (i, pair) in path.windows(2).enumerate() {
+        between(harness, i);
+        for step in 1..=20 {
+            harness.hover_at(middle + pair[0] + (pair[1] - pair[0]) * (step as f32 / 20.0));
+            harness.run();
+        }
+    }
+    harness.drop_at(middle + path[path.len() - 1]);
+    harness.run();
+}
+
+#[test]
+fn with_a_gpu_another_ground_brush_chosen_mid_drag_starts_its_own_undo_step() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let (dir, id) = ground_harness(&mut harness, "terrain-switch");
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "scatter" }), None).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Sculpt Terrain").click();
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    let painted =
+        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Scatter>(id).unwrap().painted.len();
+    // Sculpting, then Paint Scatter chosen (as its key does) with the button still held.
+    drag_through(&mut harness, &[egui::vec2(-80.0, 0.0), egui::vec2(0.0, 0.0), egui::vec2(80.0, 0.0)], |harness, segment| {
+        if segment == 1 {
+            harness.state_mut().scene_view.terrain_tool = Some(crate::terrain_brush::Kind::Scatter);
+        }
+    });
+    assert!(terrain_highest(&mut harness, id) > 0.0 && painted(&harness) > 0, "both brushes did something ({})", harness.state().status);
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(painted(&harness), 0, "the first undo takes back the scattering");
+    assert!(terrain_highest(&mut harness, id) > 0.0, "and not the sculpting, a step of its own");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "the second undo flattens the ground");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_a_stroke_that_leaves_the_ground_goes_on_where_it_comes_back() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let (dir, id) = ground_harness(&mut harness, "terrain-leave");
+    harness.get_by_label("Sculpt Terrain").click();
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    // In on the left, off past the left edge, round through the sky, back in on the right.
+    let path =
+        [egui::vec2(-40.0, 0.0), egui::vec2(-300.0, 0.0), egui::vec2(-300.0, -250.0), egui::vec2(300.0, -250.0), egui::vec2(300.0, 0.0), egui::vec2(40.0, 0.0)];
+    drag_through(&mut harness, &path, |_, _| {});
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the drag raised the ground ({})", harness.state().status);
+    assert_eq!(terrain_at(&mut harness, id, [0.0, 0.0]), 0.0, "not between where it left the ground and where it came back");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -122,3 +122,102 @@ fn the_terrains_collider_follows_the_edits() {
     assert!(ray(&mut session).abs() < 1e-3, "undone, flat again");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The lowest and highest ground of the object's Terrain, in world Y.
+fn extent(registry: &CommandRegistry, session: &mut Session, id: &str) -> (f64, f64) {
+    let read = registry.execute(session, "terrain.get", &json!({"id": id})).unwrap();
+    (read["lowest"].as_f64().unwrap(), read["highest"].as_f64().unwrap())
+}
+
+#[test]
+fn a_brush_on_an_object_scaled_to_nothing_is_refused_and_leaves_the_map_alone() {
+    let (registry, mut session, dir, id) = terrain_session("flattened");
+    let squashed = json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [0, 1, 1]});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "transform", "value": squashed})).unwrap();
+    let smooth = registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "smooth", "points": [[0, 0]], "radius": 4, "strength": 0.5}));
+    assert!(smooth.is_err(), "{smooth:?}");
+    let paint = registry.execute(&mut session, "terrain.paint", &json!({"id": id, "layer": 1, "points": [[0, 0]], "radius": 4, "strength": 1}));
+    assert!(paint.is_err(), "{paint:?}");
+    let whole = json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "transform", "value": whole})).unwrap();
+    assert_eq!(extent(&registry, &mut session, &id), (0.0, 0.0), "every height still a number, still flat");
+    let read = registry.execute(&mut session, "terrain.sample", &json!({"id": id, "points": [[20, 20]]})).unwrap();
+    assert!(read["samples"][0]["weights"]["Grass"].as_f64().unwrap() > 0.999, "the painting kept: {read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_brush_request_over_too_much_of_the_map_is_refused() {
+    let (registry, mut session, dir, _) = terrain_session("too-much");
+    let big = registry.execute(&mut session, "terrain.create", &json!({"resolution": 257, "path": "big.bterrain"})).unwrap();
+    let id = big["id"].as_str().unwrap().to_owned();
+    let everywhere = vec![[0, 0]; bayleaf_terrain::brush::MAX_WORK.div_ceil(257 * 257) as usize + 1];
+    assert!(everywhere.len() <= crate::terrain_cmds::MAX_POINTS, "a request the point limit lets through");
+    let refused = registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "raise", "points": everywhere, "radius": 100_000, "strength": 1}));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(extent(&registry, &mut session, &id), (0.0, 0.0));
+    // The same brush once is fine.
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "raise", "points": [[0, 0]], "radius": 100_000, "strength": 1})).unwrap();
+    assert!(extent(&registry, &mut session, &id).0 > 0.0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_strokes_calls_under_one_key_undo_together() {
+    let (registry, mut session, dir, id) = terrain_session("merged");
+    let steps = session.undo.len();
+    for x in [0, 2, 4] {
+        let dab = json!({"id": id, "tool": "raise", "points": [[x, 0]], "radius": 3, "strength": 1});
+        registry.execute_merging(&mut session, "terrain.sculpt", &dab, Some("stroke-1")).unwrap();
+    }
+    assert_eq!(session.undo.len(), steps + 1, "one undo step for the stroke");
+    let dab = json!({"id": id, "tool": "raise", "points": [[20, 20]], "radius": 3, "strength": 1});
+    registry.execute_merging(&mut session, "terrain.sculpt", &dab, Some("stroke-2")).unwrap();
+    assert!(height_at(&registry, &mut session, &id, 20.0, 20.0) > 0.0);
+
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 20.0, 20.0), 0.0);
+    assert!(height_at(&registry, &mut session, &id, 4.0, 0.0) > 0.0, "the first stroke is its own step");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    for x in [0.0, 2.0, 4.0] {
+        assert_eq!(height_at(&registry, &mut session, &id, x, 0.0), 0.0, "undo takes back the whole stroke");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sculpting_in_a_prefab_is_saved_with_it_and_discarding_puts_the_map_back() {
+    let (registry, mut session, dir, id) = terrain_session("prefab");
+    let map_file = dir.join("level-terrain.bterrain");
+    registry.execute(&mut session, "scene.prefab.create", &json!({"id": id, "path": "hill.bprefab"})).unwrap();
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    // An unsaved stroke in the scene, which discarding the prefab's keeps.
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "raise", "points": [[20, 20]], "radius": 3, "strength": 2})).unwrap();
+    let scene_stroke = height_at(&registry, &mut session, &id, 20.0, 20.0);
+    assert!(scene_stroke > 0.0);
+    let saved = std::fs::read(&map_file).unwrap();
+
+    let open = |session: &mut Session| {
+        registry.execute(session, "prefab.open", &json!({"path": "hill.bprefab"})).unwrap();
+        let root = session.scene().children(None)[0];
+        json!(root).as_str().unwrap().to_owned()
+    };
+    let root = open(&mut session);
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": root, "tool": "raise", "points": [[0, 0]], "radius": 3, "strength": 2})).unwrap();
+    assert!(height_at(&registry, &mut session, &root, 0.0, 0.0) > 0.0);
+    registry.execute(&mut session, "prefab.close", &json!({"discard": true})).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 0.0, 0.0), 0.0, "discarded with the prefab");
+    assert_eq!(height_at(&registry, &mut session, &id, 20.0, 20.0), scene_stroke, "the scene's own stroke stays");
+    assert_eq!(std::fs::read(&map_file).unwrap(), saved);
+
+    let root = open(&mut session);
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": root, "tool": "raise", "points": [[-20, -20]], "radius": 3, "strength": 2})).unwrap();
+    registry.execute(&mut session, "prefab.save", &Value::Null).unwrap();
+    assert_ne!(std::fs::read(&map_file).unwrap(), saved, "saving the prefab writes its height map");
+    registry.execute(&mut session, "prefab.close", &json!({})).unwrap();
+    let sculpted = height_at(&registry, &mut session, &id, -20.0, -20.0);
+    assert!(sculpted > 0.0);
+    registry.execute(&mut session, "scene.open", &json!({"path": dir.join("level.bscene")})).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, -20.0, -20.0), sculpted, "and the file holds it");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -22,12 +22,13 @@ use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, not_playing, pa
 /// values are written.
 pub const GAME_FOLDER: &str = "game";
 
-/// File extensions a game uses: projects, scenes, prefabs, materials, scripts, input maps, models,
-/// images and sounds. Other files stay behind.
+/// File extensions a game uses: projects, scenes, prefabs, terrain height maps, materials, scripts,
+/// input maps, models, images and sounds. Other files stay behind.
 const GAME_EXTENSIONS: &[&str] = &[
     crate::project_cmds::PROJECT_EXTENSION,
     bayleaf_scene::doc::EXTENSION,
     crate::prefab_cmds::PREFAB_EXTENSION,
+    bayleaf_scene::terrain::EXTENSION,
     "bmaterial",
     bayleaf_script::VISUAL_EXTENSION,
     "wasm",

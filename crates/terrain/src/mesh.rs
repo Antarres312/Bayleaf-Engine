@@ -14,10 +14,16 @@ pub const LEVELS: usize = 3;
 /// one at half that (see [`bayleaf_assets::detail::level_for`]).
 pub const DETAIL_SIZE: f32 = 0.6;
 
-/// The first and last sample of each chunk along a side of `resolution` samples.
+/// Most chunks along a side. A map with more cells than that many chunks of its `chunk_cells`
+/// has bigger chunks instead, so the chunks of the largest map with the smallest chunks are no
+/// more than those of the largest map with the default ones.
+pub const MAX_CHUNKS_A_SIDE: u32 = 128;
+
+/// The first and last sample of each chunk along a side of `resolution` samples: chunks of
+/// `chunk_cells` cells, or more when there would be over [`MAX_CHUNKS_A_SIDE`] of them.
 pub fn spans(resolution: u32, chunk_cells: u32) -> Vec<[u32; 2]> {
-    let last = resolution - 1;
-    let cells = chunk_cells.max(1);
+    let last = resolution.saturating_sub(1);
+    let cells = chunk_cells.max(1).max(last.div_ceil(MAX_CHUNKS_A_SIDE));
     (0..last.div_ceil(cells)).map(|c| [c * cells, ((c + 1) * cells).min(last)]).collect()
 }
 

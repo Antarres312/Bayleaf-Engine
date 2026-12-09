@@ -885,8 +885,12 @@ impl Renderer {
             if let Some(mesh) = &item.mesh {
                 match self.meshes.models.get_mut(&mesh.id) {
                     Some(gpu) if gpu.version == mesh.version => {}
-                    // A posed model: the same vertices moved, written over the old ones.
-                    Some(gpu) if gpu.vertices.size() == (mesh.positions.len() * std::mem::size_of::<Vertex>()) as u64 => {
+                    // A posed model: the same vertices moved, written over the old ones. One with
+                    // other triangles (a terrain chunk made again) is uploaded anew below.
+                    Some(gpu)
+                        if gpu.index_count as usize == mesh.indices.len()
+                            && gpu.vertices.size() == (mesh.positions.len() * std::mem::size_of::<Vertex>()) as u64 =>
+                    {
                         queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&model_vertices(mesh)));
                         gpu.version = mesh.version;
                     }

@@ -28,6 +28,9 @@ pub const DEFAULT_RESOLUTION: u32 = 129;
 pub const TILE: u32 = 16;
 
 const MAGIC: &[u8; 4] = b"BTRN";
+/// The size of a `.bterrain` file of the largest map: its header, then a height and the layer
+/// weights for each sample.
+const MAX_FILE_BYTES: u64 = 16 + (RESOLUTION.1 as u64).pow(2) * 4 * (1 + MAX_LAYERS as u64);
 /// The file format's version; a change bumps it.
 pub const VERSION: u32 = 1;
 
@@ -188,7 +191,12 @@ impl HeightMap {
         out
     }
 
+    /// Reads a `.bterrain` file; one larger than the largest map is refused before it is read.
     pub fn load(path: &Path) -> Result<Self, String> {
+        let len = bayleaf_core::files::len(path).map_err(|e| e.to_string())?;
+        if len > MAX_FILE_BYTES {
+            return Err(format!("the file is too large for a height map ({len} bytes, at most {MAX_FILE_BYTES})"));
+        }
         let bytes = bayleaf_core::files::read(path).map_err(|e| e.to_string())?;
         Self::from_bytes(&bytes)
     }
@@ -352,3 +360,5 @@ impl<'a> Ground<'a> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_limits;
