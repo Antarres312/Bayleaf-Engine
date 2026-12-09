@@ -1485,7 +1485,7 @@
     "label": "Create Asset",
     "menu": "",
     "shortcut": "",
-    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
     "prompt": "none",
     "enabled": true
   },

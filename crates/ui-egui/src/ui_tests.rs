@@ -811,7 +811,7 @@ fn start_new(harness: &mut Harness<'static, Editor>, item: &str) {
 /// Opens the Create menu's group that holds `item` (Folder and Scene are in none).
 fn open_create_group(harness: &mut Harness<'static, Editor>, item: &str) {
     let group = match item {
-        "New Visual Script" | "New Rust Script" | "New Input Map" => "Gameplay",
+        "New Visual Script" | "New Rust Script" | "New Input Map" | "New Behaviour Tree" | "New Animation States" => "Gameplay",
         "New Material" | "New Lighting" | "New Post-processing" => "Rendering",
         "New Interface" | "New Interface Style" => "Interface",
         "New Data Shape" | "New Data File" | "New Enum" => "Data",
@@ -6206,5 +6206,26 @@ fn with_a_gpu_a_stroke_that_leaves_the_ground_goes_on_where_it_comes_back() {
     drag_through(&mut harness, &path, |_, _| {});
     assert!(terrain_highest(&mut harness, id) > 0.0, "the drag raised the ground ({})", harness.state().status);
     assert_eq!(terrain_at(&mut harness, id, [0.0, 0.0]), 0.0, "not between where it left the ground and where it came back");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_create_menu_makes_behaviour_trees_and_animation_states_and_opens_them_as_graphs() {
+    let (mut harness, dir) = project_harness("create-graphs");
+    for (item, field, name, file, domain) in [
+        ("New Behaviour Tree", "Name of the new behaviour tree", "Guard", "Guard.bbehaviour", "behaviour"),
+        ("New Animation States", "Name of the new animation states", "Hero", "Hero.banim", "animation"),
+    ] {
+        start_new(&mut harness, item);
+        let typed = harness.get_by_label(field);
+        assert!(typed.is_focused(), "the name field takes focus");
+        typed.type_text(name);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(dir.join(file).is_file(), "{file} is written");
+        let open = harness.state().session.graph().map(|g| (g.graph.domain.clone(), g.path.clone().and_then(|p| p.file_name().map(|n| n.to_owned()))));
+        assert_eq!(open, Some((domain.to_owned(), Some(file.into()))), "the new file opens as a graph of its kind");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

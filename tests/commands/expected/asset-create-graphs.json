@@ -1,6 +1,6 @@
 {
   "error": "$out/a/materials/Rock.bmaterial already exists; pick another name",
-  "failedStep": 6,
+  "failedStep": 10,
   "results": [
     {
       "name": "a",
@@ -70,6 +70,93 @@
       "problems": []
     },
     {
+      "path": "$out/a/scripts/Guard.bbehaviour"
+    },
+    {
+      "path": "$out/a/scripts/Hero.banim"
+    },
+    {
+      "dirty": false,
+      "domain": "behaviour",
+      "graph": {
+        "domain": "behaviour",
+        "format": "bayleaf.graph",
+        "links": [],
+        "nodes": [
+          {
+            "id": 1,
+            "kind": "root",
+            "position": [
+              40.0,
+              40.0
+            ]
+          },
+          {
+            "id": 2,
+            "kind": "selector",
+            "position": [
+              260.0,
+              40.0
+            ]
+          }
+        ],
+        "version": 12
+      },
+      "id": 3,
+      "outputTypes": [],
+      "path": "$out/a/scripts/Guard.bbehaviour",
+      "problems": [
+        {
+          "message": "the Root has no child: link the first node into its Child",
+          "node": 1
+        },
+        {
+          "message": "link at least one node into its Children",
+          "node": 2
+        }
+      ]
+    },
+    {
+      "dirty": false,
+      "domain": "animation",
+      "graph": {
+        "domain": "animation",
+        "format": "bayleaf.graph",
+        "links": [],
+        "nodes": [
+          {
+            "id": 1,
+            "kind": "entry",
+            "position": [
+              40.0,
+              40.0
+            ]
+          },
+          {
+            "id": 2,
+            "kind": "state",
+            "position": [
+              40.0,
+              140.0
+            ]
+          },
+          {
+            "id": 3,
+            "kind": "clip",
+            "position": [
+              -220.0,
+              140.0
+            ]
+          }
+        ],
+        "version": 12
+      },
+      "id": 4,
+      "outputTypes": [],
+      "path": "$out/a/scripts/Hero.banim",
+      "problems": []
+    },
+    {
       "entries": [
         {
           "kind": "File",
@@ -102,6 +189,14 @@
         {
           "kind": "Visual Script",
           "path": "scripts/Door.bscript"
+        },
+        {
+          "kind": "Behaviour Tree",
+          "path": "scripts/Guard.bbehaviour"
+        },
+        {
+          "kind": "Animation States",
+          "path": "scripts/Hero.banim"
         },
         {
           "kind": "Visual Script",

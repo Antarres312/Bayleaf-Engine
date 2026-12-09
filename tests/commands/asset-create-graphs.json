@@ -4,6 +4,10 @@
   {"cmd": "asset.create", "params": {"kind": "visualScript", "folder": "scripts", "name": "Door.bscript"}},
   {"cmd": "graph.open", "params": {"path": "$1.path"}},
   {"cmd": "graph.open", "params": {"path": "$2.path"}},
+  {"cmd": "asset.create", "params": {"kind": "behaviourTree", "folder": "scripts", "name": "Guard"}},
+  {"cmd": "asset.create", "params": {"kind": "animationStates", "folder": "scripts", "name": "Hero.banim"}},
+  {"cmd": "graph.open", "params": {"path": "$5.path"}},
+  {"cmd": "graph.open", "params": {"path": "$6.path"}},
   {"cmd": "asset.list", "params": {"recursive": true}},
   {"cmd": "asset.create", "params": {"kind": "material", "folder": "materials", "name": "Rock"}}
 ]

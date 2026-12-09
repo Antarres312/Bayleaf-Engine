@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -296,6 +296,10 @@ pub enum AssetKind {
     DataFile,
     /// A text table (`.btext`): the game's own text in its languages, starting with one key.
     GameText,
+    /// Animation states (`.banim`): a graph of a model's states and the fades between them.
+    AnimationStates,
+    /// A behaviour tree (`.bbehaviour`): a graph that decides what a character does.
+    BehaviourTree,
 }
 
 impl AssetKind {
@@ -315,6 +319,8 @@ impl AssetKind {
             AssetKind::DataFile => Some(bayleaf_scene::data::DATA_EXTENSION),
             AssetKind::Enum => Some(bayleaf_scene::enums::EXTENSION),
             AssetKind::GameText => Some(bayleaf_scene::text::TEXT_EXTENSION),
+            AssetKind::AnimationStates => Some(bayleaf_animation::states::CATALOG.extension),
+            AssetKind::BehaviourTree => Some(bayleaf_behaviour::CATALOG.extension),
         }
     }
 }
@@ -387,6 +393,8 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::DataFile => std::fs::write(&path, data.to_text()).map_err(failed)?,
         AssetKind::Enum => std::fs::write(&path, bayleaf_scene::enums::EnumList::starter().to_text()).map_err(failed)?,
         AssetKind::GameText => std::fs::write(&path, starter_text(session).to_text()).map_err(failed)?,
+        AssetKind::AnimationStates => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_animation::states::CATALOG).to_json()).map_err(failed)?,
+        AssetKind::BehaviourTree => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_behaviour::CATALOG).to_json()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
 }

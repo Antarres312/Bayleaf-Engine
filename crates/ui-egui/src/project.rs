@@ -492,13 +492,15 @@ impl ProjectView {
 
 /// What the Create panel offers: the kind, its group (none: at the top, outside the groups), its
 /// name, what it is, and the name a new one starts with.
-const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 14] = [
+const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 16] = [
     (AssetKind::Folder, None, "Folder", "A folder to sort files into", "New Folder"),
     (AssetKind::Scene, None, "Scene", "A level or screen, with a camera and a light", "New Scene"),
     (AssetKind::Material, Some("Rendering"), "Material", "How a surface looks, as a graph", "New Material"),
     (AssetKind::VisualScript, Some("Gameplay"), "Visual Script", "Behaviour as a graph of nodes", "New Visual Script"),
     (AssetKind::Script, Some("Gameplay"), "Rust Script", "Behaviour in Rust, built to WebAssembly", "New Script"),
     (AssetKind::InputMap, Some("Gameplay"), "Input Map", "Actions in maps for keys, mouse and gamepads", "New Input Map"),
+    (AssetKind::BehaviourTree, Some("Gameplay"), "Behaviour Tree", "What a character does, decided by a tree of nodes", "New Behaviour Tree"),
+    (AssetKind::AnimationStates, Some("Gameplay"), "Animation States", "A model's animation states and the fades between them", "New Animation States"),
     (AssetKind::Lighting, Some("Rendering"), "Lighting", "A scene's sky, light, fog and sun, shared by the scenes that name it", "New Lighting"),
     (
         AssetKind::PostProcessing,
@@ -518,7 +520,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 14] = [
 /// The groups of the Create menu, each a submenu, in order, with what they hold. Kinds of no group
 /// (Folder and Scene, made most) come first, outside them.
 const CREATE_GROUPS: [(&str, &str); 4] = [
-    ("Gameplay", "Scripts and input maps"),
+    ("Gameplay", "Scripts, input maps, behaviour trees and animation states"),
     ("Rendering", "Materials, lighting and post-processing"),
     ("Interface", "Menus and displays, how they look, and the game's text in each language"),
     ("Data", "Data shapes and the data files that follow them"),
@@ -541,6 +543,8 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::DataFile => "data file",
         AssetKind::Enum => "enum",
         AssetKind::GameText => "game text table",
+        AssetKind::AnimationStates => "animation states",
+        AssetKind::BehaviourTree => "behaviour tree",
     }
 }
 
@@ -561,6 +565,8 @@ fn kind_icon(kind: AssetKind) -> Kind {
         AssetKind::DataFile => Kind::DataFile,
         AssetKind::Enum => Kind::Enum,
         AssetKind::GameText => Kind::GameText,
+        AssetKind::AnimationStates => Kind::AnimationStates,
+        AssetKind::BehaviourTree => Kind::BehaviourTree,
     }
 }
 
@@ -996,7 +1002,7 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
     let made = editor.dispatch("asset.create", &params, None).ok_or_else(|| editor.status.clone())?;
     let path = PathBuf::from(made["path"].as_str().unwrap_or_default());
     match kind {
-        AssetKind::Material | AssetKind::VisualScript => editor.open_graph(&path),
+        AssetKind::Material | AssetKind::VisualScript | AssetKind::AnimationStates | AssetKind::BehaviourTree => editor.open_graph(&path),
         AssetKind::Script => editor.build_script(&path),
         // An Input Map opens in the Inspector, where its actions are edited.
         AssetKind::InputMap
