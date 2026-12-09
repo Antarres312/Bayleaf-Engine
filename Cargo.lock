@@ -639,6 +639,7 @@ dependencies = [
  "bayleaf-scene",
  "bayleaf-script",
  "bayleaf-streaming",
+ "bayleaf-terrain",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -811,6 +812,16 @@ name = "bayleaf-streaming"
 version = "0.4.0"
 dependencies = [
  "bayleaf-core",
+ "bayleaf-scene",
+]
+
+[[package]]
+name = "bayleaf-terrain"
+version = "0.4.0"
+dependencies = [
+ "bayleaf-assets",
+ "bayleaf-core",
+ "bayleaf-render",
  "bayleaf-scene",
 ]
 

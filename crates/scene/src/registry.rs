@@ -3,6 +3,8 @@
 use bayleaf_ecs::{Entity, World};
 use serde_json::Value;
 
+use crate::terrain::{Scatter, Terrain};
+
 use crate::components::{
     AudioSource, BakedLightArea, BehaviourTree, Camera, CharacterBody, CharacterBody2d, Collider, Collider2d, Decal, DirectionalLight, EffectsArea,
     Environment, FollowJoint, GameRules, InputMap, Interface, Joint, Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, NavigationAgent,
@@ -148,6 +150,8 @@ impl ComponentRegistry {
                 ComponentKind::of::<NavigationArea>(),
                 ComponentKind::of::<NavigationAgent>(),
                 ComponentKind::of::<NavigationLink>(),
+                ComponentKind::of::<Terrain>(),
+                ComponentKind::of::<Scatter>(),
                 ComponentKind::of::<PlayerControl>(),
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),

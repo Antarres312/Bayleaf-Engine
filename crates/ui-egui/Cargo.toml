@@ -9,9 +9,11 @@ publish = false
 
 [features]
 # The editor draws with both paths; a player built for one set (`cargo xtask players`) takes one.
-default = ["render3d", "render2d"]
+default = ["render3d", "render2d", "terrain"]
 render3d = ["bayleaf-engine/render3d"]
 render2d = ["bayleaf-engine/render2d"]
+# The terrain brushes work on what the engine's Terrain module keeps; the player leaves it to the engine.
+terrain = ["bayleaf-engine/terrain"]
 
 [dependencies]
 bayleaf-core = { workspace = true }

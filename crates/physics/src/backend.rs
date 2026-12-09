@@ -51,6 +51,8 @@ pub(crate) struct World {
     layers: crate::LayerTable,
     /// The shapes Colliders take from models.
     models: crate::ColliderModels,
+    /// Terrains' height fields, by object.
+    heightfields: crate::HeightFields,
 }
 
 fn vector(v: DVec3) -> rp::Vector {
@@ -84,7 +86,7 @@ struct Settings {
 
 impl World {
     /// A world with `gravity`, where the layers meet as `layers` says.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], layers: crate::LayerTable, models: crate::ColliderModels) -> Self {
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], layers: crate::LayerTable, (models, heightfields): (crate::ColliderModels, crate::HeightFields)) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
@@ -104,6 +106,7 @@ impl World {
             ground: None,
             layers,
             models,
+            heightfields,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -162,6 +165,11 @@ impl World {
         if let Some(character) = scene.get::<CharacterBody>(id) {
             self.add_character(id, character, pose, scale);
             return None;
+        }
+        // A Terrain is fixed ground shaped like its height field.
+        if let Some(field) = self.heightfields.get(&id) {
+            let settings = fixed(None);
+            return Some((settings, pose, scale, heightfield_for(field, scale.abs())));
         }
         let body = scene.get::<RigidBody>(id);
         let collider = scene.get::<Collider>(id);
@@ -572,6 +580,20 @@ fn collider_for(shape: &Collider, scale: DVec3, model: Option<&bayleaf_assets::c
         }
     });
     finish(builder.translation(vector(offset)), shape.friction, shape.restitution, shape.trigger)
+}
+
+/// The Rapier collider for a Terrain's height field, scaled by the object's world scale.
+fn heightfield_for(field: &crate::HeightField, scale: DVec3) -> rp::ColliderBuilder {
+    let n = field.samples as usize;
+    // Rapier keeps the grid column by column, rows along Z and columns along X.
+    let heights = if field.heights.len() == n * n && n >= 2 {
+        Array2::from_fn(n, n, |z, x| real(f64::from(field.heights[z * n + x])))
+    } else {
+        Array2::repeat(2, 2, real(0.0))
+    };
+    let size = DVec3::new(f64::from(field.size[0]), f64::from(field.size[1]), f64::from(field.size[2])) * scale;
+    let defaults = Collider::default();
+    finish(rp::ColliderBuilder::heightfield(heights, vector(size)), defaults.friction, defaults.restitution, false)
 }
 
 /// What every collider is made with: friction, bounciness, whether it is a trigger, and its events.
