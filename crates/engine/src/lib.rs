@@ -25,6 +25,7 @@ mod model_material;
 mod model_objects;
 pub mod modules;
 pub mod native_export;
+pub mod navigation;
 pub mod pack;
 mod play;
 mod play_lighting;
@@ -45,6 +46,10 @@ pub mod web_export;
 /// Optional world streaming, present only with the `streaming` feature.
 #[cfg(feature = "streaming")]
 pub use bayleaf_streaming as streaming;
+
+/// Optional navigation, present only with the `navigation` feature.
+#[cfg(feature = "navigation")]
+pub use bayleaf_navigation as nav;
 
 pub use bayleaf_animation as anim;
 pub use bayleaf_graph as graph;
@@ -219,6 +224,9 @@ pub struct Session {
     undo: Vec<HistoryStep>,
     redo: Vec<HistoryStep>,
     play: Option<play::Play>,
+    /// What the Scene view last drew of navigation, kept until the baked files change.
+    #[cfg(feature = "navigation")]
+    navigation_overlay: navigation::OverlayCache,
     input: std::sync::Arc<bayleaf_script::Input>,
     /// Mouse wheel notches since the last step, for the next step's input.
     wheel: f32,
@@ -756,6 +764,7 @@ impl CommandRegistry {
         commands.extend(export::commands());
         commands.extend(lighting_cmds::commands());
         commands.extend(bake_cmds::commands());
+        commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());

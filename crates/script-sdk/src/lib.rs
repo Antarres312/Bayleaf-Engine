@@ -647,6 +647,28 @@ impl Object {
         abi::character_set_velocity(self.0, velocity, true)
     }
 
+    /// Sends its Navigation Agent to `point` (world space) along a path on the baked Navigation
+    /// Areas after this step; on the way it goes around other agents. False when this call already
+    /// asked too much.
+    pub fn move_to(self, point: [f32; 3]) -> bool {
+        abi::nav_move_to(self.0, point)
+    }
+
+    /// Stops its Navigation Agent where it is after this step.
+    pub fn stop_moving(self) -> bool {
+        abi::nav_stop(self.0)
+    }
+
+    /// Where its Navigation Agent is in going somewhere, as the step began.
+    pub fn navigation(self) -> Navigation {
+        match abi::nav_status(self.0) {
+            1 => Navigation::Moving,
+            2 => Navigation::Arrived,
+            3 => Navigation::NoPath,
+            _ => Navigation::Idle,
+        }
+    }
+
     /// Pushes its physics body by an impulse (world space, mass times change of velocity) after
     /// this step. False when this call already asked too much.
     pub fn push(self, impulse: [f32; 3]) -> bool {
@@ -956,6 +978,25 @@ pub fn raycast_all(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32,
         .into_iter()
         .map(|(handle, v)| Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
         .collect()
+}
+
+/// Where a Navigation Agent is in going somewhere ([`Object::navigation`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    /// Not sent anywhere, stopped, or not an agent.
+    Idle,
+    /// On its way.
+    Moving,
+    /// It reached the point it was sent to.
+    Arrived,
+    /// There is no way to the point it was sent to.
+    NoPath,
+}
+
+/// The corners of a way on the baked Navigation Areas from `from` to `to`, around what is in the
+/// way and across open Navigation Links, the first where it starts; `None` when there is none.
+pub fn find_path(from: [f32; 3], to: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+    abi::nav_path(from, to)
 }
 
 /// A gamepad's sticks and triggers.

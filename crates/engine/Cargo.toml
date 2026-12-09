@@ -17,6 +17,9 @@ render3d = ["dep:bayleaf-render3d"]
 render2d = ["dep:bayleaf-render2d"]
 # Optional world streaming. Small or specialised projects leave it off.
 streaming = ["dep:bayleaf-streaming"]
+# Navigation in play mode: walkable ground baked from colliders, paths, agents. Projects without
+# it leave it off.
+navigation = ["dep:bayleaf-navigation"]
 # Rigid-body physics in play mode (Rapier 3D). Projects without physics leave it off.
 physics = ["dep:bayleaf-physics", "bayleaf-physics/three"]
 # 2D physics in play mode, on its own Rapier 2D build: a 2D game needs no 3D physics.
@@ -44,6 +47,7 @@ bayleaf-script = { workspace = true }
 bayleaf-particles = { workspace = true }
 bayleaf-streaming = { workspace = true, optional = true }
 bayleaf-physics = { workspace = true, optional = true }
+bayleaf-navigation = { workspace = true, optional = true }
 bayleaf-audio = { workspace = true, optional = true }
 bayleaf-gameplay = { workspace = true, optional = true }
 serde = { workspace = true }

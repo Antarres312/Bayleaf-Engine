@@ -2287,7 +2287,7 @@ pub const MAX_NAVIGATION_SIZE: f32 = 10_000.0;
 /// colliders and leaves out ground steeper than Max Slope, ledges higher than Step Height and places
 /// lower than the agent; flat (2D), it takes the XY plane, where 2D colliders are what is in the way.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NavigationArea {
     /// The box's width, height and depth, in the object's own space before its scale; it is not
     /// turned with the object.
@@ -2358,7 +2358,7 @@ impl SceneComponent for NavigationArea {
 /// Moves its object along paths over baked Navigation Areas while the game plays, going around
 /// other agents: a script, a command or a behaviour asks it to move to a point.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NavigationAgent {
     /// Top speed, in world units per second.
     pub speed: f32,
@@ -2417,7 +2417,7 @@ pub enum LinkKind {
 /// Joins two places of the walkable ground that baking does not join: a gap to jump, a ledge to
 /// drop from, a door. It goes from the object's position to End; agents use it only while it is open.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NavigationLink {
     pub kind: LinkKind,
     /// The far end, in the object's own space.

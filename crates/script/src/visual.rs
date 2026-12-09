@@ -1155,6 +1155,44 @@ pub const CATALOG: Catalog = Catalog {
             &[pin("velocity", "Velocity", Vec3)],
         ),
         NodeDef {
+            kind: "findPath",
+            label: "Find Path",
+            category: "Navigation",
+            description: "Finds a way on the baked Navigation Areas from From to To, around what is in the way and across open Navigation Links: whether there is one, the next corner to head for after From, and how many corners it has (From and To among them).",
+            inputs: &[vector("from", "From", [0.0; 3]), vector("to", "To", [0.0; 3])],
+            outputs: &[pin("found", "Found", Bool), pin("next", "Next Corner", Vec3), pin("corners", "Corners", PinType::Int)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "moveTo",
+            label: "Move To",
+            category: "Navigation",
+            description: "Sends a Navigation Agent (the linked object, else the first one named in Object Name, else this object) to Point along a path on the baked Navigation Areas, after this step; on the way it goes around other agents. Arrived says when it is there.",
+            inputs: &[RUN, TARGET, vector("point", "Point", [0.0; 3])],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "stopMoving",
+            label: "Stop Moving",
+            category: "Navigation",
+            description: "Stops a Navigation Agent (the linked object, else the first one named in Object Name, else this object) where it is, after this step.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        node(
+            "arrived",
+            "Arrived",
+            "Navigation",
+            "Whether this object's Navigation Agent reached the point it was sent to, is still on its way, or found no way there (as the step began).",
+            &[],
+            &[pin("arrived", "Arrived", Bool), pin("moving", "Moving", Bool), pin("noPath", "No Path", Bool)],
+        ),
+        NodeDef {
             kind: "raycast",
             label: "Cast Ray",
             category: "Object",
@@ -2945,6 +2983,15 @@ impl Compiler<'_> {
                 let locked = self.input(next, "locked").and_then(|v| as_bool(next, v))?;
                 let _ = writeln!(code, "{indent}(drop (call $pointer_lock {locked}))");
             }
+            "moveTo" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let [x, y, z] = vec3(self, "point")?;
+                let _ = writeln!(code, "{indent}(drop (call $nav_move_to {handle} {x} {y} {z}))");
+            }
+            "stopMoving" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let _ = writeln!(code, "{indent}(drop (call $nav_stop {handle}))");
+            }
             "walk" | "jump" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 if n.kind == "walk" {
@@ -3477,6 +3524,24 @@ impl Compiler<'_> {
                     Val::B(format!("(i32.and (call $action_state (i32.const {at}) (i32.const {len})) (i32.const 1))"))
                 } else {
                     Val::F(format!("(call $action (i32.const {at}) (i32.const {len}))"))
+                }
+            }
+            "arrived" => {
+                let code = match pin {
+                    "arrived" => 2,
+                    "moving" => 1,
+                    _ => 3,
+                };
+                Val::B(format!("(i32.eq (call $nav_status (call $self_handle)) (i32.const {code}))"))
+            }
+            "findPath" => {
+                let [fx, fy, fz] = self.input(node, "from").and_then(|v| as_vec(node, v))?;
+                let [tx, ty, tz] = self.input(node, "to").and_then(|v| as_vec(node, v))?;
+                let args = format!("{fx} {fy} {fz} {tx} {ty} {tz}");
+                match pin {
+                    "found" => Val::B(format!("(i32.gt_s (call $nav_find {args}) (i32.const 0))")),
+                    "corners" => Val::I(format!("(call $nav_corners {args})")),
+                    _ => Val::V([0, 4, 8].map(|offset| format!("(call $nav_next {args} (i32.const {offset}))"))),
                 }
             }
             "onGround" => Val::B("(call $character_grounded (call $self_handle))".to_owned()),
@@ -4073,6 +4138,10 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "character_set_velocity" (func $character_set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_push" (func $character_push (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "gravity" (func $gravity (param i32) (result i32)))
+  (import "bayleaf" "nav_path" (func $nav_path (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "nav_move_to" (func $nav_move_to (param i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "nav_stop" (func $nav_stop (param i32) (result i32)))
+  (import "bayleaf" "nav_status" (func $nav_status (param i32) (result i32)))
   (import "bayleaf" "apply_impulse" (func $apply_impulse (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
@@ -4144,6 +4213,31 @@ const PRELUDE: &str = r#"(module
     (if (result f32) (call $ray (local.get $ox) (local.get $oy) (local.get $oz) (local.get $dx) (local.get $dy) (local.get $dz) (local.get $r) (local.get $max) (local.get $layers))
       (then (f32.load (i32.add (i32.const 292) (local.get $offset))))
       (else (f32.const 0))))
+  ;; Finds a path from f to t through bytes 512..560: its number of corners (-1 when there is no
+  ;; way), with the first two corners at bytes 536..560.
+  (func $nav_find (param $fx f32) (param $fy f32) (param $fz f32) (param $tx f32) (param $ty f32) (param $tz f32) (result i32)
+    (f32.store (i32.const 512) (local.get $fx))
+    (f32.store (i32.const 516) (local.get $fy))
+    (f32.store (i32.const 520) (local.get $fz))
+    (f32.store (i32.const 524) (local.get $tx))
+    (f32.store (i32.const 528) (local.get $ty))
+    (f32.store (i32.const 532) (local.get $tz))
+    (call $nav_path (i32.const 512) (i32.const 536) (i32.const 2)))
+  ;; How many corners the path from f to t has; 0 when there is no way.
+  (func $nav_corners (param $fx f32) (param $fy f32) (param $fz f32) (param $tx f32) (param $ty f32) (param $tz f32) (result i32)
+    (local $n i32)
+    (local.set $n (call $nav_find (local.get $fx) (local.get $fy) (local.get $fz) (local.get $tx) (local.get $ty) (local.get $tz)))
+    (select (local.get $n) (i32.const 0) (i32.gt_s (local.get $n) (i32.const 0))))
+  ;; Part $offset (0, 4 or 8) of the corner after f on the path from f to t (f itself when the path
+  ;; has one corner; 0 when there is no way).
+  (func $nav_next (param $fx f32) (param $fy f32) (param $fz f32) (param $tx f32) (param $ty f32) (param $tz f32) (param $offset i32) (result f32)
+    (local $n i32)
+    (local.set $n (call $nav_find (local.get $fx) (local.get $fy) (local.get $fz) (local.get $tx) (local.get $ty) (local.get $tz)))
+    (if (result f32) (i32.gt_s (local.get $n) (i32.const 1))
+      (then (f32.load (i32.add (i32.const 548) (local.get $offset))))
+      (else (if (result f32) (i32.eq (local.get $n) (i32.const 1))
+        (then (f32.load (i32.add (i32.const 536) (local.get $offset))))
+        (else (f32.const 0))))))
   ;; A value of the scene's lighting (through bytes 160..172), from byte offset of it.
   (func $lighting_value (param $f i32) (param $fl i32) (param $offset i32) (result f32)
     (drop (call $lighting_get (local.get $f) (local.get $fl) (i32.const 160)))

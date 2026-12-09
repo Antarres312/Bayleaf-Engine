@@ -178,6 +178,16 @@ pub const MODULES: &[Module] = &[
         built: cfg!(feature = "gameplay"),
     },
     Module {
+        id: "navigation",
+        name: "Navigation",
+        description: "Walkable ground baked from colliders, paths found on it, and agents that follow them around each other, in 3D and 2D",
+        needs: &[],
+        components: &["navigationArea", "navigationAgent", "navigationLink"],
+        nodes: &["findPath", "moveTo", "stopMoving", "arrived"],
+        commands: &["navigation.bake", "navigation.path", "navigation.agent.moveTo", "navigation.agent.stop", "navigation.agent.get"],
+        built: cfg!(feature = "navigation"),
+    },
+    Module {
         id: "streaming",
         name: "World Streaming",
         description: "Streamed Areas: parts of a large world that load and unload as the camera moves",

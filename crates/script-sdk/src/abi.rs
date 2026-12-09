@@ -83,6 +83,10 @@ mod raw {
         pub fn character_velocity(handle: i32, out: *mut f32) -> i32;
         pub fn character_set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn character_push(handle: i32, x: f32, y: f32, z: f32) -> i32;
+        pub fn nav_path(args: *const f32, out: *mut u8, cap: i32) -> i32;
+        pub fn nav_move_to(handle: i32, x: f32, y: f32, z: f32) -> i32;
+        pub fn nav_stop(handle: i32) -> i32;
+        pub fn nav_status(handle: i32) -> i32;
         pub fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn velocity_of(handle: i32, out: *mut f32) -> i32;
         pub fn raycast(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max: f32, out: *mut f32) -> i32;
@@ -751,6 +755,19 @@ mod raw {
     }
     pub unsafe fn character_push(handle: i32, x: f32, y: f32, z: f32) -> i32 {
         plain("character_push", &[I32(handle), F32(x), F32(y), F32(z)])
+    }
+    pub unsafe fn nav_path(args: *const f32, out: *mut u8, cap: i32) -> i32 {
+        // SAFETY: callers pass 6 readable f32 and room for `cap` corners of 12 bytes.
+        unsafe { gather("nav_path", [&[], &[]], args, 6, out, cap, 12) }
+    }
+    pub unsafe fn nav_move_to(handle: i32, x: f32, y: f32, z: f32) -> i32 {
+        plain("nav_move_to", &[I32(handle), F32(x), F32(y), F32(z)])
+    }
+    pub unsafe fn nav_stop(handle: i32) -> i32 {
+        plain("nav_stop", &[I32(handle)])
+    }
+    pub unsafe fn nav_status(handle: i32) -> i32 {
+        plain("nav_status", &[I32(handle)])
     }
     pub unsafe fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32 {
         plain("set_velocity", &[I32(handle), F32(x), F32(y), F32(z)])
@@ -1759,6 +1776,39 @@ pub(crate) fn character_set_velocity(handle: i32, v: [f32; 3], add: bool) -> boo
     crate::batch::sync();
     // SAFETY: plain numbers in and out.
     unsafe { if add { raw::character_push(handle, v[0], v[1], v[2]) != 0 } else { raw::character_set_velocity(handle, v[0], v[1], v[2]) != 0 } }
+}
+
+/// The corners of a path on the baked navigation from `from` to `to`; `None` when there is no way.
+pub(crate) fn nav_path(from: [f32; 3], to: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+    crate::batch::sync();
+    let given = [from[0], from[1], from[2], to[0], to[1], to[2]];
+    let mut found = true;
+    let bytes = gathered(12, |out, cap| {
+        // SAFETY: `given` is 6 readable f32 and `out` has room for `cap` corners of 12 bytes.
+        let total = unsafe { raw::nav_path(given.as_ptr(), out, cap) };
+        found = total >= 0;
+        total
+    });
+    let corner = |c: &[u8; 12]| [0, 4, 8].map(|i| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]));
+    found.then(|| bytes.as_chunks::<12>().0.iter().map(corner).collect())
+}
+
+pub(crate) fn nav_move_to(handle: i32, to: [f32; 3]) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::nav_move_to(handle, to[0], to[1], to[2]) != 0 }
+}
+
+pub(crate) fn nav_stop(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::nav_stop(handle) != 0 }
+}
+
+pub(crate) fn nav_status(handle: i32) -> i32 {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::nav_status(handle) }
 }
 
 pub(crate) fn action(name: &str) -> f32 {

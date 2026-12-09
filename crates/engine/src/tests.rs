@@ -42,6 +42,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"unexpected": true}),
         json!({"id": real, "from": [i32::MIN, i32::MIN], "to": [i32::MAX, i32::MAX], "tile": 0}),
         json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
+        json!({"id": real, "from": [1e300, -1e300, 0], "to": [0, 0], "point": "here"}),
         json!({"ids": [real], "layer": 4_000_000_000_u32}),
         json!({"ids": [real], "layer": "No Such Layer"}),
         json!({"skyColor": "blue", "ambient": 1e9}),
@@ -4911,4 +4912,106 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err());
     assert!(!dir.join(&path).exists(), "a refused bake writes nothing");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Navigation: baking writes the area's file and names it, a path goes round a wall, and an agent a
+/// script sends (`nav_move_to`) walks round it to the point, while the script reads its status and
+/// finds paths itself (`nav_status`, `nav_path`).
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_bakes_finds_a_way_round_a_wall_and_agents_walk_it() {
+    // On its first update the script sends its own agent to (0, 0, 6); every update it keeps the
+    // agent's status in the game value "s" and how many corners a path from (0, 0, -6) to (0, 0, 6)
+    // has in "c".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $self (result i32)))
+            (import "bayleaf" "nav_move_to" (func $go (param i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "nav_status" (func $status (param i32) (result i32)))
+            (import "bayleaf" "nav_path" (func $path (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "sc")
+            (global $sent (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $sent))
+                (then
+                  (global.set $sent (i32.const 1))
+                  (drop (call $go (call $self) (f32.const 0) (f32.const 0) (f32.const 6)))))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 1) (f64.convert_i32_s (call $status (call $self)))))
+              (f32.store (i32.const 200) (f32.const 0))
+              (f32.store (i32.const 204) (f32.const 0))
+              (f32.store (i32.const 208) (f32.const -6))
+              (f32.store (i32.const 212) (f32.const 0))
+              (f32.store (i32.const 216) (f32.const 0))
+              (f32.store (i32.const 220) (f32.const 6))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 101) (i32.const 1) (f64.convert_i32_s (call $path (i32.const 200) (i32.const 300) (i32.const 8)))))))"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("walk.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"collider": collider, "transform": placed([0.0, 1.0, 0.0], [12.0, 2.0, 0.5])}}));
+    let area =
+        create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let walker = create(
+        &registry,
+        &mut session,
+        json!({"name": "Walker", "components": {"navigationAgent": {}, "transform": placed([0.0, 0.0, -6.0], [1.0, 1.0, 1.0]), "scripts": [{"module": "walk.wasm"}]}}),
+    );
+    let walker = bayleaf_core::StableId::parse_hex(&walker).unwrap();
+    assert!(registry.execute(&mut session, "navigation.bake", &json!({})).is_err(), "an unsaved scene has nowhere to put its baked file");
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    let baked = registry.execute(&mut session, "navigation.bake", &json!({"id": area})).unwrap();
+    assert!(baked["baked"][0]["cells"].as_u64().unwrap() > 1000, "{baked}");
+    let named = session.scene().get::<bayleaf_scene::components::NavigationArea>(bayleaf_core::StableId::parse_hex(&area).unwrap()).unwrap().baked.clone();
+    assert_eq!(named, "yard navigation.bnav");
+    assert!(dir.join(&named).is_file());
+
+    let way = registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0, -6], "to": [0, 0, 6]})).unwrap();
+    assert_eq!(way["found"], true);
+    assert!(way["length"].as_f64().unwrap() > 15.0, "round an end of the wall, not through it: {way}");
+    assert!(registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0], "to": [0, 0, 6]})).is_err());
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 10})).unwrap();
+    let value = |session: &Session, name: &str| session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(f64::NAN);
+    assert_eq!(value(&session, "s"), 1.0, "the script sees its agent on its way");
+    assert!(value(&session, "c") >= 3.0, "and finds the way round itself: {} corners", value(&session, "c"));
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 200})).unwrap();
+    let agents = registry.execute(&mut session, "navigation.agent.get", &json!({"id": walker})).unwrap();
+    assert_eq!(agents["agents"][0]["status"], "arrived", "{agents}");
+    assert_eq!(value(&session, "s"), 2.0);
+    let p = session.scene().get::<bayleaf_scene::components::Transform>(walker).unwrap().position;
+    assert!(bayleaf_core::math::DVec3::from(p).distance(bayleaf_core::math::DVec3::new(0.0, 0.0, 6.0)) < 0.3, "the object is where its agent went: {p:?}");
+    assert_eq!(crate::navigation::status(&session, walker), Some("arrived"));
+
+    // Commands send and stop it as well.
+    let sent = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [5, 0, 6]})).unwrap();
+    assert_eq!(sent["status"], "moving");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 4})).unwrap();
+    registry.execute(&mut session, "navigation.agent.stop", &json!({"id": walker})).unwrap();
+    assert_eq!(crate::navigation::status(&session, walker), Some("idle"));
+    let walled_in = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [0, 30, 0]})).unwrap();
+    assert_eq!(walled_in["status"], "noPath", "a point far from the ground has no way to it");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    let back = session.scene().get::<bayleaf_scene::components::Transform>(walker).unwrap().position;
+    assert_eq!(back, [0.0, 0.0, -6.0], "stopping play puts it back");
+    assert!(registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [0, 0, 0]})).is_err(), "agents move only in play");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(not(feature = "navigation"))]
+#[test]
+fn without_navigation_its_commands_say_this_build_has_none() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let refused = registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0, 0], "to": [1, 0, 0]}));
+    assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("no Navigation")), "{refused:?}");
 }

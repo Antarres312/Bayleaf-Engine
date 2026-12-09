@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 49
+      "version": 50
     },
     {
       "ids": [
@@ -385,6 +385,21 @@
         "removable": true
       },
       {
+        "label": "Navigation Area",
+        "name": "navigationArea",
+        "removable": true
+      },
+      {
+        "label": "Navigation Agent",
+        "name": "navigationAgent",
+        "removable": true
+      },
+      {
+        "label": "Navigation Link",
+        "name": "navigationLink",
+        "removable": true
+      },
+      {
         "label": "Player Control",
         "name": "playerControl",
         "removable": true
@@ -511,7 +526,7 @@
             "parent": null
           }
         ],
-        "version": 49
+        "version": 50
       }
     }
   ]

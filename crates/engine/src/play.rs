@@ -48,6 +48,8 @@ pub(crate) struct Play {
     /// Streamed Areas that are not away.
     #[cfg(feature = "streaming")]
     pub(crate) streamer: bayleaf_streaming::Streamer,
+    /// Navigation Agents and the ground they walk on; `None` when the project turns navigation off.
+    pub(crate) navigation: Option<crate::navigation::Runtime>,
     /// Whether play mode already said Streamed Areas cannot work (no camera, or no streaming in this build).
     pub(crate) told_streaming: bool,
     /// What scripts and the player changed of each object's Interface.
@@ -399,6 +401,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         #[cfg(feature = "streaming")]
         streamer: bayleaf_streaming::Streamer::new(),
         told_streaming: false,
+        navigation: None,
         #[cfg(feature = "audio")]
         audio: Some(sound_open.0),
         pointer_before: None,
@@ -421,6 +424,14 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         session.say(Level::Info, problem);
     }
     crate::stream::update(session);
+    let (navigation, navigation_problems) = crate::navigation::start(session);
+    for problem in navigation_problems {
+        session.say(Level::Info, problem);
+    }
+    if let Some(play) = session.play.as_mut() {
+        play.navigation = navigation;
+    }
+    crate::navigation::step(session, 0.0);
     for problem in input_problems {
         session.say(Level::Error, problem);
     }
@@ -493,7 +504,7 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
 
 /// The shapes Mesh and Convex Colliders take from model files, each file read once, and what
 /// went wrong: a collider whose model cannot be read or shaped is a box of its size, and says so.
-fn collider_models(session: &Session) -> (ColliderModels, Vec<crate::Message>) {
+pub(crate) fn collider_models(session: &Session) -> (ColliderModels, Vec<crate::Message>) {
     use bayleaf_render::assets::collision::ColliderMesh;
     use bayleaf_scene::components::{Collider, ColliderShape, Mesh};
     let scene = session.scene();
@@ -927,6 +938,7 @@ fn step_parts(session: &mut Session, dt: f32) {
         play.host.update(&mut session.scene, dt, play.time, &input);
         session.profiler.add(Part::Scripts, scripts.elapsed());
         apply_requests(session);
+        crate::navigation::step(session, dt);
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.
         crate::timeline_play::step(session, dt);
         crate::animation::step(session, dt);
@@ -1064,6 +1076,8 @@ fn apply_requests(session: &mut Session) {
                     None
                 };
             }),
+            Request::MoveTo { by, object, to } => crate::navigation::request(session, by, object, Some(to)),
+            Request::StopMoving { by, object } => crate::navigation::request(session, by, object, None),
             Request::PointerLock { on, .. } => {
                 if let Some(play) = session.play.as_mut() {
                     play.pointer_lock = on;

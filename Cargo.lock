@@ -620,6 +620,7 @@ dependencies = [
  "bayleaf-gameplay",
  "bayleaf-graph",
  "bayleaf-interface",
+ "bayleaf-navigation",
  "bayleaf-particles",
  "bayleaf-physics",
  "bayleaf-render",
