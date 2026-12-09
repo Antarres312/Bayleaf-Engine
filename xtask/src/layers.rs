@@ -18,6 +18,8 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("bayleaf-script", 4),
     ("bayleaf-gameplay", 4),
     ("bayleaf-streaming", 4),
+    // Terrain and scattering: draws through the renderer, so above it.
+    ("bayleaf-terrain", 4),
     ("bayleaf-particles", 4),
     ("bayleaf-physics", 4),
     ("bayleaf-audio", 4),

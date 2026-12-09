@@ -1,0 +1,17 @@
+[package]
+name = "bayleaf-terrain"
+description = "L4: optional terrain and scattering: height maps sculpted and painted with brushes, drawn in chunks with blended material layers; things scattered and painted over them. Enabled in the engine with the terrain feature."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bayleaf-core = { workspace = true }
+bayleaf-scene = { workspace = true }
+bayleaf-assets = { workspace = true }
+bayleaf-render = { workspace = true }
+
+[lints]
+workspace = true
