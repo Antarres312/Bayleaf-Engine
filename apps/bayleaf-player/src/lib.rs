@@ -52,6 +52,8 @@ struct Player {
     interfaces: bayleaf_ui_egui::game_interface::GameInterfaces,
     /// The game's interfaces standing in the world.
     world: bayleaf_ui_egui::world_interface::WorldInterfaces,
+    /// The pointer as the game locked it.
+    pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock,
     /// Where the profile goes when the game closes, if one is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     profile: Option<PathBuf>,
@@ -109,6 +111,8 @@ impl Player {
         let mut keys = ctx.input(bayleaf_ui_egui::held_keys);
         // F11 belongs to the player: it switches full screen.
         keys.remove("F11");
+        // Esc frees a pointer the game locked.
+        self.pointer_lock.begin_frame(&ctx, &mut self.session, &mut keys);
         self.session.set_keys(keys);
         let pad = self.gamepads.read();
         self.interfaces.set_pad(pad.as_ref());
@@ -199,6 +203,8 @@ impl Player {
         if pointer.is_some() && !over_interface {
             self.session.add_wheel(ctx.input(bayleaf_ui_egui::wheel_notches));
         }
+        // A pointer the game locked is held while the window has the focus.
+        self.pointer_lock.hold(&ctx, &mut self.session, response.rect, true, pointer.is_some());
         self.paint_errors(ui, response.rect);
         ctx.request_repaint();
     }
@@ -267,6 +273,7 @@ impl Player {
             gamepads: bayleaf_ui_egui::gamepad::Gamepads::default(),
             interfaces: bayleaf_ui_egui::game_interface::GameInterfaces::default(),
             world: bayleaf_ui_egui::world_interface::WorldInterfaces::default(),
+            pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock::default(),
             shadows,
             samples,
             effects,

@@ -331,6 +331,13 @@ fn every_node_kind_compiles_and_runs() {
     b.link(knock, "then", jump_gate, "run");
     b.link(standing, "grounded", jump_gate, "condition");
     b.link(jump_gate, "true", jump, "run");
+    let lock = b.node("lockPointer", json!({}));
+    b.link(jump, "then", lock, "run");
+    let looked = b.node("mouseMotion", json!({}));
+    b.link(looked, "locked", lock, "locked");
+    let look_push = b.node("pushCharacter", json!({}));
+    b.link(lock, "then", look_push, "run");
+    b.link(looked, "motion", look_push, "velocity");
     let fire = b.node("actionPressed", json!({ "action": "Fire" }));
     let fire_log = b.node("log", json!({ "message": "fire" }));
     b.link(fire, "then", fire_log, "run");

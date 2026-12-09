@@ -222,6 +222,9 @@ pub struct Session {
     input: std::sync::Arc<bayleaf_script::Input>,
     /// Mouse wheel notches since the last step, for the next step's input.
     wheel: f32,
+    /// The mouse's own motion since the last step, for the next step's input: in about pixels, and
+    /// in the pointer's units across the view (what a locked pointer moves the movement bindings by).
+    mouse_moved: ([f32; 2], [f32; 2]),
     console: Vec<ConsoleLine>,
     /// Set while an automation request runs: the folders it may read and write.
     confinement: Option<confine::Confinement>,
@@ -322,6 +325,42 @@ impl Session {
     pub fn add_wheel(&mut self, notches: f32) {
         if notches.is_finite() {
             self.wheel = (self.wheel + notches).clamp(-100.0, 100.0);
+        }
+    }
+
+    /// Adds the mouse's own motion (about pixels, +Y up) over a game view `view` points wide and
+    /// high, for the next step: each step takes what moved since the one before. Give it while the
+    /// pointer is over the view or locked.
+    pub fn add_mouse_motion(&mut self, moved: [f32; 2], view: [f32; 2]) {
+        if !(moved.iter().chain(&view).all(|v| v.is_finite()) && view.iter().all(|v| *v >= 1.0)) {
+            return;
+        }
+        let (raw, across) = &mut self.mouse_moved;
+        for axis in 0..2 {
+            raw[axis] = (raw[axis] + moved[axis]).clamp(-100_000.0, 100_000.0);
+            across[axis] = (across[axis] + moved[axis] * 2.0 / view[axis]).clamp(-1_000.0, 1_000.0);
+        }
+    }
+
+    /// Whether the game asked to lock the pointer (hide and hold it) and has not been freed since.
+    /// The editor and the player hold it while their game view may; Esc frees it.
+    pub fn pointer_lock_wanted(&self) -> bool {
+        self.play.as_ref().is_some_and(|p| p.pointer_lock)
+    }
+
+    /// Frees a pointer the game locked (Esc): the game reads it as free from the next step, and
+    /// has to ask again to lock it.
+    pub fn release_pointer_lock(&mut self) {
+        if let Some(play) = self.play.as_mut() {
+            play.pointer_lock = false;
+        }
+        self.set_pointer_locked(false);
+    }
+
+    /// Whether the pointer is locked to the game now, as scripts read it from the next step.
+    pub fn set_pointer_locked(&mut self, locked: bool) {
+        if self.input.pointer_locked != locked {
+            self.input = std::sync::Arc::new(bayleaf_script::Input { pointer_locked: locked, ..(*self.input).clone() });
         }
     }
 

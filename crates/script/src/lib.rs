@@ -199,6 +199,11 @@ pub struct Input {
     /// Mouse wheel notches this step, +up (away from the player); 0 while the pointer is outside
     /// the view.
     pub wheel: f32,
+    /// How far the mouse itself moved since the last step, in about pixels (+Y up), unclamped and
+    /// also while the pointer is held: 0 while the pointer is outside the view and not locked.
+    pub motion_raw: [f32; 2],
+    /// The pointer is locked to the game: hidden and held, with only `motion_raw` moving.
+    pub pointer_locked: bool,
 }
 
 /// A gamepad: sticks and triggers (by [`PAD_AXES`]) and the buttons held (bit i: [`PAD_BUTTONS`][i]).
@@ -241,6 +246,8 @@ pub enum Request {
     Destroy(StableId),
     /// Push a physics body by an impulse (world space). `by` is the asking script's object.
     Push { by: StableId, object: StableId, impulse: [f32; 3] },
+    /// Lock the pointer to the game (hide and hold it) or free it.
+    PointerLock { by: StableId, on: bool },
     /// Set a physics body's velocity (world units per second).
     SetVelocity { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Set a character's walking velocity (world units per second).

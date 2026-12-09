@@ -632,6 +632,24 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("position", "Position", Vec3), pin("inside", "Over the View", Bool), pin("overInterface", "Over the Interface", Bool)],
         ),
+        node(
+            "mouseMotion",
+            "Mouse Motion",
+            "Inputs",
+            "How far the mouse itself moved since the last step, in about pixels (x right, y up): unclamped, and also while the pointer is locked; and whether it is locked.",
+            &[],
+            &[pin("motion", "Motion", Vec3), pin("locked", "Pointer Locked", Bool)],
+        ),
+        NodeDef {
+            kind: "lockPointer",
+            label: "Lock Pointer",
+            category: "Inputs",
+            description: "Locks the pointer to the game (hidden and held, for looking around by the mouse), or frees it when Locked is off, after this step. The editor holds it only while the Game view has the focus; Esc always frees it, and the game has to ask again.",
+            inputs: &[RUN, PinDef::with("locked", "Locked", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
         NodeDef {
             kind: "mouseDown",
             label: "Mouse Button Held",
@@ -2190,6 +2208,17 @@ fn title(name: &str) -> String {
     out
 }
 
+/// What the Pointer Position and Mouse Motion nodes give at `pin`.
+fn pointer_value(kind: &str, pin: &str) -> Val {
+    match (kind, pin) {
+        ("pointer", "inside") => Val::B("(call $pointer_inside)".to_owned()),
+        ("pointer", "overInterface") => Val::B("(call $pointer_over_interface)".to_owned()),
+        ("pointer", _) => Val::V(["(call $pointer_x)".to_owned(), "(call $pointer_y)".to_owned(), lit(0.0)]),
+        (_, "locked") => Val::B("(call $pointer_locked)".to_owned()),
+        _ => Val::V(["(call $motion_x)".to_owned(), "(call $motion_y)".to_owned(), lit(0.0)]),
+    }
+}
+
 /// A WebAssembly f32 literal.
 fn lit(value: f32) -> String {
     format!("(f32.const {value:?})")
@@ -2912,6 +2941,10 @@ impl Compiler<'_> {
                     let _ = writeln!(code, "{indent}(call $ui_remove_named {handle} {name})");
                 }
             }
+            "lockPointer" => {
+                let locked = self.input(next, "locked").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $pointer_lock {locked}))");
+            }
             "walk" | "jump" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 if n.kind == "walk" {
@@ -3271,9 +3304,7 @@ impl Compiler<'_> {
             "rotation" => transform(3),
             "scale" => transform(6),
             "time" => Val::F("(f32.demote_f64 (call $time))".to_owned()),
-            "pointer" if pin == "inside" => Val::B("(call $pointer_inside)".to_owned()),
-            "pointer" if pin == "overInterface" => Val::B("(call $pointer_over_interface)".to_owned()),
-            "pointer" => Val::V(["(call $pointer_x)".to_owned(), "(call $pointer_y)".to_owned(), lit(0.0)]),
+            "pointer" | "mouseMotion" => pointer_value(&n.kind, pin),
             "mouseDown" => {
                 let button = match self.setting_text(node, "button", "Left").as_str() {
                     "Left" => 0,
@@ -3947,6 +3978,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "key_down" (func $key_down (param i32 i32) (result i32)))
   (import "bayleaf" "pointer" (func $pointer (param i32) (result i32)))
   (import "bayleaf" "pointer_over_interface" (func $pointer_over_interface (result i32)))
+  (import "bayleaf" "pointer_locked" (func $pointer_locked (result i32)))
+  (import "bayleaf" "pointer_lock" (func $pointer_lock (param i32) (result i32)))
+  (import "bayleaf" "pointer_motion" (func $pointer_motion (param i32) (result i32)))
   (import "bayleaf" "mouse_down" (func $mouse_down (param i32) (result i32)))
   (import "bayleaf" "self_handle" (func $self_handle (result i32)))
   (import "bayleaf" "find" (func $find (param i32 i32) (result i32)))
@@ -4066,6 +4100,8 @@ const PRELUDE: &str = r#"(module
   (func $pointer_inside (result i32) (call $pointer (i32.const 40)))
   (func $pointer_x (result f32) (drop (call $pointer (i32.const 40))) (f32.load (i32.const 40)))
   (func $pointer_y (result f32) (drop (call $pointer (i32.const 40))) (f32.load (i32.const 44)))
+  (func $motion_x (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 40)))
+  (func $motion_y (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 44)))
   ;; Transform value i of the object with handle h (0: none, which stops the script with a reason).
   (func $t_of (param $h i32) (param $i i32) (result f32)
     (call $transform_get_of (local.get $h) (i32.const 0))

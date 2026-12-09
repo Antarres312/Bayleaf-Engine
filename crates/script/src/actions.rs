@@ -27,7 +27,7 @@ pub const PRESSED: i32 = 2;
 /// [`InputState::state`]: the action came up in this step.
 pub const RELEASED: i32 = 4;
 
-const BINDING_FORMS: &str = "write key:NAME, mouse:Left, mouse:MoveX+, pad:BUTTON or axis:AXIS+ / axis:AXIS-";
+const BINDING_FORMS: &str = "write key:NAME, mouse:Left, mouse:MoveX+, mouse:DeltaX, pad:BUTTON or axis:AXIS+ / axis:AXIS-";
 
 /// One way to press an action.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,11 +44,14 @@ pub enum Binding {
     Motion(u8, bool),
     /// The mouse wheel turning one way in a step: `true` up.
     Wheel(bool),
+    /// The mouse itself moving along X (0) or Y (1), signed and unclamped, in about pixels: what a
+    /// locked pointer looks around by.
+    Delta(u8),
 }
 
 impl Binding {
     /// Reads `key:W`, `mouse:Left`, `mouse:MoveX+` (the pointer moving right; `MoveY-` down),
-    /// `mouse:WheelUp` / `mouse:WheelDown`, `pad:South`
+    /// `mouse:DeltaX` / `mouse:DeltaY`, `mouse:WheelUp` / `mouse:WheelDown`, `pad:South`
     /// or `axis:LeftX+` / `axis:LeftY-`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let (kind, name) = text.split_once(':').ok_or_else(|| format!("{text:?}: {BINDING_FORMS}"))?;
@@ -64,8 +67,10 @@ impl Binding {
                 "MoveY-" => Ok(Binding::Motion(1, false)),
                 "WheelUp" => Ok(Binding::Wheel(true)),
                 "WheelDown" => Ok(Binding::Wheel(false)),
+                "DeltaX" => Ok(Binding::Delta(0)),
+                "DeltaY" => Ok(Binding::Delta(1)),
                 _ => Err(format!(
-                    "{text:?}: the mouse buttons are Left, Right and Middle, its movement MoveX+, MoveX-, MoveY+ and MoveY-, and its wheel WheelUp and WheelDown"
+                    "{text:?}: the mouse buttons are Left, Right and Middle, its movement MoveX+, MoveX-, MoveY+ and MoveY- (or DeltaX and DeltaY, signed), and its wheel WheelUp and WheelDown"
                 )),
             },
             "pad" => PAD_BUTTONS
@@ -88,7 +93,8 @@ impl Binding {
         }
     }
 
-    /// How far this binding is pressed now, from 0 to 1.
+    /// How far this binding is pressed now, from 0 to 1; a `Delta` binding reads the mouse's own
+    /// motion instead, signed and unclamped.
     pub fn value(&self, input: &Input) -> f32 {
         match self {
             Binding::Key(name) => f32::from(u8::from(input.keys.contains(name))),
@@ -104,6 +110,7 @@ impl Binding {
                 let turned = if *up { input.wheel } else { -input.wheel };
                 f32::from(u8::from(turned > 0.0))
             }
+            Binding::Delta(axis) => input.motion_raw.get(usize::from(*axis)).copied().filter(|v| v.is_finite()).unwrap_or(0.0),
         }
     }
 
@@ -151,7 +158,8 @@ impl Action {
 
     /// The strongest of its bindings, 0 to 1.
     fn raw(&self, input: &Input) -> f32 {
-        self.bindings.iter().map(|b| b.value(input)).fold(0.0, f32::max)
+        // The binding that reads farthest from 0: the most pressed, or a mouse delta either way.
+        self.bindings.iter().map(|b| b.value(input)).fold(0.0, |far, v| if v.abs() > far.abs() { v } else { far })
     }
 }
 
@@ -300,7 +308,9 @@ impl InputState {
     /// go by at once). Zeros for an action of an inactive map or an unknown one.
     pub fn turn(&self, name: &str, input: &Input) -> (f32, f32) {
         let Some(action) = self.maps.find(&self.active, name) else { return (0.0, 0.0) };
-        let (moves, presses): (Vec<&Binding>, Vec<&Binding>) = action.bindings.iter().partition(|b| matches!(b, Binding::Motion(..)));
+        // A mouse delta is for scripts: it neither presses nor moves the view here.
+        let bindings = action.bindings.iter().filter(|b| !matches!(b, Binding::Delta(..)));
+        let (moves, presses): (Vec<&Binding>, Vec<&Binding>) = bindings.partition(|b| matches!(b, Binding::Motion(..)));
         let pressed = presses.iter().map(|b| b.value(input)).fold(0.0, f32::max);
         (pressed, moves.iter().map(|b| b.moved(input)).sum())
     }
@@ -441,6 +451,24 @@ mod tests {
         assert!(state.value("MoveRight", &lean(0.6)) > 0.4 && state.value("MoveRight", &lean(-0.6)) == 0.0, "only the bound direction");
         assert!(Binding::parse("pad:Jump").is_err());
         assert!(Binding::parse("axis:LeftX").is_err(), "a direction is needed");
+    }
+
+    #[test]
+    fn a_mouse_delta_reads_the_mouse_signed_and_unclamped_and_turns_no_view() {
+        let maps = InputMaps::new(
+            &[("Player".to_owned(), vec![("Look".to_owned(), ActionKind::Value, vec!["mouse:DeltaX".to_owned(), "axis:RightX+".to_owned()])])],
+            "",
+        )
+        .unwrap();
+        let state = InputState::new(Arc::new(maps));
+        let moved = |x: f32| Input { motion_raw: [x, 7.0], pad: Some(Pad { axes: [0.0, 0.0, 0.5, 0.0, 0.0, 0.0], buttons: 0 }), ..Input::default() };
+        assert_eq!(state.value("Look", &moved(-40.0)), -40.0, "leftward, past 1, beats the stick's lean");
+        assert_eq!(state.value("Look", &moved(25.0)), 25.0);
+        let leaned = state.value("Look", &moved(0.0));
+        assert!(leaned > 0.0 && leaned < 1.0, "with the mouse still, the stick reads: {leaned}");
+        assert_eq!(Binding::parse("mouse:DeltaY").unwrap().value(&moved(0.0)), 7.0, "DeltaY reads Y");
+        assert!(state.turn("Look", &moved(25.0)).0 < 1.0, "a delta presses no view turn: only the stick does");
+        assert!(Binding::parse("mouse:DeltaZ").is_err());
     }
 
     #[test]

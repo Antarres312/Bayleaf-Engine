@@ -37,11 +37,20 @@ pub(crate) struct GameView {
     pub size: Option<(u32, u32)>,
     /// The Frame Readout over the picture: its rows and the numbers shown.
     pub readout: crate::frame_readout::FrameReadout,
+    /// The pointer as the game locked it: held while the view has the focus.
+    pub pointer_lock: crate::pointer_lock::PointerLock,
 }
 
 impl Default for GameView {
     fn default() -> Self {
-        Self { gpu: None, show_state: true, saved: None, size: None, readout: crate::frame_readout::FrameReadout::default() }
+        Self {
+            gpu: None,
+            show_state: true,
+            saved: None,
+            size: None,
+            readout: crate::frame_readout::FrameReadout::default(),
+            pointer_lock: crate::pointer_lock::PointerLock::default(),
+        }
     }
 }
 
@@ -194,6 +203,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         if pointer.is_some() && !over_interface {
             editor.session.add_wheel(ui.input(crate::wheel_notches));
         }
+        // A pointer the game locked is held while the view has the focus.
+        view.pointer_lock.hold(ui.ctx(), &mut editor.session, response.rect, response.has_focus(), pointer.is_some());
         ui.ctx().request_repaint();
     } else {
         // Before play the view shows where the game starts; say how to run it.

@@ -22,7 +22,7 @@ Rules every fix follows:
 
 | # | Gap | Fix | Size or state |
 |---|---|---|---|
-| 1 | No pointer lock, no raw mouse motion | Pointer lock in play mode and the player; unclamped motion in the ABI | Medium |
+| 1 | No pointer lock, no raw mouse motion | Pointer lock in play mode and the player; unclamped motion in the ABI | Done |
 | 2 | Shift, Ctrl and Alt cannot be bound | Add the modifiers to the held keys | Done |
 | 3 | Actions do not say pressed, held, released | `action_state` import: three bits, whatever the kind | Done |
 | 4 | No mouse wheel | `mouse:WheelUp` / `WheelDown` bindings and a `wheel` import | Done |
@@ -68,6 +68,13 @@ edge of the view.
 3. The movement bindings keep their 0..1 meaning, since they are documented that way. Add
    `mouse:DeltaX` and `mouse:DeltaY` for a `value` action that reads the raw motion signed and
    unclamped, scaled so 1 is one point. This lets visual scripts look around without a new node.
+
+**Done.** `pointer_lock`, `pointer_locked` and `pointer_motion`; the SDK's `set_pointer_lock`,
+`pointer_locked` and `pointer_motion`; the `mouse:DeltaX` / `mouse:DeltaY` bindings; visual nodes
+Lock Pointer and Mouse Motion. `bayleaf_ui_egui::pointer_lock` holds the pointer for the editor's
+Game view (while it has the focus) and the player, and keeps the Esc that freed it from the game.
+While locked, the movement bindings and Player Control follow the mouse's own motion. `play.input`
+takes `motion` and `locked`, and `play.status` says `pointerLock`, so agents can do the same.
 
 **Tests.**
 - `actions.rs`: a delta binding reads beyond 1 and keeps its sign.

@@ -320,6 +320,24 @@ pub fn pointer_over_interface() -> bool {
     abi::pointer_over_interface()
 }
 
+/// Asks to lock the pointer to the game (hidden and held, for looking around by the mouse) or to
+/// free it, after this step. The editor holds it only while the Game view has the focus; Esc always
+/// frees it, and the game has to ask again. False when this call already asked too much.
+pub fn set_pointer_lock(on: bool) -> bool {
+    abi::pointer_lock(on)
+}
+
+/// True while the pointer is locked to the game (as the step began).
+pub fn pointer_locked() -> bool {
+    abi::pointer_locked()
+}
+
+/// How far the mouse itself moved since the last step, in about pixels (+Y up): unclamped, and
+/// also while the pointer is locked. Zeros while the pointer is outside the view and not locked.
+pub fn pointer_motion() -> [f32; 2] {
+    abi::pointer_motion()
+}
+
 /// True while the mouse button is held.
 pub fn mouse_down(button: Button) -> bool {
     abi::mouse_down(button as i32)

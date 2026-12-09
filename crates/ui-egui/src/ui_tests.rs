@@ -5610,6 +5610,68 @@ fn f1_opens_the_editor_guide() {
 }
 
 #[test]
+fn with_a_gpu_a_locked_pointer_is_held_by_the_focused_game_view_and_esc_frees_it() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-pointer-lock-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    // Asks for the lock once; keeps whether it is locked, and counts the steps Escape is held for.
+    let locker = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "pointer_lock" (func $lock (param i32) (result i32)))
+            (import "bayleaf" "pointer_locked" (func $locked (result i32)))
+            (import "bayleaf" "key_down" (func $key (param i32 i32) (result i32)))
+            (import "bayleaf" "state_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "locked")
+            (data (i32.const 120) "Escape")
+            (global $asked (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $asked)) (then (global.set $asked (i32.const 1)) (drop (call $lock (i32.const 1)))))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 6) (f64.convert_i32_u (call $locked))))
+              (if (call $key (i32.const 120) (i32.const 6))
+                (then
+                  (drop (call $get (i32.const 0) (i32.const 0) (i32.const 120) (i32.const 6) (i32.const 200)))
+                  (drop (call $set (i32.const 0) (i32.const 0) (i32.const 120) (i32.const 6) (f64.add (f64.load (i32.const 200)) (f64.const 1))))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("locker.wasm"), locker).unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Looker", "components": { "scripts": [{ "module": "locker.wasm" }] } }), None);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let value = |harness: &Harness<'static, Editor>, name: &str| harness.state().session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(0.0);
+    let held = |harness: &Harness<'static, Editor>| harness.state().game_view.pointer_lock.is_held();
+    assert!(harness.state().session.pointer_lock_wanted(), "the game asked for the lock");
+    assert!(!held(&harness) && value(&harness, "locked") == 0.0, "the view does not have the focus yet");
+
+    // A click gives the view the focus, and it holds the pointer.
+    harness.get_by_label("Game view, playing").click();
+    harness.run_steps(4);
+    assert!(held(&harness) && value(&harness, "locked") == 1.0, "the focused view holds it, and the game reads it");
+
+    // Tab still moves the focus away, and the pointer goes with it; the game still wants it.
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert!(!harness.get_by_label("Game view, playing").is_focused(), "the focus left the view");
+    assert!(!held(&harness) && value(&harness, "locked") == 0.0, "away from the view, the pointer is free");
+    assert!(harness.state().session.pointer_lock_wanted());
+
+    // Back in the view, Esc frees it for good; the game never sees that Esc.
+    harness.get_by_label("Game view, playing").click();
+    harness.run_steps(4);
+    assert!(held(&harness));
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(!held(&harness) && !harness.state().session.pointer_lock_wanted(), "Esc frees the pointer");
+    assert_eq!(value(&harness, "locked"), 0.0, "the game reads it free");
+    assert_eq!(value(&harness, "Escape"), 0.0, "the Esc that freed it is not the game's");
+    harness.state_mut().dispatch("play.stop", &json!({}), None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn shift_ctrl_and_alt_reach_the_game_as_held_keys() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-modifiers-{}", std::process::id()));

@@ -1875,6 +1875,78 @@ fn action_reader(pairs: &[(&str, &str)]) -> Vec<u8> {
 }
 
 #[test]
+fn a_game_locks_the_pointer_and_looks_around_by_the_mouse_until_it_is_freed() {
+    // The script asks for the lock once, then keeps what it reads: the movement binding "turn",
+    // the mouse delta binding "look", whether the pointer is locked, and the mouse's Y motion.
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "pointer_lock" (func $lock (param i32) (result i32)))
+            (import "bayleaf" "pointer_locked" (func $locked (result i32)))
+            (import "bayleaf" "pointer_motion" (func $motion (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "Turn") (data (i32.const 110) "turn")
+            (data (i32.const 120) "Look") (data (i32.const 130) "look")
+            (data (i32.const 140) "locked") (data (i32.const 150) "my")
+            (global $asked (mut i32) (i32.const 0))
+            (func $keep (param $at i32) (param $len i32) (param $v f64)
+              (drop (call $set (i32.const 0) (i32.const 0) (local.get $at) (local.get $len) (local.get $v))))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $asked)) (then (global.set $asked (i32.const 1)) (drop (call $lock (i32.const 1)))))
+              (call $keep (i32.const 110) (i32.const 4) (f64.promote_f32 (call $action (i32.const 100) (i32.const 4))))
+              (call $keep (i32.const 130) (i32.const 4) (f64.promote_f32 (call $action (i32.const 120) (i32.const 4))))
+              (call $keep (i32.const 140) (i32.const 6) (f64.convert_i32_u (call $locked)))
+              (drop (call $motion (i32.const 200)))
+              (call $keep (i32.const 150) (i32.const 2) (f64.promote_f32 (f32.load (i32.const 204))))))"#,
+    )
+    .unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-pointer-lock-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let look = json!({"start": "", "maps": [{"name": "Look", "actions": [
+        {"name": "Turn", "kind": "value", "bindings": ["mouse:MoveX+"]},
+        {"name": "Look", "kind": "value", "bindings": ["mouse:DeltaX"]}
+    ]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "input/look.binput", "asset": look})).unwrap();
+    std::fs::write(dir.join("look.wasm"), module).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Looker", "components": {"scripts": [{"module": "look.wasm"}], "inputMap": {"asset": "input/look.binput", "start": ""}}}),
+    );
+    let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
+    let asked = |registry: &CommandRegistry, session: &mut Session| registry.execute(session, "play.status", &Value::Null).unwrap()["pointerLock"] == true;
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert!(asked(&registry, &mut session), "the game asked to lock the pointer");
+    assert_eq!(game(&session, "locked"), 0.0, "not held until a view holds it");
+
+    // Held, the pointer stays put: the mouse's own motion turns and looks.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "locked": true, "motion": [30, -10]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "locked"), 1.0);
+    assert_eq!((game(&session, "look"), game(&session, "my")), (30.0, -10.0), "the mouse's own motion, signed and unclamped");
+    assert!(game(&session, "turn") > 0.0, "the movement bindings follow the mouse while the pointer is held");
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "look"), 0.0, "each step takes what moved since the one before");
+
+    // Esc frees it: the game reads it free from the next step and must ask again.
+    session.release_pointer_lock();
+    assert!(!asked(&registry, &mut session));
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "motion": [30, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "locked"), 0.0);
+    assert_eq!(game(&session, "turn"), 0.0, "free and outside the view, the pointer turns nothing");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn input_maps_answer_per_object_count_triggers_once_and_switch() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

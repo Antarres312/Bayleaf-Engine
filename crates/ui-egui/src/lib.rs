@@ -37,6 +37,7 @@ mod interface_view;
 mod markdown_view;
 mod new_project_window;
 pub mod personalization;
+pub mod pointer_lock;
 mod profiler_view;
 mod project;
 mod project_settings;
@@ -550,6 +551,9 @@ impl Editor {
 
     /// In play mode: passes the held keys to the scripts and advances the simulation by one frame.
     fn run_play_frame(&mut self, ctx: &egui::Context) {
+        // Keys typed into a text field are not game input; Esc frees a pointer the game locked.
+        let mut keys = if self.session.is_playing() && !ctx.text_edit_focused() { ctx.input(held_keys) } else { Default::default() };
+        self.game_view.pointer_lock.begin_frame(ctx, &mut self.session, &mut keys);
         if !self.session.is_playing() {
             // Outside play mode only the animation previews move.
             if self.session.animation_previewing() {
@@ -558,8 +562,6 @@ impl Editor {
             }
             return;
         }
-        // Keys typed into a text field are not game input.
-        let keys = if ctx.text_edit_focused() { Default::default() } else { ctx.input(held_keys) };
         self.session.set_keys(keys);
         #[cfg(test)]
         let pad = self.pad_for_tests.or_else(|| self.gamepads.read());

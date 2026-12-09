@@ -316,7 +316,7 @@
     "label": "Set Held Keys",
     "menu": "",
     "shortcut": "",
-    "params": "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up)}; what scripts see as held, until the next call or the next editor frame",
+    "params": "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game}; what scripts see as held, until the next call or the next editor frame",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -429,7 +429,7 @@
     "label": "Play Status",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {playing, paused, time, scripts, running, console}",
+    "params": "none; returns {playing, paused, time, scripts, running, particles, pointerLock (the game asked to lock the pointer), console}",
     "prompt": "none",
     "enabled": true
   },

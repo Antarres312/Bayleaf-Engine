@@ -2273,6 +2273,22 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(i32::from(gravity != [0.0; 3]))
         })?;
         linker.func_wrap("bayleaf", "pointer_over_interface", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.over_interface) })?;
+        linker.func_wrap("bayleaf", "pointer_locked", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pointer_locked) })?;
+        linker.func_wrap("bayleaf", "pointer_lock", |mut caller: Caller<'_, HostState>, on: i32| -> i32 {
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return 0;
+            }
+            let by = state.object;
+            state.requests.push(Request::PointerLock { by, on: on != 0 });
+            1
+        })?;
+        linker.func_wrap("bayleaf", "pointer_motion", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
+            let (motion, locked) = (caller.data().input.motion_raw, caller.data().input.pointer_locked);
+            let bytes: Vec<u8> = motion.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "pointer_motion")?;
+            Ok(i32::from(locked))
+        })?;
         // Power for visual scripts, which WebAssembly has no instruction for.
         linker.func_wrap("bayleaf", "math_pow", |_: Caller<'_, HostState>, base: f32, exponent: f32| -> f32 { base.powf(exponent) })?;
         linker.func_wrap("bayleaf", "mouse_down", |caller: Caller<'_, HostState>, button: i32| -> i32 {

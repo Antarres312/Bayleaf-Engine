@@ -63,6 +63,8 @@ pub(crate) struct Play {
     pub(crate) lighting: Option<std::sync::Arc<bayleaf_scene::lighting::Lighting>>,
     /// Where the pointer was at the last step, for how far it moved since (mouse movement bindings).
     pointer_before: Option<[f32; 2]>,
+    /// The game asked to lock the pointer and was not freed since (Esc).
+    pub(crate) pointer_lock: bool,
     /// The following camera's heading (Player Control), degrees about Y; `None` while nothing follows.
     #[cfg(feature = "gameplay")]
     follow_heading: Option<f32>,
@@ -119,7 +121,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Held Keys",
             menu: "",
             shortcut: "",
-            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up)}; what scripts see as held, until the next call or the next editor frame",
+            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game}; what scripts see as held, until the next call or the next editor frame",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: playing,
@@ -255,7 +257,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Play Status",
             menu: "",
             shortcut: "",
-            params: "none; returns {playing, paused, time, scripts, running, console}",
+            params: "none; returns {playing, paused, time, scripts, running, particles, pointerLock (the game asked to lock the pointer), console}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -400,6 +402,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         #[cfg(feature = "audio")]
         audio: Some(sound_open.0),
         pointer_before: None,
+        pointer_lock: false,
         #[cfg(feature = "gameplay")]
         follow_heading: None,
     });
@@ -765,6 +768,12 @@ struct InputParams {
     /// Mouse wheel notches turned since the last step, +up.
     #[serde(default)]
     wheel: f32,
+    /// The mouse's own motion since the last step, about pixels, +Y up.
+    #[serde(default)]
+    motion: [f32; 2],
+    /// Whether the pointer is locked to the game (as the editor or player holds it).
+    #[serde(default)]
+    locked: bool,
 }
 
 #[derive(Deserialize)]
@@ -787,6 +796,9 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if !p.wheel.is_finite() {
         return Err(CommandError::BadParams("wheel must be a finite number".to_owned()));
     }
+    if !p.motion.iter().all(|v| v.is_finite()) {
+        return Err(CommandError::BadParams("motion must be two finite numbers".to_owned()));
+    }
     let pad = match p.pad {
         Some(pad) => {
             let mut bits = 0u32;
@@ -805,6 +817,9 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.set_keys(p.keys.into_iter().collect());
     session.set_pointer(p.pointer.map(|p| p.map(|c| c.clamp(-1.0, 1.0))), p.buttons & 0b111);
     session.add_wheel(p.wheel);
+    session.set_pointer_locked(p.locked);
+    // As over a view 1000 points square.
+    session.add_mouse_motion(p.motion, [1000.0; 2]);
     Ok(json!({}))
 }
 
@@ -819,6 +834,7 @@ fn status(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
         "scripts": scripts,
         "running": running,
         "particles": session.play.as_ref().map_or(0, |p| p.particles.count(None)),
+        "pointerLock": session.pointer_lock_wanted(),
         "console": tail,
     }))
 }
@@ -852,15 +868,18 @@ fn timed<T>(session: &mut Session, part: crate::profiler::Part, run: impl FnOnce
 fn with_motion(session: &mut Session) -> std::sync::Arc<bayleaf_script::Input> {
     let input = std::sync::Arc::clone(&session.input);
     let wheel = std::mem::take(&mut session.wheel);
+    let (motion_raw, across) = std::mem::take(&mut session.mouse_moved);
     let Some(play) = session.play.as_mut() else { return input };
-    let motion = match (input.pointer, std::mem::replace(&mut play.pointer_before, input.pointer)) {
+    let pointed = match (input.pointer, std::mem::replace(&mut play.pointer_before, input.pointer)) {
         (Some(now), Some(before)) => [now[0] - before[0], now[1] - before[1]],
         _ => [0.0; 2],
     };
-    if motion == input.motion && wheel == input.wheel {
+    // A locked pointer stays put: the mouse's own motion moves the movement bindings instead.
+    let motion = if input.pointer_locked { across } else { pointed };
+    if motion == input.motion && wheel == input.wheel && motion_raw == input.motion_raw {
         return input;
     }
-    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, ..(*input).clone() })
+    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, motion_raw, ..(*input).clone() })
 }
 
 fn step_parts(session: &mut Session, dt: f32) {
@@ -1045,6 +1064,14 @@ fn apply_requests(session: &mut Session) {
                     None
                 };
             }),
+            Request::PointerLock { on, .. } => {
+                if let Some(play) = session.play.as_mut() {
+                    play.pointer_lock = on;
+                }
+                if !on {
+                    session.set_pointer_locked(false);
+                }
+            }
             Request::Particles { object, action, .. } => {
                 let Some(play) = session.play.as_mut() else { continue };
                 match action {

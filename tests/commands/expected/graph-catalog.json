@@ -2910,6 +2910,52 @@
         },
         {
           "category": "Inputs",
+          "description": "How far the mouse itself moved since the last step, in about pixels (x right, y up): unclamped, and also while the pointer is locked; and whether it is locked.",
+          "inputs": [],
+          "kind": "mouseMotion",
+          "label": "Mouse Motion",
+          "outputs": [
+            {
+              "label": "Motion",
+              "name": "motion",
+              "type": "vec3"
+            },
+            {
+              "label": "Pointer Locked",
+              "name": "locked",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "Locks the pointer to the game (hidden and held, for looking around by the mouse), or frees it when Locked is off, after this step. The editor holds it only while the Game view has the focus; Esc always frees it, and the game has to ask again.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Locked",
+              "name": "locked",
+              "type": "bool"
+            }
+          ],
+          "kind": "lockPointer",
+          "label": "Lock Pointer",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
           "description": "True while the mouse button (Left, Right or Middle) is held.",
           "inputs": [],
           "kind": "mouseDown",

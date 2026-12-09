@@ -22,6 +22,9 @@ mod raw {
         pub fn pointer(out: *mut f32) -> i32;
         pub fn mouse_down(button: i32) -> i32;
         pub fn pointer_over_interface() -> i32;
+        pub fn pointer_locked() -> i32;
+        pub fn pointer_lock(on: i32) -> i32;
+        pub fn pointer_motion(out: *mut f32) -> i32;
         pub fn wheel() -> f32;
         pub fn gravity(out: *mut f32) -> i32;
         pub fn self_handle() -> i32;
@@ -385,6 +388,22 @@ mod raw {
     }
     pub unsafe fn pointer_over_interface() -> i32 {
         plain("pointer_over_interface", &[])
+    }
+    pub unsafe fn pointer_locked() -> i32 {
+        plain("pointer_locked", &[])
+    }
+    pub unsafe fn pointer_lock(on: i32) -> i32 {
+        plain("pointer_lock", &[I32(on)])
+    }
+    pub unsafe fn pointer_motion(out: *mut f32) -> i32 {
+        let (locked, data) = run(|x| {
+            let (locked, data) = with_out::<f32>("pointer_motion", &[], 2, x)?;
+            Some((locked.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 2 f32.
+        unsafe { numbers_out(out, &data) };
+        locked
     }
     pub unsafe fn self_handle() -> i32 {
         plain("self_handle", &[])
@@ -1229,6 +1248,26 @@ pub(crate) fn pointer_over_interface() -> bool {
     crate::batch::sync();
     // SAFETY: no arguments; a plain number out.
     unsafe { raw::pointer_over_interface() != 0 }
+}
+
+pub(crate) fn pointer_locked() -> bool {
+    crate::batch::sync();
+    // SAFETY: no arguments; a plain number out.
+    unsafe { raw::pointer_locked() != 0 }
+}
+
+pub(crate) fn pointer_lock(on: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::pointer_lock(i32::from(on)) != 0 }
+}
+
+pub(crate) fn pointer_motion() -> [f32; 2] {
+    crate::batch::sync();
+    let mut out = [0.0f32; 2];
+    // SAFETY: `out` has room for the 2 f32 the host writes.
+    unsafe { raw::pointer_motion(out.as_mut_ptr()) };
+    out
 }
 
 pub(crate) fn mouse_down(button: i32) -> bool {

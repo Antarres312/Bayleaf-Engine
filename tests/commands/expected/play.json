@@ -5,6 +5,7 @@
       "particles": 0,
       "paused": false,
       "playing": false,
+      "pointerLock": false,
       "running": 0,
       "scripts": 0,
       "time": 0.0
@@ -27,6 +28,7 @@
       "particles": 0,
       "paused": false,
       "playing": true,
+      "pointerLock": false,
       "running": 0,
       "scripts": 0,
       "time": 0.0
@@ -183,6 +185,7 @@
       "particles": 0,
       "paused": false,
       "playing": false,
+      "pointerLock": false,
       "running": 0,
       "scripts": 0,
       "time": 0.0
