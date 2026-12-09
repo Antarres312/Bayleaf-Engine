@@ -885,70 +885,21 @@ fn player_program(session: &Session, given: Option<&Path>) -> Result<PathBuf, Co
     }
 }
 
-/// File extensions a scene or prefab may name a file of the project by.
-const REFERENCED_EXTENSIONS: &[&str] = &[
-    "bscene",
-    "bui",
-    "blight",
-    "bpost",
-    "bprefab",
-    "bmaterial",
-    "bscript",
-    "banim",
-    "bbehaviour",
-    "wasm",
-    "binput",
-    "bdata",
-    "glb",
-    "gltf",
-    "obj",
-    "fbx",
-    "png",
-    "jpg",
-    "jpeg",
-    "exr",
-    "wav",
-    "flac",
-    "ogg",
-    "mp3",
-    "aif",
-    "aiff",
-    "opus",
-    "m4a",
-    "aac",
-];
-
-/// Every text in a scene file's components that names a project file, by its extension.
-fn referenced_files(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(text) => {
-            let lower = text.to_ascii_lowercase();
-            if !text.is_empty() && REFERENCED_EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}"))) {
-                out.push(text.clone());
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|v| referenced_files(v, out)),
-        Value::Object(map) => map.values().for_each(|v| referenced_files(v, out)),
-        _ => {}
-    }
-}
-
 /// What a scene or prefab file of the project needs: the files it names that are not there, and, for
 /// the web, what does not work in a browser.
 fn scene_findings(session: &Session, project: &Path, path: &Path, shown: &str, platform: Platform) -> Vec<(Severity, String)> {
     let Some(value) = std::fs::read_to_string(project.join(path)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
         return vec![(Severity::Error, format!("{shown} cannot be read."))];
     };
-    let mut named = Vec::new();
-    referenced_files(&value["objects"], &mut named);
-    // A scene's settings name its lighting asset.
-    referenced_files(&value["settings"], &mut named);
-    named.sort();
-    named.dedup();
-    let mut findings: Vec<(Severity, String)> = named
-        .into_iter()
-        .filter(|n| !project.join(n).is_file())
-        .map(|missing| (Severity::Error, format!("{shown} uses {missing}, which is not in the project.")))
+    // What it uses, through the files it names and those they name in turn (`crate::uses`).
+    let walked = crate::uses::walk(project, &[slashed(path)], |_| true);
+    let mut findings: Vec<(Severity, String)> = walked
+        .missing
+        .iter()
+        .map(|missing| {
+            let through = if missing.by == slashed(path) { String::new() } else { format!(" (through {})", missing.by) };
+            (Severity::Error, format!("{shown} uses {}{through}, which is not in the project.", missing.file))
+        })
         .collect();
     let streamed = <bayleaf_scene::components::StreamedArea as bayleaf_scene::components::SceneComponent>::NAME;
     if platform == Platform::Web && names_key(&value["objects"], streamed) {
