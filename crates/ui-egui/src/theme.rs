@@ -225,8 +225,38 @@ pub(crate) fn section(t: &Tokens) -> egui::Frame {
 
 /// A group of settings under a heading, through the Craft apps' shared section
 /// (`craft_ui::layout::Section`), framed like an inspector section. It fills the width.
-pub(crate) fn headed(t: &Tokens, heading: &str) -> craft_ui::layout::Section {
-    craft_ui::layout::Section::new(section(t)).heading(egui::RichText::new(crate::i18n::tl(heading)).strong())
+pub(crate) fn headed<'a>(t: &Tokens, heading: &'a str) -> Headed<'a> {
+    Headed { frame: section(t), heading: crate::i18n::tl(heading), about: None }
+}
+
+/// A section from [`headed`], with an optional "i" after its heading.
+pub(crate) struct Headed<'a> {
+    frame: egui::Frame,
+    heading: &'a str,
+    about: Option<String>,
+}
+
+impl Headed<'_> {
+    /// An explanation of the section (already translated), behind an "i" after its heading.
+    pub(crate) fn about(mut self, text: impl Into<String>) -> Self {
+        self.about = Some(text.into());
+        self
+    }
+
+    pub(crate) fn show<R>(self, ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+        let section = craft_ui::layout::Section::new(self.frame);
+        let Some(about) = self.about else {
+            return section.heading(egui::RichText::new(self.heading).strong()).show(ui, add_contents);
+        };
+        section.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label(egui::RichText::new(self.heading).strong());
+                label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, ui.is_enabled(), self.heading));
+                crate::hint::info(ui, self.heading, &about);
+            });
+            add_contents(ui)
+        })
+    }
 }
 
 fn style(t: &Tokens, dark: bool) -> egui::Style {

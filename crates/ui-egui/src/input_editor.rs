@@ -89,15 +89,11 @@ enum Change {
 pub(crate) fn show(ui: &mut egui::Ui, draft: &mut Draft) -> Option<InputAsset> {
     let t = theme::tokens(ui);
     let mut changed = false;
-    ui.label(egui::RichText::new(tl("Maps")).small().color(t.text_muted));
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(tl("Each map holds its actions; one map is active at a time. Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map. Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), pad:South, axis:LeftX+, separated by commas."))
-                .small()
-                .color(t.text_muted),
-        )
-        .wrap(),
-    );
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tl("Maps")).small().color(t.text_muted));
+        let about = format!("{}\n\n{}", tl("Each map holds its actions; one map is active at a time. Code and visual scripts name an action Map/Action (Player/Jump), or just Jump for the active map. Bindings: key:W, mouse:Left, mouse:MoveX+ (the pointer moving right), pad:South, axis:LeftX+, separated by commas."), crate::hint::see_guide());
+        crate::hint::info(ui, tl("Maps"), &about);
+    });
     ui.add_space(theme::GAP);
     changed |= start_row(ui, t, draft);
     ui.add_space(theme::GAP);

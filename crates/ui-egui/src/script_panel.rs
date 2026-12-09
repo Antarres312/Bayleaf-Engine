@@ -55,14 +55,7 @@ fn place(editor: &mut Editor, kind: &str, at: [f32; 2], name: &str) {
 fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
     theme::headed(t, "Variables").show(ui, |ui| {
         if graph.variables.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("Numbers, whole numbers, vectors, true/false, text, objects and colours this script keeps, per object."))
-                        .small()
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
+            crate::hint::info(ui, tl("Variables"), tl("Numbers, whole numbers, vectors, true/false, text, objects and colours this script keeps, per object."));
         }
         for variable in &graph.variables {
             ui.push_id(("variable", &variable.name), |ui| {
@@ -245,12 +238,7 @@ fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
 fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
     theme::headed(t, "Properties").show(ui, |ui| {
         if graph.properties.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("Values set per object in the Inspector: numbers, text, objects and more.")).small().color(t.text_muted),
-                )
-                .wrap(),
-            );
+            crate::hint::info(ui, tl("Properties"), tl("Values set per object in the Inspector: numbers, text, objects and more."));
         }
         for property in &graph.properties {
             ui.push_id(("property", &property.name), |ui| {
@@ -368,10 +356,7 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
     use bayleaf_engine::graph::{Function, Param};
     theme::headed(t, "Functions").show(ui, |ui| {
         if graph.functions.is_empty() {
-            ui.add(
-                egui::Label::new(egui::RichText::new(tl("Actions this script runs from several places, with inputs and outputs.")).small().color(t.text_muted))
-                    .wrap(),
-            );
+            crate::hint::info(ui, tl("Functions"), tl("Actions this script runs from several places, with inputs and outputs."));
         }
         for function in &graph.functions {
             ui.push_id(("function", &function.name), |ui| {
@@ -531,14 +516,7 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
     use bayleaf_engine::graph::Param;
     theme::headed(t, "Events").show(ui, |ui| {
         if graph.events.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("Named happenings with values that other scripts, the interface or this script trigger on an object."))
-                        .small()
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
+            crate::hint::info(ui, tl("Events"), tl("Named happenings with values that other scripts, the interface or this script trigger on an object."));
         }
         for event in &graph.events {
             ui.push_id(("event", &event.name), |ui| {
@@ -1021,9 +999,7 @@ fn inspector_options(
                         options.choices = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
                     }
                 });
-                ui.label(
-                    egui::RichText::new(tl("One per line: a whole number is chosen by its place (0 first), a text by its words.")).small().color(t.text_muted),
-                );
+                crate::hint::info(ui, tl("Choices"), tl("One per line: a whole number is chosen by its place (0 first), a text by its words."));
             }
         }
         show_when(ui, t, graph, property, &mut options);

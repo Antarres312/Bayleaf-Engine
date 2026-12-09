@@ -170,6 +170,7 @@ Finding nothing does not mean a name is free.
 | Sky Image, Turn, Strength (a lighting asset's panorama of the surroundings) | 2026-12-09 | Pass: generic words | Inspector, lighting asset |
 | Decal (an image laid onto the surfaces inside a box; `decal`) | 2026-12-09 | Pass: "decal" is the common word for a transfer image and the usual graphics term, not a product name | Inspector, Decal card; Add Component > Rendering |
 | Still (a Mesh's switch: it never moves, so it draws merged with still shapes like it; `mesh.still`) | 2026-12-09 | Pass: a plain word; the word other engines use for such objects ("static") was not used | Inspector, Mesh card |
+| Editor Guide (Help > Editor Guide, F1: how to work the editor, in sections), About … (the name of each "i" that holds an explanation) | 2026-12-09 | Pass: plain descriptive words | Help menu, a panel below the scene view; the "i" beside headings and fields |
 | On GPU (a Particle Emitter's switch to move and draw its particles on the GPU; `onGpu`) | 2026-12-09 | Pass: plain words for where the work runs | Inspector, Particle Emitter card |
 | Baked Light Area, Spacing, Bounces, Rays, Baked, Bake Light (a box whose light from all around is worked out ahead and kept in a `.bbake` file; `bakedLightArea`, `light.bake`) | 2026-12-09 | Pass: plain words for what it does; the names other engines give their light volumes and probes are not used | Inspector, Baked Light Area card; Object menu |
 

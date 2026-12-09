@@ -256,13 +256,6 @@ fn paint_start(painter: &egui::Painter, t: &Tokens, start: &Start, rect: egui::R
 /// Every module, each a box to tick with a line on what it adds. Ticking or reaching one shows it in
 /// the details.
 fn modules(ui: &mut egui::Ui, t: &Tokens, window: &mut NewProjectWindow) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(tl("The preset turns these on. Change them here, or later in Project Settings > Modules.")).small().color(t.text_muted),
-        )
-        .wrap(),
-    );
-    ui.add_space(theme::GAP * 2.0);
     for module in MODULES {
         let mut checked = window.modules.contains(&module.id);
         let missing: Vec<&str> =
@@ -333,11 +326,19 @@ fn details(ui: &mut egui::Ui, t: &Tokens, window: &mut NewProjectWindow) {
             ui.add_space(theme::GAP * 3.0);
             let offered = start.sample.is_some();
             let mut sample = window.sample && offered;
-            ui.add_enabled(offered, egui::Checkbox::new(&mut sample, tl("Add a sample game"))).on_disabled_hover_text(tl("This preset has no sample game"));
+            ui.horizontal(|ui| {
+                ui.add_enabled(offered, egui::Checkbox::new(&mut sample, tl("Add a sample game"))).on_disabled_hover_text(tl("This preset has no sample game"));
+                if offered {
+                    crate::hint::info(
+                        ui,
+                        tl("Add a sample game"),
+                        tl("A small game to play and take apart, in the sample folder; its scene opens first. Delete the folder when you no longer need it."),
+                    );
+                }
+            });
             if offered {
                 window.sample = sample;
             }
-            muted(ui, tl("A small game to play and take apart, in the sample folder; its scene opens first. Delete the folder when you no longer need it."));
         }
         Tab::Modules => {
             let module = window.module;

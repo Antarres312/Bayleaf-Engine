@@ -26,7 +26,9 @@ mod bounds_tool;
 pub mod gamepad;
 mod gizmo;
 mod graph_view;
+mod guide;
 mod hierarchy;
+mod hint;
 pub mod i18n;
 mod input_editor;
 mod inspector;
@@ -744,6 +746,7 @@ impl Editor {
         let mut clicked = None;
         let mut clipboard_action = None;
         let mut open_recent = None;
+        let mut open_guide = false;
         for top in top_menus {
             let items: Vec<&CommandInfo> = entries.iter().filter(|c| c.menu.split('/').next() == Some(top)).collect();
             if top == "Help" {
@@ -753,6 +756,13 @@ impl Editor {
                 continue;
             }
             ui.menu_button(crate::i18n::tc("menu", top), |ui| {
+                if top == "Help" {
+                    if ui.add(egui::Button::new(tl("Editor Guide")).shortcut_text("F1")).clicked() {
+                        open_guide = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                }
                 for entry in items {
                     let label = entry.menu.rsplit('/').next().unwrap_or(entry.label);
                     let label = crate::i18n::tid(entry.id, label);
@@ -794,6 +804,9 @@ impl Editor {
         }
         if let Some(id) = clicked {
             self.run_with_prompt(id);
+        }
+        if open_guide {
+            self.show_panel(Panel::Guide);
         }
         if let Some(path) = open_recent
             && !(self.session.is_dirty() && !confirm_discard())
@@ -1173,6 +1186,10 @@ impl Editor {
         let graph_keys = self.graph_view.focused || (self.graph_view.active && self.session.graph().is_some());
         // Likewise a file in the Project panel: Delete moves the file, not the selected object.
         let panel_keys = graph_keys || self.project.focused || keyframe_keys;
+        // F1 opens the Editor Guide.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.show_panel(Panel::Guide);
+        }
         // F2 renames the selected object in place, in the hierarchy.
         if let Some(id) = self.selected
             && !panel_keys

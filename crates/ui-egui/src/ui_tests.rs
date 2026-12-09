@@ -2825,7 +2825,7 @@ fn the_scene_s_settings_name_a_lighting_asset_the_inspector_edits() {
     // The scene's row shows its settings: the starter project's lighting asset.
     harness.get_by_label("main scene").click();
     harness.run();
-    assert!(harness.query_by_label_contains("Scene Settings").is_some());
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Heading, "Scene Settings").is_some(), "the scene's settings show");
     harness.get_by_label("Edit lighting").click();
     harness.run();
     harness.run_steps(2);
@@ -5526,4 +5526,32 @@ fn a_decal_s_card_lays_an_image_of_the_project() {
     let image = harness.state().session.scene().get::<bayleaf_engine::scene::components::Decal>(id).unwrap().image.clone();
     assert_eq!(image, "mark.png", "the chosen image is the decal's");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_info_icon_is_named_holds_its_explanation_and_opens_by_keyboard() {
+    let mut harness = harness();
+    harness.run();
+    let controls = "Drag: select an area";
+    assert!(harness.query_by_label_contains(controls).is_none(), "the scene view's controls are not on screen");
+    let described = egui_kittest::kittest::By::new()
+        .predicate(|n| n.label().as_deref() == Some("About Scene view controls") && n.description().is_some_and(|d| d.contains(controls)));
+    assert!(harness.query_all(described).next().is_some(), "screen readers hear the explanation");
+    harness.get_by_label("About Scene view controls").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label_contains(controls).is_some(), "Enter on the icon opens the explanation");
+}
+
+#[test]
+fn f1_opens_the_editor_guide() {
+    let mut harness = harness();
+    crate::dock::set_open(&mut harness.state_mut().dock, crate::Panel::Guide, false);
+    harness.run();
+    assert!(harness.query_by_label("Snapping").is_none(), "closed, the guide shows nothing");
+    harness.key_press(egui::Key::F1);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Editor Guide").next().is_some(), "the guide opens as a panel");
+    assert!(harness.query_by_label("Snapping").is_some(), "with its sections");
 }

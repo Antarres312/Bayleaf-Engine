@@ -22,57 +22,53 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let post_current = editor.session.scene().settings().post_processing.clone();
     let post_files = editor.project.post_files();
     let (mut post_chosen, mut post_edit, mut post_make) = (None, false, false);
-    theme::headed(t, "Scene Settings").show(ui, |ui| {
-        row(ui, t, "Lighting", |ui, label, width| {
-            ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if current.is_empty() {
-                    let button = ui.button(tl("New")).on_hover_text(tl("Make a lighting asset beside the scene and use it"));
-                    ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tl("New lighting")));
-                    make = button.clicked();
-                } else {
-                    let button = ui.button(tl("Edit")).on_hover_text(tl("Show it in the Inspector to change it"));
-                    ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tl("Edit lighting")));
-                    edit = button.clicked();
-                }
-                let shown = if current.is_empty() { tl("The engine's").to_owned() } else { current.clone() };
-                let list = craft_ui::ComboBox::from_id_salt("scene lighting")
-                    .width((ui.available_width() - 1.0).max(16.0))
-                    .truncate()
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(current.is_empty(), tl("The engine's")).clicked() {
-                            chosen = Some(String::new());
-                        }
-                        for file in &files {
-                            if ui.selectable_label(current == *file, file).clicked() {
-                                chosen = Some(file.clone());
+    theme::headed(t, "Scene Settings")
+        .about(tl("Lighting: the sky, the light around everything, fog and a sun for scenes without one. Scenes that name the same lighting file share it."))
+        .show(ui, |ui| {
+            row(ui, t, "Lighting", |ui, label, width| {
+                ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if current.is_empty() {
+                        let button = ui.button(tl("New")).on_hover_text(tl("Make a lighting asset beside the scene and use it"));
+                        ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tl("New lighting")));
+                        make = button.clicked();
+                    } else {
+                        let button = ui.button(tl("Edit")).on_hover_text(tl("Show it in the Inspector to change it"));
+                        ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(tl("Edit lighting")));
+                        edit = button.clicked();
+                    }
+                    let shown = if current.is_empty() { tl("The engine's").to_owned() } else { current.clone() };
+                    let list = craft_ui::ComboBox::from_id_salt("scene lighting")
+                        .width((ui.available_width() - 1.0).max(16.0))
+                        .truncate()
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(current.is_empty(), tl("The engine's")).clicked() {
+                                chosen = Some(String::new());
                             }
-                        }
-                        if files.is_empty() {
-                            ui.label(egui::RichText::new(tl("No lighting assets yet: New makes one")).color(t.text_muted));
-                        }
-                    })
-                    .response
-                    .labelled_by(label);
-                // A lighting asset dragged from the Project panel is chosen too.
-                if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| path.ends_with(".blight")) {
-                    chosen = Some(dropped);
-                }
+                            for file in &files {
+                                if ui.selectable_label(current == *file, file).clicked() {
+                                    chosen = Some(file.clone());
+                                }
+                            }
+                            if files.is_empty() {
+                                ui.label(egui::RichText::new(tl("No lighting assets yet: New makes one")).color(t.text_muted));
+                            }
+                        })
+                        .response
+                        .labelled_by(label);
+                    // A lighting asset dragged from the Project panel is chosen too.
+                    if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| path.ends_with(".blight")) {
+                        chosen = Some(dropped);
+                    }
+                });
             });
+            post_row(ui, t, &post_current, &post_files, &mut post_chosen, &mut post_edit, &mut post_make);
+            if !current.is_empty() && !base.join(&current).is_file() {
+                ui.label(
+                    egui::RichText::new(tf("Warning: {file} is not there, so the scene shows the engine's light.", &[("file", &current)])).color(t.warning),
+                );
+            }
         });
-        post_row(ui, t, &post_current, &post_files, &mut post_chosen, &mut post_edit, &mut post_make);
-        if !current.is_empty() && !base.join(&current).is_file() {
-            ui.label(egui::RichText::new(tf("Warning: {file} is not there, so the scene shows the engine's light.", &[("file", &current)])).color(t.warning));
-        }
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(tl("The sky, the light around everything, fog and a sun for scenes without one. Scenes that name the same file share it."))
-                    .small()
-                    .color(t.text_muted),
-            )
-            .wrap(),
-        );
-    });
     if let Some(lighting) = chosen {
         editor.dispatch("scene.settings.set", &json!({ "lighting": lighting }), None);
     }
@@ -128,7 +124,7 @@ pub(crate) fn lighting_editor(ui: &mut egui::Ui, lighting: &mut Lighting, images
         changed |= row(ui, t, "Fog Distance", |ui, label, width| number(ui, label, width, &mut lighting.fog_distance, 0.0..=100_000.0, 0.5));
     });
     ui.add_space(theme::SECTION_GAP);
-    theme::headed(t, "Sky Image").show(ui, |ui| {
+    theme::headed(t, "Sky Image").about(tl("A panorama of everything around (2 by 1): drawn as the sky, it lights shapes from all around and is what they reflect, in place of the colours above. An OpenEXR image keeps light brighter than 1.")).show(ui, |ui| {
         changed |= row(ui, t, "Image", |ui, label, width| {
             let fits = |path: &str| {
                 let path = path.to_ascii_lowercase();
@@ -149,19 +145,10 @@ pub(crate) fn lighting_editor(ui: &mut egui::Ui, lighting: &mut Lighting, images
                 .changed()
         });
         changed |= row(ui, t, "Strength", |ui, label, width| number(ui, label, width, &mut lighting.sky_strength, 0.0..=100.0, 0.01));
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(tl("A panorama of everything around (2 by 1): drawn as the sky, it lights shapes from all around and is what they reflect, in place of the colours above. An OpenEXR image keeps light brighter than 1."))
-                    .small()
-                    .color(t.text_muted),
-            )
-            .wrap(),
-        );
     });
     ui.add_space(theme::SECTION_GAP);
-    theme::headed(t, "Sun").show(ui, |ui| {
+    theme::headed(t, "Sun").about(tl("Lights scenes that have no Directional Light of their own.")).show(ui, |ui| {
         changed |= row(ui, t, "Sun", |ui, label, _| ui.checkbox(&mut lighting.sun.enabled, "").labelled_by(label).changed());
-        ui.add(egui::Label::new(egui::RichText::new(tl("Lights scenes that have no Directional Light of their own.")).small().color(t.text_muted)).wrap());
         changed |= row(ui, t, "Rotation", |ui, label, width| {
             let mut any = false;
             ui.horizontal(|ui| {
@@ -246,14 +233,13 @@ pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::p
         ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(value).range(range).speed(speed).max_decimals(2)).wrap_drag().labelled_by(label).changed()
     };
     let switch = |ui: &mut egui::Ui, on: &mut bool| row(ui, t, "On", |ui, label, _| ui.checkbox(on, "").labelled_by(label).changed());
-    let note = |ui: &mut egui::Ui, text: &str| {
-        ui.add(egui::Label::new(egui::RichText::new(tl(text)).small().color(t.text_muted)).wrap());
-    };
-    theme::headed(t, "Tone Mapping").show(ui, |ui| {
-        changed |= switch(ui, &mut post.tone_mapping.enabled);
-        changed |= row(ui, t, "Exposure", |ui, label, width| number(ui, label, width, &mut post.tone_mapping.exposure, 0.0..=16.0, 0.02));
-        note(ui, "Brightness, then a filmic curve onto the screen, so bright light keeps its colour instead of clipping.");
-    });
+    theme::headed(t, "Tone Mapping").about(tl("Brightness, then a filmic curve onto the screen, so bright light keeps its colour instead of clipping.")).show(
+        ui,
+        |ui| {
+            changed |= switch(ui, &mut post.tone_mapping.enabled);
+            changed |= row(ui, t, "Exposure", |ui, label, width| number(ui, label, width, &mut post.tone_mapping.exposure, 0.0..=16.0, 0.02));
+        },
+    );
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Bloom").show(ui, |ui| {
         changed |= switch(ui, &mut post.bloom.enabled);
@@ -261,30 +247,31 @@ pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::p
         changed |= row(ui, t, "Threshold", |ui, label, width| number(ui, label, width, &mut post.bloom.threshold, 0.0..=16.0, 0.02));
     });
     ui.add_space(theme::SECTION_GAP);
-    theme::headed(t, "Color Adjustment").show(ui, |ui| {
-        changed |= switch(ui, &mut post.color.enabled);
-        changed |= row(ui, t, "Contrast", |ui, label, width| number(ui, label, width, &mut post.color.contrast, 0.0..=2.0, 0.01));
-        changed |= row(ui, t, "Saturation", |ui, label, width| number(ui, label, width, &mut post.color.saturation, 0.0..=2.0, 0.01));
-        changed |= row(ui, t, "Lookup Image", |ui, label, width| {
-            let field = egui::TextEdit::singleline(&mut post.color.lookup).hint_text(tl("None")).align(egui::Align2::LEFT_CENTER);
-            let response = ui.add_sized([width, ROW_HEIGHT], field).labelled_by(label);
-            // An image dragged from the Project panel names itself.
-            if let Some(path) = crate::value_editor::file_drop(ui, &response, |path| {
-                std::path::Path::new(path)
-                    .extension()
-                    .is_some_and(|e| bayleaf_engine::render::assets::IMAGE_EXTENSIONS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
-            }) {
-                post.color.lookup = path;
-                return true;
+    theme::headed(t, "Color Adjustment")
+        .about(tl("A lookup image maps each colour to another: recolour the neutral one in an image editor and the picture follows."))
+        .show(ui, |ui| {
+            changed |= switch(ui, &mut post.color.enabled);
+            changed |= row(ui, t, "Contrast", |ui, label, width| number(ui, label, width, &mut post.color.contrast, 0.0..=2.0, 0.01));
+            changed |= row(ui, t, "Saturation", |ui, label, width| number(ui, label, width, &mut post.color.saturation, 0.0..=2.0, 0.01));
+            changed |= row(ui, t, "Lookup Image", |ui, label, width| {
+                let field = egui::TextEdit::singleline(&mut post.color.lookup).hint_text(tl("None")).align(egui::Align2::LEFT_CENTER);
+                let response = ui.add_sized([width, ROW_HEIGHT], field).labelled_by(label);
+                // An image dragged from the Project panel names itself.
+                if let Some(path) = crate::value_editor::file_drop(ui, &response, |path| {
+                    std::path::Path::new(path)
+                        .extension()
+                        .is_some_and(|e| bayleaf_engine::render::assets::IMAGE_EXTENSIONS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
+                }) {
+                    post.color.lookup = path;
+                    return true;
+                }
+                response.lost_focus()
+            });
+            changed |= row(ui, t, "Lookup Strength", |ui, label, width| number(ui, label, width, &mut post.color.lookup_strength, 0.0..=1.0, 0.01));
+            if ui.button(tl("Make Neutral Lookup")).on_hover_text(tl("Writes a lookup image that changes no colour, beside this file, and uses it")).clicked() {
+                *make_lookup = true;
             }
-            response.lost_focus()
         });
-        changed |= row(ui, t, "Lookup Strength", |ui, label, width| number(ui, label, width, &mut post.color.lookup_strength, 0.0..=1.0, 0.01));
-        if ui.button(tl("Make Neutral Lookup")).on_hover_text(tl("Writes a lookup image that changes no colour, beside this file, and uses it")).clicked() {
-            *make_lookup = true;
-        }
-        note(ui, "A lookup image maps each colour to another: recolour the neutral one in an image editor and the picture follows.");
-    });
     ui.add_space(theme::SECTION_GAP);
     theme::headed(t, "Vignette").show(ui, |ui| {
         changed |= switch(ui, &mut post.vignette.enabled);
@@ -299,37 +286,38 @@ pub(crate) fn post_editor(ui: &mut egui::Ui, post: &mut bayleaf_engine::scene::p
         changed |= row(ui, t, "End", |ui, label, width| number(ui, label, width, &mut post.depth_fog.end, 0.0..=1_000_000.0, 0.5));
     });
     ui.add_space(theme::SECTION_GAP);
-    theme::headed(t, "Ambient Occlusion").show(ui, |ui| {
+    theme::headed(t, "Ambient Occlusion").about(tl("Creases and corners go darker, worked out from depth.")).show(ui, |ui| {
         changed |= switch(ui, &mut post.occlusion.enabled);
         changed |= row(ui, t, "Strength", |ui, label, width| number(ui, label, width, &mut post.occlusion.strength, 0.0..=1.0, 0.01));
         changed |= row(ui, t, "Radius", |ui, label, width| number(ui, label, width, &mut post.occlusion.radius, 0.01..=10.0, 0.01));
-        note(ui, "Creases and corners go darker, worked out from depth.");
     });
     ui.add_space(theme::SECTION_GAP);
-    theme::headed(t, "Antialiasing").show(ui, |ui| {
-        changed |= row(ui, t, "Smooth Edges", |ui, label, width| {
-            use bayleaf_engine::scene::post::Antialiasing;
-            let choices = [
-                (Antialiasing::Off, "Off", "Only the scene's own multisampling, if it is on"),
-                (Antialiasing::Fast, "Neighbor Blend", "Blends a pixel with its neighbors where they differ sharply: the quickest, a little soft"),
-                (Antialiasing::Fine, "Edge Following", "Follows each edge's direction, sub-pixel steps and thin lines too: smoother, a little slower"),
-            ];
-            let (shown, shown_hint) = choices.iter().find(|(choice, ..)| *choice == post.antialiasing).map_or(("Off", ""), |(_, label, hint)| (*label, *hint));
-            let mut picked = false;
-            craft_ui::ComboBox::from_id_salt("post antialiasing")
-                .width((width - 1.0).max(16.0))
-                .selected_text(tl(shown))
-                .show_ui(ui, |ui| {
-                    for (choice, label, hint) in choices {
-                        picked |= ui.selectable_value(&mut post.antialiasing, choice, tl(label)).on_hover_text(tl(hint)).changed();
-                    }
-                })
-                .response
-                .labelled_by(label)
-                .on_hover_text(tl(shown_hint));
-            picked
+    theme::headed(t, "Antialiasing")
+        .about(tl("Smooths the jagged edges the scene's own multisampling leaves (Project Settings > Graphics > Antialiasing)."))
+        .show(ui, |ui| {
+            changed |= row(ui, t, "Smooth Edges", |ui, label, width| {
+                use bayleaf_engine::scene::post::Antialiasing;
+                let choices = [
+                    (Antialiasing::Off, "Off", "Only the scene's own multisampling, if it is on"),
+                    (Antialiasing::Fast, "Neighbor Blend", "Blends a pixel with its neighbors where they differ sharply: the quickest, a little soft"),
+                    (Antialiasing::Fine, "Edge Following", "Follows each edge's direction, sub-pixel steps and thin lines too: smoother, a little slower"),
+                ];
+                let (shown, shown_hint) =
+                    choices.iter().find(|(choice, ..)| *choice == post.antialiasing).map_or(("Off", ""), |(_, label, hint)| (*label, *hint));
+                let mut picked = false;
+                craft_ui::ComboBox::from_id_salt("post antialiasing")
+                    .width((width - 1.0).max(16.0))
+                    .selected_text(tl(shown))
+                    .show_ui(ui, |ui| {
+                        for (choice, label, hint) in choices {
+                            picked |= ui.selectable_value(&mut post.antialiasing, choice, tl(label)).on_hover_text(tl(hint)).changed();
+                        }
+                    })
+                    .response
+                    .labelled_by(label)
+                    .on_hover_text(tl(shown_hint));
+                picked
+            });
         });
-        note(ui, "Smooths the jagged edges the scene's own multisampling leaves (Project Settings > Graphics > Antialiasing).");
-    });
     changed
 }

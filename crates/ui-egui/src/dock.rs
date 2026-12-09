@@ -28,10 +28,12 @@ pub enum Panel {
     Interface,
     /// The open keyframe animation's tracks under a time ruler, below the scene view.
     Keyframes,
+    /// How to work the editor (Help > Editor Guide, F1), below the scene view.
+    Guide,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 11] = [
+    pub const ALL: [Panel; 12] = [
         Panel::Hierarchy,
         Panel::Scene,
         Panel::Game,
@@ -43,6 +45,7 @@ impl Panel {
         Panel::ProjectSettings,
         Panel::Profiler,
         Panel::Keyframes,
+        Panel::Guide,
     ];
 
     pub fn title(self) -> &'static str {
@@ -58,6 +61,7 @@ impl Panel {
             Panel::Profiler => tl("Profiler"),
             Panel::Interface => tl("Interface"),
             Panel::Keyframes => tl("Keyframes"),
+            Panel::Guide => tl("Editor Guide"),
         }
     }
 
@@ -94,17 +98,20 @@ impl Layout {
         let surface = state.main_surface_mut();
         match self {
             Layout::Standard => {
-                let [top, _] = surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes]);
+                let [top, _] =
+                    surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes, Panel::Guide]);
                 let [scene, _] = surface.split_right(top, 0.76, vec![Panel::Inspector]);
                 surface.split_left(scene, 0.24, vec![Panel::Hierarchy]);
             }
             Layout::WideScene => {
-                let [top, _] = surface.split_below(NodeIndex::root(), 0.8, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes]);
+                let [top, _] =
+                    surface.split_below(NodeIndex::root(), 0.8, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes, Panel::Guide]);
                 let [_, side] = surface.split_right(top, 0.74, vec![Panel::Hierarchy]);
                 surface.split_below(side, 0.42, vec![Panel::Inspector]);
             }
             Layout::Mirrored => {
-                let [top, _] = surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes]);
+                let [top, _] =
+                    surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes, Panel::Guide]);
                 let [scene, _] = surface.split_left(top, 0.26, vec![Panel::Inspector]);
                 surface.split_right(scene, 0.76, vec![Panel::Hierarchy]);
             }
@@ -169,7 +176,7 @@ pub(crate) fn set_open(dock: &mut DockState<Panel>, panel: Panel, open: bool) {
                     Panel::Hierarchy => {
                         surface.split_left(node, 0.24, vec![panel]);
                     }
-                    Panel::Console | Panel::Project | Panel::Profiler | Panel::Keyframes => {
+                    Panel::Console | Panel::Project | Panel::Profiler | Panel::Keyframes | Panel::Guide => {
                         surface.split_below(node, 0.76, vec![panel]);
                     }
                     _ => {
@@ -234,6 +241,7 @@ impl TabViewer for Panels<'_> {
             Panel::Profiler => profiler_view::show(self.editor, ui),
             Panel::Interface => crate::interface_view::show(self.editor, ui),
             Panel::Keyframes => crate::timeline_view::show(self.editor, ui),
+            Panel::Guide => crate::guide::show(ui),
         }
     }
 

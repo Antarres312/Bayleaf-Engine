@@ -520,11 +520,7 @@ fn element_fields(
             done |= r.lost_focus();
         });
         if is_root {
-            ui.label(
-                egui::RichText::new(tl("The root element fills what its size says; give it a width and height of 100% to fill the screen."))
-                    .small()
-                    .color(t.text_muted),
-            );
+            crate::hint::info(ui, tl("Root element"), tl("The root element fills what its size says; give it a width and height of 100% to fill the screen."));
         }
     });
     ui.add_space(theme::SECTION_GAP);
@@ -555,7 +551,7 @@ fn element_fields(
                 }
             });
         }
-        ui.label(egui::RichText::new(tl("Lengths carry their unit: 12px, 50% or auto. Colours are #rrggbb or #rrggbbaa.")).small().color(t.text_muted));
+        crate::hint::info(ui, tl("Style values"), tl("Lengths carry their unit: 12px, 50% or auto. Colours are #rrggbb or #rrggbbaa."));
     });
     done.then(|| fields(draft))
 }

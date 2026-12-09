@@ -398,22 +398,24 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
             let number = |v: f32| format!("{}", (f64::from(v) * 1000.0).round() / 1000.0);
             [("distance", number(snap.distance)), ("angle", number(snap.angle)), ("size", number(snap.size))]
         };
-        let stepped;
+        // While a drag or a flight is on, the keys it takes; otherwise the controls sit behind an "i".
         let hint = if view.gizmo_drag.is_some() {
             let [d, a, s] = steps();
-            stepped = crate::i18n::tf("Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them", &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]);
-            stepped.as_str()
+            Some(crate::i18n::tf("Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them", &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]))
         } else if view.bounds_drag.is_some() {
             let [d, ..] = steps();
-            stepped = crate::i18n::tf("Shift: steps of {distance} · Ctrl+Shift: a tenth · Alt: from the centre", &[(d.0, &d.1)]);
-            stepped.as_str()
+            Some(crate::i18n::tf("Shift: steps of {distance} · Ctrl+Shift: a tenth · Alt: from the centre", &[(d.0, &d.1)]))
         } else if view.flying {
-            "W A S D: move · Q E: down, up · Shift: faster · Scroll: speed"
-        } else if editor.personalization.right_drag == crate::personalization::RightDrag::Turntable {
+            Some(tl("W A S D: move · Q E: down, up · Shift: faster · Scroll: speed").to_owned())
+        } else {
+            None
+        };
+        let controls = if editor.personalization.right_drag == crate::personalization::RightDrag::Turntable {
             "Drag: select an area · Right-drag: orbit · Shift+right-drag or middle-drag: pan · Scroll: zoom · Click: select"
         } else {
             "Drag: select an area · Alt+drag: orbit · Middle-drag: pan · Right-drag: fly · Scroll: zoom · Click: select"
         };
+        crate::hint::info(ui, tl("Scene view controls"), &format!("{}\n\n{}", tl(controls), crate::hint::see_guide()));
         // What a selection rectangle selected shows for a few seconds, and screen readers hear it.
         let now = ui.input(|i| i.time);
         view.said = view.said.take().filter(|(_, when)| now - when < SAID_FOR);
@@ -421,10 +423,8 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
             let label = ui.add(egui::Label::new(egui::RichText::new(said.as_str()).weak()).truncate());
             ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((SAID_FOR - (now - when)).max(0.0)));
-        } else {
-            ui.add(
-                egui::Label::new(egui::RichText::new(if view.gizmo_drag.is_some() || view.bounds_drag.is_some() { hint } else { tl(hint) }).weak()).truncate(),
-            );
+        } else if let Some(hint) = hint {
+            ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
         }
     });
     command
@@ -434,7 +434,7 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
 fn snap_menu(ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) {
     let range = crate::personalization::SNAP_RANGE;
     ui.menu_button(tl("Snap"), |ui| {
-        ui.label(egui::RichText::new(tl("Hold Shift while dragging to go in these steps; Ctrl and Shift, a tenth of them.")).small());
+        crate::hint::heading_with_info(ui, tl("Steps with Shift"), tl("Hold Shift while dragging to go in these steps; Ctrl and Shift, a tenth of them."));
         egui::Grid::new("snap steps").num_columns(2).show(ui, |ui| {
             for (label, value, suffix) in [("Move by", &mut snap.distance, ""), ("Turn by", &mut snap.angle, "°"), ("Size by", &mut snap.size, "")] {
                 let name = ui.label(tl(label));

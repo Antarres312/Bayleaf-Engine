@@ -249,7 +249,7 @@ fn state_panel(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui) {
                 }
             }
             if editor.session.project_dir().is_none() {
-                muted(ui, t, "Saved values are kept only in a project.");
+                crate::hint::info(ui, tl("Saved values"), tl("Saved values are kept only in a project."));
             }
             let any = saved.as_ref().is_ok_and(|s| !s.is_empty());
             let button = ui.add_enabled(any, egui::Button::new(tl("Clear Saved Values"))).on_hover_text(tl("Forget what the game saved in this project"));

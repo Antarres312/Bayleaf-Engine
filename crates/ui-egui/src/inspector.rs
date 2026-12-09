@@ -67,8 +67,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             // An unsaved scene: its settings, and a word on its file.
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(tl("Untitled scene")).heading());
-                ui.label(egui::RichText::new(tl("Save the scene to see what its file holds here.")).small().color(t.text_muted));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tl("Untitled scene")).heading());
+                    crate::hint::info(ui, tl("Untitled scene"), tl("Save the scene to see what its file holds here."));
+                });
                 ui.add_space(theme::SECTION_GAP);
                 crate::scene_settings::show(editor, ui);
             });
@@ -184,8 +186,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
             ui.label(egui::RichText::new(crate::i18n::tf("ID {id}", &[("id", &id.to_hex()[..8])])).small().color(t.text_muted)).on_hover_text(id.to_hex());
             if selected_count > 1 {
-                // Say plainly what applies to all and what only to the object shown.
-                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("{selected_count} objects selected. Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one.", &[("selected_count", &selected_count.to_string())])).small().color(t.text)).wrap());
+                // How many, and (behind an "i") what applies to all and what only to the object shown.
+                ui.horizontal(|ui| {
+                    let count = crate::i18n::tf("{selected_count} objects selected, this one shown", &[("selected_count", &selected_count.to_string())]);
+                    ui.label(egui::RichText::new(count).small().color(t.text));
+                    crate::hint::info(ui, tl("several objects"), tl("Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one."));
+                });
             }
             ui.add_space(4.0);
             if let Some(chosen) = layer_row(ui, t, layer, &layers) {
@@ -451,7 +457,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             pending = Some(entry.add);
         }
         editor.add_component = search;
-        ui.label(egui::RichText::new(tl("Tip: drag a script from the Project panel onto this panel.")).small().color(t.text_muted));
     });
 
     // A script dragged from the Project panel and dropped anywhere on the inspector is added.

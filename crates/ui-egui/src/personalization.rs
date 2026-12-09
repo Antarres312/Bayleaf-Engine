@@ -183,33 +183,73 @@ pub(crate) fn apply(ctx: &egui::Context, personalization: Personalization) {
 /// The personalization's switches, at the top of Project Settings > Preferences. They are the
 /// person's own, so they work with no project open.
 pub(crate) fn section(ui: &mut egui::Ui, t: &theme::Tokens, mine: &mut Personalization) {
-    let note = |ui: &mut egui::Ui, text: &str| {
-        ui.indent(text, |ui| ui.add(egui::Label::new(egui::RichText::new(tl(text)).small().color(t.text_muted)).wrap()));
+    // Each switch with an "i" after it that says what it does.
+    let explained = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui) -> egui::Response, topic: &str, text: &str| {
+        ui.horizontal(|ui| {
+            add(ui);
+            crate::hint::info(ui, tl(topic), tl(text));
+        });
     };
     theme::headed(t, "Theme").show(ui, |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(tl("How the editor looks to you, in every project.")).small().color(t.text_muted)).wrap());
-        ui.add_space(theme::GAP);
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut mine.theme, ThemeChoice::Auto, tl("Auto")).on_hover_text(tl("Light or dark as the system is set"));
             ui.radio_value(&mut mine.theme, ThemeChoice::Light, tl("Light"));
             ui.radio_value(&mut mine.theme, ThemeChoice::Dark, tl("Dark"));
+            crate::hint::info(
+                ui,
+                tl("Theme"),
+                &format!(
+                    "{} {}",
+                    tl("How the editor looks to you, in every project."),
+                    tl("Auto follows the system's light or dark setting and changes with it.")
+                ),
+            );
         });
-        note(ui, "Auto follows the system's light or dark setting and changes with it.");
     });
     theme::headed(t, "Lists").show(ui, |ui| {
-        ui.checkbox(&mut mine.tree_lines, tl("Lines to nested objects"));
-        note(ui, "In the Hierarchy, a line joins each object inside another to it.");
-        ui.checkbox(&mut mine.stripes, tl("Striped rows"));
-        note(ui, "Every other row of a long list is shaded, so a row is easy to follow across.");
-        ui.checkbox(&mut mine.compact, tl("Compact view"));
-        note(ui, "In the Project panel's icon view, files sit closer together, so more fit in a row.");
+        explained(
+            ui,
+            &mut |ui| ui.checkbox(&mut mine.tree_lines, tl("Lines to nested objects")),
+            "Lines to nested objects",
+            "In the Hierarchy, a line joins each object inside another to it.",
+        );
+        explained(
+            ui,
+            &mut |ui| ui.checkbox(&mut mine.stripes, tl("Striped rows")),
+            "Striped rows",
+            "Every other row of a long list is shaded, so a row is easy to follow across.",
+        );
+        explained(
+            ui,
+            &mut |ui| ui.checkbox(&mut mine.compact, tl("Compact view")),
+            "Compact view",
+            "In the Project panel's icon view, files sit closer together, so more fit in a row.",
+        );
     });
     theme::headed(t, "Scene View").show(ui, |ui| {
-        ui.label(tl("Right-drag"));
-        ui.radio_value(&mut mine.right_drag, RightDrag::FirstPerson, tl("First person"));
-        note(ui, "The view turns where it stands; W, A, S and D move it, Q and E down and up.");
-        ui.radio_value(&mut mine.right_drag, RightDrag::Turntable, tl("Turntable"));
-        note(ui, "The view circles the point it looks at; with Shift it pans.");
-        note(ui, "A left drag selects the objects inside a rectangle; Alt and a left drag orbits, the middle button pans.");
+        ui.horizontal(|ui| {
+            ui.label(tl("Right-drag"));
+            crate::hint::info(
+                ui,
+                tl("Right-drag"),
+                &format!(
+                    "{} {}",
+                    tl("A left drag selects the objects inside a rectangle; Alt and a left drag orbits, the middle button pans."),
+                    crate::hint::see_guide()
+                ),
+            );
+        });
+        explained(
+            ui,
+            &mut |ui| ui.radio_value(&mut mine.right_drag, RightDrag::FirstPerson, tl("First person")),
+            "First person",
+            "The view turns where it stands; W, A, S and D move it, Q and E down and up.",
+        );
+        explained(
+            ui,
+            &mut |ui| ui.radio_value(&mut mine.right_drag, RightDrag::Turntable, tl("Turntable")),
+            "Turntable",
+            "The view circles the point it looks at; with Shift it pans.",
+        );
     });
 }

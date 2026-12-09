@@ -202,13 +202,15 @@ fn body(editor: &mut Editor, ui: &mut egui::Ui, window: &mut ExportWindow, keep:
             } else {
                 tf("{mode} (not available here)", &[("mode", tl(mode.label()))])
             };
-            if ui.radio(window.mode == mode, title).clicked() && window.mode != mode {
+            let picked = ui.horizontal(|ui| {
+                let picked = ui.radio(window.mode == mode, title.as_str()).clicked();
+                crate::hint::info(ui, &title, tl(mode.summary()));
+                picked
+            });
+            if picked.inner && window.mode != mode {
                 window.mode = mode;
                 save_mode(editor, window.platform, mode);
             }
-            ui.indent(("mode summary", mode.label()), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(tl(mode.summary())).small().color(t.text_muted)).wrap());
-            });
         }
     });
     ui.add_space(theme::SECTION_GAP);
