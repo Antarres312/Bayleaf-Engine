@@ -199,6 +199,10 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_navigation(navigation))
     }
 
+    pub fn set_splines(&mut self, splines: crate::SplineView) {
+        each!(&mut self.0, host => host.set_splines(splines))
+    }
+
     pub fn set_grounded(&mut self, grounded: impl IntoIterator<Item = StableId>) {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }

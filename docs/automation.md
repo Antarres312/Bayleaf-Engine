@@ -367,6 +367,26 @@ go up to 1,000,000 and `rate` to 1,000,000 a second; an emitter drawn as `mesh`,
 or in a game without 3D Drawing (as sprites) stays on the CPU. `play.status` counts the particles
 alive; scripts start, stop and burst emitters.
 
+A Spline component (`spline`, scene format 55: `{points: [{position, in, out}], closed}`) is a curve
+through its points in the object's own space, each handle an offset from its point; the Splines
+module (`docs/modules.md`) measures and draws it. `spline.get` (`{id}`) reads it with its world
+length. The edits are one undo step each and take the same values the Scene view's Edit Spline tool
+sends, so an agent can do whatever the editor does: `spline.point.add` (`{id, after?, position?,
+world?}`; with no position, halfway along the segment after `after` keeping the curve's shape, or
+past the end), `spline.point.remove` (`{id, index}`, two points are the fewest),
+`spline.point.move` (`{id, index, position, world?}`), `spline.handle.set` (`{id, index, handle:
+"in"|"out", offset? | end?, free?}`: an offset in the object's space or where the handle's end goes
+in the world; the other handle turns opposite, keeping its length, unless free) and `spline.closed`
+(`{id, closed}`). A drag merges its moves into one step (the merge key of
+`execute_merging`). `spline.sample` (`{id, distance? | fraction?}`) and `spline.nearest` (`{id,
+point}`) answer in world space: `{position, direction, up, distance, length}`, and `gap` for the
+nearest. Follow Spline (`followSpline`: `{spline, speed, start, repeat: "loop"|"once"|"backAndForth",
+facing: "none"|"forward"|"flat"}`) moves its object along a spline in play mode, its parent's when
+`spline` is empty, else the first object of that name; Spread Along Spline (`spreadAlongSpline`:
+`{spline, model, prefab, color, spacing, start, align, scale}`) draws copies along one, its own
+object's when `spline` is empty. Without the module the commands refuse and the components do
+nothing.
+
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
 `profile.frames` (`{last?}`) returning each play step's milliseconds by part (`scripts` with
 `byScript`, slowest first, `physics`, `streaming`, `sound`, `particles`), what the Game view or the

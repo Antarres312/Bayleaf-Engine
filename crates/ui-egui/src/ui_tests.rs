@@ -6775,3 +6775,105 @@ fn the_create_menu_makes_behaviour_trees_and_animation_states_and_opens_them_as_
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An object named "Path" with a straight spline from x -2 to x 2, selected.
+fn spline_object(harness: &mut Harness<'static, Editor>) -> bayleaf_core::StableId {
+    let spline = json!({"points": [
+        {"position": [-2, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]},
+        {"position": [2, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}
+    ]});
+    let editor = harness.state_mut();
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Path", "components": { "spline": spline } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    id
+}
+
+fn spline_points(harness: &Harness<'static, Editor>, id: bayleaf_core::StableId) -> Vec<[f64; 3]> {
+    harness.state().session.scene().get::<bayleaf_engine::scene::spline::Spline>(id).unwrap().points.iter().map(|p| p.position).collect()
+}
+
+#[test]
+fn the_spline_card_chooses_adds_and_removes_points_by_keyboard_and_reads_out_what_it_did() {
+    let mut harness = harness();
+    let id = spline_object(&mut harness);
+    press_by_keyboard(&mut harness, "Add Point");
+    let points = spline_points(&harness, id);
+    assert_eq!(points.len(), 3, "added ({})", harness.state().status);
+    assert!(points[2][0] > 2.0, "with no point chosen, past the end: {points:?}");
+    assert!(harness.query_by_label_contains("Point 3 added").is_some(), "what happened is read out");
+
+    // The chosen point goes back by keyboard; a point added after it goes halfway to the next.
+    harness.get_by_label("Selected Point").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(2);
+    assert_eq!(harness.state().spline.chosen(id, 3), Some(1), "point 2 chosen");
+    press_by_keyboard(&mut harness, "Add Point");
+    let points = spline_points(&harness, id);
+    assert_eq!(points.len(), 4);
+    assert!(points[2][0] > points[1][0] && points[2][0] < points[3][0], "between its neighbours: {points:?}");
+    assert_eq!(harness.state().spline.chosen(id, 4), Some(2), "the new point is chosen");
+
+    press_by_keyboard(&mut harness, "Remove Point");
+    assert_eq!(spline_points(&harness, id).len(), 3);
+    assert!(harness.query_by_label_contains("Point 3 removed").is_some());
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(spline_points(&harness, id).len(), 4, "each button press is one undo step");
+}
+
+#[test]
+fn with_a_gpu_edit_spline_drags_a_point_in_one_step_and_keys_choose_add_and_remove_points() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let id = spline_object(&mut harness);
+    let editor = harness.state_mut();
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_label("Edit Spline").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "edit-spline");
+
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64, y: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, y, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let (from, to) = (on_screen(&harness, 2.0, 0.0), on_screen(&harness, 2.0, 1.0));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let moved = spline_points(&harness, id)[1];
+    assert!((moved[1] - 1.0).abs() < 0.1 && (moved[0] - 2.0).abs() < 0.1, "the point followed the pointer: {moved:?}");
+    assert_eq!(harness.state().selected, Some(id), "dragging a point keeps the selection");
+    assert_eq!(harness.state().spline.chosen(id, 2), Some(1), "and chooses it");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(spline_points(&harness, id)[1], [2.0, 0.0, 0.0], "the drag is one undo step");
+
+    // By keyboard in the view: Insert adds after the chosen point, [ chooses the one before,
+    // Backspace removes it; each is read out.
+    harness.get_by_label("Scene view").focus();
+    harness.run();
+    harness.key_press(egui::Key::Insert);
+    harness.run_steps(2);
+    assert_eq!(spline_points(&harness, id).len(), 3, "Insert adds a point ({})", harness.state().status);
+    harness.key_press(egui::Key::OpenBracket);
+    harness.run_steps(2);
+    assert_eq!(harness.state().spline.chosen(id, 3), Some(1));
+    harness.key_press(egui::Key::Backspace);
+    harness.run_steps(2);
+    assert_eq!(spline_points(&harness, id).len(), 2, "Backspace removes the chosen point");
+    assert!(harness.query_by_label_contains("Point 2 removed").is_some(), "read out under the view");
+}

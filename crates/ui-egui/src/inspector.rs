@@ -169,6 +169,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         brush: editor.terrain_brush.clone(),
         middle,
     });
+    // A Spline's chosen point, shared with the Scene view's Edit Spline tool.
+    let mut spline_card = scene.get::<bayleaf_engine::scene::spline::Spline>(id).filter(|_| crate::spline_tool::module_on(editor)).map(|spline| {
+        let count = spline.points.len();
+        crate::spline_tool::SplineCard { id, count, chosen: editor.spline.chosen(id, count), said: editor.spline.said.clone() }
+    });
     // While a keyframe animation records and this object is one of its prefab's parts, each field
     // it can key offers to add its track.
     let recorded_part = editor
@@ -375,6 +380,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 if let Some(asked) = brush_card(ui, name, (&mut tile_card, &mut terrain_card, &mut scatter_card)) {
                     pending = Some(asked);
                 }
+                if *name == "spline"
+                    && let Some(card) = spline_card.as_mut()
+                    && let Some((command, params)) = crate::spline_tool::card(ui, card)
+                {
+                    pending = Some(Pending::Command(command, params));
+                }
                 if *name == "modelAnimation"
                     && let Some(preview) = &preview
                     && let Some(command) = preview_rows(ui, t, preview)
@@ -499,6 +510,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(card) = tile_card {
         editor.tiles.brush = card.brush;
         editor.tiles.said = card.said;
+    }
+    if let Some(card) = spline_card {
+        editor.spline.point = card.chosen.map(|i| (id, i));
+        editor.spline.said = card.said;
     }
     // Both cards share one brush: the one changed this frame is kept.
     let before = editor.terrain_brush.clone();

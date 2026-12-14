@@ -96,6 +96,7 @@ mod raw {
         pub fn nav_status(handle: i32) -> i32;
         pub fn set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
         pub fn velocity_of(handle: i32, out: *mut f32) -> i32;
+        pub fn spline_sample(handle: i32, distance: f32, out: *mut f32) -> i32;
         pub fn raycast(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max: f32, out: *mut f32) -> i32;
         pub fn sweep(args: *const f32, out: *mut f32) -> i32;
         pub fn overlap(kind: i32, layers: i32, args: *const f32, out: *mut u8, cap: i32) -> i32;
@@ -831,6 +832,16 @@ mod raw {
         })
         .unwrap_or((0, Vec::new()));
         // SAFETY: callers pass room for 3 f32.
+        unsafe { numbers_out(out, &data) }
+        found
+    }
+    pub unsafe fn spline_sample(handle: i32, distance: f32, out: *mut f32) -> i32 {
+        let (found, data) = run(|x| {
+            let (found, data) = with_out::<f32>("spline_sample", &[I32(handle), F32(distance)], 10, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 10 f32.
         unsafe { numbers_out(out, &data) }
         found
     }
@@ -1939,6 +1950,16 @@ pub(crate) fn velocity_of(handle: i32) -> Option<[f32; 3]> {
     let mut out = [0.0f32; 3];
     // SAFETY: `out` is 3 writable f32, exactly what the host writes.
     let found = unsafe { raw::velocity_of(handle, out.as_mut_ptr()) };
+    (found != 0).then_some(out)
+}
+
+/// The Spline of the object `handle` at `distance` along it: point, direction and up (3 each),
+/// then its length; `None` when it has none.
+pub(crate) fn spline_sample(handle: i32, distance: f32) -> Option<[f32; 10]> {
+    crate::batch::sync();
+    let mut out = [0.0f32; 10];
+    // SAFETY: `out` is 10 writable f32, exactly what the host writes.
+    let found = unsafe { raw::spline_sample(handle, distance, out.as_mut_ptr()) };
     (found != 0).then_some(out)
 }
 

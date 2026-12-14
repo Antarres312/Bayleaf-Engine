@@ -169,6 +169,12 @@ pub(crate) struct SceneView {
     pub(crate) picking_tile: bool,
     /// A collider grip being dragged.
     pub(crate) collider_drag: Option<crate::scene_tools::ColliderDrag>,
+    /// The palette's Edit Spline tool is chosen.
+    pub(crate) spline_edit: bool,
+    /// A Spline grip being dragged.
+    pub(crate) spline_drag: Option<crate::spline_tool::SplineDrag>,
+    /// The Spline grip held or under the pointer: its point and part.
+    pub(crate) spline_lit: Option<(usize, crate::spline_tool::Part)>,
     /// The palette's Bounds tool is chosen.
     pub(crate) bounds_tool: bool,
     /// A Bounds tool grip, or the inside of its face, being dragged.
@@ -198,6 +204,11 @@ const FLY_SPEED: f32 = 5.0;
 const FLY_FAST: f32 = 3.0;
 
 impl SceneView {
+    /// Shows `text` under the view for a few seconds from `now`, read out to screen readers.
+    pub(crate) fn say(&mut self, text: String, now: f64) {
+        self.said = Some((text, now));
+    }
+
     /// Frames what is shown again on the next draw (another level of an open prefab).
     pub(crate) fn reframe(&mut self) {
         self.framed_once = false;
@@ -704,6 +715,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     }
     paint_colliders(ui, editor, &mut view.assets, &projector, view.show_colliders, response.rect);
     let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
+    crate::spline_tool::paint(ui, view, editor, &projector, response.rect);
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
@@ -723,7 +735,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Mouse. The view stays the editor's in play mode too: the game's pointer comes from the Game
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged or a selection rectangle drawn, the view stays put.
-    let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some();
+    let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some() || view.spline_drag.is_some();
     let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || painting);
     if !handled && !selecting {
         move_view(view, ui, &response, size, (painting, gripping), !editor.session.is_playing(), editor.personalization.right_drag);
@@ -762,6 +774,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         }
         if !view.flying {
             crate::scene_tools::keys(view, editor, ui);
+            crate::spline_tool::keys(view, editor, ui);
         }
         if ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k))) {
             ui.ctx().request_repaint();
@@ -789,7 +802,7 @@ fn area_selection(
     let spots: Vec<(bayleaf_core::StableId, egui::Pos2)> = icons.iter().map(|i| (i.id, i.center)).collect();
     if let Some(count) = crate::area_select::update(&mut view.area_drag, editor, ui, response, (projector, frame), &spots, blocked) {
         let said = crate::i18n::tn(count as u64, "1 object selected", "{n} objects selected");
-        view.said = Some((said, ui.input(|i| i.time)));
+        view.say(said, ui.input(|i| i.time));
     }
     was || view.area_drag.is_some()
 }
@@ -927,7 +940,15 @@ fn tool_grips(
             false
         }
     };
-    collider || bounds
+    let spline = match crate::spline_tool::target(view, editor) {
+        Some(spline) => crate::spline_tool::edit(view, editor, ui, response, projector, spline),
+        None => {
+            view.spline_drag = None;
+            view.spline_lit = None;
+            false
+        }
+    };
+    collider || bounds || spline
 }
 
 /// The mouse moves the view: the left button with Alt orbits (or pans with Shift, and in 2D), the

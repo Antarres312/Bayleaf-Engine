@@ -40,6 +40,8 @@ pub mod saved;
 mod scene_cmds;
 pub mod sequence_cmds;
 mod sound;
+pub mod spline_cmds;
+mod spline_play;
 mod stream;
 pub mod terrain_cmds;
 mod tile_cmds;
@@ -299,6 +301,9 @@ pub struct Session {
     interface_painter: Option<Box<dyn InterfacePainter>>,
     /// The Terrains' height maps while they are sculpted, and what the views drew of them.
     terrain: terrain_cmds::Terrains,
+    /// What the views drew of Spread Along Splines.
+    #[cfg(feature = "splines")]
+    splines: spline_play::Splines,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -867,6 +872,7 @@ impl CommandRegistry {
         commands.extend(modules::commands());
         commands.extend(layers::commands());
         commands.extend(terrain_cmds::commands());
+        commands.extend(spline_cmds::commands());
         Self { commands }
     }
 
@@ -1010,3 +1016,7 @@ mod parity_tests;
 #[cfg(test)]
 #[cfg(feature = "terrain")]
 mod terrain_tests;
+
+#[cfg(test)]
+#[cfg(feature = "splines")]
+mod spline_tests;
