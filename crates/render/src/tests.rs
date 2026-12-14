@@ -18,7 +18,8 @@ fn object(scene: &mut Scene, component: &str, value: serde_json::Value, position
 }
 
 fn mesh(scene: &mut Scene, shape: &str, position: [f32; 3]) -> StableId {
-    object(scene, "mesh", json!({"shape": shape, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
+    let model = bayleaf_scene::components::Shape::named(shape).unwrap().model();
+    object(scene, "mesh", json!({"model": model, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
 }
 
 const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
@@ -259,6 +260,35 @@ fn an_effects_area_blends_its_effects_in_as_the_eye_comes_near_and_over_lower_pr
 }
 
 #[test]
+fn a_shape_s_file_the_project_lacks_draws_as_the_engine_s_own_shape_and_says_so() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-shape-file-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    let mut materials = crate::MaterialLibrary::new();
+    let mut cache = bayleaf_assets::AssetCache::new();
+    let allow = |p: &std::path::Path| Ok(p.to_path_buf());
+    let mut scene = Scene::new();
+    let ball = mesh(&mut scene, "sphere", [0.0; 3]);
+    let camera = CameraView::framing(DVec3::ZERO, 4.0, 1.0);
+    let mut drawn = |scene: &Scene| {
+        let mut assets = crate::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let frame = crate::extract_with(scene, camera, OPTIONS, &mut assets);
+        let item = frame.items.iter().find(|i| i.object == ball).cloned().unwrap();
+        (item, assets.warnings)
+    };
+    let (item, warnings) = drawn(&scene);
+    assert!(item.mesh.is_none() && item.shape == bayleaf_scene::components::Shape::Sphere, "without the file, the engine's own sphere");
+    assert!(warnings.iter().any(|w| w.contains("shapes/Sphere.glb") && w.contains("the engine's own sphere")), "{warnings:?}");
+    // The project's file, once there, is what draws: it may be edited or replaced.
+    let mut flat = (*bayleaf_assets::shapes::mesh("Plane").unwrap()).clone();
+    flat.id = 0;
+    std::fs::write(dir.join("shapes").join("Sphere.glb"), bayleaf_assets::shapes::write_glb(&flat, "Sphere")).unwrap();
+    let (item, warnings) = drawn(&scene);
+    assert_eq!(item.mesh.map(|m| m.indices.len()), Some(flat.indices.len()), "the file's triangles");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_model_s_morphs_are_drawn_as_its_animation_and_its_mesh_s_own_weights_set_them() {
     let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
     let mut materials = crate::MaterialLibrary::new();
@@ -267,13 +297,7 @@ fn a_model_s_morphs_are_drawn_as_its_animation_and_its_mesh_s_own_weights_set_th
     let mut assets = crate::FileAssets { base: files.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
     let made = bayleaf_assets::load_model(&files.join("gltf-morph.gltf")).unwrap();
     let mut scene = Scene::new();
-    let face = object(
-        &mut scene,
-        "mesh",
-        json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "gltf-morph.gltf"}),
-        [0.0; 3],
-        [0.0; 3],
-    );
+    let face = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "gltf-morph.gltf"}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::framing(DVec3::ZERO, 4.0, 1.0);
     // The drawn corner's rise over the model as made, and the drawn mesh.
     let mut drawn = |scene: &Scene, time: f32| {
@@ -424,13 +448,7 @@ fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     let mut rocks = Rocks::new();
     let mut scene = Scene::new();
     let rock = |scene: &mut Scene, z: f32, scale: f32| {
-        let id = object(
-            scene,
-            "mesh",
-            json!({"shape": "cube", "model": "rock.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}),
-            [0.0, 0.0, z],
-            [0.0; 3],
-        );
+        let id = object(scene, "mesh", json!({"model": "rock.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [0.0, 0.0, z], [0.0; 3]);
         scene.set_component(id, "transform", json!({"position": [0, 0, z], "rotation": [0, 0, 0], "scale": [scale, scale, scale]})).unwrap();
         id
     };

@@ -411,7 +411,7 @@ mod tests {
         let id = scene.create_object(None, "mesh").unwrap();
         scene.add_component(id, "mesh").unwrap();
         scene
-            .set_component(id, "mesh", serde_json::json!({"shape": shape, "color": [color[0], color[1], color[2], 1], "metallic": 0, "roughness": 1}))
+            .set_component(id, "mesh", serde_json::json!({"model": bayleaf_scene::components::Shape::named(shape).unwrap().model(), "color": [color[0], color[1], color[2], 1], "metallic": 0, "roughness": 1}))
             .unwrap();
         scene.set_component(id, "transform", serde_json::json!({"position": position, "rotation": [0, 0, 0], "scale": scale})).unwrap();
     }
@@ -447,7 +447,7 @@ mod tests {
         // A tall red wall facing +X at x = 0, the points beside it, a sun from +X onto the wall.
         let id = scene.create_object(None, "mesh").unwrap();
         scene.add_component(id, "mesh").unwrap();
-        scene.set_component(id, "mesh", serde_json::json!({"shape": "cube", "color": [1, 0.05, 0.05, 1], "metallic": 0, "roughness": 1})).unwrap();
+        scene.set_component(id, "mesh", serde_json::json!({"model": "shapes/Cube.glb", "color": [1, 0.05, 0.05, 1], "metallic": 0, "roughness": 1})).unwrap();
         scene.set_component(id, "transform", serde_json::json!({"position": [-0.5, 0, 0], "rotation": [0, 0, 0], "scale": [1, 20, 20]})).unwrap();
         let mut lit = frame(&scene, Vec3::ZERO);
         lit.lights = vec![LightItem::directional(Vec3::NEG_X, Vec3::splat(3.0), false)];

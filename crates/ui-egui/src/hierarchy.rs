@@ -13,6 +13,7 @@
 use crate::i18n::tl;
 use bayleaf_core::StableId;
 use bayleaf_engine::scene::Scene;
+use bayleaf_engine::scene::components::Shape;
 use serde_json::{Value, json};
 
 use crate::theme::{self, LIST_ROW, ROW_HEIGHT, Tokens};
@@ -657,19 +658,20 @@ fn is_descendant(scene: &Scene, candidate: StableId, ancestor: StableId) -> bool
 
 /// Ready-made objects: `scene.object.create` params with their components.
 fn presets() -> Vec<(&'static str, Value)> {
-    let mesh = |name: &str, shape: &str, position: [f32; 3], scale: [f32; 3]| {
+    // A basic shape: the project's file of it, which meshes name as their model.
+    let mesh = |name: &str, shape: Shape, position: [f32; 3], scale: [f32; 3]| {
         json!({
             "name": name,
             "components": {
-                "mesh": {"shape": shape, "color": [0.8, 0.8, 0.8, 1.0], "metallic": 0.0, "roughness": 0.5},
+                "mesh": {"model": shape.model(), "color": [0.8, 0.8, 0.8, 1.0], "metallic": 0.0, "roughness": 0.5},
                 "transform": {"position": position, "rotation": [0.0, 0.0, 0.0], "scale": scale},
             },
         })
     };
     vec![
-        ("Cube", mesh("Cube", "cube", [0.0, 0.5, 0.0], [1.0; 3])),
-        ("Sphere", mesh("Sphere", "sphere", [0.0, 0.5, 0.0], [1.0; 3])),
-        ("Plane", mesh("Plane", "plane", [0.0, 0.0, 0.0], [10.0, 1.0, 10.0])),
+        ("Cube", mesh("Cube", Shape::Cube, [0.0, 0.5, 0.0], [1.0; 3])),
+        ("Sphere", mesh("Sphere", Shape::Sphere, [0.0, 0.5, 0.0], [1.0; 3])),
+        ("Plane", mesh("Plane", Shape::Plane, [0.0, 0.0, 0.0], [10.0, 1.0, 10.0])),
         (
             "Sprite",
             json!({"name": "Sprite", "components": {"sprite": null, "transform": {"position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}}}),

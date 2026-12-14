@@ -155,7 +155,7 @@ fn a_ray_finds_the_surface_and_misses_past_it() {
 }
 
 fn grass(density: f32) -> Scatter {
-    let mut layer = ScatterLayer::new("Grass", bayleaf_scene::components::Shape::Cube, [0.2, 0.6, 0.2, 1.0]);
+    let mut layer = ScatterLayer::new("Grass", &bayleaf_scene::components::Shape::Cube.model(), [0.2, 0.6, 0.2, 1.0]);
     layer.density = density;
     Scatter { layers: vec![layer], area: [40.0, 20.0], seed: 7, painted: Vec::new() }
 }

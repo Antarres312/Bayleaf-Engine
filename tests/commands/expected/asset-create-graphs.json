@@ -187,6 +187,26 @@
           "path": "scripts"
         },
         {
+          "kind": "Folder",
+          "path": "shapes"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Cube.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Plane.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Quad.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Sphere.glb"
+        },
+        {
           "kind": "Visual Script",
           "path": "scripts/Door.bscript"
         },

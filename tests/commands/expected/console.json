@@ -110,9 +110,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -146,9 +146,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "scripts": [
@@ -205,7 +205,7 @@
         "settings": {
           "lighting": "scenes/old lighting.blight"
         },
-        "version": 53
+        "version": 54
       }
     },
     {

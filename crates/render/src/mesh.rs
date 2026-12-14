@@ -1,4 +1,5 @@
-//! Built-in shapes, generated in code: unit size, centred on the origin.
+//! The vertices the GPU draws, and the basic shapes as it draws them where a project lacks their
+//! files: unit size, centred on the origin.
 
 use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
@@ -32,155 +33,33 @@ pub(crate) struct MeshData {
     pub indices: Vec<u32>,
 }
 
+/// A basic shape as the GPU draws it: the engine's own copy (`bayleaf_assets::shapes`), which
+/// stands in where a project lacks the shape's file.
 pub(crate) fn build(shape: Shape) -> MeshData {
-    match shape {
-        Shape::Cube => cube(),
-        Shape::Sphere => sphere(32, 16),
-        Shape::Plane => square([0.0, 1.0, 0.0], |u, v| [u, 0.0, -v]),
-        Shape::Quad => square([0.0, 0.0, 1.0], |u, v| [u, v, 0.0]),
-    }
+    let made = shape_mesh(shape);
+    let vertices = made.positions.iter().zip(&made.normals).zip(&made.uvs).map(|((p, n), uv)| Vertex::new(*p, *n, *uv)).collect();
+    MeshData { vertices, indices: made.indices.clone() }
 }
 
-/// A built-in shape as a model's mesh data, for drawing it with its normals made again. Each shape
-/// is made once; its id is its own and stays the same.
+/// A basic shape as a model's mesh data (`bayleaf_assets::shapes::mesh`), the same each time,
+/// its id included.
 pub(crate) fn shape_mesh(shape: Shape) -> std::sync::Arc<bayleaf_assets::MeshData> {
-    static SHAPES: std::sync::OnceLock<Vec<std::sync::Arc<bayleaf_assets::MeshData>>> = std::sync::OnceLock::new();
-    let all = SHAPES.get_or_init(|| {
-        Shape::ALL
-            .iter()
-            .enumerate()
-            .map(|(index, &shape)| {
-                let built = build(shape);
-                let positions: Vec<[f32; 3]> = built.vertices.iter().map(|v| v.position).collect();
-                let count = built.indices.len() as u32;
-                std::sync::Arc::new(bayleaf_assets::MeshData {
-                    id: 0x5a4e_0000_0000_0000 | ((index as u64) << 1) | 1,
-                    normals: built.vertices.iter().map(|v| v.normal).collect(),
-                    uvs: built.vertices.iter().map(|v| v.uv).collect(),
-                    uvs2: Vec::new(),
-                    colors: Vec::new(),
-                    min: positions.iter().fold([f32::MAX; 3], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].min(p[2])]),
-                    max: positions.iter().fold([f32::MIN; 3], |m, p| [m[0].max(p[0]), m[1].max(p[1]), m[2].max(p[2])]),
-                    positions,
-                    indices: built.indices,
-                    material: None,
-                    parts: vec![bayleaf_assets::MeshPart { first: 0, count, material: None }],
-                    warnings: Vec::new(),
-                    skeleton: None,
-                    version: 0,
-                    morphs: Vec::new(),
-                    morph_weights: Vec::new(),
-                    bound_positions: Vec::new(),
-                    bound_normals: Vec::new(),
-                    levels: Vec::new(),
-                    detail_size: 0.0,
-                })
-            })
-            .collect()
-    });
-    let index = Shape::ALL.iter().position(|s| *s == shape).unwrap_or(0);
-    all[index].clone()
-}
-
-/// One square face of side 1 with normal `normal`; `place` maps (u, v) in −0.5..0.5 to a position.
-fn square(normal: [f32; 3], place: impl Fn(f32, f32) -> [f32; 3]) -> MeshData {
-    let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
-    let vertices = corners.iter().map(|&(u, v)| Vertex::new(place(u, v), normal, [u + 0.5, 0.5 - v])).collect();
-    MeshData { vertices, indices: vec![0, 1, 2, 0, 2, 3] }
-}
-
-fn cube() -> MeshData {
-    // (normal, tangent u, tangent v) per face; u × v = normal keeps the winding counter-clockwise.
-    let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
-        ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
-        ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
-        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
-        ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-        ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-    ];
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    for (n, u, v) in faces {
-        let base = vertices.len() as u32;
-        for (su, sv) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
-            let position = [0, 1, 2].map(|i| n[i] * 0.5 + u[i] * su + v[i] * sv);
-            vertices.push(Vertex::new(position, n, [su + 0.5, 0.5 - sv]));
-        }
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    MeshData { vertices, indices }
-}
-
-fn sphere(segments: u32, rings: u32) -> MeshData {
-    let mut vertices = Vec::new();
-    for ring in 0..=rings {
-        let theta = std::f32::consts::PI * ring as f32 / rings as f32;
-        // Exact poles: sin(π) in f32 is not 0, which would leave sliver triangles there.
-        let (sin_t, cos_t) = match ring {
-            0 => (0.0, 1.0),
-            r if r == rings => (0.0, -1.0),
-            _ => theta.sin_cos(),
-        };
-        for segment in 0..=segments {
-            let phi = std::f32::consts::TAU * segment as f32 / segments as f32;
-            let normal = [sin_t * phi.cos(), cos_t, -sin_t * phi.sin()];
-            vertices.push(Vertex::new(normal.map(|c| c * 0.5), normal, [segment as f32 / segments as f32, ring as f32 / rings as f32]));
-        }
-    }
-    let mut indices = Vec::new();
-    let stride = segments + 1;
-    for ring in 0..rings {
-        for segment in 0..segments {
-            let a = ring * stride + segment;
-            let b = a + stride;
-            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
-        }
-    }
-    MeshData { vertices, indices }
+    // Every shape's label is one of the assets' names (see the test below).
+    bayleaf_assets::shapes::mesh(shape.label()).unwrap_or_else(bayleaf_assets::shapes::cube)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::build;
-    use bayleaf_core::math::Vec3;
     use bayleaf_scene::components::Shape;
 
-    /// Every triangle winds counter-clockwise seen from outside, so lighting and culling agree.
+    /// The scene's shapes and the assets' are the same four, named by the same files.
     #[test]
-    fn triangles_face_the_way_their_normals_point() {
+    fn each_shape_is_the_assets_shape_of_its_file() {
         for shape in Shape::ALL {
-            let mesh = build(shape);
-            for tri in mesh.indices.chunks(3) {
-                let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize]);
-                let face = (Vec3::from(b.position) - Vec3::from(a.position)).cross(Vec3::from(c.position) - Vec3::from(a.position));
-                if face.length() < 1e-9 {
-                    continue; // degenerate triangles at the sphere poles
-                }
-                let normal = Vec3::from(a.normal) + Vec3::from(b.normal) + Vec3::from(c.normal);
-                assert!(face.dot(normal) > 0.0, "{shape:?} has an inward-facing triangle");
-            }
+            assert_eq!(bayleaf_assets::shapes::name_of(&shape.model()), Some(shape.label()));
+            assert_eq!(Shape::of_model(&bayleaf_assets::shapes::path_of(shape.label())), Some(shape));
+            assert!(!super::build(shape).indices.is_empty(), "{shape:?}");
         }
-    }
-
-    #[test]
-    fn texture_coordinates_cover_each_face_once() {
-        for shape in Shape::ALL {
-            let mesh = build(shape);
-            let (min, max) = mesh
-                .vertices
-                .iter()
-                .fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| ([lo[0].min(v.uv[0]), lo[1].min(v.uv[1])], [hi[0].max(v.uv[0]), hi[1].max(v.uv[1])]));
-            assert_eq!((min, max), ([0.0, 0.0], [1.0, 1.0]), "{shape:?}");
-        }
-    }
-
-    #[test]
-    fn shapes_fit_in_the_unit_box() {
-        for shape in Shape::ALL {
-            for v in build(shape).vertices {
-                assert!(v.position.iter().all(|c| c.abs() <= 0.5 + 1e-6), "{shape:?} vertex outside the unit box");
-            }
-        }
+        assert_eq!(bayleaf_assets::shapes::NAMES.len(), Shape::ALL.len());
     }
 }

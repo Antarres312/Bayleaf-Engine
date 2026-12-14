@@ -372,20 +372,22 @@ impl Particles {
     }
 
     /// The surface of object `id`'s own Mesh for a `surface` emitter: its model's triangles, or its
-    /// shape's. `None` when the object has no mesh (or the model does not read).
+    /// shape standing in for a model that does not read (a basic shape's file the project lacks).
+    /// `None` when the object has no mesh.
     fn surface(&mut self, scene: &Scene, id: StableId, e: &ParticleEmitter) -> Option<Arc<Surface>> {
         if e.shape != "surface" {
             return None;
         }
         let mesh = scene.get::<Mesh>(id)?;
-        if mesh.model.is_empty() {
-            let key = u64::MAX - mesh.shape as u64;
+        let model = if mesh.model.is_empty() { None } else { self.models.model_node(&self.base.join(&mesh.model), &mesh.node).ok() };
+        let Some(model) = model else {
+            let shape = mesh.stand_in();
+            let key = u64::MAX - shape as u64;
             if let std::collections::hash_map::Entry::Vacant(slot) = self.surfaces.entry(key) {
-                slot.insert(Arc::new(Surface::of_shape(mesh.shape)?));
+                slot.insert(Arc::new(Surface::of_shape(shape)?));
             }
             return self.surfaces.get(&key).cloned();
-        }
-        let model = self.models.model_node(&self.base.join(&mesh.model), &mesh.node).ok()?;
+        };
         if let std::collections::hash_map::Entry::Vacant(slot) = self.surfaces.entry(model.id) {
             slot.insert(Arc::new(Surface::of_model(&model)?));
         }
