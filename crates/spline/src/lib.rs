@@ -454,6 +454,9 @@ pub enum Fit {
 pub struct Bent {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// How far along the curve each vertex was laid, in `positions`' order: what splits a long
+    /// bent model into pieces.
+    pub along: Vec<f32>,
     /// Copies laid.
     pub copies: usize,
     /// Copies the curve's length asks for: more than `copies` when `max_vertices` cut them.
@@ -481,7 +484,13 @@ pub fn bend(curve: &Curve, positions: &[[f32; 3]], normals: &[[f32; 3]], fit: Fi
     };
     let copies = wanted.min(max_vertices / positions.len());
     let span = length / wanted as f64;
-    let mut bent = Bent { positions: Vec::with_capacity(copies * positions.len()), normals: Vec::with_capacity(copies * positions.len()), copies, wanted };
+    let mut bent = Bent {
+        positions: Vec::with_capacity(copies * positions.len()),
+        normals: Vec::with_capacity(copies * positions.len()),
+        along: Vec::with_capacity(copies * positions.len()),
+        copies,
+        wanted,
+    };
     for copy in 0..copies {
         for (i, p) in positions.iter().enumerate() {
             let along = if long > 1e-6 { (high - f64::from(p[2])) / long } else { 0.5 };
@@ -489,6 +498,7 @@ pub fn bend(curve: &Curve, positions: &[[f32; 3]], normals: &[[f32; 3]], fit: Fi
             // wrap round to the start.
             let distance = (copy as f64 + along.clamp(0.0, 1.0)) * span;
             let Some(at) = curve.sample(distance.min(length * (1.0 - 1e-12))) else { return Bent::default() };
+            bent.along.push(at.distance as f32);
             let right = at.direction.cross(at.up);
             let placed = at.position + right * (f64::from(p[0]) * across[0]) + at.up * (f64::from(p[1]) * across[1]);
             bent.positions.push(placed.as_vec3().to_array());

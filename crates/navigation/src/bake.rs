@@ -45,6 +45,33 @@ pub struct BakeSettings {
     /// Seen from the side, how high and how far across agents jump, in world units.
     pub jump_height: f64,
     pub jump_distance: f64,
+    /// How hard agents fall, in world units per second squared: with Jump Height it gives the
+    /// time a jump is in the air, and so the running speed it needs to get across.
+    pub gravity: f64,
+}
+
+/// The gravity areas are baked with unless the project gives its own (world units per second
+/// squared).
+pub const STANDARD_GRAVITY: f64 = 9.81;
+
+/// The running speed (world units per second across) a jump from `from` to `to` needs: an agent
+/// leaping as high as `jump_height` above where it starts, falling by `gravity`, is in the air
+/// until it comes down to `to`'s height, and must cross the distance between them in that time.
+/// 0 when it goes straight up or down; infinite when `to` is higher than the leap reaches.
+pub fn jump_speed(from: DVec3, to: DVec3, jump_height: f64, gravity: f64) -> f64 {
+    let across = DVec2::new(to.x - from.x, to.z - from.z).length();
+    let rise = to.y - from.y;
+    if across <= 1e-9 {
+        return 0.0;
+    }
+    let g = if gravity.is_finite() && gravity > 0.0 { gravity } else { STANDARD_GRAVITY };
+    let up = (2.0 * g * jump_height.max(0.0)).sqrt();
+    let left = up * up - 2.0 * g * rise;
+    if left < 0.0 {
+        return f64::INFINITY;
+    }
+    let seconds = (up + left.sqrt()) / g;
+    if seconds > 0.0 { across / seconds } else { f64::INFINITY }
 }
 
 /// A 2D shape in the way, on the XY plane.
@@ -213,6 +240,15 @@ fn bake_side(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometr
     compact(&mut grid, &floors, &joined, &kept)?;
     let thin_cells: Vec<bool> = on_thin.iter().zip(&kept).flat_map(|(t, k)| t.iter().zip(k).filter(|(_, k)| **k).map(|(t, _)| *t)).collect();
     grid.jumps = side_jumps(&grid, settings, &solid, &thin_cells);
+    grid.jump_speeds = grid
+        .jumps
+        .iter()
+        .map(|(from, to)| {
+            let speed = jump_speed(grid.position(*from as usize), grid.position(*to as usize), settings.jump_height, settings.gravity);
+            // A jump baked is within reach; a leap only just so is kept at a speed that is finite.
+            speed.min(f64::from(f32::MAX)) as f32
+        })
+        .collect();
     Ok(grid)
 }
 

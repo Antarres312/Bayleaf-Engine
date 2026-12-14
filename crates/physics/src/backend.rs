@@ -129,6 +129,14 @@ impl World {
         physics
     }
 
+    /// Height fields for Terrains that joined the scene after the world was built (a streamed
+    /// area's); each becomes a body at the next step. One the world has already is kept.
+    pub(crate) fn add_grounds(&mut self, more: crate::HeightFields) {
+        for (id, field) in more {
+            self.heightfields.entry(id).or_insert(field);
+        }
+    }
+
     /// Bodies for objects that gained physics, none for objects that are gone.
     fn sync_objects(&mut self, scene: &Scene) {
         // In id order, here and for joints: a HashMap's order changes from run to run, and the

@@ -73,7 +73,16 @@ struct Crossing {
     /// 0 to 1 along it.
     done: f64,
     seconds: f64,
+    /// A jump the agent's body makes itself (physics leaps it): the crowd does not carry it, and
+    /// the crossing ends when the body comes down at the far end.
+    by_body: bool,
+    /// The body has been off the ground since the jump began.
+    flown: bool,
 }
+
+/// How many times as long as it should take a body's own jump may last before the agent gives it
+/// up and finds a new way from where the body is.
+const BODY_JUMP_PATIENCE: f64 = 3.0;
 
 /// One agent.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +101,12 @@ pub struct Agent {
     /// Seconds since it last found its way, so obstacles moving about do not make it find a new
     /// one every step.
     since_found: f64,
+    /// Its body makes its own jumps (see [`Crowd::set_jumps_by_body`]).
+    jumps_by_body: bool,
+    /// Its body's own jump did not come down where it should: it finds a new way from where it is.
+    astray: bool,
+    /// Its body stands on something (as last told; see [`Crowd::set_on_ground`]).
+    on_ground: bool,
 }
 
 /// How long an agent goes on before an obstacle in its way makes it find a new way again.
@@ -110,12 +125,21 @@ impl Agent {
             grid: None,
             crossing: None,
             since_found: 0.0,
+            jumps_by_body: false,
+            astray: false,
+            on_ground: true,
         }
     }
 
     /// Whether it is crossing a link now.
     pub fn is_crossing(&self) -> bool {
         self.crossing.is_some()
+    }
+
+    /// The jump its body is making itself now, from where to where (see
+    /// [`Crowd::set_jumps_by_body`]); `None` when it is not making one.
+    pub fn body_jump(&self) -> Option<(DVec3, DVec3)> {
+        self.crossing.filter(|c| c.by_body).map(|c| (c.from, c.to))
     }
 
     /// The corners left to go, from where it is.
@@ -205,10 +229,29 @@ impl<K: Ord + Copy> Crowd<K> {
     /// keeps its place on the crossing.
     pub fn moved_to(&mut self, key: K, position: DVec3) {
         if let Some(agent) = self.agents.get_mut(&key)
-            && agent.crossing.is_none()
+            && agent.crossing.is_none_or(|c| c.by_body)
             && position.is_finite()
         {
             agent.position = position;
+        }
+    }
+
+    /// Whether the agent `key`'s body makes its own jumps (a character physics leaps): it is not
+    /// carried across a jump, but asked to make it (see [`Agent::body_jump`]) and followed with
+    /// [`Crowd::moved_to`]; the jump is over when the body comes down at its far end. A body that
+    /// comes down elsewhere, or not in time, finds a new way from there at the next
+    /// [`Crowd::reroute`].
+    pub fn set_jumps_by_body(&mut self, key: K, by_body: bool) {
+        if let Some(agent) = self.agents.get_mut(&key) {
+            agent.jumps_by_body = by_body;
+        }
+    }
+
+    /// Whether the body of agent `key`, which makes its own jumps, stands on something now: its
+    /// jump is over only once it has left the ground and come down again.
+    pub fn set_on_ground(&mut self, key: K, on_ground: bool) {
+        if let Some(agent) = self.agents.get_mut(&key) {
+            agent.on_ground = on_ground;
         }
     }
 
@@ -223,9 +266,11 @@ impl<K: Ord + Copy> Crowd<K> {
         agent.target = Some(to);
         agent.next = 1;
         agent.since_found = 0.0;
+        agent.astray = false;
+        let speed = agent.params.speed;
         if let Some(c) = agent.crossing {
             // Mid-leap: the new way starts where it lands.
-            return match path::find_path_avoiding(grids, c.to, to, links, obstacles) {
+            return match path::find_path_at(grids, c.to, to, links, obstacles, speed) {
                 Some(found) => {
                     agent.path = vec![Waypoint::on_ground(c.from, c.area), Waypoint { position: c.to, link: Some(c.kind), via: c.via, area: c.area }];
                     agent.path.extend(found.into_iter().skip(1));
@@ -239,7 +284,7 @@ impl<K: Ord + Copy> Crowd<K> {
                 }
             };
         }
-        match path::find_path_avoiding(grids, agent.position, to, links, obstacles) {
+        match path::find_path_at(grids, agent.position, to, links, obstacles, speed) {
             Some(found) => {
                 agent.grid = path::grid_at(grids, agent.position);
                 let grid = agent.grid.and_then(|(g, _)| grids.get(g));
@@ -273,7 +318,9 @@ impl<K: Ord + Copy> Crowd<K> {
         let shut: Vec<K> = self
             .agents
             .iter()
-            .filter(|(_, a)| a.status == Status::Moving && (a.crosses_missing(links) || (a.since_found >= REFIND_SECONDS && a.way_shut(grids, &self.shut))))
+            .filter(|(_, a)| {
+                a.status == Status::Moving && (a.astray || a.crosses_missing(links) || (a.since_found >= REFIND_SECONDS && a.way_shut(grids, &self.shut)))
+            })
             .map(|(k, _)| *k)
             .collect();
         for key in &shut {
@@ -353,7 +400,10 @@ fn desired(agent: &mut Agent, grid: &NavGrid) -> DVec3 {
         let crossing = corner.link.or((corner.area != area && agent.next > 0).then_some(LinkKind::Door));
         if let Some(kind) = crossing {
             let seconds = (agent.position.distance(corner.position) / agent.params.speed).max(0.3);
-            agent.crossing = Some(Crossing { from: agent.position, to: corner.position, kind, via: corner.via, area: corner.area, done: 0.0, seconds });
+            // A body that jumps itself leaps where heights count (on the ground, seen from the side).
+            let by_body = kind == LinkKind::Jump && agent.jumps_by_body && grid.heights();
+            let (from, to, via, area) = (agent.position, corner.position, corner.via, corner.area);
+            agent.crossing = Some(Crossing { from, to, kind, via, area, done: 0.0, seconds, by_body, flown: false });
             return DVec3::ZERO;
         }
         let last = agent.next + 1 == agent.path.len();
@@ -493,6 +543,10 @@ fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64, shut: &[HashSet<usize>
 /// Moves the agent along the link it is crossing; a jump goes up and down in an arc.
 fn cross(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
     let Some(mut c) = agent.crossing else { return };
+    if c.by_body {
+        body_jump(agent, c, grids, dt);
+        return;
+    }
     c.done = (c.done + dt / c.seconds).min(1.0);
     let mut at = c.from.lerp(c.to, c.done);
     let level = agent.grid.and_then(|(g, _)| grids.get(g)).is_some_and(|g| !g.heights());
@@ -516,6 +570,54 @@ fn cross(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
             // Stopped, or sent where there is no way, while crossing: it stays where it landed.
             agent.path.clear();
         }
+    } else {
+        agent.crossing = Some(c);
+    }
+}
+
+/// How much higher than the higher of its ends a body's own jump goes, in world units.
+const LEAP_CLEARANCE: f64 = 0.5;
+
+/// How a body leaps from `from` to `to` falling by `gravity` (world units per second squared,
+/// down): its velocity across (up left out) and its speed up, so that it rises a little higher
+/// than the higher end and comes down on `to`. `None` without gravity.
+pub fn leap(from: DVec3, to: DVec3, gravity: f64) -> Option<(DVec3, f64)> {
+    if !(gravity.is_finite() && gravity > 0.0 && from.is_finite() && to.is_finite()) {
+        return None;
+    }
+    let rise = to.y - from.y;
+    let up = (2.0 * gravity * (rise.max(0.0) + LEAP_CLEARANCE)).sqrt();
+    let seconds = (up + (up * up - 2.0 * gravity * rise).max(0.0).sqrt()) / gravity;
+    let across = DVec3::new(to.x - from.x, 0.0, to.z - from.z) / seconds;
+    Some((across, up))
+}
+
+/// Follows a jump the agent's body makes itself: done when the body (where [`Crowd::moved_to`]
+/// last put the agent) has left the ground and come down on it again at the far end (its middle
+/// may stand as high as its height above the floor); given up, to find a new way from where the
+/// body is, when it comes down elsewhere or takes [`BODY_JUMP_PATIENCE`] times as long as it
+/// should.
+fn body_jump(agent: &mut Agent, mut c: Crossing, grids: &[NavGrid], dt: f64) {
+    c.done += dt / c.seconds;
+    c.flown |= !agent.on_ground;
+    let grid = grids.get(c.area);
+    let reach = grid.map_or(agent.params.radius, |g| agent.params.radius.max(g.cell));
+    let (climb, tall) = grid.map_or((0.5, 2.0), |g| (g.agent.climb.max(g.step), g.agent.height));
+    let p = agent.position;
+    let across = if grid.is_some_and(|g| g.flat) { (p.x - c.to.x).abs() } else { DVec2::new(p.x - c.to.x, p.z - c.to.z).length() };
+    let down = c.flown && agent.on_ground;
+    agent.velocity = DVec3::ZERO;
+    if down && across <= reach && p.y >= c.to.y - climb && p.y <= c.to.y + climb + tall {
+        agent.crossing = None;
+        agent.next += 1;
+        agent.grid = grid.and_then(|g| g.nearest(p, path::link_reach(g))).map(|cell| (c.area, cell)).or_else(|| path::grid_at(grids, p));
+        if agent.status != Status::Moving {
+            agent.path.clear();
+        }
+    } else if down || c.done >= BODY_JUMP_PATIENCE.max(1.5 / c.seconds) {
+        agent.crossing = None;
+        agent.grid = path::grid_at(grids, p);
+        agent.astray = agent.status == Status::Moving;
     } else {
         agent.crossing = Some(c);
     }

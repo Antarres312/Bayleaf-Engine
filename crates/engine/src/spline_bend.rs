@@ -25,6 +25,12 @@ use crate::{CommandError, Session};
 /// Each bent mesh made gets the next version, so the GPU takes it again.
 static MADE: AtomicU64 = AtomicU64::new(1);
 
+/// How long along its curve each piece a bent model is drawn in is at least, in the object's
+/// units: a view takes only the pieces in it, so a long road mostly out of view costs little.
+pub const PIECE_LENGTH: f32 = 32.0;
+/// Most pieces one bent model is drawn in; a longer curve gets longer pieces.
+pub const MAX_PIECES: usize = 256;
+
 /// What a Bend Along Spline is bent from: the spline, where its object is, where the bending
 /// object is, the component and the model (by its id and version).
 type Key = (Spline, DMat4, DMat4, BendAlongSpline, u64, u64);
@@ -44,6 +50,9 @@ pub(crate) struct Bends(std::sync::Mutex<HashMap<StableId, Held>>);
 pub(crate) struct Made {
     /// `None` when the spline has no length or the model no vertices.
     pub mesh: Option<Arc<MeshData>>,
+    /// The mesh cut by distance along the curve into pieces drawn and culled on their own, each
+    /// with its own bounds (empty without a mesh).
+    pub pieces: Vec<Arc<MeshData>>,
     pub copies: usize,
     pub wanted: usize,
     pub vertices_each: usize,
@@ -88,7 +97,10 @@ fn bent_mesh(id: StableId, model: &MeshData, curve: &Curve, bend: &BendAlongSpli
     let across = [f64::from(bend.scale[0]), f64::from(bend.scale[1])];
     let bent = bayleaf_spline::bend(curve, &model.positions, &model.normals, fit, across, MAX_BENT_VERTICES);
     let each = model.positions.len();
-    let made = |mesh| Made { mesh, copies: bent.copies, wanted: bent.wanted, vertices_each: each };
+    let made = |mesh: Option<Arc<MeshData>>| {
+        let pieces = mesh.as_ref().map_or_else(Vec::new, |mesh| pieces_of(mesh, &bent.along, curve.length() as f32));
+        Made { mesh, pieces, copies: bent.copies, wanted: bent.wanted, vertices_each: each }
+    };
     if bent.copies == 0 || bent.positions.len() != bent.copies * each {
         return made(None);
     }
@@ -107,21 +119,9 @@ fn bent_mesh(id: StableId, model: &MeshData, curve: &Curve, bend: &BendAlongSpli
         }
         parts.push(MeshPart { first, count: indices.len() as u32 - first, material: run.material.clone() });
     }
-    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for p in &bent.positions {
-        for axis in 0..3 {
-            min[axis] = min[axis].min(p[axis]);
-            max[axis] = max[axis].max(p[axis]);
-        }
-    }
-    let id = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (id, "bent along a spline").hash(&mut hasher);
-        hasher.finish() | 1
-    };
+    let (min, max) = bounds(&bent.positions);
     made(Some(Arc::new(MeshData {
-        id,
+        id: mesh_id(id, "bent along a spline"),
         positions: bent.positions.clone(),
         normals: bent.normals.clone(),
         uvs: repeat(&model.uvs),
@@ -142,6 +142,124 @@ fn bent_mesh(id: StableId, model: &MeshData, curve: &Curve, bend: &BendAlongSpli
         levels: Vec::new(),
         detail_size: 0.0,
     })))
+}
+
+/// The box round `positions`.
+fn bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(p[axis]);
+            max[axis] = max[axis].max(p[axis]);
+        }
+    }
+    (min, max)
+}
+
+/// An id for a mesh made from `from`, told apart by `what`.
+fn mesh_id(from: impl std::hash::Hash, what: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (from, what).hash(&mut hasher);
+    hasher.finish() | 1
+}
+
+/// Picks out `used`'s entries of `values`, a list kept for each vertex of a mesh of `vertices`
+/// (empty when it is not).
+fn picked<T: Copy>(values: &[T], used: &[u32], vertices: usize) -> Vec<T> {
+    if values.len() == vertices { used.iter().filter_map(|&v| values.get(v as usize).copied()).collect() } else { Vec::new() }
+}
+
+/// `mesh` (bent along a curve `length` long, its vertex `i` laid `along[i]` along it) cut into
+/// pieces of at least [`PIECE_LENGTH`] along the curve, at most [`MAX_PIECES`]: each triangle goes
+/// to the piece where its first corner lies, with the vertices it uses, its part kept.
+fn pieces_of(mesh: &Arc<MeshData>, along: &[f32], length: f32) -> Vec<Arc<MeshData>> {
+    let count = ((length / PIECE_LENGTH).ceil() as usize).clamp(1, MAX_PIECES);
+    if count == 1 || along.len() != mesh.positions.len() {
+        return vec![Arc::clone(mesh)];
+    }
+    let each = length / count as f32;
+    let piece_of = |vertex: u32| along.get(vertex as usize).map_or(0, |d| ((d / each).max(0.0) as usize).min(count - 1));
+    // Each piece's triangles, part by part, as indices into the whole mesh.
+    let whole = [MeshPart { first: 0, count: mesh.indices.len() as u32, material: mesh.material.clone() }];
+    let runs = if mesh.parts.is_empty() { &whole[..] } else { &mesh.parts[..] };
+    let mut sorted: Vec<Vec<Vec<u32>>> = vec![vec![Vec::new(); runs.len()]; count];
+    for (r, run) in runs.iter().enumerate() {
+        let range = run.first as usize..(run.first as usize + run.count as usize).min(mesh.indices.len());
+        for triangle in mesh.indices.get(range).unwrap_or_default().as_chunks::<3>().0 {
+            if let Some(piece) = sorted.get_mut(piece_of(triangle[0])) {
+                piece[r].extend_from_slice(triangle);
+            }
+        }
+    }
+    let (vertices, version) = (mesh.positions.len(), MADE.fetch_add(1, Ordering::Relaxed));
+    let mut pieces = Vec::with_capacity(count);
+    for (k, runs_here) in sorted.into_iter().enumerate() {
+        // The vertices this piece uses, each once, numbered anew.
+        let (mut used, mut renumbered) = (Vec::new(), HashMap::new());
+        let (mut indices, mut parts) = (Vec::new(), Vec::new());
+        for (run, triangles) in runs.iter().zip(runs_here) {
+            if triangles.is_empty() {
+                continue;
+            }
+            let first = indices.len() as u32;
+            for v in triangles {
+                let next = used.len() as u32;
+                indices.push(*renumbered.entry(v).or_insert_with(|| {
+                    used.push(v);
+                    next
+                }));
+            }
+            parts.push(MeshPart { first, count: indices.len() as u32 - first, material: run.material.clone() });
+        }
+        if indices.is_empty() {
+            continue;
+        }
+        let positions = picked(&mesh.positions, &used, vertices);
+        let (min, max) = bounds(&positions);
+        pieces.push(Arc::new(MeshData {
+            id: mesh_id((mesh.id, k), "a piece of a bent model"),
+            normals: picked(&mesh.normals, &used, vertices),
+            uvs: picked(&mesh.uvs, &used, vertices),
+            uvs2: picked(&mesh.uvs2, &used, vertices),
+            colors: picked(&mesh.colors, &used, vertices),
+            positions,
+            indices,
+            min,
+            max,
+            material: mesh.material.clone(),
+            parts,
+            warnings: Vec::new(),
+            skeleton: None,
+            version,
+            morphs: Vec::new(),
+            morph_weights: Vec::new(),
+            bound_positions: Vec::new(),
+            bound_normals: Vec::new(),
+            levels: Vec::new(),
+            detail_size: 0.0,
+        }));
+    }
+    pieces
+}
+
+/// Whether the box from `min` to `max`, placed by `world`, is wholly outside the view (all its
+/// corners past the same side).
+fn outside(view_proj: Mat4, world: Mat4, min: [f32; 3], max: [f32; 3]) -> bool {
+    let clip = view_proj * world;
+    let mut out = [true; 6];
+    for i in 0..8 {
+        let corner = bayleaf_core::math::Vec3::new(
+            if i & 1 == 0 { min[0] } else { max[0] },
+            if i & 2 == 0 { min[1] } else { max[1] },
+            if i & 4 == 0 { min[2] } else { max[2] },
+        );
+        let c = clip * corner.extend(1.0);
+        for (side, past) in out.iter_mut().zip([c.x < -c.w, c.x > c.w, c.y < -c.w, c.y > c.w, c.z < 0.0, c.z > c.w]) {
+            *side &= past;
+        }
+    }
+    out.contains(&true)
 }
 
 /// The model a Bend Along Spline names, from `assets`; a basic shape's file the project lacks is
@@ -173,29 +291,33 @@ pub(crate) fn draw(session: &Session, scene: &Scene, id: StableId, world: Mat4, 
         return;
     }
     let Some(bend) = scene.get::<BendAlongSpline>(id) else { return };
-    let Some(Made { mesh: Some(mesh), .. }) = held(session, scene, id, bend, assets) else { return };
+    let Some(Made { pieces, .. }) = held(session, scene, id, bend, assets) else { return };
     let material = if bend.material.is_empty() { None } else { assets.material(&bend.material) };
-    let detail = bayleaf_render::at_detail(mesh, world, camera);
-    let item = DrawItem {
-        object: id,
-        shape: Shape::of_model(&bend.model).unwrap_or_default(),
-        model: world,
-        color: Vec4::from(bend.color),
-        metallic: 0.0,
-        roughness: 0.8,
-        unlit: false,
-        material,
-        mesh: Some(Arc::clone(&detail)),
-        textures: Vec::new(),
-        part: None,
-        additive: false,
-        look: Look::PLAIN,
-        uv_rect: WHOLE_IMAGE,
-        skin: None,
-        sprite: None,
-        fade: None,
-    };
-    bayleaf_render::push_parts(items, item, Some(&detail));
+    let view_proj = camera.view_proj();
+    // Each piece on its own, those wholly out of view left out.
+    for piece in pieces.iter().filter(|p| !outside(view_proj, world, p.min, p.max)) {
+        let detail = bayleaf_render::at_detail(Arc::clone(piece), world, camera);
+        let item = DrawItem {
+            object: id,
+            shape: Shape::of_model(&bend.model).unwrap_or_default(),
+            model: world,
+            color: Vec4::from(bend.color),
+            metallic: 0.0,
+            roughness: 0.8,
+            unlit: false,
+            material: material.clone(),
+            mesh: Some(Arc::clone(&detail)),
+            textures: Vec::new(),
+            part: None,
+            additive: false,
+            look: Look::PLAIN,
+            uv_rect: WHOLE_IMAGE,
+            skin: None,
+            sprite: None,
+            fade: None,
+        };
+        bayleaf_render::push_parts(items, item, Some(&detail));
+    }
 }
 
 /// What the views last drew of object `id`'s Bend Along Spline says, when its copies were cut
@@ -218,9 +340,9 @@ fn bent_from_files(session: &Session, id: StableId) -> Result<Made, String> {
     Ok(bent_mesh(id, &model, &curve, bend))
 }
 
-/// The fixed surfaces of the Bend Along Splines that collide, by object, for physics; and what
-/// kept any from having one.
-#[cfg(feature = "physics")]
+/// The fixed surfaces of the Bend Along Splines that collide, by object, for physics and for
+/// baking navigation; and what kept any from having one.
+#[cfg(any(feature = "physics", feature = "navigation"))]
 pub(crate) fn surfaces(session: &Session) -> (HashMap<StableId, Arc<bayleaf_render::assets::collision::ColliderMesh>>, Vec<crate::Message>) {
     let (mut surfaces, mut problems) = (HashMap::new(), Vec::new());
     if !crate::modules::is_on(session, "splines") {
@@ -262,6 +384,7 @@ pub(crate) fn get(session: &mut Session, id: StableId) -> Result<Value, CommandE
         "triangles": triangles,
         "limit": MAX_BENT_VERTICES,
         "capped": made.copies < made.wanted,
+        "pieces": made.pieces.len(),
         "message": made.note().map(|m| m.to_string()),
         "bounds": made.mesh.as_ref().map(|_| json!({"min": low.min(high).to_array(), "max": low.max(high).to_array()})),
     }))

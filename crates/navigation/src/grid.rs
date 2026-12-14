@@ -68,6 +68,9 @@ pub struct NavGrid {
     /// Leaps baked between cells, from the first to the second: jumps up to ledges and falls from
     /// them (seen from the side).
     pub jumps: Vec<(u32, u32)>,
+    /// The running speed each of `jumps` needs (world units per second across), in the same
+    /// order; 0 for one any agent makes. Empty when the grid was baked before speeds were kept.
+    pub jump_speeds: Vec<f32>,
 }
 
 /// `p` turned about the up axis (Y on the ground, Z flat) by `angle` radians, about the world's
@@ -84,7 +87,21 @@ impl NavGrid {
     /// A grid of no cells over `width` × `depth` columns.
     pub fn empty(flat: bool, origin: DVec3, cell: f64, step: f64, width: u32, depth: u32, agent: AgentShape) -> Self {
         let columns = width as usize * depth as usize;
-        Self { flat, side: false, origin, cell, step, width, depth, starts: vec![0; columns + 1], cells: Vec::new(), agent, turn: 0.0, jumps: Vec::new() }
+        Self {
+            flat,
+            side: false,
+            origin,
+            cell,
+            step,
+            width,
+            depth,
+            starts: vec![0; columns + 1],
+            cells: Vec::new(),
+            agent,
+            turn: 0.0,
+            jumps: Vec::new(),
+            jump_speeds: Vec::new(),
+        }
     }
 
     /// Whether its floors are at heights (on the ground, and seen from the side).
@@ -359,8 +376,9 @@ fn ring_columns(a: i64, b: i64, ring: i64) -> Vec<(i64, i64)> {
 const MAGIC: &[u8; 4] = b"BNAV";
 /// Version 2 added the turn about the up axis (after the agent); version 1 files read as not turned.
 /// Version 3 keeps seen from the side as the flat word's second bit, and the baked jumps after the
-/// cells (a count, then each jump's two cells); older files have neither.
-const FILE_VERSION: u32 = 3;
+/// cells (a count, then each jump's two cells); older files have neither. Version 4 follows each
+/// jump's cells with the running speed it needs (a 32-bit float); older jumps need none.
+const FILE_VERSION: u32 = 4;
 /// What a file holds before its columns.
 const HEADER: usize = 4 + 4 + 4 + 8 * 3 + 8 * 2 + 4 * 2 + 8 * 3 + 8 + 4;
 
@@ -389,11 +407,17 @@ impl NavGrid {
             out.extend_from_slice(&cell.links);
         }
         out.extend_from_slice(&(self.jumps.len() as u32).to_le_bytes());
-        for (from, to) in &self.jumps {
+        for (i, (from, to)) in self.jumps.iter().enumerate() {
             out.extend_from_slice(&from.to_le_bytes());
             out.extend_from_slice(&to.to_le_bytes());
+            out.extend_from_slice(&self.jump_speed(i).to_le_bytes());
         }
         out
+    }
+
+    /// The running speed jump `i` of `jumps` needs; 0 when it needs none.
+    pub fn jump_speed(&self, i: usize) -> f32 {
+        self.jump_speeds.get(i).copied().unwrap_or(0.0)
     }
 
     /// Reads a `.bnav` file's bytes; refuses anything that is not a whole, consistent grid.
@@ -451,7 +475,8 @@ impl NavGrid {
         }
         if version >= 3 {
             let jumps = r.u32()? as usize;
-            if (bytes.len() - r.at) as u64 != jumps as u64 * 8 {
+            let each = if version >= 4 { 12 } else { 8 };
+            if (bytes.len() - r.at) as u64 != jumps as u64 * each {
                 return Err("the baked navigation's jumps do not match its size".to_owned());
             }
             grid.jumps.reserve(jumps);
@@ -461,6 +486,13 @@ impl NavGrid {
                     return Err("the baked navigation has a jump to a cell it does not have".to_owned());
                 }
                 grid.jumps.push((from, to));
+                if version >= 4 {
+                    let speed = f32::from_le_bytes(r.u32()?.to_le_bytes());
+                    if !(speed.is_finite() && speed >= 0.0) {
+                        return Err("the baked navigation has a jump with a speed that is not valid".to_owned());
+                    }
+                    grid.jump_speeds.push(speed);
+                }
             }
         }
         if r.at != bytes.len() {

@@ -2272,6 +2272,15 @@
     "enabled": true
   },
   {
+    "id": "terrain.split",
+    "label": "Split Terrain into Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tiles: 2 to 16}: cuts the object's Terrain into tiles by tiles along each side, each a Terrain of its own with its own height map (next to the map, named after it with -tile-x-z; none of them may be there yet), placed where its part of the ground was, side by side under the same parent; the object keeps everything but its Terrain. Neighbours share their edge samples, and a brush on one also changes the tiles beside it it reaches, keeping the edges they share the same. The map's samples less one must divide by tiles into tiles of at least 2 samples. To stream the tiles in and out, split the scene with stream.split at the tiles' size. One undo step (the map files stay). Returns {tiles: [{id, heights}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "terrain.get",
     "label": "Read Terrain",
     "menu": "",
@@ -2402,7 +2411,7 @@
     "label": "Read Bent Model",
     "menu": "",
     "shortcut": "",
-    "params": "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why",
+    "params": "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, pieces, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why. pieces is how many pieces along the spline it is drawn in, each left out when out of view",
     "prompt": "none",
     "enabled": true
   },
