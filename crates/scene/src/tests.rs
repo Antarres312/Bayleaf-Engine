@@ -131,6 +131,31 @@ fn render_components_validate_their_ranges() {
 }
 
 #[test]
+fn spline_components_refuse_points_and_numbers_that_cannot_be_used() {
+    let (mut scene, [a, ..]) = tree();
+    let point = |x: f64| json!({"position": [x, 0, 0], "in": [0, 0, 0], "out": [0, 0, 0]});
+    let many: Vec<_> = (0..=crate::spline::MAX_POINTS).map(|i| point(i as f64)).collect();
+    for (component, bad) in [
+        ("spline", json!({"points": many, "closed": false})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 1e300, 0]}]})),
+        ("spline", json!({"points": [{"position": [9e6, 0, 0], "in": [0, 0, 0], "out": [2e6, 0, 0]}]})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0], "out": [0, 0, 0]}]})),
+        ("followSpline", json!({"speed": 1e30})),
+        ("followSpline", json!({"start": -1, "repeat": "sometimes"})),
+        ("spreadAlongSpline", json!({"spacing": 0})),
+        ("spreadAlongSpline", json!({"model": "../notes.txt"})),
+        ("spreadAlongSpline", json!({"scale": -1})),
+    ] {
+        scene.add_component(a, component).ok();
+        let before = scene.component(a, component).unwrap();
+        assert!(scene.set_component(a, component, bad.clone()).is_err(), "{component} accepted {bad}");
+        assert_eq!(scene.component(a, component).unwrap(), before, "{component} changed on a refusal");
+    }
+    let fine = json!({"points": [point(0.0), point(1.0)], "closed": true});
+    assert!(scene.set_component(a, "spline", fine).is_ok(), "a spline at most this large is kept");
+}
+
+#[test]
 fn loading_rejects_broken_documents() {
     let (scene, _) = tree();
     let good = scene.to_doc();

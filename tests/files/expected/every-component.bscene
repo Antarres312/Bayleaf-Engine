@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 53,
+  "version": 55,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -475,6 +475,13 @@
         "followJoint": {
           "joint": "hand_r"
         },
+        "followSpline": {
+          "facing": "flat",
+          "repeat": "backAndForth",
+          "speed": -3.5,
+          "spline": "Effects",
+          "start": 2.0
+        },
         "interface": {
           "faceCamera": true,
           "layout": "ui/hud.bui",
@@ -622,6 +629,60 @@
             1.0
           ],
           "startSize": 0.20000000298023224
+        },
+        "spline": {
+          "closed": true,
+          "points": [
+            {
+              "in": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "out": [
+                1.0,
+                0.5,
+                0.0
+              ],
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "in": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "out": [
+                0.0,
+                0.0,
+                -1.0
+              ],
+              "position": [
+                4.0,
+                1e-7,
+                -2.5
+              ]
+            }
+          ]
+        },
+        "spreadAlongSpline": {
+          "align": false,
+          "color": [
+            1.0,
+            0.5,
+            0.0,
+            1.0
+          ],
+          "model": "models/post.glb",
+          "prefab": "prefabs/door.bprefab",
+          "scale": 2.0,
+          "spacing": 0.5,
+          "spline": "",
+          "start": 1.0
         },
         "streamedArea": {
           "keepMargin": 20.0,
