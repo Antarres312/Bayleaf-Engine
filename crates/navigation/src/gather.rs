@@ -1,20 +1,27 @@
 //! What baking and play take from a scene: each Navigation Area's box and settings with the shapes
 //! inside it, the links, and the agents.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bayleaf_assets::collision::ColliderModels;
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec2, DVec3};
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{
     BodyKind, CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, NavigationAgent, NavigationArea, NavigationLink,
-    RigidBody, RigidBody2d,
+    NavigationObstacle, ObstacleShape, RigidBody, RigidBody2d, TileMap,
 };
+use bayleaf_scene::tile_grid::{SolidPiece, solid_pieces};
+use bayleaf_scene::tiles::TileSet;
 
 use crate::bake::{BakeSettings, Geometry, Shape2};
 use crate::crowd::AgentParams;
+use crate::obstacle::Obstacle;
 use crate::path::{Link, LinkKind};
 
-/// An area as the scene places it: its box in world space (not turned) and its settings.
+/// An area as the scene places it: its box's corners in its own frame (world space turned back by
+/// the settings' turn about the up axis, see [`crate::bake::bake`]) and its settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedArea {
     pub id: StableId,
@@ -30,8 +37,13 @@ pub fn areas(scene: &Scene) -> Vec<PlacedArea> {
 }
 
 fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
-    let (scale, _, centre) = world.to_scale_rotation_translation();
+    let (scale, rotation, centre) = world.to_scale_rotation_translation();
     let half = DVec3::from(area.size.map(f64::from)) * scale.abs() * 0.5;
+    // Only the turn about the up axis counts: the ground stays level (flat, on its plane).
+    let x = rotation * DVec3::X;
+    let turn = if area.flat { x.y.atan2(x.x) } else { (-x.z).atan2(x.x) };
+    let turn = if turn.is_finite() { turn } else { 0.0 };
+    let centre = crate::grid::turned(area.flat, -turn, centre);
     let settings = BakeSettings {
         flat: area.flat,
         agent_radius: f64::from(area.agent_radius),
@@ -39,20 +51,59 @@ fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
         max_slope: f64::from(area.max_slope),
         step_height: f64::from(area.step_height),
         cell_size: f64::from(area.cell_size),
+        turn,
+        side: area.flat && area.side_view,
+        jump_height: f64::from(area.jump_height),
+        jump_distance: f64::from(area.jump_distance),
     };
     PlacedArea { id, min: centre - half, max: centre + half, settings, area: area.clone() }
 }
 
 /// Whether the object's collider is part of what stays still: not a trigger, not on a body that
-/// moves, not an agent or a character.
+/// moves, not an agent, a character or a Navigation Obstacle.
 fn still(scene: &Scene, id: StableId) -> bool {
     let moving =
         scene.get::<RigidBody>(id).is_some_and(|b| b.kind == BodyKind::Dynamic) || scene.get::<RigidBody2d>(id).is_some_and(|b| b.kind == BodyKind::Dynamic);
-    !moving && scene.get::<NavigationAgent>(id).is_none() && scene.get::<CharacterBody>(id).is_none() && scene.get::<CharacterBody2d>(id).is_none()
+    !moving
+        && scene.get::<NavigationAgent>(id).is_none()
+        && scene.get::<CharacterBody>(id).is_none()
+        && scene.get::<CharacterBody2d>(id).is_none()
+        && scene.get::<NavigationObstacle>(id).is_none()
 }
 
-/// The shapes baking takes for an area: 3D colliders' triangles on the ground, 2D colliders flat.
-pub fn geometry(scene: &Scene, area: &PlacedArea, models: &ColliderModels) -> Geometry {
+/// The scene's Navigation Obstacles where they are now, standing still (the caller works out how
+/// fast they go from where they were).
+pub fn obstacles(scene: &Scene) -> Vec<(StableId, Obstacle)> {
+    scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, world)| {
+            let o = scene.get::<NavigationObstacle>(id)?;
+            let (scale, rotation, _) = world.to_scale_rotation_translation();
+            let obstacle = Obstacle {
+                centre: world.transform_point3(DVec3::ZERO),
+                half: DVec3::from(o.size.map(f64::from)) * scale.abs() * 0.5,
+                rotation: rotation.normalize(),
+                round: o.shape == ObstacleShape::Round,
+                velocity: DVec3::ZERO,
+                cuts: o.cut_paths,
+            };
+            Some((id, obstacle))
+        })
+        .collect()
+}
+
+/// What colliders' shapes are read from besides the scene: the models Mesh and Convex Colliders
+/// take their shapes from, and Tile Maps' tile sets by the path the maps give them.
+#[derive(Clone, Default)]
+pub struct Sources {
+    pub models: ColliderModels,
+    pub tile_sets: HashMap<String, Arc<TileSet>>,
+}
+
+/// The shapes baking takes for an area: 3D colliders' triangles on the ground; flat, 2D colliders
+/// and Tile Maps' solid tiles (on their layers that collide, as 2D physics makes them).
+pub fn geometry(scene: &Scene, area: &PlacedArea, sources: &Sources) -> Geometry {
     let mut out = Geometry::default();
     for (id, world) in scene.world_matrices() {
         if !still(scene, id) {
@@ -60,13 +111,38 @@ pub fn geometry(scene: &Scene, area: &PlacedArea, models: &ColliderModels) -> Ge
         }
         if area.settings.flat {
             if let Some(c) = scene.get::<Collider2d>(id).filter(|c| !c.trigger) {
-                out.shapes.push(shape_2d(c, world));
+                // One-way and facing up (within about 45 degrees): stood on, passed through.
+                let side = c.solid_side();
+                let up = world.transform_vector3(DVec3::new(side[0], side[1], 0.0)).normalize_or_zero();
+                if c.one_way && up.y > 0.7 { out.one_way.push(shape_2d(c, world)) } else { out.shapes.push(shape_2d(c, world)) }
+            }
+            if let Some(map) = scene.get::<TileMap>(id)
+                && let Some(set) = sources.tile_sets.get(&map.tile_set)
+            {
+                out.shapes.extend(solid_pieces(map, set).into_iter().map(|piece| tile_shape(piece, world)));
             }
         } else if let Some(c) = scene.get::<Collider>(id).filter(|c| !c.trigger) {
-            collider_triangles(c, scene.get::<Mesh>(id), world, models, &mut out.triangles);
+            collider_triangles(c, scene.get::<Mesh>(id), world, &sources.models, &mut out.triangles);
         }
     }
     out
+}
+
+/// A solid piece of a Tile Map in world space, on the XY plane.
+fn tile_shape(piece: SolidPiece, world: DMat4) -> Shape2 {
+    let corners = match piece {
+        SolidPiece::Box(lo, hi) => vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]],
+        SolidPiece::Outline(corners) => corners,
+    };
+    Shape2::Polygon(
+        corners
+            .into_iter()
+            .map(|[x, y]| {
+                let p = world.transform_point3(DVec3::new(x, y, 0.0));
+                DVec2::new(p.x, p.y)
+            })
+            .collect(),
+    )
 }
 
 /// A 2D collider's shape in world space, on the XY plane.

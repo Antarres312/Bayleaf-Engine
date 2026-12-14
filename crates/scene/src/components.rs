@@ -2667,11 +2667,19 @@ pub const MAX_NAVIGATION_SIZE: f32 = 10_000.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NavigationArea {
-    /// The box's width, height and depth, in the object's own space before its scale; it is not
-    /// turned with the object.
+    /// The box's width, height and depth, in the object's own space before its scale; it turns
+    /// with the object about the up axis (Y on the ground, Z flat) only.
     pub size: [f32; 3],
     /// Bakes the XY plane from 2D colliders instead of the ground from 3D colliders.
     pub flat: bool,
+    /// Flat, sees the XY plane from the side, with Y up (version 59): agents walk along the tops of
+    /// 2D colliders (one-way ones too, which they can also jump up through and drop down through)
+    /// and jump between ledges, as in a platformer.
+    pub side_view: bool,
+    /// Seen from the side, how high agents jump, in world units.
+    pub jump_height: f32,
+    /// Seen from the side, how far across agents jump or drop from a ledge, in world units.
+    pub jump_distance: f32,
     /// How far from walls and edges the agents' centres stay, in world units.
     pub agent_radius: f32,
     /// How much room above the ground the agents need, in world units (not used flat).
@@ -2693,6 +2701,9 @@ impl Default for NavigationArea {
         Self {
             size: [20.0, 6.0, 20.0],
             flat: false,
+            side_view: false,
+            jump_height: 2.0,
+            jump_distance: 3.0,
             agent_radius: 0.4,
             agent_height: 1.8,
             max_slope: 40.0,
@@ -2728,6 +2739,9 @@ impl SceneComponent for NavigationArea {
         }
         if !(self.cell_size.is_finite() && (0.01..=10.0).contains(&self.cell_size)) {
             return Err("cell size must be between 0.01 and 10".to_owned());
+        }
+        if ![self.jump_height, self.jump_distance].iter().all(|v| v.is_finite() && (0.0..=100.0).contains(v)) {
+            return Err("jump height and distance must be between 0 and 100".to_owned());
         }
         Ok(())
     }
@@ -2827,6 +2841,56 @@ impl SceneComponent for NavigationLink {
 
     fn options(field: &str) -> &'static [&'static str] {
         if field == "kind" { &["jump", "door"] } else { &[] }
+    }
+}
+
+/// The shape of a Navigation Obstacle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObstacleShape {
+    /// A box, turning with the object about the up axis.
+    #[default]
+    Box,
+    /// Round across the ground (a disc flat): Size's width is its diameter.
+    Round,
+}
+
+/// Something in the agents' way that need not stand still (a cart, a crate pushed about, a closing
+/// gate): agents step aside as it comes, and while it cuts paths the ground under it (grown by the
+/// agents' radius) is left out of the paths found and walked, wherever it is now, without baking
+/// again. Baking leaves its object's colliders out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationObstacle {
+    pub shape: ObstacleShape,
+    /// Width, height and depth (flat: width and height across the XY plane), in the object's own
+    /// space before its scale.
+    pub size: [f32; 3],
+    /// Paths go round where it is now; off, agents only step aside as it passes.
+    pub cut_paths: bool,
+}
+
+impl Default for NavigationObstacle {
+    fn default() -> Self {
+        Self { shape: ObstacleShape::Box, size: [1.0, 1.0, 1.0], cut_paths: true }
+    }
+}
+
+impl SceneComponent for NavigationObstacle {
+    const NAME: &'static str = "navigationObstacle";
+    const LABEL: &'static str = "Navigation Obstacle";
+    const MENU: &'static str = "Navigation/Navigation Obstacle";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.size.iter().all(|s| s.is_finite() && *s >= 0.0 && *s <= MAX_NAVIGATION_SIZE) {
+            return Err("size values must be between 0 and 10000".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "shape" { &["box", "round"] } else { &[] }
     }
 }
 

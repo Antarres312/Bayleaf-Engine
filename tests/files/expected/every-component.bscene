@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 58,
+  "version": 59,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -561,7 +561,10 @@
           "baked": "scenes/main navigation.bnav",
           "cellSize": 0.25,
           "flat": false,
+          "jumpDistance": 4.0,
+          "jumpHeight": 2.5,
           "maxSlope": 35.0,
+          "sideView": true,
           "size": [
             30.0,
             8.0,
@@ -578,6 +581,15 @@
           ],
           "kind": "door",
           "open": true
+        },
+        "navigationObstacle": {
+          "cutPaths": false,
+          "shape": "round",
+          "size": [
+            1.5,
+            2.0,
+            1.5
+          ]
         },
         "particleEmitter": {
           "angle": 25.0,
