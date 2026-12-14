@@ -977,7 +977,7 @@ impl CommandRegistry {
                     if let Snapshot::Terrain(path, bytes) = &before
                         && !bytes.is_empty()
                     {
-                        let _ = terrain_cmds::put_back(session, path, bytes);
+                        terrain_cmds::revert_failed(session, path, bytes);
                     }
                 }
                 Err(error)

@@ -77,7 +77,8 @@ pub(crate) struct Brush {
     pub count: u32,
     /// Paint Scatter takes away instead.
     pub erase: bool,
-    /// What a card's button last did, read out by screen readers.
+    /// What a card's button last did, or why it could not, read out by screen readers once the
+    /// command has run.
     pub said: String,
 }
 
@@ -247,6 +248,8 @@ pub(crate) struct TerrainCard {
     pub id: StableId,
     pub terrain: Terrain,
     pub brush: Brush,
+    /// The object's middle in the world, where the keyboard's dabs go.
+    pub middle: [f64; 3],
 }
 
 /// What the Scatter card shows of the brush.
@@ -254,6 +257,21 @@ pub(crate) struct ScatterCard {
     pub id: StableId,
     pub scatter: Scatter,
     pub brush: Brush,
+    /// The object's middle in the world, where the keyboard's dabs go.
+    pub middle: [f64; 3],
+}
+
+/// A command a card's button asks for, and what to read out once it has run.
+pub(crate) struct Ask {
+    pub command: &'static str,
+    pub params: Value,
+    pub done: String,
+}
+
+impl Ask {
+    fn new(command: &'static str, params: Value, done: impl Into<String>) -> Self {
+        Self { command, params, done: done.into() }
+    }
 }
 
 /// A slider row: its label names it for screen readers too.
@@ -283,15 +301,14 @@ fn said(ui: &mut egui::Ui, text: &str) {
 /// The Terrain card's brush rows: its height map (or a button that makes one), Sculpt Terrain's
 /// way and Paint Terrain's layer, the brush's shape, and a dab at the middle by keyboard. Returns a
 /// command to send.
-pub(crate) fn terrain_card(ui: &mut egui::Ui, card: &mut TerrainCard) -> Option<(&'static str, Value)> {
+pub(crate) fn terrain_card(ui: &mut egui::Ui, card: &mut TerrainCard) -> Option<Ask> {
     let t = theme::tokens(ui);
     let mut ask = None;
     if card.terrain.heights.is_empty() {
         let hint = tl("This terrain is flat until it has a height map, a file of its own beside the scene. Save the scene first.");
         ui.add(egui::Label::new(egui::RichText::new(hint).small().color(t.text_muted)).wrap());
         if ui.button(tl("Make Height Map")).on_hover_text(tl("Writes a flat height map beside the scene for sculpting and painting")).clicked() {
-            ask = Some(("terrain.create", json!({ "id": card.id })));
-            card.brush.said = tl("Made a height map").to_owned();
+            ask = Some(Ask::new("terrain.create", json!({ "id": card.id }), tl("Made a height map")));
         }
         said(ui, &card.brush.said);
         return ask;
@@ -321,10 +338,9 @@ pub(crate) fn terrain_card(ui: &mut egui::Ui, card: &mut TerrainCard) -> Option<
             .labelled_by(text.id);
     });
     shape_rows(ui, brush, true);
-    // The same dabs by keyboard, at the terrain's middle.
+    // The same dabs by keyboard, at the terrain's middle wherever the object stands.
     ui.horizontal_wrapped(|ui| {
-        let middle = [[0.0, 0.0]];
-        let world = |id| json!({ "id": id, "points": middle });
+        let world = |id| json!({ "id": id, "points": [card.middle] });
         if ui.button(tl("Sculpt Middle")).on_hover_text(tl("Sculpts once at the terrain's middle, as a click there with Sculpt Terrain would")).clicked() {
             let mut params = world(card.id);
             let tool = brush.sculpt.tool(false);
@@ -332,8 +348,7 @@ pub(crate) fn terrain_card(ui: &mut egui::Ui, card: &mut TerrainCard) -> Option<
             for (key, value) in [("tool", json!(tool)), ("radius", json!(brush.radius)), ("strength", json!(strength)), ("falloff", json!(brush.falloff))] {
                 params[key] = value;
             }
-            ask = Some(("terrain.sculpt", params));
-            brush.said = tf("Sculpted: {way}", &[("way", tl(brush.sculpt.label()))]);
+            ask = Some(Ask::new("terrain.sculpt", params, tf("Sculpted: {way}", &[("way", tl(brush.sculpt.label()))])));
         }
         if ui.button(tl("Paint Middle")).on_hover_text(tl("Paints the layer once at the terrain's middle")).clicked() {
             let mut params = world(card.id);
@@ -342,21 +357,26 @@ pub(crate) fn terrain_card(ui: &mut egui::Ui, card: &mut TerrainCard) -> Option<
             {
                 params[key] = value;
             }
-            ask = Some(("terrain.paint", params));
-            brush.said = tl("Painted the layer").to_owned();
+            ask = Some(Ask::new("terrain.paint", params, tl("Painted the layer")));
         }
     });
     let hint = tl(
         "In the Scene view, choose Sculpt Terrain or Paint Terrain and drag over the ground; the right button sculpts the other way, the middle button moves the view.",
     );
     ui.add(egui::Label::new(egui::RichText::new(hint).small().color(t.text_muted)).wrap());
+    // What changing the card's Chunk Cells field does, and that it leaves the sculpting alone.
+    let chunks = tf(
+        "Chunk Cells ({cells}) only sets how the ground is cut into pieces for drawing: the height map stays as it is, and a large map may use wider pieces.",
+        &[("cells", &card.terrain.chunk_cells.to_string())],
+    );
+    ui.add(egui::Label::new(egui::RichText::new(chunks).small().color(t.text_muted)).wrap());
     said(ui, &card.brush.said);
     ask
 }
 
 /// The Scatter card's brush rows: how many are painted, the layer the brush places, how many a
 /// dab places, and placing at the middle by keyboard. Returns a command to send.
-pub(crate) fn scatter_card(ui: &mut egui::Ui, card: &mut ScatterCard) -> Option<(&'static str, Value)> {
+pub(crate) fn scatter_card(ui: &mut egui::Ui, card: &mut ScatterCard) -> Option<Ask> {
     let t = theme::tokens(ui);
     let mut ask = None;
     ui.label(egui::RichText::new(tn(card.scatter.painted.len() as u64, "1 painted by hand", "{n} painted by hand")).small().color(t.text_muted));
@@ -388,15 +408,14 @@ pub(crate) fn scatter_card(ui: &mut egui::Ui, card: &mut ScatterCard) -> Option<
     ui.horizontal_wrapped(|ui| {
         let label = if brush.erase { tl("Take Away at Middle") } else { tl("Place at Middle") };
         if ui.button(label).on_hover_text(tl("Paints once at the object's middle, as a click there with Paint Scatter would")).clicked() {
-            let (command, params) = brush.command(Kind::Scatter, card.id, &[[0.0, 0.0, 0.0]], false, 0.0);
-            ask = Some((command, params));
-            brush.said = if brush.erase { tl("Took away at the middle").to_owned() } else { tl("Placed at the middle").to_owned() };
+            let (command, params) = brush.command(Kind::Scatter, card.id, &[card.middle], false, 0.0);
+            let done = if brush.erase { tl("Took away at the middle") } else { tl("Placed at the middle") };
+            ask = Some(Ask::new(command, params, done));
         }
         if !card.scatter.painted.is_empty() && ui.button(tl("Clear Painted")).on_hover_text(tl("Takes away every one painted by hand")).clicked() {
             let mut scatter = card.scatter.clone();
             scatter.painted.clear();
-            ask = Some(("scene.component.set", json!({ "id": card.id, "component": "scatter", "value": scatter })));
-            brush.said = tl("Cleared the painted ones").to_owned();
+            ask = Some(Ask::new("scene.component.set", json!({ "id": card.id, "component": "scatter", "value": scatter }), tl("Cleared the painted ones")));
         }
     });
     let hint = tl("In the Scene view, choose Paint Scatter and drag over the ground to place them; the right button takes them away.");

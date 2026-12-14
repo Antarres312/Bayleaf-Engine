@@ -521,6 +521,14 @@ fn gpu_view<'a>(
     gpu_view
 }
 
+/// Another tool (or no selection) ends a ground brush's stroke, so it cannot go on when the brush
+/// comes back; the next stroke is an undo step of its own.
+fn end_stroke_without_brush(view: &mut SceneView, editor: &mut Editor, brushing: bool) {
+    if !brushing && view.terrain_stroke.take().is_some() {
+        editor.gesture += 1;
+    }
+}
+
 fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
     let graphics = crate::project_settings::current(editor).graphics;
     let shadows = graphics.shadows();
@@ -647,6 +655,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Painting the selected tile map, or a ground brush, takes the mouse from the handles and from selecting.
     let tiles = tile_target(view, editor);
     let ground = crate::terrain_brush::target(view, editor);
+    end_stroke_without_brush(view, editor, ground.is_some());
     let painting = tiles.is_some() || ground.is_some();
     // The palette's tool: the handles, or a tool for what the selection has.
     let handles_on = matches!(crate::scene_tools::current(view, editor), crate::scene_tools::Tool::Handles(_));

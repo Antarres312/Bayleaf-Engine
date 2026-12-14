@@ -129,6 +129,12 @@ pub(crate) fn put_back(session: &mut Session, path: &std::path::Path, bytes: &[u
     imp::put_back(session, path, bytes)
 }
 
+/// Puts a map a failed command was run on back as `bytes` held it, if the command changed it.
+#[cfg(feature = "terrain")]
+pub(crate) fn revert_failed(session: &mut Session, path: &std::path::Path, bytes: &[u8]) {
+    imp::revert_failed(session, path, bytes);
+}
+
 /// Writes the height maps brushes changed; with the scene's saving.
 pub(crate) fn save_all(session: &mut Session) -> Result<usize, CommandError> {
     imp::save_all(session)
@@ -306,14 +312,21 @@ mod imp {
 
     pub(crate) fn put_back(session: &mut Session, path: &Path, bytes: &[u8]) -> Result<Vec<u8>, CommandError> {
         let map = HeightMap::from_bytes(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))?;
+        // A map the session let go of (a discarded prefab edit) is as its file is: read it, so the
+        // opposite step has it to go back to. One whose file is gone leaves that step empty.
+        let before = with_map(session, path, |held| held.map.to_bytes()).unwrap_or_default();
         let generation = session.terrain.generation();
-        let mut maps = lock(&session.terrain.maps);
-        let before = match maps.get(path) {
-            Some(Ok(held)) => held.map.to_bytes(),
-            _ => Vec::new(),
-        };
-        maps.insert(path.to_path_buf(), Ok(Held { map, generation, dirty: true }));
+        lock(&session.terrain.maps).insert(path.to_path_buf(), Ok(Held { map, generation, dirty: true }));
         Ok(before)
+    }
+
+    /// After a command on the map at `path` failed: puts it back as `bytes` held it only if the
+    /// command changed it, so a map it left alone keeps whether it has unsaved changes.
+    pub(crate) fn revert_failed(session: &mut Session, path: &Path, bytes: &[u8]) {
+        let unchanged = with_map(session, path, |held| held.map.to_bytes() == bytes).unwrap_or(true);
+        if !unchanged {
+            let _ = put_back(session, path, bytes);
+        }
     }
 
     pub(crate) fn save_all(session: &mut Session) -> Result<usize, CommandError> {

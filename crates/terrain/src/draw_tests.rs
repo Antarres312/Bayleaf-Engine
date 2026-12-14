@@ -164,6 +164,35 @@ impl AssetSource for Trees {
 }
 
 #[test]
+fn a_scatters_items_are_capped_counting_each_part_of_its_model() {
+    const PARTS: usize = 4;
+    let map = HeightMap::flat(3).unwrap();
+    let ground = Ground { map: &map, size: [1.0, 1.0], height: 1.0 };
+    let shape = mesh::chunk_mesh(&ground, [0, 0], [2, 2], 1, 99, 0);
+    let third = shape.indices.len() as u32 / 3;
+    let parts = (0..PARTS as u32).map(|i| bayleaf_render::assets::MeshPart { first: 0, count: third.min(3 * (i + 1)), material: None }).collect();
+    let model = MeshData { parts, ..shape };
+    let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], model: "rock.glb".to_owned(), ..ScatterLayer::new("Rocks", Shape::Cube, [1.0; 4]) };
+    let mut scatter = Scatter { layers: vec![layer], area: [16.0, 16.0], seed: 2, painted: Vec::new() };
+    for i in 0..60 {
+        scatter.painted.push([0.0, (i % 8) as f32 - 4.0, 0.0, (i / 8) as f32 - 4.0, 0.0, 0.2]);
+    }
+    let camera = CameraView::look_at(Vec3::new(0.0, 40.0, 1.0), Vec3::ZERO, 60.0, 1.0);
+    let mut cache = DrawCache { max_drawn: 100, ..DrawCache::default() };
+    let mut assets = Trees(Arc::new(model));
+    let mut items = Vec::new();
+    assert!(scatter.painted.len() * PARTS > 100, "the test should ask for more than the cap");
+    // Two Scatters: what is already in the frame does not count toward the next one's share.
+    for (n, id) in [ID, StableId::from_u128(0x7e44a2)].into_iter().enumerate() {
+        let before = items.len();
+        cache.scatter_items(id, &scatter, None, &mut Out { world: Mat4::IDENTITY, camera: &camera, assets: &mut assets, items: &mut items });
+        let added = items.len() - before;
+        assert!(added <= 100, "scatter {n}: {added} items for a cap of 100");
+        assert!(added > 100 - PARTS, "scatter {n}: the cap is filled, {added} items");
+    }
+}
+
+#[test]
 fn tall_scattered_models_whose_tops_show_are_drawn() {
     let map = HeightMap::flat(3).unwrap();
     let ground = Ground { map: &map, size: [1.0, 1.0], height: 1.0 };

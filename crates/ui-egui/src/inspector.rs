@@ -43,6 +43,8 @@ enum Pending {
     Preview(&'static str, Value),
     /// A command run as given.
     Command(&'static str, Value),
+    /// A Terrain or Scatter card's button: its command, and what to read out when it has run.
+    Brush(crate::terrain_brush::Ask),
 }
 
 /// One script card's data, gathered before drawing.
@@ -152,17 +154,20 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             said: editor.tiles.said.clone(),
         }
     });
-    // A Terrain's and a Scatter's brush.
+    // A Terrain's and a Scatter's brush, whose keyboard dabs go to the object's middle.
     let scene = editor.session.scene();
+    let middle = scene.world_matrix(id).map_or([0.0; 3], |world| world.w_axis.truncate().to_array());
     let mut terrain_card = scene.get::<bayleaf_engine::scene::terrain::Terrain>(id).cloned().map(|terrain| crate::terrain_brush::TerrainCard {
         id,
         terrain,
         brush: editor.terrain_brush.clone(),
+        middle,
     });
     let mut scatter_card = scene.get::<bayleaf_engine::scene::terrain::Scatter>(id).cloned().map(|scatter| crate::terrain_brush::ScatterCard {
         id,
         scatter,
         brush: editor.terrain_brush.clone(),
+        middle,
     });
     // While a keyframe animation records and this object is one of its prefab's parts, each field
     // it can key offers to add its track.
@@ -367,8 +372,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Set { component: "spriteAnimation", value: made });
                     }
                 }
-                if let Some((command, params)) = brush_card(ui, name, (&mut tile_card, &mut terrain_card, &mut scatter_card)) {
-                    pending = Some(Pending::Command(command, params));
+                if let Some(asked) = brush_card(ui, name, (&mut tile_card, &mut terrain_card, &mut scatter_card)) {
+                    pending = Some(asked);
                 }
                 if *name == "modelAnimation"
                     && let Some(preview) = &preview
@@ -531,11 +536,11 @@ fn brush_card(
         &mut Option<crate::terrain_brush::TerrainCard>,
         &mut Option<crate::terrain_brush::ScatterCard>,
     ),
-) -> Option<(&'static str, Value)> {
+) -> Option<Pending> {
     match name {
-        "tileMap" => crate::tile_palette::map_card(ui, tiles.as_mut()?),
-        "terrain" => crate::terrain_brush::terrain_card(ui, terrain.as_mut()?),
-        "scatter" => crate::terrain_brush::scatter_card(ui, scatter.as_mut()?),
+        "tileMap" => crate::tile_palette::map_card(ui, tiles.as_mut()?).map(|(command, params)| Pending::Command(command, params)),
+        "terrain" => crate::terrain_brush::terrain_card(ui, terrain.as_mut()?).map(Pending::Brush),
+        "scatter" => crate::terrain_brush::scatter_card(ui, scatter.as_mut()?).map(Pending::Brush),
         _ => None,
     }
 }
@@ -1065,6 +1070,11 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         Some(Pending::EditScript(path)) => edit_script(editor, &path),
         Some(Pending::Command(command, params)) => {
             editor.dispatch(command, &params, None);
+        }
+        Some(Pending::Brush(ask)) => {
+            // Read out once the command has run: what it did, or why it could not.
+            let done = editor.dispatch(ask.command, &ask.params, None).is_some();
+            editor.terrain_brush.said = if done { ask.done } else { editor.status.clone() };
         }
         Some(Pending::Preview(command, mut params)) => {
             if let Some(object) = params.as_object_mut() {
