@@ -208,6 +208,24 @@ fn bl_joint(index: u32) -> mat4x4<f32> {
 
 // Where a vertex's skin puts it in its model: its four joints' matrices by its weights, from the
 // item's first matrix `skin.x`; the identity for an item that is not skinned (`skin.y` 0).
+// How far the wind moves a point `world` (already placed) of an item placed by `model`, whose
+// instance's skin.y is minus its sway: along X and Z, more the higher the point stands above the
+// item's origin (along the item's up axis), back and forth at a pace set by where the item stands,
+// so neighbours do not move together. Nothing at time 0, so still pictures show it at rest.
+fn bl_sway(model: mat4x4<f32>, world: vec3<f32>, skin: vec4<f32>, time: f32) -> vec3<f32> {
+    if (skin.y >= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let up = model[1].xyz;
+    let reach = max(dot(world - model[3].xyz, normalize(up)), 0.0);
+    let phase = dot(model[3].xyz, vec3<f32>(0.37, 0.0, 0.71));
+    let wave = vec2<f32>(
+        sin(time * 1.9 + phase) + 0.35 * sin(time * 4.7 + phase * 1.3) - sin(phase) - 0.35 * sin(phase * 1.3),
+        sin(time * 1.4 + phase * 0.8) - sin(phase * 0.8)
+    );
+    return vec3<f32>(wave.x, 0.0, wave.y * 0.6) * (-skin.y) * reach * 0.5;
+}
+
 fn bl_skin(joint: vec4<u32>, weight: vec4<f32>, skin: vec4<f32>) -> mat4x4<f32> {
     if (skin.y < 0.5) {
         return mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));

@@ -107,13 +107,14 @@ impl Merger {
 }
 
 /// Whether `item` may be merged: a solid 3D shape drawn with the built-in surface, not posed by
-/// a skeleton, not selected (its outline draws from its own shape).
+/// a skeleton nor swayed by the wind, not selected (its outline draws from its own shape).
 fn mergeable(item: &DrawItem, frame: &Frame) -> bool {
     item.material.is_none()
         && item.skin.is_none()
         && item.sprite.is_none()
         && !item.additive
         && item.fade.is_none()
+        && item.look.wind == 0.0
         && !item.is_transparent()
         && frame.selected != Some(item.object)
         && !frame.highlighted.contains(&item.object)

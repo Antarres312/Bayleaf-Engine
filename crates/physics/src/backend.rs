@@ -53,6 +53,8 @@ pub(crate) struct World {
     models: crate::ColliderModels,
     /// Terrains' height fields, by object.
     heightfields: crate::HeightFields,
+    /// Scattered things that collide, by object.
+    uprights: crate::Uprights,
 }
 
 fn vector(v: DVec3) -> rp::Vector {
@@ -86,7 +88,12 @@ struct Settings {
 
 impl World {
     /// A world with `gravity`, where the layers meet as `layers` says.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], layers: crate::LayerTable, (models, heightfields): (crate::ColliderModels, crate::HeightFields)) -> Self {
+    pub(crate) fn build(
+        scene: &Scene,
+        gravity: [f64; 3],
+        layers: crate::LayerTable,
+        (models, heightfields, uprights): (crate::ColliderModels, crate::HeightFields, crate::Uprights),
+    ) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
@@ -107,6 +114,7 @@ impl World {
             layers,
             models,
             heightfields,
+            uprights,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -135,7 +143,7 @@ impl World {
             if self.bodies.contains_key(&id) {
                 continue;
             }
-            let Some((settings, pose, scale, shape)) = self.wanted(scene, id, world) else { continue };
+            let Some((settings, pose, scale, shape, more)) = self.wanted(scene, id, world) else { continue };
             let builder = match settings.kind {
                 BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
                 BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
@@ -148,6 +156,11 @@ impl World {
             let handle = self.world.bodies.insert(builder);
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(settings.mass))), Some(handle));
             self.owners.insert(collider_handle, id);
+            // Scattered things that collide stand on the same body, adding no mass.
+            if let Some(more) = more {
+                let more_handle = self.world.insert_collider(more.mass(real(0.0)), Some(handle));
+                self.owners.insert(more_handle, id);
+            }
             self.bodies.insert(id, Body { handle, kind: settings.kind, scale, character: None, placed: None, before: None });
         }
         self.sync_joints(scene);
@@ -155,8 +168,9 @@ impl World {
     }
 
     /// The body the object asks for in this world, if any: its settings, its pose, the scale the
-    /// pose leaves out, and its collider. A character is added here.
-    fn wanted(&mut self, scene: &Scene, id: StableId, world: DMat4) -> Option<(Settings, rp::Pose, DVec3, rp::ColliderBuilder)> {
+    /// pose leaves out, its collider, and the collider of its scattered things that collide when
+    /// the body is not only theirs. A character is added here.
+    fn wanted(&mut self, scene: &Scene, id: StableId, world: DMat4) -> Option<Wanted> {
         let fixed = |b: Option<(BodyKind, f32, f32, bool)>| {
             let (kind, mass, gravity_scale, lock_rotation) = b.unwrap_or((BodyKind::Static, 1.0, 1.0, false));
             Settings { kind, mass, gravity_scale, lock_rotation }
@@ -166,21 +180,23 @@ impl World {
             self.add_character(id, character, pose, scale);
             return None;
         }
+        let scattered = self.uprights.get(&id).filter(|u| !u.is_empty()).map(|u| uprights_for(u, scale.abs()));
         // A Terrain is fixed ground shaped like its height field.
         if let Some(field) = self.heightfields.get(&id) {
             let settings = fixed(None);
-            return Some((settings, pose, scale, heightfield_for(field, scale.abs())));
+            return Some((settings, pose, scale, heightfield_for(field, scale.abs()), scattered));
         }
         let body = scene.get::<RigidBody>(id);
         let collider = scene.get::<Collider>(id);
         if body.is_none() && collider.is_none() {
-            return None;
+            // Only scattered things: a fixed body of their own.
+            return scattered.map(|shape| (fixed(None), pose, scale, shape, None));
         }
         let settings = fixed(body.map(|b| (b.kind, b.mass, b.gravity_scale, b.lock_rotation)));
         let collider = collider.cloned().unwrap_or_default();
         let model = collider.model_key(scene.get::<Mesh>(id)).and_then(|key| self.models.get(&key));
         let shape = collider_for(&collider, scale.abs(), model.map(|m| &**m));
-        Some((settings, pose, scale, shape))
+        Some((settings, pose, scale, shape, scattered))
     }
 
     pub(crate) fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
@@ -582,18 +598,45 @@ fn collider_for(shape: &Collider, scale: DVec3, model: Option<&bayleaf_assets::c
     finish(builder.translation(vector(offset)), shape.friction, shape.restitution, shape.trigger)
 }
 
-/// The Rapier collider for a Terrain's height field, scaled by the object's world scale.
+/// What [`World::wanted`] gives: the body's settings, its pose, the scale the pose leaves out, its
+/// collider, and its scattered things' collider when it has more than them.
+type Wanted = (Settings, rp::Pose, DVec3, rp::ColliderBuilder, Option<rp::ColliderBuilder>);
+
+/// The Rapier collider for a Terrain's height field, scaled by the object's world scale, its
+/// holes' cells left out.
 fn heightfield_for(field: &crate::HeightField, scale: DVec3) -> rp::ColliderBuilder {
     let n = field.samples as usize;
+    let whole = field.heights.len() == n * n && n >= 2;
     // Rapier keeps the grid column by column, rows along Z and columns along X.
-    let heights = if field.heights.len() == n * n && n >= 2 {
-        Array2::from_fn(n, n, |z, x| real(f64::from(field.heights[z * n + x])))
-    } else {
-        Array2::repeat(2, 2, real(0.0))
-    };
+    let heights = if whole { Array2::from_fn(n, n, |z, x| real(f64::from(field.heights[z * n + x]))) } else { Array2::repeat(2, 2, real(0.0)) };
     let size = DVec3::new(f64::from(field.size[0]), f64::from(field.size[1]), f64::from(field.size[2])) * scale;
+    let mut shape = ParryHeightField::new(heights, vector(size));
+    if whole {
+        for &[x, z] in &field.holes {
+            if (x as usize) < n - 1 && (z as usize) < n - 1 {
+                shape.set_cell_status(z as usize, x as usize, HeightFieldCellStatus::CELL_REMOVED);
+            }
+        }
+    }
     let defaults = Collider::default();
-    finish(rp::ColliderBuilder::heightfield(heights, vector(size)), defaults.friction, defaults.restitution, false)
+    finish(rp::ColliderBuilder::new(rp::SharedShape::new(shape)), defaults.friction, defaults.restitution, false)
+}
+
+/// One collider of upright cylinders for scattered things, scaled by the object's world scale.
+fn uprights_for(uprights: &[crate::Upright], scale: DVec3) -> rp::ColliderBuilder {
+    let across = scale.x.max(scale.z);
+    let parts: Vec<(rp::Pose, rp::SharedShape)> = uprights
+        .iter()
+        .filter(|u| u.radius > 0.0 && u.height > 0.0 && u.foot.iter().all(|v| v.is_finite()))
+        .map(|u| {
+            let half = f64::from(u.height) * scale.y * 0.5;
+            let middle = DVec3::new(f64::from(u.foot[0]), f64::from(u.foot[1]), f64::from(u.foot[2])) * scale + DVec3::Y * half;
+            let pose = rp::Pose::from_parts(vector(middle), rp::Rotation::from_xyzw(real(0.0), real(0.0), real(0.0), real(1.0)));
+            (pose, rp::SharedShape::cylinder(real(half), real(f64::from(u.radius) * across)))
+        })
+        .collect();
+    let defaults = Collider::default();
+    finish(rp::ColliderBuilder::compound(parts), defaults.friction, defaults.restitution, false)
 }
 
 /// What every collider is made with: friction, bounciness, whether it is a trigger, and its events.

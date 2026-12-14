@@ -76,3 +76,5 @@ workspace = true
 
 [dev-dependencies]
 wat = { workspace = true }
+# Pictures for importing terrain heights.
+png = { workspace = true }

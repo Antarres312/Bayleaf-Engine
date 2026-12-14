@@ -1,6 +1,8 @@
 //! A built-in material that blends up to four image layers by weights carried in the vertex colour:
 //! how a Terrain's material layers are painted (a splat map). The terrain module makes its chunks'
-//! vertex colours from its weight map; the blending is in the shader (`shaders/splat.wgsl`).
+//! vertex colours from its weight map; the blending is in the shader (`shaders/splat.wgsl`). Layers
+//! with a normal map bend the surface by it: the four maps come as one image of four quarters in
+//! texture slot 4 (see [`normal_atlas`]), each quarter repeated as its layer's image is.
 
 use std::fmt::Write;
 use std::hash::{Hash, Hasher};
@@ -22,7 +24,15 @@ pub fn splat_material(layers: &[TerrainLayer]) -> CompiledMaterial {
     let _ = writeln!(surface, "const SPLAT_TILING: vec4<f32> = vec4<f32>({});", tiling.join(", "));
     let roughness: Vec<String> = (0..MAX_LAYERS).map(|i| lit(layer(i).map_or(1.0, |l| l.roughness))).collect();
     let _ = writeln!(surface, "const SPLAT_ROUGHNESS: vec4<f32> = vec4<f32>({});", roughness.join(", "));
-    surface.push_str(include_str!("shaders/splat.wgsl"));
+    let normals: Vec<String> = (0..MAX_LAYERS).map(|i| lit(if layer(i).is_some_and(|l| !l.normal.is_empty()) { 1.0 } else { 0.0 })).collect();
+    // Without normal maps the shader reads no fifth image, and is as it was before they came.
+    if normals.iter().any(|n| n != &lit(0.0)) {
+        let _ = writeln!(surface, "const SPLAT_NORMALS: vec4<f32> = vec4<f32>({});", normals.join(", "));
+        surface.push_str(include_str!("shaders/splat_normals.wgsl"));
+        surface.push_str(&include_str!("shaders/splat.wgsl").replace("s.normal, 1.0);", "splat_normal(s, w, total), 1.0);"));
+    } else {
+        surface.push_str(include_str!("shaders/splat.wgsl"));
+    }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.hash(&mut hasher);
     CompiledMaterial {
@@ -33,4 +43,39 @@ pub fn splat_material(layers: &[TerrainLayer]) -> CompiledMaterial {
         animated: false,
         outline: None,
     }
+}
+
+/// Most pixels along a quarter of [`normal_atlas`]'s image.
+pub const NORMAL_QUARTER: u32 = 1024;
+
+/// The layers' normal maps as one image for texture slot 4: four quarters, the first layer's at the
+/// top left, the second's at the top right, the third's and fourth's below; each the size of the
+/// largest map (at most [`NORMAL_QUARTER`] a side), a map of another size stretched to it, and a
+/// layer without one flat. `id` names it (odd, as images from files are).
+pub fn normal_atlas(maps: &[Option<&bayleaf_assets::Image>], id: u64) -> bayleaf_assets::Image {
+    let side = maps.iter().flatten().map(|m| m.width.max(m.height)).max().unwrap_or(1).clamp(1, NORMAL_QUARTER);
+    let width = side as usize * 2;
+    let mut rgba = vec![0u8; width * width * 4];
+    for quarter in 0..MAX_LAYERS {
+        let (ox, oy) = ((quarter % 2) * side as usize, (quarter / 2) * side as usize);
+        let map = maps.get(quarter).copied().flatten().filter(|m| m.width > 0 && m.height > 0 && m.rgba.len() >= (m.width * m.height * 4) as usize);
+        for y in 0..side as usize {
+            for x in 0..side as usize {
+                let pixel = match map {
+                    Some(m) => {
+                        let sx = (x * m.width as usize / side as usize).min(m.width as usize - 1);
+                        let sy = (y * m.height as usize / side as usize).min(m.height as usize - 1);
+                        let at = (sy * m.width as usize + sx) * 4;
+                        [m.rgba[at], m.rgba[at + 1], m.rgba[at + 2], 255]
+                    }
+                    None => [128, 128, 255, 255],
+                };
+                let at = ((oy + y) * width + ox + x) * 4;
+                rgba[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+    let mut image = bayleaf_assets::Image::new(id | 1, width as u32, width as u32, rgba);
+    image.data = true;
+    image
 }

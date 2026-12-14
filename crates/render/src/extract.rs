@@ -379,7 +379,7 @@ pub struct DrawItem {
 
 /// What a model's own material adds to an item: light given off, ambient occlusion (its image in
 /// texture slot 3, the light given off's in slot 4), how alpha is used, sides, and which texture
-/// coordinates its images read.
+/// coordinates its images read; and how much the wind sways it (scattered grass and trees).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// Light given off (linear RGB, may pass 1).
@@ -395,11 +395,14 @@ pub struct Look {
     pub second_uvs: u8,
     /// Radians the texture coordinates turn (counter-clockwise) after `uv_rect`'s scale.
     pub uv_rotation: f32,
+    /// How far the wind sways it: its points move about this share of their height above its
+    /// origin, back and forth with time (none at time 0); 0 keeps it still. Not for skinned models.
+    pub wind: f32,
 }
 
 impl Look {
     /// Nothing added: both sides show, alpha as the colour says.
-    pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0 };
+    pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0, wind: 0.0 };
 }
 
 /// Where a sprite draws among the others (see the Sprite component).
@@ -1273,6 +1276,7 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
         double_sided: own.double_sided,
         second_uvs,
         uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
+        wind: 0.0,
     };
 }
 

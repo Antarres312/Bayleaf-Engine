@@ -271,6 +271,7 @@ mod single {
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d::control as ctl;
     use rapier3d::parry::query::ShapeCastOptions;
+    use rapier3d::parry::shape::{HeightField as ParryHeightField, HeightFieldCellStatus};
     use rapier3d::parry::utils::Array2;
     use rapier3d::prelude as rp;
 
@@ -297,6 +298,7 @@ mod double {
     use bayleaf_scene::components::{CharacterBody, Collider, ColliderShape, Joint, JointKind, Mesh, RigidBody};
     use rapier3d_f64::control as ctl;
     use rapier3d_f64::parry::query::ShapeCastOptions;
+    use rapier3d_f64::parry::shape::{HeightField as ParryHeightField, HeightFieldCellStatus};
     use rapier3d_f64::parry::utils::Array2;
     use rapier3d_f64::prelude as rp;
 
@@ -393,7 +395,7 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields)) -> Option<Self> {
+    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields, Uprights)) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
             Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, shapes))),
@@ -436,6 +438,9 @@ pub struct Extras {
     pub models: ColliderModels,
     /// Terrains' height fields, by their object: each a fixed body shaped like its ground.
     pub heightfields: HeightFields,
+    /// Scattered things that collide, by the object whose Scatter placed them: fixed upright
+    /// cylinders on the object's body (one made for them when it has none).
+    pub uprights: Uprights,
 }
 
 /// A Terrain's ground for physics: a grid of `samples` by `samples` heights (0 to 1, rows along Z
@@ -446,10 +451,24 @@ pub struct HeightField {
     pub heights: Vec<f32>,
     pub samples: u32,
     pub size: [f32; 3],
+    /// The cells left out (holes), each its column along X and row along Z: nothing collides there.
+    pub holes: Vec<[u32; 2]>,
 }
 
 /// Height fields by the object whose Terrain they are.
 pub type HeightFields = HashMap<StableId, std::sync::Arc<HeightField>>;
+
+/// A scattered thing that collides: an upright cylinder standing on `foot` (its object's own
+/// space), `radius` wide and `height` tall, before the object's scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Upright {
+    pub foot: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+}
+
+/// Uprights by the object whose Scatter placed them.
+pub type Uprights = HashMap<StableId, std::sync::Arc<Vec<Upright>>>;
 
 pub use bayleaf_assets::collision::ColliderModels;
 
@@ -489,7 +508,11 @@ impl Physics {
     /// name, so their solid tiles collide in the 2D world, and which layers meet.
     pub fn build_with(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, extras: Extras) -> Self {
         Self {
-            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields)) } else { None },
+            three: if worlds.three {
+                Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields, extras.uprights))
+            } else {
+                None
+            },
             two: if worlds.two { Backend::two(scene, gravity, precision, extras.tile_sets, extras.layers) } else { None },
             precision,
         }

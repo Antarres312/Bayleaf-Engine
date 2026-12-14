@@ -64,6 +64,36 @@ fn a_lit_cube_is_drawn_over_the_background() {
 }
 
 #[test]
+fn the_wind_sways_an_item_only_once_time_runs_and_terrain_normal_maps_are_valid_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    mesh(&mut scene, "cube", [0.0, 0.0, 0.0]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let still = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
+    let mut windy = extract(&scene, camera, OPTIONS);
+    for item in &mut windy.items {
+        item.look.wind = 1.0;
+    }
+    assert!(gpu.render(&windy, 64, 64).unwrap().pixels == still.pixels, "at time 0 it stands still");
+    windy.time = 0.8;
+    assert!(gpu.render(&windy, 64, 64).unwrap().pixels != still.pixels, "later the wind has moved it");
+
+    // A Terrain layer with a normal map: the splat material reads the maps' image in slot 4.
+    let mut layer = bayleaf_scene::terrain::TerrainLayer::new("Rock", [0.5, 0.5, 0.5, 1.0]);
+    layer.normal = "rock-normal.png".to_owned();
+    let material = Arc::new(bayleaf_render::splat::splat_material(&[layer]));
+    let bumps = bayleaf_assets::Image::new(3, 2, 2, vec![255, 128, 200, 255, 0, 128, 200, 255, 128, 255, 200, 255, 128, 0, 200, 255]);
+    let atlas = Arc::new(bayleaf_render::splat::normal_atlas(&[Some(&bumps)], 5));
+    let mut ground = extract(&scene, camera, OPTIONS);
+    for item in &mut ground.items {
+        item.material = Some(Arc::clone(&material));
+        item.textures = vec![None, None, None, None, Some(Arc::clone(&atlas))];
+    }
+    gpu.render(&ground, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the splat shader with normal maps: {e}\n{}", material.surface));
+}
+
+#[test]
 fn faces_turned_toward_the_light_are_brighter() {
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new();
