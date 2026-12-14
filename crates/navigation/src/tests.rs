@@ -6,7 +6,7 @@ use crate::grid::NavGrid;
 use crate::path::{Link, LinkKind, find_path, length};
 
 fn settings() -> BakeSettings {
-    BakeSettings { flat: false, agent_radius: 0.4, agent_height: 1.8, max_slope: 40.0, step_height: 0.35, cell_size: 0.2 }
+    BakeSettings { flat: false, agent_radius: 0.4, agent_height: 1.8, max_slope: 40.0, step_height: 0.35, cell_size: 0.2, turn: 0.0 }
 }
 
 /// A box's triangles, from its centre and half size, turned about X by `tilt` degrees.
@@ -438,4 +438,57 @@ fn an_agent_whose_door_shuts_on_its_way_takes_another_or_stops_with_no_path() {
     assert_eq!(crowd.reroute(grids, &[]), vec![1]);
     assert_eq!(crowd.agents[&1].status, Status::NoPath);
     assert!(crowd.agents[&1].position.z > 0.5, "it stayed on its side of the wall");
+}
+
+#[test]
+fn a_turned_area_bakes_the_ground_inside_its_turned_box() {
+    use bayleaf_scene::components::{Collider, NavigationArea, Transform};
+    // A walkway 30 long and 2 wide running diagonally, and an area the same shape turned with it.
+    let mut scene = bayleaf_scene::Scene::new();
+    let walkway = scene.create_object(None, "Walkway").unwrap();
+    scene.set(walkway, Transform { position: [0.0, -0.5, 0.0], rotation: [0.0, 45.0, 0.0], scale: [30.0, 1.0, 2.0] }).unwrap();
+    scene.set(walkway, Collider::default()).unwrap();
+    let area_id = scene.create_object(None, "Area").unwrap();
+    scene.set(area_id, NavigationArea { size: [30.0, 4.0, 3.0], ..NavigationArea::default() }).unwrap();
+    let way = |scene: &bayleaf_scene::Scene| {
+        let area = crate::gather::areas(scene).remove(0);
+        let grid = bake(&area.settings, area.min, area.max, &crate::gather::geometry(scene, &area, &Default::default())).unwrap();
+        let along = DVec3::new(1.0, 0.0, -1.0).normalize();
+        let path = find_path(std::slice::from_ref(&grid), along * -13.0, along * 13.0, &[]);
+        (grid, path)
+    };
+    let (_, unturned) = way(&scene);
+    assert!(unturned.is_none(), "a box that does not turn holds only the middle of the walkway");
+    scene.set(area_id, Transform { rotation: [0.0, 45.0, 0.0], ..Transform::default() }).unwrap();
+    let (grid, turned) = way(&scene);
+    let path = turned.expect("the turned box holds the whole walkway");
+    assert!(length(&path) > 25.0);
+    // An agent walks it end to end.
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    let along = DVec3::new(1.0, 0.0, -1.0).normalize();
+    crowd.place(1u32, params, along * -13.0);
+    assert!(crowd.move_to(1, along * 13.0, std::slice::from_ref(&grid), &[]));
+    for _ in 0..(10 * 60) {
+        crowd.step(std::slice::from_ref(&grid), 1.0 / 60.0);
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(crowd.agents[&1].position.distance(along * 13.0) < 0.3);
+    // Every cell is on the walkway, in from its sides by the agent's radius.
+    for cell in 0..grid.cells.len() {
+        let p = grid.position(cell);
+        let across = DVec3::new(1.0, 0.0, 1.0).normalize().dot(p);
+        assert!(across.abs() < 1.0 - 0.3, "cell at {p} is off the walkway");
+    }
+    // The file keeps the turn; a file from before turns were kept reads as not turned.
+    let bytes = grid.to_bytes();
+    assert_eq!(NavGrid::from_bytes(&bytes).unwrap(), grid);
+    let mut old = bytes.clone();
+    old[4..8].copy_from_slice(&1u32.to_le_bytes());
+    // The turn follows the agent: magic, version, flat, origin, cell, step, width, depth, agent.
+    let at = 4 + 4 + 4 + 8 * 3 + 8 * 2 + 4 * 2 + 8 * 3;
+    old.drain(at..at + 8);
+    let read = NavGrid::from_bytes(&old).unwrap();
+    assert_eq!(read.turn, 0.0);
+    assert_eq!(read.cells, grid.cells);
 }

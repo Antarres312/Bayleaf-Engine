@@ -483,9 +483,10 @@ What a larger 3D scene needs to stay fast and look finished.
   ground and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
   link turned off or moved) finds a new way from where it is, or stops with no path when none is
   left. Flat areas take Tile Maps' solid tiles on their layers that collide, as 2D Physics shapes
-  them (boxes on square grids, diamonds and hexagons on the others). Still to come: turned areas
-  (the box follows the object's position and scale, not its rotation); paths across several areas
-  joined at their edges; 2D navigation for platformers (jumps between ledges); agents moved by
+  them (boxes on square grids, diamonds and hexagons on the others). An area's box turns with its
+  object about the up axis (Y on the ground, Z flat; a tilt is left out, so the ground stays level),
+  and its cells run along the turned box (`.bnav` version 2 keeps the turn; version 1 files read as
+  not turned). Still to come: paths across several areas joined at their edges; 2D navigation for platformers (jumps between ledges); agents moved by
   physics bodies and Characters; obstacles that move.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.

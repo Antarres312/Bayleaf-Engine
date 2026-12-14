@@ -19,7 +19,8 @@ use crate::bake::{BakeSettings, Geometry, Shape2};
 use crate::crowd::AgentParams;
 use crate::path::{Link, LinkKind};
 
-/// An area as the scene places it: its box in world space (not turned) and its settings.
+/// An area as the scene places it: its box's corners in its own frame (world space turned back by
+/// the settings' turn about the up axis, see [`crate::bake::bake`]) and its settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedArea {
     pub id: StableId,
@@ -35,8 +36,13 @@ pub fn areas(scene: &Scene) -> Vec<PlacedArea> {
 }
 
 fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
-    let (scale, _, centre) = world.to_scale_rotation_translation();
+    let (scale, rotation, centre) = world.to_scale_rotation_translation();
     let half = DVec3::from(area.size.map(f64::from)) * scale.abs() * 0.5;
+    // Only the turn about the up axis counts: the ground stays level (flat, on its plane).
+    let x = rotation * DVec3::X;
+    let turn = if area.flat { x.y.atan2(x.x) } else { (-x.z).atan2(x.x) };
+    let turn = if turn.is_finite() { turn } else { 0.0 };
+    let centre = crate::grid::turned(area.flat, -turn, centre);
     let settings = BakeSettings {
         flat: area.flat,
         agent_radius: f64::from(area.agent_radius),
@@ -44,6 +50,7 @@ fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
         max_slope: f64::from(area.max_slope),
         step_height: f64::from(area.step_height),
         cell_size: f64::from(area.cell_size),
+        turn,
     };
     PlacedArea { id, min: centre - half, max: centre + half, settings, area: area.clone() }
 }

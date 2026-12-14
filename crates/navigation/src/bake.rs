@@ -31,6 +31,8 @@ pub struct BakeSettings {
     pub max_slope: f64,
     pub step_height: f64,
     pub cell_size: f64,
+    /// How far the area is turned about the up axis (Y on the ground, Z flat), in radians.
+    pub turn: f64,
 }
 
 /// A 2D shape in the way, on the XY plane.
@@ -51,6 +53,16 @@ impl Shape2 {
             Self::Circle(c, r) => ((p - *c).length() - r).max(0.0),
             Self::Capsule(a, b, r) => (segment_distance(p, *a, *b) - r).max(0.0),
             Self::Polygon(points) => polygon_distance(p, points),
+        }
+    }
+
+    /// The shape in the frame of a grid (see [`NavGrid::frame`]).
+    fn framed(&self, grid: &NavGrid) -> Self {
+        let f = |p: DVec2| grid.plane(DVec3::new(p.x, p.y, 0.0));
+        match self {
+            Self::Circle(c, r) => Self::Circle(f(*c), *r),
+            Self::Capsule(a, b, r) => Self::Capsule(f(*a), f(*b), *r),
+            Self::Polygon(points) => Self::Polygon(points.iter().map(|p| f(*p)).collect()),
         }
     }
 
@@ -97,7 +109,9 @@ struct Span {
     walk: bool,
 }
 
-/// Bakes the walkable ground inside the box from `min` to `max` (world space).
+/// Bakes the walkable ground inside the box from `min` to `max`: world space turned back by the
+/// settings' turn about the up axis through the world's origin (world space when not turned). The
+/// geometry is in world space.
 pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry) -> Result<NavGrid, String> {
     let cell = settings.cell_size;
     if !(cell.is_finite() && cell > 0.0) || !min.is_finite() || !max.is_finite() {
@@ -115,9 +129,20 @@ pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry
     let step = if settings.flat { 1.0 } else { (cell * 0.5).min((settings.step_height * 0.5).max(0.01)) };
     let agent = AgentShape { radius: settings.agent_radius, height: settings.agent_height, climb: settings.step_height };
     // Flat, the grid's plane is the area's middle along Z, not its back face.
-    let origin = if settings.flat { DVec3::new(min.x, min.y, (min.z + max.z) * 0.5) } else { min };
-    let mut grid = NavGrid::empty(settings.flat, origin, cell, step, width, depth, agent);
-    let floors = if settings.flat { flat_floors(&grid, &geometry.shapes) } else { ground_floors(&grid, settings, size.y, &geometry.triangles)? };
+    let corner = if settings.flat { DVec3::new(min.x, min.y, (min.z + max.z) * 0.5) } else { min };
+    let mut grid = NavGrid::empty(settings.flat, corner, cell, step, width, depth, agent);
+    if !settings.turn.is_finite() {
+        return Err("the area's turn must be a number".to_owned());
+    }
+    grid.turn = settings.turn;
+    grid.origin = grid.unframe(corner);
+    let floors = if settings.flat {
+        let shapes: Vec<Shape2> = geometry.shapes.iter().map(|s| s.framed(&grid)).collect();
+        flat_floors(&grid, &shapes)
+    } else {
+        let triangles: Vec<[DVec3; 3]> = geometry.triangles.iter().map(|t| t.map(|p| grid.frame(p))).collect();
+        ground_floors(&grid, settings, size.y, &triangles)?
+    };
     let joined = join(&grid, &floors, settings);
     let kept = wear(&grid, &floors, &joined, settings.agent_radius);
     compact(&mut grid, &floors, &joined, &kept)?;
@@ -127,6 +152,7 @@ pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry
 /// Each column's floors: the height of each, in steps, and the room above it.
 type Floors = Vec<Vec<(i32, i32)>>;
 
+/// Flat floors, from shapes in the grid's frame.
 fn flat_floors(grid: &NavGrid, shapes: &[Shape2]) -> Floors {
     let half = grid.cell * 0.5;
     let origin = grid.plane(grid.origin);
@@ -187,10 +213,10 @@ fn ground_floors(grid: &NavGrid, settings: &BakeSettings, height: f64, triangles
         .collect())
 }
 
-/// Cuts a triangle into the grid's columns; `add` gets each column it covers with the lowest and
-/// highest step of its piece there.
+/// Cuts a triangle (in the grid's frame) into the grid's columns; `add` gets each column it covers
+/// with the lowest and highest step of its piece there.
 fn rasterize(grid: &NavGrid, tri: &[DVec3; 3], top: i32, mut add: impl FnMut(usize, i32, i32)) {
-    let o = grid.origin;
+    let o = grid.frame(grid.origin);
     let lo = tri[0].min(tri[1]).min(tri[2]);
     let hi = tri[0].max(tri[1]).max(tri[2]);
     if hi.y < o.y || lo.y > o.y + f64::from(top) * grid.step {

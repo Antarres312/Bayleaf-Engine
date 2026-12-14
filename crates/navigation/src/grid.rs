@@ -58,17 +58,42 @@ pub struct NavGrid {
     pub starts: Vec<u32>,
     pub cells: Vec<Cell>,
     pub agent: AgentShape,
+    /// How far the grid is turned about the up axis (Y on the ground, Z flat), in radians, about
+    /// the world's origin: the grid's rows and columns run along its own turned axes.
+    pub turn: f64,
+}
+
+/// `p` turned about the up axis (Y on the ground, Z flat) by `angle` radians, about the world's
+/// origin.
+pub fn turned(flat: bool, angle: f64, p: DVec3) -> DVec3 {
+    if angle == 0.0 {
+        return p;
+    }
+    let (s, c) = angle.sin_cos();
+    if flat { DVec3::new(c * p.x - s * p.y, s * p.x + c * p.y, p.z) } else { DVec3::new(c * p.x + s * p.z, p.y, c * p.z - s * p.x) }
 }
 
 impl NavGrid {
     /// A grid of no cells over `width` × `depth` columns.
     pub fn empty(flat: bool, origin: DVec3, cell: f64, step: f64, width: u32, depth: u32, agent: AgentShape) -> Self {
         let columns = width as usize * depth as usize;
-        Self { flat, origin, cell, step, width, depth, starts: vec![0; columns + 1], cells: Vec::new(), agent }
+        Self { flat, origin, cell, step, width, depth, starts: vec![0; columns + 1], cells: Vec::new(), agent, turn: 0.0 }
     }
 
-    /// The point `p` on the grid's plane: its first and second coordinates there.
+    /// A world point (or direction) in the grid's own frame: turned back by [`NavGrid::turn`].
+    pub fn frame(&self, p: DVec3) -> DVec3 {
+        turned(self.flat, -self.turn, p)
+    }
+
+    /// A point (or direction) of the grid's own frame in world space.
+    pub fn unframe(&self, p: DVec3) -> DVec3 {
+        turned(self.flat, self.turn, p)
+    }
+
+    /// The point `p` on the grid's plane: its first and second coordinates there, along the grid's
+    /// own axes.
     pub fn plane(&self, p: DVec3) -> DVec2 {
+        let p = self.frame(p);
         if self.flat { DVec2::new(p.x, p.y) } else { DVec2::new(p.x, p.z) }
     }
 
@@ -79,12 +104,18 @@ impl NavGrid {
 
     /// The world point at plane coordinates `q` and height `h`.
     pub fn world(&self, q: DVec2, h: f64) -> DVec3 {
-        if self.flat { DVec3::new(q.x, q.y, self.origin.z) } else { DVec3::new(q.x, h, q.y) }
+        self.unframe(if self.flat { DVec3::new(q.x, q.y, self.origin.z) } else { DVec3::new(q.x, h, q.y) })
     }
 
     /// A direction or velocity across the plane `q`, in world space.
     pub fn along(&self, q: DVec2) -> DVec3 {
-        if self.flat { DVec3::new(q.x, q.y, 0.0) } else { DVec3::new(q.x, 0.0, q.y) }
+        self.unframe(if self.flat { DVec3::new(q.x, q.y, 0.0) } else { DVec3::new(q.x, 0.0, q.y) })
+    }
+
+    /// `p` moved across the plane to the plane point `q`, keeping its height (flat, its Z).
+    fn at_plane(&self, p: DVec3, q: DVec2) -> DVec3 {
+        let f = self.frame(p);
+        self.unframe(if self.flat { DVec3::new(q.x, q.y, f.z) } else { DVec3::new(q.x, f.y, q.y) })
     }
 
     fn origin_plane(&self) -> DVec2 {
@@ -176,8 +207,7 @@ impl NavGrid {
         let lo = self.origin_plane() + DVec2::new(a as f64, b as f64) * self.cell;
         let inset = self.cell * 0.01;
         let q = self.plane(p).max(lo + DVec2::splat(inset)).min(lo + DVec2::splat(self.cell - inset));
-        let moved = if self.flat { DVec3::new(q.x, q.y, p.z) } else { DVec3::new(q.x, p.y, q.y) };
-        self.on_floor(cell, moved)
+        self.on_floor(cell, self.at_plane(p, q))
     }
 
     /// Whether the plane point `q` is over the grid.
@@ -295,9 +325,10 @@ fn ring_columns(a: i64, b: i64, ring: i64) -> Vec<(i64, i64)> {
 
 /// The file's first bytes, and the version of its layout.
 const MAGIC: &[u8; 4] = b"BNAV";
-const FILE_VERSION: u32 = 1;
+/// Version 2 added the turn about the up axis (after the agent); version 1 files read as not turned.
+const FILE_VERSION: u32 = 2;
 /// What a file holds before its columns.
-const HEADER: usize = 4 + 4 + 4 + 8 * 3 + 8 * 2 + 4 * 2 + 8 * 3 + 4;
+const HEADER: usize = 4 + 4 + 4 + 8 * 3 + 8 * 2 + 4 * 2 + 8 * 3 + 8 + 4;
 
 impl NavGrid {
     /// The grid as a `.bnav` file's bytes.
@@ -311,7 +342,7 @@ impl NavGrid {
         }
         out.extend_from_slice(&self.width.to_le_bytes());
         out.extend_from_slice(&self.depth.to_le_bytes());
-        for v in [self.agent.radius, self.agent.height, self.agent.climb] {
+        for v in [self.agent.radius, self.agent.height, self.agent.climb, self.turn] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
@@ -333,7 +364,7 @@ impl NavGrid {
             return Err("not a baked navigation file".to_owned());
         }
         let version = r.u32()?;
-        if version != FILE_VERSION {
+        if !(1..=FILE_VERSION).contains(&version) {
             return Err(format!("baked navigation version {version} is not known (this engine reads {FILE_VERSION}); bake it again"));
         }
         let flat = r.u32()? != 0;
@@ -341,6 +372,10 @@ impl NavGrid {
         let (cell, step) = (r.f64()?, r.f64()?);
         let (width, depth) = (r.u32()?, r.u32()?);
         let agent = AgentShape { radius: r.f64()?, height: r.f64()?, climb: r.f64()? };
+        let turn = if version >= 2 { r.f64()? } else { 0.0 };
+        if !(turn.is_finite() && turn.abs() <= std::f64::consts::TAU) {
+            return Err("the baked navigation's turn is not valid".to_owned());
+        }
         let count = r.u32()? as usize;
         let fine = |v: f64| v.is_finite() && v > 0.0 && v <= 1.0e4;
         if !origin.is_finite() || !fine(cell) || !fine(step) || ![agent.radius, agent.height, agent.climb].iter().all(|v| v.is_finite() && *v >= 0.0) {
@@ -354,6 +389,7 @@ impl NavGrid {
             return Err("the baked navigation's size does not match its grid".to_owned());
         }
         let mut grid = Self::empty(flat, origin, cell, step, width, depth, agent);
+        grid.turn = turn;
         let mut total = 0u32;
         for column in 0..columns as usize {
             total = total.checked_add(u32::from(r.u16()?)).ok_or("too many cells")?;
