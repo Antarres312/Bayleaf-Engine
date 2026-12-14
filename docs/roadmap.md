@@ -453,9 +453,11 @@ What a larger 3D scene needs to stay fast and look finished.
   as an upright card turned to the camera, as wide and tall as its model's box, showing
   `cardImage` (its see-through parts left out) or the layer's colour. A layer's `collisionRadius`
   gives each thing an upright cylinder in 3D physics, as tall as its model, built when physics
-  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Still to
-  come: cards made from the model itself (pictures taken round it) rather than a picture the
-  project gives; painted things on a surface lean with a Terrain only.)
+  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Without
+  a `cardImage` the card shows pictures taken round the model itself, eight views drawn once a
+  model (and again when its file changes) and kept, the one nearest the way the camera looks
+  shown. Things painted onto a surface keep the way it faced under them (`paintedUp`, scene
+  format 62), and a layer that follows the slope leans them with it.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
   (Done: the `splines` module (`crates/spline`, the engine's `splines` feature, on in the apps and
@@ -496,7 +498,8 @@ What a larger 3D scene needs to stay fast and look finished.
   a Mesh with a Collider (box, triangles or convex) or a linked copy of its prefab, in one undo
   step, at most 2000.
   Navigation bakes a bent model that collides as physics meets it (see Navigation).
-  Still to come: a bent model is one mesh, so it is not split for culling far along a long road.)
+  A bent model is drawn in pieces of at least 32 units along its spline (at most 256), each with its
+  own bounds, so a view takes only the pieces it sees of a long road (`spline.bend.get` says how many).)
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
   (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the

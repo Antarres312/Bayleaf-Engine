@@ -219,11 +219,30 @@ pub struct Scatter {
     /// the object's space, its turn about the up axis in degrees, and its size.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub painted: Vec<[f32; 6]>,
+    /// Which way the surface faced under each painted one that was dropped onto a surface (scene
+    /// format 62): `painted`'s order, a direction in the object's space, `[0, 0, 0]` where none
+    /// was kept (on a Terrain, which gives its own). It may be shorter than `painted`: those past
+    /// its end have none. A layer that follows the slope leans with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub painted_up: Vec<[f32; 3]>,
 }
 
 impl Default for Scatter {
     fn default() -> Self {
-        Self { layers: vec![ScatterLayer::new("Rocks", &Shape::Sphere.model(), [0.45, 0.43, 0.4, 1.0])], area: [20.0, 20.0], seed: 1, painted: Vec::new() }
+        Self {
+            layers: vec![ScatterLayer::new("Rocks", &Shape::Sphere.model(), [0.45, 0.43, 0.4, 1.0])],
+            area: [20.0, 20.0],
+            seed: 1,
+            painted: Vec::new(),
+            painted_up: Vec::new(),
+        }
+    }
+}
+
+impl Scatter {
+    /// The up kept for painted one `i` (see [`Scatter::painted_up`]), when one was.
+    pub fn painted_up_of(&self, i: usize) -> Option<[f32; 3]> {
+        self.painted_up.get(i).copied().filter(|u| u.iter().any(|v| *v != 0.0))
     }
 }
 
@@ -280,6 +299,12 @@ impl SceneComponent for Scatter {
             if !p.iter().all(|v| v.is_finite()) || p[0] < 0.0 || p[0].fract() != 0.0 || p[5] <= 0.0 {
                 return Err("a painted one is [layer, x, y, z, turn, scale]: finite, a whole layer number and a size more than 0".to_owned());
             }
+        }
+        if self.painted_up.len() > self.painted.len() {
+            return Err("paintedUp has at most one direction for each painted one".to_owned());
+        }
+        if !self.painted_up.iter().flatten().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+            return Err("paintedUp's directions must be finite numbers".to_owned());
         }
         Ok(())
     }

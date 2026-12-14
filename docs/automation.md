@@ -405,7 +405,8 @@ linked copy of the prefab), removing the component, in one undo step, at most 20
 Spline (`bendAlongSpline`: `{spline, model, material, color, fit: "repeat"|"stretch", scale: [across,
 up], collides}`) bends a model along a spline, the model's length along its Z (its -Z front going
 the way the spline runs), repeated at its own length or stretched once; `spline.bend.get` (`{id}`)
-reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, message, bounds}`. Past
+reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, pieces, message, bounds}`. It is
+drawn in pieces of at least 32 units along the spline (at most 256), each left out when out of view. Past
 250,000 vertices it lays fewer copies and says so. With `collides`, physics meets it as a fixed
 triangle surface built when physics starts. Without the module the commands refuse and the
 components do nothing.
@@ -420,9 +421,10 @@ brightness the height (8 or 16 bits a sample; a colour picture's red), stretched
 samples; it keeps the painting and the holes, and is one undo step. The map file is version 2 (it
 keeps the holes); version 1 files still read. `scatter.paint` takes `onto: "surfaces"` to drop each
 thing onto whatever is under it (a Terrain or any object's Mesh, by its model's triangles) instead
-of the Scatter's own ground. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
+of the Scatter's own ground, keeping the way the surface faces under each (`paintedUp`) for a
+layer that follows the slope to lean with. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
 `scene.render` pictures stay still), `cardDistance` and `cardImage` draw far ones as upright cards
-turned to the camera, and `collisionRadius` gives each an upright cylinder in 3D physics, built
+turned to the camera (without an image, pictures taken round the model), and `collisionRadius` gives each an upright cylinder in 3D physics, built
 when physics starts (also for `physics.raycast` outside play), at most 50 000 in a scene.
 
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and

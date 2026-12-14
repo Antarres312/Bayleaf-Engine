@@ -731,11 +731,14 @@ mod imp {
             // (the object's own up and down, in world units).
             let reach = f64::from(p.radius);
             let length = down.length().max(1e-12);
-            let drop = |spot: [f32; 3]| -> Option<[f32; 3]> {
+            // The way the surface faces, from the world back to the object's space.
+            let upward = world_matrix.transpose();
+            let drop = |spot: [f32; 3]| -> Option<([f32; 3], [f32; 3])> {
                 let from = world_matrix.transform_point3(DVec3::from(spot.map(f64::from))) - down / length * reach;
-                let hit = surface_hit(session, from.to_array(), (down / length).to_array())?;
+                let (hit, facing) = surface_hit_facing(session, from.to_array(), (down / length).to_array())?;
                 let hit = DVec3::from(hit);
-                (hit.distance(from) <= reach * 2.0).then(|| inverse.transform_point3(hit).as_vec3().to_array())
+                let up = upward.transform_vector3(DVec3::from(facing)).normalize_or(DVec3::Y);
+                (hit.distance(from) <= reach * 2.0).then(|| (inverse.transform_point3(hit).as_vec3().to_array(), up.as_vec3().to_array()))
             };
             json!({ "placed": placing::paint_onto(&mut scatter, layer, &local, radius, p.count, seed, drop) })
         } else if p.erase {
@@ -843,6 +846,12 @@ mod imp {
     }
 
     pub(crate) fn surface_hit(session: &Session, origin: [f64; 3], direction: [f64; 3]) -> Option<[f64; 3]> {
+        surface_hit_facing(session, origin, direction).map(|(point, _)| point)
+    }
+
+    /// The nearest point of a Terrain or a Mesh's model along the ray, with the way the surface
+    /// faces there (world space, unit length).
+    fn surface_hit_facing(session: &Session, origin: [f64; 3], direction: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
         use bayleaf_scene::components::Mesh;
         if !crate::modules::is_on(session, "terrain") {
             return None;
@@ -851,11 +860,11 @@ mod imp {
         if !(origin.is_finite() && direction.is_finite() && direction.length_squared() > 0.0) {
             return None;
         }
-        // The nearest hit, as a multiple of `direction`.
-        let mut best: Option<f64> = None;
-        let mut take = |t: f64| {
-            if t.is_finite() && t >= 0.0 && best.is_none_or(|b| t < b) {
-                best = Some(t);
+        // The nearest hit, as a multiple of `direction`, and the way the surface faces there.
+        let mut best: Option<(f64, DVec3)> = None;
+        let mut take = |t: f64, facing: DVec3| {
+            if t.is_finite() && t >= 0.0 && best.is_none_or(|(b, _)| t < b) {
+                best = Some((t, facing));
             }
         };
         for (id, world) in session.scene.world_matrices() {
@@ -863,28 +872,37 @@ mod imp {
             if !inverse.is_finite() {
                 continue;
             }
+            // A direction the surface faces, from the object's space to the world's.
+            let facing = |n: DVec3| inverse.transpose().transform_vector3(n).normalize_or(DVec3::Y);
             let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
             if session.scene.get::<Terrain>(id).is_some() {
                 let found = on_surface(session, id, |surface| match surface {
-                    Surface::Terrain(ground, _) => ground.raycast(o.as_vec3().to_array(), d.as_vec3().to_array(), 1e6),
+                    Surface::Terrain(ground, _) => ground.raycast(o.as_vec3().to_array(), d.as_vec3().to_array(), 1e6).map(|p| {
+                        let normal = surface.at(p[0], p[2]).map_or([0.0, 1.0, 0.0], |(_, n)| n);
+                        (p, normal)
+                    }),
                     Surface::Flat(_) => None,
                 });
-                if let Some(Some(local)) = found {
+                if let Some(Some((local, normal))) = found {
                     // Back to a multiple of the world direction: the transform is affine.
                     let hit = world.transform_point3(DVec3::from(local.map(f64::from)));
-                    take((hit - origin).dot(direction) / direction.length_squared());
+                    take((hit - origin).dot(direction) / direction.length_squared(), facing(DVec3::from(normal.map(f64::from))));
                 }
             }
             if let Some(mesh) = session.scene.get::<Mesh>(id) {
                 let model = if mesh.model.is_empty() { mesh.stand_in().model() } else { mesh.model.clone() };
                 if let Some(shape) = surface_of(session, &model, &mesh.node)
-                    && let Some(t) = shape.ray(o.to_array(), d.to_array())
+                    && let Some((t, normal)) = shape.ray_facing(o.to_array(), d.to_array())
                 {
-                    take(t);
+                    take(t, facing(DVec3::from(normal)));
                 }
             }
         }
-        best.map(|t| (origin + direction * t).to_array())
+        best.map(|(t, facing)| {
+            // Facing back along the ray, whichever side of the surface it met.
+            let facing = if facing.dot(direction) > 0.0 { -facing } else { facing };
+            ((origin + direction * t).to_array(), facing.to_array())
+        })
     }
 
     /// Runs `f` on object `id`'s ground: its Terrain (flat without a map) or a Scatter's area.
@@ -1012,7 +1030,7 @@ mod imp {
                     full.and_then(|f| bayleaf_render::assets::load_model(&f).ok()).map_or(1.0, |m| (m.max[1] - m.min[1].min(0.0)).max(0.01))
                 })
                 .collect();
-            let mut placed: Vec<placing::Placed> = scatter.painted.iter().filter_map(|p| placing::painted(p, scatter, None)).collect();
+            let mut placed: Vec<placing::Placed> = (0..scatter.painted.len()).filter_map(|i| placing::painted(scatter, i, None)).collect();
             placed.extend(on_surface(session, id, |surface| placing::scattered(scatter, surface)).unwrap_or_default());
             let mut uprights = Vec::new();
             for thing in placed {

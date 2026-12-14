@@ -178,6 +178,15 @@ fn a_follower_of_a_spline_that_moves_with_it_stays_and_says_why() {
 
 /// The world places of the draw items of object `id` in a frame of the session's scene.
 fn drawn(session: &Session, id: &str) -> Vec<DVec3> {
+    let camera = bayleaf_render::CameraView::framing(DVec3::new(10.0, 0.0, 5.0), 30.0, 1.0);
+    let (items, origin) = drawn_items(session, id, camera);
+    // The frame's coordinates are about its origin.
+    items.iter().map(|i| i.model.w_axis.truncate().as_dvec3() + origin).collect()
+}
+
+/// The items object `id` adds to a frame `camera` sees, and the world point the frame's
+/// coordinates start from.
+fn drawn_items(session: &Session, id: &str, camera: bayleaf_render::CameraView) -> (Vec<bayleaf_render::DrawItem>, DVec3) {
     let id = StableId::parse_hex(id).unwrap();
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
@@ -187,10 +196,8 @@ fn drawn(session: &Session, id: &str) -> Vec<DVec3> {
     let graphics = crate::project_cmds::settings_of(session).graphics;
     let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
     let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
-    let camera = bayleaf_render::CameraView::framing(DVec3::new(10.0, 0.0, 5.0), 30.0, 1.0);
     let frame = bayleaf_render::extract_with(session.scene(), camera, options, &mut crate::animation::Posed::new(&mut files, session));
-    // The frame's coordinates are about its origin.
-    frame.items.iter().filter(|i| i.object == id).map(|i| i.model.w_axis.truncate().as_dvec3() + frame.camera.origin).collect()
+    (frame.items.into_iter().filter(|i| i.object == id).collect(), frame.camera.origin)
 }
 
 #[test]
@@ -421,6 +428,32 @@ fn a_model_bent_along_a_spline_follows_it_and_its_edits_and_is_drawn() {
         )
         .unwrap();
     assert_eq!(registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap()["copies"], 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_bent_model_is_drawn_in_pieces_and_a_view_takes_only_those_it_sees() {
+    let dir = temp_dir("bend-pieces");
+    plank(&dir);
+    let (registry, mut session, path) = path_session();
+    // 400 long in the world.
+    registry.execute(&mut session, "spline.point.move", &json!({"id": path, "index": 1, "position": [200, 0, 0]})).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("long.bscene")})).unwrap();
+    let road = create(&registry, &mut session, json!({"name": "Road", "components": {"bendAlongSpline": {"spline": "Path", "model": "plank.obj"}}}));
+    let read = registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap();
+    let pieces = read["pieces"].as_u64().unwrap() as usize;
+    assert!(pieces > 1, "{read}");
+    // Seen whole, every piece is drawn, together every triangle, each piece shorter than the road.
+    let whole = bayleaf_render::CameraView::framing(DVec3::new(200.0, 0.0, 5.0), 250.0, 1.0);
+    let (all, _) = drawn_items(&session, &road, whole);
+    assert_eq!(all.len(), pieces);
+    let triangles: usize = all.iter().map(|i| i.mesh.as_ref().unwrap().indices.len() / 3).sum();
+    assert_eq!(triangles as u64, read["triangles"].as_u64().unwrap());
+    assert!(all.iter().all(|i| { i.mesh.as_ref().unwrap().max[0] - i.mesh.as_ref().unwrap().min[0] < 400.0 / 2.0 }));
+    // Looking across the road's start from close by, the far pieces are left out.
+    let near = bayleaf_render::CameraView::look_at_world(DVec3::new(5.0, 5.0, -10.0), DVec3::new(5.0, 0.0, 5.0), 60.0, 1.0);
+    let (seen, _) = drawn_items(&session, &road, near);
+    assert!(!seen.is_empty() && seen.len() < pieces, "{} of {pieces}", seen.len());
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -380,6 +380,25 @@ fn painting_scatter_onto_surfaces_puts_things_on_whatever_is_under_them() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn things_painted_onto_a_tilted_surface_keep_the_way_it_faces() {
+    let (registry, mut session, dir, _) = terrain_session("lean");
+    // A slab turned 30 degrees about Z, its top facing up and towards -X, high above the terrain.
+    let slab = json!({"position": [0, 20, 0], "rotation": [0, 0, 30], "scale": [10, 1, 10]});
+    let mesh = json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5});
+    registry.execute(&mut session, "scene.object.create", &json!({"name": "Slab", "components": {"mesh": mesh, "transform": slab}})).unwrap();
+    let made = registry.execute(&mut session, "scene.object.create", &json!({"name": "Moss", "components": {"scatter": {}}})).unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    let stroke = json!({"id": id, "layer": 0, "points": [[0, 21, 0]], "radius": 1, "count": 6, "onto": "surfaces"});
+    assert_eq!(registry.execute(&mut session, "scatter.paint", &stroke).unwrap()["placed"], 6);
+    let object = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let scatter = session.scene().get::<bayleaf_scene::terrain::Scatter>(object).unwrap().clone();
+    let (s, c) = 30f32.to_radians().sin_cos();
+    assert_eq!(scatter.painted_up.len(), 6);
+    assert!(scatter.painted_up.iter().all(|u| (u[0] + s).abs() < 1e-3 && (u[1] - c).abs() < 1e-3 && u[2].abs() < 1e-3), "{:?}", scatter.painted_up);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[cfg(feature = "navigation")]
 #[test]
 fn navigation_walks_a_terrains_ground_round_its_hole() {

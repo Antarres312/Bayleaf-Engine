@@ -92,7 +92,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         read(
             "spline.bend.get",
             "Read Bent Model",
-            "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why",
+            "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, pieces, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why. pieces is how many pieces along the spline it is drawn in, each left out when out of view",
             imp::bend_get,
         ),
         edit(
