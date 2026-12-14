@@ -19,7 +19,8 @@ pub const EXTENSION: &str = "btileset";
 /// `format` of tile set files.
 pub const FORMAT: &str = "bayleaf.tileset";
 /// Current tile set file version: 4 added joined groups (`groups`) and animated tiles (`animated`);
-/// 5 one-way tiles (`oneWay`).
+/// 5 one-way tiles (`oneWay`), hexagonal groups (`hex`), groups' variants and the groups they join
+/// (`variants`, `joins`).
 pub const VERSION: u32 = 5;
 /// Most tiles across or down a tile set.
 pub const MAX_TILES_ACROSS: u32 = 1024;
@@ -94,6 +95,11 @@ pub enum JoinKind {
     /// The four sides and the four corners, a corner only where both sides beside it join: 47
     /// tiles.
     SidesAndCorners,
+    /// The six sides of a hexagon, for hexagonal grids: 64 tiles. The bits go counter-clockwise
+    /// round the cell from the first side right of its middle: on a pointy-top grid east (1),
+    /// north-east (2), north-west (4), west (8), south-west (16), south-east (32); on a flat-top
+    /// grid north-east (1), north (2), north-west (4), south-west (8), south (16), south-east (32).
+    Hex,
 }
 
 /// The bits of a joined group's pattern, one for each neighbour of a cell in the order of
@@ -114,6 +120,9 @@ impl JoinKind {
     /// `pattern` without the neighbours this kind does not tell apart: corners for
     /// [`JoinKind::Sides`], and corners whose sides do not both join.
     pub fn reduce(self, pattern: u32) -> u32 {
+        if self == JoinKind::Hex {
+            return pattern & 0x3f;
+        }
         let mut pattern = pattern & 0xff;
         for (corner, a, b) in CORNERS {
             if self == JoinKind::Sides || pattern & (a | b) != a | b {
@@ -123,10 +132,45 @@ impl JoinKind {
         pattern
     }
 
-    /// Every pattern this kind tells apart, in increasing order: 16 or 47.
+    /// Every pattern this kind tells apart, in increasing order: 16, 47 or 64.
     pub fn patterns(self) -> Vec<u32> {
         (0..256).filter(|p| self.reduce(*p) == *p).collect()
     }
+
+    /// Whether its groups paint on `grid`: hexagons on hexagonal grids, the others on grids of
+    /// eight neighbours.
+    pub fn fits(self, grid: crate::components::TileGrid) -> bool {
+        use crate::components::TileGrid;
+        let hexagonal = matches!(grid, TileGrid::HexPointyTop | TileGrid::HexFlatTop);
+        (self == JoinKind::Hex) == hexagonal
+    }
+}
+
+/// Most variants a joined group has.
+pub const MAX_VARIANTS: usize = 4096;
+/// Heaviest a variant's weight is, against its pattern's own tile's 1.
+pub const MAX_WEIGHT: f32 = 1000.0;
+
+/// A tile a joined group shows now and then in place of a pattern's own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TileVariant {
+    pub pattern: u32,
+    pub tile: u32,
+    /// How often it shows against the pattern's own tile, which weighs 1.
+    pub weight: f32,
+}
+
+/// A share from 0 up to 1 that cell (x, y) always gets, and its neighbours seldom share: which of
+/// a pattern's variants it shows.
+pub fn cell_share(x: i32, y: i32) -> f64 {
+    let mut h = (u64::from(x as u32) << 32) | u64::from(y as u32);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^= h >> 33;
+    (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Most joined groups a tile set has.
@@ -147,6 +191,14 @@ pub struct TileGroup {
     /// `[pattern, tile]` pairs, by pattern in increasing order, each once; a pattern without a
     /// tile of its own shows the tile of the nearest one.
     pub tiles: Vec<[u32; 2]>,
+    /// Other tiles shown now and then in place of a pattern's own, by pattern in increasing order:
+    /// each cell picks one by its weight, the same each time it is painted (version 5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<TileVariant>,
+    /// Other groups of the set whose tiles count as this group's around its cells, so it joins
+    /// them without an edge (grass running into water); by name (version 5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<String>,
 }
 
 impl TileGroup {
@@ -158,20 +210,49 @@ impl TileGroup {
             name: name.to_owned(),
             kind,
             tiles: patterns.into_iter().zip(first..).map(|(pattern, tile)| [pattern, tile]).collect(),
+            variants: Vec::new(),
+            joins: Vec::new(),
         })
     }
 
-    /// Whether `tile` is one of the group's.
+    /// Whether `tile` is one of the group's, a variant too.
     pub fn has(&self, tile: u32) -> bool {
-        self.tiles.iter().any(|[_, t]| *t == tile)
+        self.tiles.iter().any(|[_, t]| *t == tile) || self.variants.iter().any(|v| v.tile == tile)
+    }
+
+    /// The pattern whose tile stands for `pattern`: itself when the group has a tile for it, else
+    /// the one differing in the fewest neighbours (the lowest of those).
+    fn nearest(&self, pattern: u32) -> Option<[u32; 2]> {
+        let wanted = self.kind.reduce(pattern);
+        self.tiles.iter().min_by_key(|[p, _]| ((p ^ wanted).count_ones(), *p)).copied()
     }
 
     /// The tile for a cell whose neighbours of the group make `pattern`: the pattern's own, else
     /// that of the pattern differing in the fewest neighbours (the lowest of those); `None` for a
     /// group without tiles.
     pub fn pick(&self, pattern: u32) -> Option<u32> {
-        let wanted = self.kind.reduce(pattern);
-        self.tiles.iter().min_by_key(|[p, _]| ((p ^ wanted).count_ones(), *p)).map(|[_, tile]| *tile)
+        self.nearest(pattern).map(|[_, tile]| tile)
+    }
+
+    /// As [`TileGroup::pick`], for cell (x, y): its pattern's own tile or one of the pattern's
+    /// variants, by their weights against the own tile's 1, chosen by [`cell_share`] so the cell
+    /// shows the same one whenever it is painted.
+    pub fn pick_at(&self, pattern: u32, x: i32, y: i32) -> Option<u32> {
+        let [found, own] = self.nearest(pattern)?;
+        let start = self.variants.partition_point(|v| v.pattern < found);
+        let variants = self.variants[start..].iter().take_while(|v| v.pattern == found);
+        let total = 1.0 + variants.clone().map(|v| f64::from(v.weight)).sum::<f64>();
+        let mut left = cell_share(x, y) * total - 1.0;
+        if left < 0.0 {
+            return Some(own);
+        }
+        for variant in variants {
+            left -= f64::from(variant.weight);
+            if left < 0.0 {
+                return Some(variant.tile);
+            }
+        }
+        Some(own)
     }
 
     fn validate(&self, count: u32) -> Result<(), String> {
@@ -187,8 +268,23 @@ impl TileGroup {
         if !self.tiles.windows(2).all(|w| w[0][0] < w[1][0]) {
             return Err(format!("the group {} must list each pattern once, in increasing order", self.name));
         }
-        if self.tiles.iter().any(|[_, tile]| *tile >= count) {
+        if self.tiles.iter().any(|[_, tile]| *tile >= count) || self.variants.iter().any(|v| v.tile >= count) {
             return Err(format!("the group {} names a tile past the last ({})", self.name, count - 1));
+        }
+        if self.variants.len() > MAX_VARIANTS {
+            return Err(format!("the group {} has more than {MAX_VARIANTS} variants", self.name));
+        }
+        if !self.variants.windows(2).all(|w| w[0].pattern <= w[1].pattern) {
+            return Err(format!("the group {} must list its variants by pattern, in increasing order", self.name));
+        }
+        if let Some(v) = self.variants.iter().find(|v| self.tiles.binary_search_by_key(&v.pattern, |[p, _]| *p).is_err()) {
+            return Err(format!("a variant of the group {} is for the pattern {}, which has no tile of its own", self.name, v.pattern));
+        }
+        if !self.variants.iter().all(|v| v.weight.is_finite() && v.weight > 0.0 && v.weight <= MAX_WEIGHT) {
+            return Err(format!("a variant's weight must be more than 0 and at most {MAX_WEIGHT}"));
+        }
+        if self.joins.len() > MAX_GROUPS {
+            return Err(format!("the group {} joins at most {MAX_GROUPS} groups", self.name));
         }
         Ok(())
     }
@@ -388,6 +484,11 @@ impl TileSet {
             if self.groups[..i].iter().any(|g| g.name == group.name) {
                 return Err(format!("two groups are named {}", group.name));
             }
+            for (j, other) in group.joins.iter().enumerate() {
+                if *other == group.name || self.group(other).is_none() || group.joins[..j].contains(other) {
+                    return Err(format!("the group {} joins {other}: name another group of the set, once", group.name));
+                }
+            }
         }
         if self.animated.len() > MAX_ANIMATED {
             return Err(format!("a tile set has at most {MAX_ANIMATED} animated tiles"));
@@ -577,6 +678,99 @@ mod tests {
         let mut hex = TileMap { grid: crate::components::TileGrid::HexFlatTop, ..TileMap::default() };
         assert!(paint_joined(&mut hex, 0, &set, Some(group), &row).is_err(), "not on a grid of six neighbours");
         assert!(paint_joined(&mut map, 3, &set, Some(group), &row).is_err(), "not on a layer the map does not have");
+    }
+
+    #[test]
+    fn a_hexagonal_group_joins_the_six_cells_around_each_on_both_hexagonal_grids_only() {
+        use crate::components::{TileGrid, TileMap};
+        use crate::tile_grid::{centre, neighbours, paint_joined};
+        let mut set = TileSet::cut("tiles.png", 8 * 16, 8 * 16, [16, 16]).unwrap();
+        set.groups.push(TileGroup::laid_out("Hills", JoinKind::Hex, 0, set.count()).unwrap());
+        assert_eq!(JoinKind::Hex.patterns().len(), 64);
+        let group = set.group("Hills").unwrap();
+        // Each neighbour's middle lies a cell's width or so away, all round, counter-clockwise.
+        for grid in [TileGrid::HexPointyTop, TileGrid::HexFlatTop] {
+            for (x, y) in [(0, 0), (3, 1), (-2, -3)] {
+                let middle = centre(grid, [1.0, 1.0], x, y);
+                let turns: Vec<f32> = neighbours(grid, x, y)
+                    .into_iter()
+                    .map(|(nx, ny)| {
+                        let m = centre(grid, [1.0, 1.0], nx, ny);
+                        assert!((m[0] - middle[0]).hypot(m[1] - middle[1]) < 1.01, "{grid:?}: ({nx}, {ny}) is beside ({x}, {y})");
+                        (m[1] - middle[1]).atan2(m[0] - middle[0]).rem_euclid(std::f32::consts::TAU)
+                    })
+                    .collect();
+                assert!(turns.windows(2).all(|w| w[0] < w[1]), "{grid:?}: counter-clockwise from the first right of the middle: {turns:?}");
+            }
+        }
+        let mut map = TileMap { grid: TileGrid::HexPointyTop, ..TileMap::default() };
+        assert_eq!(paint_joined(&mut map, 0, &set, Some(group), &[[0, 0], [1, 0]]), Ok(2));
+        assert_eq!((map.tile(0, 0, 0), map.tile(0, 1, 0)), (group.pick(1), group.pick(8)), "east and west of each other");
+        // Above and right of (0, 0) on an even row is (0, 1).
+        paint_joined(&mut map, 0, &set, Some(group), &[[0, 1]]).unwrap();
+        assert_eq!(map.tile(0, 0, 0), group.pick(1 | 2), "it now joins north-east too");
+        assert_eq!(map.tile(0, 0, 1), group.pick(16 | 32), "the new cell joins both below it");
+        assert_eq!(map.tile(0, 1, 0), group.pick(4 | 8));
+        let mut square = TileMap::default();
+        assert!(paint_joined(&mut square, 0, &set, Some(group), &[[0, 0]]).is_err(), "hexagons do not paint on a square grid");
+    }
+
+    #[test]
+    fn a_pattern_s_variants_show_by_weight_the_same_at_a_cell_each_time() {
+        use crate::components::TileMap;
+        use crate::tile_grid::paint_joined;
+        let mut set = set_with_group(JoinKind::Sides);
+        let own = set.groups[0].pick(0).unwrap();
+        set.groups[0].variants = vec![TileVariant { pattern: 0, tile: 60, weight: 1.0 }, TileVariant { pattern: 0, tile: 61, weight: 2.0 }];
+        assert!(set.validate().is_ok());
+        let group = set.group("Grass").unwrap();
+        // Lone cells, two apart, so each has no neighbour of the group.
+        let cells: Vec<[i32; 2]> = (0..300).map(|i| [(i % 30) * 2, (i / 30) * 2]).collect();
+        let mut map = TileMap::default();
+        paint_joined(&mut map, 0, &set, Some(group), &cells).unwrap();
+        let count = |tile| cells.iter().filter(|[x, y]| map.tile(0, *x, *y) == Some(tile)).count();
+        let (a, b, c) = (count(own), count(60), count(61));
+        assert_eq!(a + b + c, cells.len(), "every cell shows the pattern's tile or a variant");
+        assert!(a > 20 && b > 20 && c > a && c > b, "about one in four, one in four and two in four: {a} {b} {c}");
+        let before = map.clone();
+        paint_joined(&mut map, 0, &set, Some(group), &cells).unwrap();
+        assert_eq!(map, before, "painted again, each cell keeps its pick");
+        assert!(group.has(61), "a variant is of the group, so it joins its neighbours");
+        for bad in [
+            vec![TileVariant { pattern: 0, tile: 60, weight: 0.0 }],
+            vec![TileVariant { pattern: 0, tile: 999, weight: 1.0 }],
+            vec![TileVariant { pattern: 4, tile: 60, weight: 1.0 }, TileVariant { pattern: 0, tile: 60, weight: 1.0 }],
+        ] {
+            let mut wrong = set.clone();
+            wrong.groups[0].variants = bad.clone();
+            assert!(wrong.validate().is_err(), "refused: {bad:?}");
+        }
+        let mut partial = set.clone();
+        partial.groups[0].tiles.retain(|[p, _]| *p != 0);
+        assert!(partial.validate().is_err(), "a variant of a pattern without a tile of its own");
+    }
+
+    #[test]
+    fn a_group_that_joins_another_counts_its_tiles_as_its_own_around_it() {
+        use crate::components::TileMap;
+        use crate::tile_grid::paint_joined;
+        let mut set = set_with_group(JoinKind::Sides);
+        set.groups.push(TileGroup::laid_out("Water", JoinKind::Sides, 40, set.count()).unwrap());
+        set.groups[0].joins = vec!["Water".to_owned()];
+        assert!(set.validate().is_ok());
+        let (grass, water) = (set.group("Grass").unwrap().clone(), set.group("Water").unwrap().clone());
+        let mut map = TileMap::default();
+        paint_joined(&mut map, 0, &set, Some(&water), &[[1, 0]]).unwrap();
+        paint_joined(&mut map, 0, &set, Some(&grass), &[[0, 0]]).unwrap();
+        assert_eq!(map.tile(0, 0, 0), grass.pick(EAST), "the grass runs on into the water");
+        assert_eq!(map.tile(0, 1, 0), water.pick(0), "the water does not join the grass");
+        paint_joined(&mut map, 0, &set, None, &[[1, 0]]).unwrap();
+        assert_eq!(map.tile(0, 0, 0), grass.pick(0), "with the water gone, the grass ends");
+        for joins in [vec!["Sand".to_owned()], vec!["Grass".to_owned()], vec!["Water".to_owned(), "Water".to_owned()]] {
+            let mut wrong = set.clone();
+            wrong.groups[0].joins = joins.clone();
+            assert!(wrong.validate().is_err(), "refused: {joins:?}");
+        }
     }
 
     #[test]

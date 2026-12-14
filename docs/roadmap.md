@@ -579,10 +579,12 @@ What a larger 3D scene needs to stay fast and look finished.
   list frames (a tile and its seconds each), shown in turn by the play clock and in the editor's
   view. The commands `tilemap.layer.add`/`remove`/`move`/`set`, `tilemap.locate`,
   `tileset.group.set`/`remove` and `tileset.animation.set`. One-way tiles: see More collider
-  shapes above. Still to come: joined painting on
-  hexagonal grids (six neighbours); groups that join other groups (grass meeting water); random
-  variations among a pattern's tiles; staggered isometric maps; a layer's own draw depth apart from
-  the map's.)
+  shapes above. Further (tile set format 5): Hexagon groups (64 tiles, one for each set of the six
+  sides that meet a cell) paint on both hexagonal grids, each other kind staying on square and
+  isometric ones; a group's Variants show now and then in place of a pattern's tile, by weight, the
+  same at a cell each time it is painted (picked by a hash of its place); and a group Joins others
+  whose tiles count as its own around it (grass running on into water, the water keeping its edge).
+  Still to come: staggered isometric maps; a layer's own draw depth apart from the map's.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
   (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels

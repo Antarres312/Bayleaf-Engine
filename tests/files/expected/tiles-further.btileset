@@ -23,5 +23,68 @@
       "tile": 3,
       "angle": -90.0
     }
+  ],
+  "groups": [
+    {
+      "name": "Hills",
+      "kind": "hex",
+      "tiles": [
+        [
+          0,
+          10
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          63,
+          12
+        ]
+      ],
+      "variants": [
+        {
+          "pattern": 0,
+          "tile": 20,
+          "weight": 2.0
+        },
+        {
+          "pattern": 63,
+          "tile": 21,
+          "weight": 0.5
+        }
+      ]
+    },
+    {
+      "name": "Grass",
+      "kind": "sides",
+      "tiles": [
+        [
+          0,
+          30
+        ],
+        [
+          85,
+          31
+        ]
+      ],
+      "joins": [
+        "Water"
+      ]
+    },
+    {
+      "name": "Water",
+      "kind": "sides",
+      "tiles": [
+        [
+          0,
+          40
+        ],
+        [
+          85,
+          41
+        ]
+      ]
+    }
   ]
 }

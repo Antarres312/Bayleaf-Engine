@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bayleaf_core::StableId;
 use bayleaf_scene::components::{SceneComponent, TileLayer, TileMap};
-use bayleaf_scene::tiles::{self, JoinKind, TileAnimation, TileFrame, TileGroup, TileSet};
+use bayleaf_scene::tiles::{self, JoinKind, TileAnimation, TileFrame, TileGroup, TileSet, TileVariant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -58,7 +58,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "tileset.group.set",
             "Set Joined Group",
-            "{path, name, kind: \"sides\" | \"sidesAndCorners\", first?: n, tiles?: [[pattern, tile]]}: gives the tile set a joined group (or replaces the one of that name), whose tiles a Tile Map picks by which neighbours are of the group: first lays the kind's 16 or 47 patterns out in increasing order on the tiles from first, and tiles sets a pattern's tile (over first's), the pattern's bits being north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128 (a corner counts only between two sides that join). Writes the tile set; returns {group}",
+            "{path, name, kind: \"sides\" | \"sidesAndCorners\" | \"hex\", first?: n, tiles?: [[pattern, tile]], variants?: [{pattern, tile, weight}], joins?: [name]}: gives the tile set a joined group (or replaces the one of that name), whose tiles a Tile Map picks by which neighbours are of the group: first lays the kind's 16, 47 or 64 patterns out in increasing order on the tiles from first, and tiles sets a pattern's tile (over first's), the pattern's bits being north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128 (a corner counts only between two sides that join); a hex group's six bits go counter-clockwise from the first side right of the middle (pointy top: east 1, north-east 2, north-west 4, west 8, south-west 16, south-east 32; flat top: north-east 1, north 2, north-west 4, south-west 8, south 16, south-east 32) and it paints on hexagonal grids. variants are tiles shown now and then in place of a pattern's own, by weight against its 1, picked the same for a cell each time; joins names other groups whose tiles count as this one's around it. Without variants or joins, a group replaced keeps its own. Writes the tile set; returns {group}",
             Mutates::No,
             tileset_group_set,
         ),
@@ -86,7 +86,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "tilemap.joined.paint",
             "Paint Joined Tiles",
-            "{id, group: name | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints the cells with the tile set's joined group (null empties them), then gives each painted cell and each neighbour whose tile is of a group the tile matching which of its neighbours are of that group; on square and isometric grids. Returns {changed}, the cells whose tile changed",
+            "{id, group: name | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints the cells with the tile set's joined group (null empties them), then gives each painted cell and each neighbour whose tile is of a group the tile matching which of its neighbours count as of that group (its own tiles and those of groups it joins), or one of that pattern's variants picked by the cell's place; hex groups on hexagonal grids, the others on square and isometric grids. Returns {changed}, the cells whose tile changed",
             Mutates::Scene,
             tilemap_joined_paint,
         ),
@@ -299,6 +299,10 @@ struct GroupParams {
     first: Option<u32>,
     #[serde(default)]
     tiles: Vec<[u32; 2]>,
+    #[serde(default)]
+    variants: Option<Vec<TileVariant>>,
+    #[serde(default)]
+    joins: Option<Vec<String>>,
 }
 
 fn tileset_group_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -313,7 +317,7 @@ fn tileset_group_set(session: &mut Session, params: &Value) -> Result<Value, Com
                 set.count().saturating_sub(1)
             ))
         })?,
-        None => TileGroup { name: p.name.clone(), kind: p.kind, tiles: Vec::new() },
+        None => TileGroup { name: p.name.clone(), kind: p.kind, tiles: Vec::new(), variants: Vec::new(), joins: Vec::new() },
     };
     for [pattern, tile] in p.tiles {
         match group.tiles.binary_search_by_key(&pattern, |[p, _]| *p) {
@@ -321,6 +325,10 @@ fn tileset_group_set(session: &mut Session, params: &Value) -> Result<Value, Com
             Err(i) => group.tiles.insert(i, [pattern, tile]),
         }
     }
+    let old = set.group(&p.name).cloned();
+    group.variants = p.variants.unwrap_or_else(|| old.as_ref().map(|g| g.variants.clone()).unwrap_or_default());
+    group.variants.sort_by_key(|v| v.pattern);
+    group.joins = p.joins.unwrap_or_else(|| old.map(|g| g.joins).unwrap_or_default());
     match set.groups.iter_mut().find(|g| g.name == p.name) {
         Some(old) => *old = group.clone(),
         None => set.groups.push(group.clone()),
@@ -345,6 +353,10 @@ fn tileset_group_remove(session: &mut Session, params: &Value) -> Result<Value, 
     set.groups.retain(|g| g.name != p.name);
     if set.groups.len() == before {
         return Err(CommandError::BadParams(format!("the tile set has no group {}", p.name)));
+    }
+    // Groups that joined it no longer do.
+    for group in &mut set.groups {
+        group.joins.retain(|name| *name != p.name);
     }
     set.save(&path)?;
     Ok(json!({ "groups": set.groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>() }))

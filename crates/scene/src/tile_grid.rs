@@ -228,28 +228,53 @@ pub fn solid_outline(map: &TileMap, set: &TileSet) -> Vec<[[f64; 2]; 2]> {
 /// north (+y), north-east, east, south-east, south, south-west, west, north-west.
 pub const AROUND: [(i32, i32); 8] = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)];
 
-/// Whether joined groups paint on `grid`: on square and isometric grids, whose cells have eight
-/// neighbours.
-pub fn joins_on(grid: TileGrid) -> bool {
-    matches!(grid, TileGrid::Square | TileGrid::Isometric)
+/// The six cells around a hexagonal cell, as (dx, dy), in the order of a hexagonal group's pattern
+/// bits ([`crate::tiles::JoinKind::Hex`]), for an even row (pointy top) or column (flat top) and
+/// an odd one.
+const HEX_POINTY: [[(i32, i32); 6]; 2] = [[(1, 0), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1)], [(1, 0), (1, 1), (0, 1), (-1, 0), (0, -1), (1, -1)]];
+const HEX_FLAT: [[(i32, i32); 6]; 2] = [[(1, 0), (0, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)], [(1, 1), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, 0)]];
+
+/// The cells around cell (x, y) on `grid`, in the order of a joined group's pattern bits: eight on
+/// square and isometric grids ([`AROUND`]), six on hexagonal ones.
+pub fn neighbours(grid: TileGrid, x: i32, y: i32) -> Vec<(i32, i32)> {
+    let offsets: &[(i32, i32)] = match grid {
+        TileGrid::Square | TileGrid::Isometric => &AROUND,
+        TileGrid::HexPointyTop => &HEX_POINTY[y.rem_euclid(2) as usize],
+        TileGrid::HexFlatTop => &HEX_FLAT[x.rem_euclid(2) as usize],
+    };
+    offsets.iter().map(|(dx, dy)| (x.saturating_add(*dx), y.saturating_add(*dy))).collect()
 }
 
-/// The pattern of cell (x, y)'s neighbours on layer `layer` whose tiles are of `group`.
-fn pattern(map: &TileMap, layer: usize, group: &TileGroup, x: i32, y: i32) -> u32 {
-    AROUND.iter().enumerate().fold(0, |bits, (bit, (dx, dy))| match map.tile(layer, x + dx, y + dy) {
-        Some(tile) if group.has(tile) => bits | 1 << bit,
+/// Whether joined groups paint on `grid`: on every grid, each with groups of a kind that fits it.
+pub fn joins_on(grid: TileGrid) -> bool {
+    matches!(grid, TileGrid::Square | TileGrid::Isometric | TileGrid::HexPointyTop | TileGrid::HexFlatTop)
+}
+
+/// Whether `tile` counts as of `group` around its cells: one of its own, or of a group it joins.
+fn counts_as(set: &TileSet, group: &TileGroup, tile: u32) -> bool {
+    group.has(tile) || group.joins.iter().any(|name| set.group(name).is_some_and(|g| g.has(tile)))
+}
+
+/// The pattern of cell (x, y)'s neighbours on layer `layer` whose tiles count as of `group`.
+fn pattern(map: &TileMap, layer: usize, set: &TileSet, group: &TileGroup, x: i32, y: i32) -> u32 {
+    neighbours(map.grid, x, y).into_iter().enumerate().fold(0, |bits, (bit, (nx, ny))| match map.tile(layer, nx, ny) {
+        Some(tile) if counts_as(set, group, tile) => bits | 1 << bit,
         _ => bits,
     })
 }
 
 /// Paints `cells` of layer `layer` with the tiles of `set`'s group `group` (or empties them with
 /// `None`), then gives each painted cell, and each neighbour of a changed cell whose tile is of a
-/// group, the tile of its group matching which of its neighbours are of it. Returns how many cells
-/// changed; refused on a grid without eight neighbours, for a layer the map does not have, and
-/// for a cell out of reach or a full map (then the map is as it was).
+/// group that fits the grid, the tile of its group matching which of its neighbours count as of
+/// it (a variant of that tile by the cell's place, when the pattern has some). Painting with a
+/// group turns the neighbours of that group and of the groups that join it; erasing, of any group.
+/// Returns how many cells changed; refused for a group whose kind does not fit the grid
+/// (hexagonal groups on hexagonal grids, the others on square and isometric ones), for a layer the
+/// map does not have, and for a cell out of reach or a full map (then the map is as it was).
 pub fn paint_joined(map: &mut TileMap, layer: usize, set: &TileSet, group: Option<&TileGroup>, cells: &[[i32; 2]]) -> Result<usize, String> {
-    if !joins_on(map.grid) {
-        return Err("joined groups paint on square and isometric grids".to_owned());
+    if let Some(group) = group.filter(|g| !g.kind.fits(map.grid)) {
+        let fits = if group.kind == crate::tiles::JoinKind::Hex { "hexagonal grids" } else { "square and isometric grids" };
+        return Err(format!("the group {} paints on {fits}", group.name));
     }
     if layer >= map.tile_layers.len() {
         return Err(format!("the map has no tile layer {layer}"));
@@ -266,8 +291,9 @@ pub fn paint_joined(map: &mut TileMap, layer: usize, set: &TileSet, group: Optio
         }
     }
     // The painted cells and those around them, each once.
+    let grid = map.grid;
     let mut touched: Vec<[i32; 2]> =
-        cells.iter().flat_map(|&[x, y]| std::iter::once([x, y]).chain(AROUND.iter().map(move |(dx, dy)| [x + dx, y + dy]))).collect();
+        cells.iter().flat_map(|&[x, y]| std::iter::once([x, y]).chain(neighbours(grid, x, y).into_iter().map(|(nx, ny)| [nx, ny]))).collect();
     touched.sort_unstable();
     touched.dedup();
     let mut fixed = Vec::new();
@@ -275,9 +301,11 @@ pub fn paint_joined(map: &mut TileMap, layer: usize, set: &TileSet, group: Optio
         let Some(tile) = map.tile(layer, x, y) else { continue };
         let painted = cells.contains(&[x, y]);
         let own = if painted { group } else { set.group_of(tile) };
-        // Painting with a group refreshes only its own tiles around; erasing, any group's.
-        let Some(own) = own.filter(|g| painted || group.is_none_or(|p| p.name == g.name)) else { continue };
-        if let Some(picked) = own.pick(pattern(map, layer, own, x, y)) {
+        // Painting with a group refreshes its own tiles around and those of groups joining it;
+        // erasing, any group's.
+        let refreshed = |g: &TileGroup| group.is_none_or(|p| p.name == g.name || g.joins.contains(&p.name));
+        let Some(own) = own.filter(|g| g.kind.fits(grid) && (painted || refreshed(g))) else { continue };
+        if let Some(picked) = own.pick_at(pattern(map, layer, set, own, x, y), x, y) {
             fixed.push((x, y, picked));
         }
     }
