@@ -50,6 +50,8 @@ pub(crate) struct Inspected {
     enum_list: Option<Result<bayleaf_engine::scene::enums::EnumList, String>>,
     /// The tile chosen in a tile set's palette.
     tile: u32,
+    /// What a tile set's joined group and animation rows are making.
+    tile_rules: crate::tile_palette::RulesForm,
     /// The tile size Make Tile Set cuts an image into, in pixels.
     tile_size: [u32; 2],
     /// What Make Sprite Sheet gives a numbered image's sequence: frames a second, and whether the
@@ -78,6 +80,7 @@ impl Inspected {
             data_shape_modified: None,
             enum_list: None,
             tile: 0,
+            tile_rules: crate::tile_palette::RulesForm::default(),
             tile_size: [16, 16],
             sequence_rate: bayleaf_engine::sequence_cmds::DEFAULT_RATE,
             sequence_feet: false,
@@ -150,6 +153,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut make_tiles = None;
     let mut solid_tile = None;
     let mut tile_normal = None;
+    let mut tile_rules = None;
     let mut make_sheet = None;
     let mut pack_changes = Vec::new();
     let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
@@ -176,8 +180,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label(tl("Tile size"));
-                        ui.add(egui::DragValue::new(&mut file.tile_size[0]).range(1..=4096).suffix(" px")).labelled_by(label.id);
-                        ui.add(egui::DragValue::new(&mut file.tile_size[1]).range(1..=4096).suffix(" px")).labelled_by(label.id);
+                        ui.add(crate::number::whole(&mut file.tile_size[0], |d| d.range(1..=4096).suffix(" px"))).labelled_by(label.id);
+                        ui.add(crate::number::whole(&mut file.tile_size[1], |d| d.range(1..=4096).suffix(" px"))).labelled_by(label.id);
                         if ui.button(tl("Make Tile Set")).on_hover_text(tl("Cut the image into tiles of this size, in a .btileset file beside it")).clicked() {
                             make_tiles = Some((relative.to_string_lossy().replace('\\', "/"), file.tile_size));
                         }
@@ -206,6 +210,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     }
                 });
                 solid_tile = toggle.map(|tile| (tile, !shown.set.is_solid(tile)));
+                // Joined groups, and the chosen tile's animation.
+                ui.add_space(4.0);
+                tile_rules = crate::tile_palette::rules_rows(ui, &shown.set, file.tile, &mut file.tile_rules);
                 // Its normal map turns tiles and frames toward point and spot 2D lights.
                 let field = crate::inspector::FileField {
                     component: "tileSet",
@@ -491,6 +498,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     if let Some(normal) = tile_normal {
         editor.dispatch("tileset.normal.set", &serde_json::json!({ "path": file.path, "normal": normal }), None);
+    }
+    if let Some((command, mut params)) = tile_rules {
+        params["path"] = serde_json::json!(file.path);
+        editor.dispatch(command, &params, None);
     }
     let mut made_tiles = None;
     if let Some((image, tile_size)) = make_tiles

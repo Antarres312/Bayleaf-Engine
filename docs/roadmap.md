@@ -496,6 +496,27 @@ What a larger 3D scene needs to stay fast and look finished.
   one-way tiles in Tile Maps, and dropping down through a one-way collider on purpose.)
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
+  (Done: a Tile Map holds Tile Layers (scene format 56): each with a name, Visible, a Tint whose
+  alpha fades it, and Collides; the first layer draws first and older maps' `cells` open as one
+  layer, "Layer 1". Its Grid is Square, Isometric (diamonds, `cellSize` the diamond's width and
+  height), Hex Pointy Top or Hex Flat Top (alternate rows or columns shifted by half a cell); each
+  grid turns cells into places and back (`bayleaf_scene::tile_grid`), so the Scene view paints and
+  picks the cell under the pointer, rows farther up draw first where tiles overlap (a sprite's
+  `tileOrder`, after its layer and order), and tiles taller than an isometric or hexagonal cell stand
+  on the cell's lowest point. Solid tiles collide as runs of boxes on square grids and as one
+  diamond or hexagon per cell on the others, for 2D Physics and script raycasts alike, on layers
+  that collide only. A tile set (format 4) holds Joined Groups: Sides (16 tiles, one for each set of
+  the four sides that meet a cell of the group) or Sides and Corners (47 tiles, where a corner
+  counts only beside both its sides), laid out in order from a first tile, any pattern's tile
+  replaceable; painting with a group (`tilemap.joined.paint`, the card's Paint with) picks each
+  cell's tile from its eight neighbours and turns the neighbours of the group, erasing turns them
+  back, one undo step a stroke; a pattern a group lacks takes the nearest it has. Animated tiles
+  list frames (a tile and its seconds each), shown in turn by the play clock and in the editor's
+  view. The commands `tilemap.layer.add`/`remove`/`move`/`set`, `tilemap.locate`,
+  `tileset.group.set`/`remove` and `tileset.animation.set`. Still to come: joined painting on
+  hexagonal grids (six neighbours); groups that join other groups (grass meeting water); random
+  variations among a pattern's tiles; staggered isometric maps; a layer's own draw depth apart from
+  the map's.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
   (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels

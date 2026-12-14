@@ -758,6 +758,7 @@ dependencies = [
  "bayleaf-core",
  "bayleaf-render",
  "bayleaf-scene",
+ "serde_json",
  "wgpu",
 ]
 

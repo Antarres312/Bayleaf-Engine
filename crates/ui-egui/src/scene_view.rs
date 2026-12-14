@@ -580,6 +580,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);
     repaint_while_moving(ui.ctx(), &frame, editor);
+    repaint_for_animated_tiles(ui.ctx(), assets.materials, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
     let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new() };
     let parts =
@@ -845,18 +846,20 @@ fn paint_tiles(
 ) {
     use crate::tile_palette::{cell_under, line, paint_cell};
     let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
-    let cell = pointer.and_then(|p| cell_under(projector, world, map.cell_size, p));
+    let cell = pointer.and_then(|p| cell_under(projector, world, map, p));
+    let layer = editor.tiles.brush.tile_layer;
     if view.picking_tile {
-        // A click takes the cell's tile for the brush, and painting goes on with it.
+        // A click takes the cell's tile (on the layer painted) for the brush, and painting goes on with it.
         if response.clicked()
-            && let Some(tile) = cell.and_then(|c| map.tile(c[0], c[1]))
+            && let Some(tile) = cell.and_then(|c| map.tile(layer, c[0], c[1]))
         {
             editor.tiles.brush.tile = tile;
+            editor.tiles.brush.group = None;
             crate::scene_tools::choose(view, editor, crate::scene_tools::Tool::Paint);
         }
         if let Some(cell) = cell.filter(|_| response.hovered()) {
             let t = crate::theme::tokens(ui);
-            paint_cell(&ui.painter().with_clip_rect(response.rect), projector, world, map.cell_size, cell, egui::Stroke::new(2.0, t.focus));
+            paint_cell(&ui.painter().with_clip_rect(response.rect), projector, world, map, cell, egui::Stroke::new(2.0, t.focus));
         }
         return;
     }
@@ -866,17 +869,21 @@ fn paint_tiles(
         && let Some(cell) = cell
     {
         let brush = &editor.tiles.brush;
-        let tile = if erases || brush.erase { None } else { Some(brush.tile) };
+        let erase = erases || brush.erase;
         let cells = match view.tile_stroke {
             Some(last) if last == cell => Vec::new(),
             Some(last) => line(last, cell),
             None => vec![cell],
         };
-        let cells: Vec<[i32; 2]> = cells.into_iter().filter(|c| map.tile(c[0], c[1]) != tile).collect();
+        // Cells that already hold what one tile would put there are left out; a joined group
+        // paints them again, as its tiles follow the neighbours.
+        let tile = if erase { None } else { Some(brush.tile) };
+        let cells: Vec<[i32; 2]> = cells.into_iter().filter(|c| brush.group.as_ref().is_some_and(|_| !erase) || map.tile(layer, c[0], c[1]) != tile).collect();
         view.tile_stroke = Some(cell);
         if !cells.is_empty() {
             let key = format!("tiles {}", editor.gesture);
-            editor.dispatch("tilemap.paint", &serde_json::json!({ "id": id, "tile": tile, "cells": cells }), Some(&key));
+            let (command, params) = brush.paint_command(id, &cells, erase);
+            editor.dispatch(command, &params, Some(&key));
         }
     }
     if !response.dragged() && view.tile_stroke.take().is_some() {
@@ -885,7 +892,7 @@ fn paint_tiles(
     if let Some(cell) = cell.filter(|_| response.hovered()) {
         let t = crate::theme::tokens(ui);
         let painter = ui.painter().with_clip_rect(response.rect);
-        paint_cell(&painter, projector, world, map.cell_size, cell, egui::Stroke::new(2.0, t.accent));
+        paint_cell(&painter, projector, world, map, cell, egui::Stroke::new(2.0, t.accent));
     }
 }
 
@@ -898,6 +905,29 @@ fn repaint_while_moving(ctx: &egui::Context, frame: &bayleaf_render::Frame, edit
     if let Some(rate) = fastest_sprite_clip(editor) {
         ctx.request_repaint_after(std::time::Duration::from_secs_f32((1.0 / rate).clamp(0.01, 1.0)));
     }
+}
+
+/// Draws the view again when the shortest frame of the scene's animated tiles ends.
+fn repaint_for_animated_tiles(ctx: &egui::Context, materials: &mut bayleaf_render::MaterialLibrary, editor: &Editor) {
+    if let Some(seconds) = shortest_tile_frame(materials, editor) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(seconds.clamp(0.01, 1.0)));
+    }
+}
+
+/// The shortest frame of the animated tiles of the scene's Tile Maps' tile sets, in seconds;
+/// `None` when none is animated.
+fn shortest_tile_frame(materials: &mut bayleaf_render::MaterialLibrary, editor: &Editor) -> Option<f32> {
+    let scene = editor.session.scene();
+    let base = editor.session.script_dir();
+    let mut sets: Vec<String> = scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, _)| scene.get::<bayleaf_engine::scene::components::TileMap>(id).map(|m| m.tile_set.clone()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    sets.sort_unstable();
+    sets.dedup();
+    sets.iter().filter_map(|set| materials.tile_set(&base.join(set)).ok()?.shortest_frame()).reduce(f32::min)
 }
 
 /// The rate of the fastest clip a Sprite Animation of the scene plays on its own, in frames a

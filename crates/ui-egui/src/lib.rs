@@ -39,6 +39,7 @@ pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
 mod new_project_window;
+mod number;
 mod packs_view;
 pub mod personalization;
 pub mod pointer_lock;

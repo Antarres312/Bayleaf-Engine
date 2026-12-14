@@ -1780,7 +1780,7 @@ fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef,
                 _ => 0,
             };
             let mut v = value_or(node, pin.name, json!(default)).as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(default);
-            let response = ui.put(rect, egui::DragValue::new(&mut v).speed(0.1)).wrap_drag().on_hover_text(&hint);
+            let response = ui.put(rect, crate::number::whole(&mut v, |d| d.speed(0.1))).wrap_drag().on_hover_text(&hint);
             labelled(ui, &response, &name);
             commit(&response, requests, || ("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": v })), key);
         }

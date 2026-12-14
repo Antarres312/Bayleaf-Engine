@@ -1969,11 +1969,47 @@
     "enabled": true
   },
   {
+    "id": "tileset.group.set",
+    "label": "Set Joined Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, name, kind: \"sides\" | \"sidesAndCorners\", first?: n, tiles?: [[pattern, tile]]}: gives the tile set a joined group (or replaces the one of that name), whose tiles a Tile Map picks by which neighbours are of the group: first lays the kind's 16 or 47 patterns out in increasing order on the tiles from first, and tiles sets a pattern's tile (over first's), the pattern's bits being north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128 (a corner counts only between two sides that join). Writes the tile set; returns {group}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.group.remove",
+    "label": "Remove Joined Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, name}: takes the joined group away from the tile set (the tiles painted stay) and writes it; returns {groups}, the names left",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.animation.set",
+    "label": "Set Tile Animation",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, tile, frames: [{tile, seconds}]}: wherever tile is painted it shows the frames' tiles in turn, each for its seconds, over and over (no frames: it shows itself again); writes the tile set and returns {animated}, the animated tiles",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "tilemap.paint",
     "label": "Paint Tiles",
     "menu": "",
     "shortcut": "",
-    "params": "{id, tile: n | null, cells?: [[x, y]], from?: [x, y], to?: [x, y]}: paints tile n (null empties) into the object's Tile Map, at each of cells and in the rectangle from..to (corners included), at most 65536 cells a call; a tile past the tile set's last is refused. Returns {painted}",
+    "params": "{id, tile: n | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints tile n (null empties) into the object's Tile Map, on its tile layer tileLayer (from 0, the first unless given), at each of cells and in the rectangle from..to (corners included), at most 65536 cells a call; a tile past the tile set's last is refused. Returns {painted}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.joined.paint",
+    "label": "Paint Joined Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, group: name | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints the cells with the tile set's joined group (null empties them), then gives each painted cell and each neighbour whose tile is of a group the tile matching which of its neighbours are of that group; on square and isometric grids. Returns {changed}, the cells whose tile changed",
     "prompt": "none",
     "enabled": true
   },
@@ -1982,7 +2018,52 @@
     "label": "Read Tiles",
     "menu": "",
     "shortcut": "",
-    "params": "{id, from?: [x, y], to?: [x, y]}: the object's painted cells as [x, y, tile], all of them or those in the rectangle from..to; returns {cells, tileSet, cellSize}",
+    "params": "{id, from?: [x, y], to?: [x, y], tileLayer?: n}: the painted cells of the object's Tile Map's tile layer (the first unless given) as [x, y, tile], all of them or those in the rectangle from..to; returns {cells, tileSet, cellSize, grid, tileLayers}, tileLayers being the layers' names in drawing order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.locate",
+    "label": "Locate Cell",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, at?: [x, y, z], cell?: [x, y]}: where the object's Tile Map lies in the world: the cell under the world point at (along the map's facing) and the world middle of cell, for its grid; returns {cell?, centre?}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.add",
+    "label": "Add Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, name?, index?}: adds an empty tile layer to the object's Tile Map, drawn over those before it, at index (on top unless given), named name (Layer and a number unless given; a name taken is refused); returns {index, name}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.remove",
+    "label": "Remove Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tileLayer}: removes the tile layer and its cells from the object's Tile Map; its last layer stays. Returns {tileLayers}, the names left",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.move",
+    "label": "Move Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tileLayer, to}: moves the tile layer to place to (0 draws first) in the object's Tile Map; returns {tileLayers}, the names in their new order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.set",
+    "label": "Set Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tileLayer, name?, visible?, color?: [r, g, b, a], collides?}: renames the tile layer, shows or hides it, tints and fades it (linear, 0 to 1), or makes its solid tiles collide or not with 2D Physics; returns {tileLayer}, the layer without its cells",
     "prompt": "none",
     "enabled": true
   },

@@ -868,7 +868,7 @@ fn property_field(
                     ui.spacing_mut().slider_width = (width - 64.0).max(40.0);
                     ui.add(egui::Slider::new(&mut whole, low..=high))
                 }
-                _ => ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(&mut whole).speed(0.1).range(low..=high)).wrap_drag(),
+                _ => ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut whole, |d| d.speed(0.1).range(low..=high))).wrap_drag(),
             }
             .labelled_by(label);
             *n = f64::from(whole);

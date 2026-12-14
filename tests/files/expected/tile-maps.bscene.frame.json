@@ -1,0 +1,833 @@
+{
+  "ambient": [
+    0.2199999988079071,
+    0.23999999463558197,
+    0.2800000011920929
+  ],
+  "ambientGround": [
+    0.07699999958276749,
+    0.08399999886751175,
+    0.09799999743700027
+  ],
+  "background": true,
+  "camera": {
+    "origin": [
+      13.677901236111865,
+      10.2271759270839,
+      13.328143005787854
+    ],
+    "position": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "proj": [
+      1.206284999847412,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      2.1445066928863525,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0000100135803223,
+      -1.0,
+      0.0,
+      0.0,
+      -0.050000499933958054,
+      0.0
+    ],
+    "view": [
+      0.7348034977912903,
+      -0.3075413107872009,
+      0.6045512557029724,
+      0.0,
+      0.0,
+      0.8913003206253052,
+      0.4534134268760681,
+      0.0,
+      -0.6782801151275635,
+      -0.33316975831985474,
+      0.6549305319786072,
+      0.0,
+      -0.0,
+      -0.0,
+      -0.0,
+      1.0
+    ]
+  },
+  "clearColor": [
+    0.03500000014901161,
+    0.03999999910593033,
+    0.05000000074505806,
+    1.0
+  ],
+  "fog": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "items": [
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -19.177900314331055,
+        -9.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a01",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 0,
+        "overlay": false
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.1875,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -18.177900314331055,
+        -9.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a01",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 0,
+        "overlay": false
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.4375,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -17.177900314331055,
+        -9.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a01",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 0,
+        "overlay": false
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.375,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -19.177900314331055,
+        -8.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a01",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 0,
+        "overlay": false
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.25,
+        0.75,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.4000000059604645,
+        0.5
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -18.177900314331055,
+        -9.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a01",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 0,
+        "overlay": false,
+        "tileOrder": [
+          1,
+          0
+        ]
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.0,
+        0.125,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -13.677901268005371,
+        -9.22717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a02",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 1,
+        "order": 0,
+        "overlay": false
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.0,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -12.677901268005371,
+        -8.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a02",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 1,
+        "order": 0,
+        "overlay": false,
+        "tileOrder": [
+          0,
+          -1
+        ]
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.0625,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -14.677901268005371,
+        -8.72717571258545,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a02",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 1,
+        "order": 0,
+        "overlay": false,
+        "tileOrder": [
+          0,
+          -1
+        ]
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.4375,
+        0.75,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -9.244901657104492,
+        -9.79417610168457,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a03",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 1,
+        "overlay": false
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.125,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -8.811901092529297,
+        -9.04417610168457,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a03",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 1,
+        "overlay": false,
+        "tileOrder": [
+          0,
+          -1
+        ]
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.125,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -7.945901393890381,
+        -9.04417610168457,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a03",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 1,
+        "overlay": false,
+        "tileOrder": [
+          0,
+          -1
+        ]
+      },
+      "textures": [
+        [
+          17,
+          9
+        ]
+      ],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.1875,
+        0.0,
+        0.0625,
+        0.125
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        0.5,
+        0.800000011920929,
+        0.30000001192092896,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -6.177901268005371,
+        -9.79417610168457,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a04",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 2,
+        "overlay": false
+      },
+      "textures": [],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.0,
+        0.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "additive": false,
+      "color": [
+        0.5,
+        0.800000011920929,
+        0.30000001192092896,
+        1.0
+      ],
+      "material": false,
+      "mesh": null,
+      "metallic": 0.0,
+      "model": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.8659999966621399,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -5.427901268005371,
+        -9.361175537109375,
+        -13.328143119812012,
+        1.0
+      ],
+      "object": "00000000000000000000000000000a04",
+      "part": null,
+      "roughness": 1.0,
+      "shape": "quad",
+      "skin": null,
+      "sprite": {
+        "layer": 0,
+        "order": 2,
+        "overlay": false,
+        "tileOrder": [
+          0,
+          -1
+        ]
+      },
+      "textures": [],
+      "transparent": true,
+      "unlit": true,
+      "uvRect": [
+        0.0,
+        0.0,
+        1.0,
+        1.0
+      ]
+    }
+  ],
+  "lights": [
+    {
+      "cosInner": -1.0,
+      "cosOuter": -1.0,
+      "direction": [
+        -0.4000000059604645,
+        -1.0,
+        -0.6000000238418579
+      ],
+      "kind": "directional",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "radiance": [
+        2.799999952316284,
+        2.799999952316284,
+        2.799999952316284
+      ],
+      "range": 0.0,
+      "shadows": false
+    }
+  ],
+  "post": {
+    "antialiasing": "off",
+    "bloom": 0.0,
+    "bloomThreshold": 1.0,
+    "contrast": 1.0,
+    "exposure": 1.0,
+    "fog": null,
+    "lookup": null,
+    "lookupStrength": 1.0,
+    "occlusion": 0.0,
+    "occlusionRadius": 0.5,
+    "saturation": 1.0,
+    "toneMapping": false,
+    "vignette": 0.0,
+    "vignetteSmoothness": 0.5
+  },
+  "sky": null,
+  "warnings": 0
+}

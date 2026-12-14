@@ -321,7 +321,6 @@ mod single2 {
         STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_blocked, carry, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
-    use bayleaf_scene::tiles::TileSet;
     use rapier2d::control as ctl;
     use rapier2d::parry::query::{ShapeCastOptions, intersection_test};
     use rapier2d::prelude as rp;
@@ -347,7 +346,6 @@ mod double2 {
         STEP, STEP_SLACK, Scene, StableId, TileSets, Transform, after_blocked, carry, channel, shown,
     };
     use bayleaf_scene::components::{CharacterBody2d, Collider2d, ColliderShape2d, Joint2d, JointKind2d, RigidBody2d, TileMap, convex_outline};
-    use bayleaf_scene::tiles::TileSet;
     use rapier2d_f64::control as ctl;
     use rapier2d_f64::parry::query::{ShapeCastOptions, intersection_test};
     use rapier2d_f64::prelude as rp;

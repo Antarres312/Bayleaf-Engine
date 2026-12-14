@@ -343,6 +343,13 @@ impl crate::AssetSource for Sheets {
         None
     }
     fn tile_set(&mut self, path: &str) -> Option<std::sync::Arc<bayleaf_scene::tiles::TileSet>> {
+        // Tiles twice as tall as wide, tile 0 showing tiles 1 and 2 in turn, half a second each.
+        if path == "tall.btileset" {
+            let mut set = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 64, [16, 32]).ok()?;
+            let frame = |tile| bayleaf_scene::tiles::TileFrame { tile, seconds: 0.5 };
+            set.animated = vec![bayleaf_scene::tiles::TileAnimation { tile: 0, frames: vec![frame(1), frame(2)] }];
+            return Some(std::sync::Arc::new(set));
+        }
         let normal = if path == "lit.btileset" { "sheet_normal.png" } else { "" };
         let mut set = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 16, [16, 16]).ok()?;
         set.normal = normal.to_owned();
@@ -394,6 +401,41 @@ fn a_sprite_s_normal_map_is_drawn_from_its_own_field_its_sheet_or_its_tile_set()
     assert_eq!(slots(sheet), vec![id("sheet.png"), None, id("sheet_normal.png")], "the sheet's own wins over the sprite's");
     assert_eq!(slots(flat_sheet), vec![id("sheet.png"), None, id("a_normal.png")], "a sheet without one keeps the sprite's");
     assert_eq!(slots(map), vec![id("sheet.png"), None, id("sheet_normal.png")], "a tile map's tiles take their tile set's");
+}
+
+#[test]
+fn a_tile_map_draws_its_visible_layers_tinted_its_animated_tiles_by_the_clock_and_tall_tiles_back_rows_first() {
+    let mut scene = Scene::new();
+    let layers = json!([
+        {"name": "Ground", "cells": [[0, 0, 0], [1, 1, 3]]},
+        {"name": "Hidden", "visible": false, "cells": [[0, 0, 3]]},
+        {"name": "Shade", "color": [1, 0, 0, 0.5], "cells": [[0, 0, 3]]}
+    ]);
+    let map = object(
+        &mut scene,
+        "tileMap",
+        json!({"tileSet": "tall.btileset", "cellSize": [2, 1], "color": [1, 1, 1, 1], "grid": "isometric", "tileLayers": layers}),
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let set = bayleaf_scene::tiles::TileSet::cut("sheet.png", 32, 64, [16, 32]).unwrap();
+    let at = |time: f32| crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), FrameOptions { time, ..OPTIONS }, &mut Sheets);
+    let frame = at(0.0);
+    let tiles: Vec<&crate::DrawItem> = frame.items.iter().filter(|i| i.object == map).collect();
+    assert_eq!(tiles.len(), 3, "the hidden layer draws nothing");
+    let order = |i: &crate::DrawItem| i.sprite.map(|s| s.tile_order);
+    let (front, back, shade) = (tiles[0], tiles[1], tiles[2]);
+    assert!(order(back) < order(front), "the cell farther up draws first: {:?} {:?}", order(back), order(front));
+    assert!(order(front) < order(shade), "a later layer draws over the ones before");
+    assert_eq!(shade.color, bayleaf_core::math::Vec4::new(1.0, 0.0, 0.0, 0.5), "tinted and faded by its layer");
+    let (width, height) = (front.model.x_axis.length(), front.model.y_axis.length());
+    assert!((width - 2.0).abs() < 1e-4 && (height - 4.0).abs() < 1e-4, "as wide as the cell, as tall as the tile is for that: {width} by {height}");
+    let foot = front.model.transform_point3(Vec3::new(0.0, -0.5, 0.0));
+    assert!(foot.y.abs() < 1e-4 && foot.x.abs() < 1e-4, "standing on the cell's lowest corner: {foot}");
+    assert_eq!(Some(front.uv_rect), set.uv_rect(1), "the animated tile's first frame");
+    let later = at(0.6);
+    let shown = later.items.iter().find(|i| i.object == map).map(|i| i.uv_rect);
+    assert_eq!(shown, set.uv_rect(2), "its second frame half a second on");
 }
 
 #[test]

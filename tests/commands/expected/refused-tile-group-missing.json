@@ -1,0 +1,9 @@
+{
+  "error": "invalid params: the tile set has no group No Such Group",
+  "failedStep": 1,
+  "results": [
+    {
+      "id": "<id 0>"
+    }
+  ]
+}

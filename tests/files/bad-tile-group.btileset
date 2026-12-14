@@ -1,0 +1,9 @@
+{
+  "format": "bayleaf.tileset",
+  "version": 4,
+  "image": "assets/png-rgb8.png",
+  "tileSize": [4, 4],
+  "columns": 4,
+  "rows": 2,
+  "groups": [{"name": "Corner Without Sides", "kind": "sidesAndCorners", "tiles": [[2, 0]]}]
+}

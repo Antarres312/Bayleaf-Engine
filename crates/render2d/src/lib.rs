@@ -143,7 +143,7 @@ impl DrawPath for Path2d {
 }
 
 /// Sprites in the order they draw: those in the world first, then overlays; within each, by layer,
-/// then order in the layer, then farthest from `eye` first.
+/// then order in the layer, then a Tile Map's tile layer and row, then farthest from `eye` first.
 fn sorted<'a>(items: impl Iterator<Item = &'a DrawItem>, eye: Vec3) -> Vec<&'a DrawItem> {
     let mut sprites: Vec<&DrawItem> = items.filter(|i| i.sprite.is_some()).collect();
     sprites.sort_by(|a, b| draw_order(a, b, eye));
@@ -153,7 +153,7 @@ fn sorted<'a>(items: impl Iterator<Item = &'a DrawItem>, eye: Vec3) -> Vec<&'a D
 fn draw_order(a: &DrawItem, b: &DrawItem, eye: Vec3) -> Ordering {
     let (x, y) = (a.sprite.unwrap_or_default(), b.sprite.unwrap_or_default());
     let far = |item: &DrawItem| item.model.w_axis.truncate().distance_squared(eye);
-    (x.overlay, x.layer, x.order).cmp(&(y.overlay, y.layer, y.order)).then_with(|| far(b).total_cmp(&far(a)))
+    (x.overlay, x.layer, x.order, x.tile_order).cmp(&(y.overlay, y.layer, y.order, y.tile_order)).then_with(|| far(b).total_cmp(&far(a)))
 }
 
 /// Light added to what is behind, weighted by the item's opacity.
@@ -213,4 +213,31 @@ fn pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu:
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use bayleaf_core::math::DVec3;
+    use bayleaf_render::{CameraView, Effects, FrameOptions, NoAssets, ShadowSettings};
+    use bayleaf_scene::Scene;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_tile_map_s_back_rows_and_lower_layers_draw_first_whatever_their_distance() {
+        let mut scene = Scene::new();
+        let map = scene.create_object(None, "Map").unwrap();
+        scene.add_component(map, "tileMap").unwrap();
+        // Two isometric cells, the one farther up nearer the eye, and a second layer's cell farthest.
+        let layers = json!([{"name": "Ground", "cells": [[0, 0, 0], [3, 3, 0]]}, {"name": "Top", "cells": [[-9, -9, 0]]}]);
+        let value = json!({"tileSet": "", "cellSize": [2, 1], "color": [1, 1, 1, 1], "grid": "isometric", "tileLayers": layers});
+        scene.set_component(map, "tileMap", value).unwrap();
+        let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+        let frame = bayleaf_render::extract_with(&scene, CameraView::flat(DVec3::new(0.0, 4.0, 0.0), 10.0, 1.0), options, &mut NoAssets);
+        let heights: Vec<f32> = sorted(frame.items.iter(), frame.camera.position).iter().map(|i| i.model.w_axis.y).collect();
+        assert_eq!(heights.len(), 3);
+        assert!(heights[0] > heights[1], "the row farther up first, though it is nearer the eye: {heights:?}");
+        assert!(heights[2] < heights[1], "the top layer's cell last, though it is the farthest: {heights:?}");
+    }
 }
