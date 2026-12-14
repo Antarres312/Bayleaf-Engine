@@ -126,6 +126,7 @@ fn render_components_validate_their_ranges() {
         ("camera", json!({"projection": "perspective", "fov": 60, "size": 5, "near": 10, "far": 1})),
         ("directionalLight", json!({"color": [1, 1, 1], "intensity": -1})),
         ("sprite", json!({"color": [1, 1, 1, 1], "size": [0, 1]})),
+        ("sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "material": "glow.png"})),
     ] {
         scene.add_component(a, component).ok();
         assert!(scene.set_component(a, component, bad.clone()).is_err(), "{component} accepted {bad}");
@@ -142,11 +143,15 @@ fn spline_components_refuse_points_and_numbers_that_cannot_be_used() {
         ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 1e300, 0]}]})),
         ("spline", json!({"points": [{"position": [9e6, 0, 0], "in": [0, 0, 0], "out": [2e6, 0, 0]}]})),
         ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0], "out": [0, 0, 0]}]})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 0, 0], "roll": 1e9}]})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 0, 0], "mode": "bent"}]})),
         ("followSpline", json!({"speed": 1e30})),
         ("followSpline", json!({"start": -1, "repeat": "sometimes"})),
         ("spreadAlongSpline", json!({"spacing": 0})),
         ("spreadAlongSpline", json!({"model": "../notes.txt"})),
         ("spreadAlongSpline", json!({"scale": -1})),
+        ("bendAlongSpline", json!({"scale": [0, 1]})),
+        ("bendAlongSpline", json!({"material": "../notes.png", "fit": "squash"})),
     ] {
         scene.add_component(a, component).ok();
         let before = scene.component(a, component).unwrap();
@@ -241,6 +246,18 @@ fn version_55_2d_objects_load_with_the_settings_57_added_left_off() {
     assert!(!scene.get::<crate::components::Sprite>(id).unwrap().slices.cut(), "the whole image stretched, as before");
     assert!(!scene.get::<crate::components::Sprite>(id).unwrap().region.is_part(), "all of its image shown, as before");
     assert_eq!(scene.get::<crate::components::Light2d>(id).unwrap().shadows, crate::components::Shadows2d::None, "light passes everything, as before");
+}
+
+#[test]
+fn version_57_spline_points_load_smooth_and_unrolled_and_save_without_either() {
+    let v57 = json!({"format": "bayleaf.scene", "version": 57, "objects": [{"id": "00000000000000000000000000000001", "parent": null, "components": {
+        "spline": {"points": [{"position": [0, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}, {"position": [4, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}], "closed": false},
+    }}]});
+    let scene = Scene::from_doc(&serde_json::from_value(v57).unwrap()).unwrap();
+    let spline = scene.get::<crate::spline::Spline>(scene.children(None)[0]).unwrap();
+    assert!(spline.points.iter().all(|p| p.mode == crate::spline::HandleMode::Smooth && p.roll == 0.0), "as they behaved before");
+    let saved = serde_json::to_string(&scene.to_doc()).unwrap();
+    assert!(!saved.contains("\"mode\"") && !saved.contains("\"roll\""), "the defaults are not written: {saved}");
 }
 
 #[test]

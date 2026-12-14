@@ -41,6 +41,8 @@ mod scene_cmds;
 pub mod sequence_cmds;
 pub mod sheets;
 mod sound;
+#[cfg(feature = "splines")]
+mod spline_bend;
 pub mod spline_cmds;
 mod spline_play;
 mod stream;
@@ -302,7 +304,7 @@ pub struct Session {
     interface_painter: Option<Box<dyn InterfacePainter>>,
     /// The Terrains' height maps while they are sculpted, and what the views drew of them.
     terrain: terrain_cmds::Terrains,
-    /// What the views drew of Spread Along Splines.
+    /// What the views drew of Spread Along Splines and Bend Along Splines.
     #[cfg(feature = "splines")]
     splines: spline_play::Splines,
 }

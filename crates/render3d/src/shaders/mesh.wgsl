@@ -203,44 +203,7 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
-// What a pixel is made of. A material graph replaces `surface`; the default reads the mesh component.
-struct Surface {
-    base: vec3<f32>,
-    metallic: f32,
-    roughness: f32,
-    emissive: vec3<f32>,
-    alpha: f32,
-    // World-space shading normal, facing the camera's side.
-    normal: vec3<f32>,
-    // How much light from all around reaches the point: 1 all of it.
-    occlusion: f32,
-};
-
-struct SurfaceIn {
-    position: vec3<f32>,
-    normal: vec3<f32>,
-    // Towards the camera.
-    view: vec3<f32>,
-    color: vec4<f32>,
-    params: vec4<f32>,
-    time: f32,
-    uv: vec2<f32>,
-    // The second set of texture coordinates (the first again when the model has none).
-    uv2: vec2<f32>,
-    // A model's own material: rgb light given off, a how much of the occlusion image applies.
-    glow: vec4<f32>,
-    // Which slots read the second texture coordinates (bits of x), and more (see InstanceIn).
-    look: vec4<f32>,
-    // The main light (the first: suns come first): towards it, its colour and strength, and how
-    // much of it reaches the point past shadows (1 lit). Filled only when the surface uses lights.
-    light_dir: vec3<f32>,
-    light_color: vec3<f32>,
-    light_shadow: f32,
-    // The other lights' diffuse light on the point, summed.
-    other_light: vec3<f32>,
-    // Where the pixel is on the screen, 0 to 1 from the top left.
-    screen: vec2<f32>,
-};
+// @material
 
 // How one light reaches a point: the direction towards it, and its strength there from distance,
 // cone and shadow (0 to 1, times the light's radiance).
@@ -280,40 +243,6 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
     return LightReach(l, falloff);
 }
 
-// Pattern helpers for material graphs: a hash of whole-number lattice points, and value noise made
-// by blending the hashes of the eight surrounding lattice points with a smoothstep fade.
-//
-// The hash works on the points' integers, so every cell that shares a lattice point gets exactly
-// the same value for it. A hash of the sine of a float does not: the shader compiler may round
-// the two cells' sums differently, and the sine's large multiplier turns that last bit into a
-// different value, which shows as seams along the cells' edges.
-fn bl_scramble(v: u32) -> u32 {
-    var h = v;
-    h = (h ^ (h >> 16u)) * 0x7feb352du;
-    h = (h ^ (h >> 15u)) * 0x846ca68bu;
-    return h ^ (h >> 16u);
-}
-
-// 0 to 1 for the lattice point holding `p` (its floor), one of several streams by `seed`.
-fn bl_hash_seeded(p: vec3<f32>, seed: u32) -> f32 {
-    let c = bitcast<vec3<u32>>(vec3<i32>(floor(p)));
-    let h = bl_scramble(c.x ^ bl_scramble(c.y ^ bl_scramble(c.z ^ bl_scramble(seed))));
-    return f32(h >> 8u) / 16777216.0;
-}
-
-fn bl_hash(p: vec3<f32>) -> f32 {
-    return bl_hash_seeded(p, 0u);
-}
-
-fn bl_noise(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = mix(mix(bl_hash(i), bl_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x), mix(bl_hash(i + vec3<f32>(0.0, 1.0, 0.0)), bl_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
-    let b = mix(mix(bl_hash(i + vec3<f32>(0.0, 0.0, 1.0)), bl_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(bl_hash(i + vec3<f32>(0.0, 1.0, 1.0)), bl_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
-    return mix(a, b, u.z);
-}
-
 // Bends normal n by a tangent-space normal map value. The tangent frame comes from how position
 // and texture coordinates change across the screen, so models need no stored tangents (the
 // cotangent frame of Schüler 2013, "Normal Mapping Without Precomputed Tangents"). Texture v
@@ -334,101 +263,6 @@ fn bl_normal_map(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, mapped: vec3<f32>) -
     let scale = inverseSqrt(size);
     // Screen y runs down in wgpu, which turns this frame over: both directions change sign.
     return normalize(-t * scale * mapped.x + b * scale * mapped.y + n * mapped.z);
-}
-
-fn bl_hash3(p: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(bl_hash_seeded(p, 1u), bl_hash_seeded(p, 2u), bl_hash_seeded(p, 3u));
-}
-
-// Noise in layers (octaves), each `lacunarity` times finer and `roughness` times fainter, added
-// and brought back to 0 to 1. style 0 smooth, 1 ridged (sharp crests), 2 billowy.
-fn bl_fractal(p: vec3<f32>, detail: f32, roughness: f32, lacunarity: f32, style: i32) -> f32 {
-    let layers = i32(clamp(round(detail), 1.0, 8.0));
-    var q = p;
-    var strength = 1.0;
-    var sum = 0.0;
-    var total = 0.0;
-    for (var i = 0; i < 8; i = i + 1) {
-        if (i >= layers) {
-            break;
-        }
-        var v = bl_noise(q);
-        if (style == 1) {
-            v = 1.0 - abs(v * 2.0 - 1.0);
-            v = v * v;
-        } else if (style == 2) {
-            v = abs(v * 2.0 - 1.0);
-        }
-        sum = sum + v * strength;
-        total = total + strength;
-        strength = strength * clamp(roughness, 0.0, 1.0);
-        // Each layer shifted too, so their grids do not line up.
-        q = q * max(lacunarity, 1.0) + vec3<f32>(1.7, 9.2, 3.1);
-    }
-    return sum / max(total, 1e-6);
-}
-
-// Cells round one point in each unit cube, placed at random by `randomness` (0: the cube's centre).
-// x: the distance to the nearest point, y: to the second nearest, z: a random value of the
-// nearest point's cell.
-fn bl_voronoi(p: vec3<f32>, randomness: f32) -> vec3<f32> {
-    let cell = floor(p);
-    let at = p - cell;
-    let spread = clamp(randomness, 0.0, 1.0);
-    var nearest = 8.0;
-    var second = 8.0;
-    var value = 0.0;
-    for (var z = -1; z <= 1; z = z + 1) {
-        for (var y = -1; y <= 1; y = y + 1) {
-            for (var x = -1; x <= 1; x = x + 1) {
-                let offset = vec3<f32>(f32(x), f32(y), f32(z));
-                let point = offset + mix(vec3<f32>(0.5), bl_hash3(cell + offset), spread);
-                let d = distance(at, point);
-                if (d < nearest) {
-                    second = nearest;
-                    nearest = d;
-                    value = bl_hash_seeded(cell + offset, 4u);
-                } else if (d < second) {
-                    second = d;
-                }
-            }
-        }
-    }
-    return vec3<f32>(nearest, second, value);
-}
-
-// Soft stripes 0 to 1: bands along x (rings 0) or rings round the centre (rings 1), bent by
-// noise as far as `distortion`.
-fn bl_waves(p: vec3<f32>, distortion: f32, rings: i32) -> f32 {
-    var along = p.x;
-    if (rings == 1) {
-        along = length(p);
-    }
-    along = along + distortion * (bl_fractal(p, 3.0, 0.5, 2.0, 0) * 2.0 - 1.0);
-    return sin(along * 6.2831853) * 0.5 + 0.5;
-}
-
-// 0 to 1 across `p`: linear along x (0), quadratic (1); spherical (2) and radial (3) round the
-// middle of texture coordinates, x and y 0.5.
-fn bl_gradient(p: vec3<f32>, style: i32) -> f32 {
-    let centred = p - vec3<f32>(0.5, 0.5, 0.0);
-    if (style == 1) {
-        let t = clamp(p.x, 0.0, 1.0);
-        return t * t;
-    }
-    if (style == 2) {
-        return clamp(1.0 - length(centred) * 2.0, 0.0, 1.0);
-    }
-    if (style == 3) {
-        return atan2(centred.y, centred.x) / 6.2831853 + 0.5;
-    }
-    return clamp(p.x, 0.0, 1.0);
-}
-
-fn bl_checker(p: vec3<f32>) -> f32 {
-    // A small offset keeps faces that lie exactly on a cell border from flickering.
-    let c = floor(p + vec3<f32>(1e-3));
-    return f32(i32(c.x + c.y + c.z) & 1);
 }
 
 // @surface

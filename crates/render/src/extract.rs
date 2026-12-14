@@ -20,6 +20,12 @@ use crate::material::CompiledMaterial;
 /// written in the scene. `None` draws the object without it.
 pub trait AssetSource {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>>;
+    /// The material at `path` for a sprite: `None` also when the 2D path cannot draw it
+    /// ([`CompiledMaterial::in_2d`]), so the sprite draws without it. A source that keeps
+    /// warnings says why.
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
+        self.material(path).filter(|m| m.in_2d().is_ok())
+    }
     fn image(&mut self, path: &str) -> Option<Arc<Image>>;
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>>;
     /// Node `node`'s triangles of the model at `path`, in the node's own space (a model placed as
@@ -75,8 +81,9 @@ pub trait AssetSource {
     fn sprite_frame(&mut self, _object: StableId) -> Option<u32> {
         None
     }
-    /// What a module draws for `object`, which has a Terrain, a Scatter or a Spread Along Spline:
-    /// the terrain's chunks, the things scattered over it and the copies spread along a spline,
+    /// What a module draws for `object`, which has a Terrain, a Scatter, a Spread Along Spline or
+    /// a Bend Along Spline: the terrain's chunks, the things scattered over it, the copies spread
+    /// along a spline and the model bent along one,
     /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
     /// terrain or splines module (the engine's features of those names), nothing.
     fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
@@ -116,6 +123,19 @@ impl FileAssets<'_> {
 impl AssetSource for FileAssets<'_> {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
         self.load(path, |s, full| s.materials.get(full))
+    }
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
+        let material = self.material(path)?;
+        match material.in_2d() {
+            Ok(()) => Some(material),
+            Err(why) => {
+                let message = format!("{path}: {why}; the sprite is drawn without it");
+                if !self.warnings.contains(&message) {
+                    self.warnings.push(message);
+                }
+                None
+            }
+        }
     }
     fn image(&mut self, path: &str) -> Option<Arc<Image>> {
         self.load(path, |s, full| s.cache.image(full))
@@ -509,6 +529,19 @@ fn shadow_edges(scene: &Scene, id: StableId, world: Mat4, edges: &mut Vec<[Vec2;
         points.reverse();
     }
     edges.extend((0..points.len()).map(|i| [points[i], points[(i + 1) % points.len()]]).filter(|[a, b]| a.distance_squared(*b) > 1e-12));
+}
+
+/// A sprite's material, and its images by slot: with a material, the material's images in slots
+/// 0 to 3 and the sprite's own image (the first of `own`) in slot 4, where the sprite material
+/// shader reads it, and no normal map; without, `own`.
+fn sprite_material(sprite: &Sprite, own: Vec<Option<Arc<Image>>>, assets: &mut dyn AssetSource) -> (Option<Arc<CompiledMaterial>>, Vec<Option<Arc<Image>>>) {
+    let Some(material) = (!sprite.material.is_empty()).then(|| assets.sprite_material(&sprite.material)).flatten() else {
+        return (None, own);
+    };
+    let mut slots: Vec<Option<Arc<Image>>> = material.textures.iter().map(|path| assets.image(path)).collect();
+    slots.resize(crate::material::MAX_TEXTURES, None);
+    slots.push(own.into_iter().next().flatten());
+    (Some(material), slots)
 }
 
 /// A sprite's images by slot: its image, then its normal map in slot 2, where the sprite shader
@@ -1144,6 +1177,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     (sprite_textures(image, own_normal(assets)), uv, [0.5, 0.5])
                 }
             };
+            let (material, textures) = sprite_material(sprite, textures, assets);
             // A sheet's pivot stands on the object: the quad moves so that point of it is there.
             let shift = Vec3::new(0.5 - pivot[0], 0.5 - pivot[1], 0.0);
             let model = model * Mat4::from_translation(shift);
@@ -1155,7 +1189,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 metallic: 0.0,
                 roughness: 1.0,
                 unlit: true,
-                material: None,
+                material,
                 mesh: None,
                 textures,
                 part: None,
@@ -1179,6 +1213,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some()
             || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some()
             || scene.get::<bayleaf_scene::spline::SpreadAlongSpline>(id).is_some()
+            || scene.get::<bayleaf_scene::spline::BendAlongSpline>(id).is_some()
         {
             assets.module_items(scene, id, world, &camera, &mut items);
         }

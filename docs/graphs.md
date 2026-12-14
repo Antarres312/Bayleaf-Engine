@@ -6,7 +6,7 @@ scene view). What differs is the set of node kinds and what the graph compiles t
 
 | Domain | File | Compiles to | Node kinds and compiler |
 |---|---|---|---|
-| `material` | `.bmaterial` | a WGSL `surface` function in the mesh shader | `crates/render/src/material.rs` |
+| `material` | `.bmaterial` | a WGSL `surface` function in the mesh shader, or the sprite shader for a sprite | `crates/render/src/material.rs` |
 | `script` | `.bscript` | a WebAssembly module with script ABI v1 | `crates/script/src/visual.rs` |
 | `animation` | `.banim` | animation states: states, motions and transitions an object runs | `crates/animation/src/states.rs` |
 | `behaviour` | `.bbehaviour` | a behaviour tree an object runs in play mode | `crates/behaviour` (catalog, compiler and runner); play in `crates/engine/src/behaviour.rs` |
@@ -82,6 +82,15 @@ folder). In the Inspector, pick it from the Mesh card's Material list, or drag a
 Project panel onto that list. The **Object Color** node reads
 the mesh's colour, so one material can be tinted per object. A material whose opacity is linked, or
 set below 1, is drawn as transparent. Materials that use **Time** animate in the scene view.
+
+A sprite uses one the same way, by its Sprite card's Material (`sprite.material`): the same compiled
+`surface` runs in the 2D path's sprite shader (`crates/render2d/src/shaders/sprite_material.wgsl`),
+and what both shaders compile against is in `crates/render/src/shaders/material.wgsl`. There
+**Object Color** reads the sprite's colour times its image, **Texture Coordinates** run across the
+sprite, and the base colour takes the light of 2D lights as a plain sprite's colour does, with the
+emission added; metallic and roughness do nothing, and Custom Lighting Output shows its colour as
+it is. **Main Light** and **Other Lights** read 3D lights, which sprites do not take: a sprite whose
+material uses them is drawn without it, and the Inspector and `scene.render` say why.
 The **Image** node reads a PNG or JPEG file (relative to the project folder) by the surface's texture
 coordinates; **Texture Coordinates** gives them as a vector, to scale or move them. A material may
 use up to 4 images.

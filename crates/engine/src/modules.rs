@@ -212,7 +212,7 @@ pub const MODULES: &[Module] = &[
         name: "Splines",
         description: "Curves of points with handles, edited in the Scene view: objects that follow them in play, copies of a model or prefab spread along them, and scripts that read places on them",
         needs: &[],
-        components: &["spline", "followSpline", "spreadAlongSpline"],
+        components: &["spline", "followSpline", "spreadAlongSpline", "bendAlongSpline"],
         nodes: &["splineAt", "splineLength"],
         commands: crate::spline_cmds::IDS,
         built: cfg!(feature = "splines"),

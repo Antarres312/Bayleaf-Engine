@@ -558,3 +558,35 @@ fn a_sprite_with_a_region_shows_only_that_part_of_its_image() {
     assert_eq!(shown(whole), crate::WHOLE_IMAGE);
     assert_eq!(shown(right), [0.5, 0.0, 0.5, 1.0], "the right half of the 2 by 2 image");
 }
+
+#[test]
+fn a_sprite_s_material_is_drawn_unless_it_reads_3d_lights_which_is_said_and_left_out() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-sprite-material-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = Graph::new(&CATALOG);
+    std::fs::write(dir.join("plain.bmaterial"), plain.to_json()).unwrap();
+    let mut lit = Graph::new(&CATALOG);
+    let out = lit.nodes[0].id;
+    let light = lit.add_node(&CATALOG, "mainLight", [0.0, 0.0]).unwrap();
+    lit.connect(&CATALOG, Link { from: PinRef::new(light, "color"), to: PinRef::new(out, "baseColor") }).unwrap();
+    std::fs::write(dir.join("lit.bmaterial"), lit.to_json()).unwrap();
+    let drawn = |material: &str| {
+        let mut scene = Scene::new();
+        let id = scene.create_object(None, "Sprite").unwrap();
+        scene.add_component(id, "sprite").unwrap();
+        scene.set_component(id, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "material": material})).unwrap();
+        let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
+        let allow = |p: &std::path::Path| Ok(p.to_path_buf());
+        let mut assets = crate::FileAssets { base: dir.clone(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+        let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+        let frame = crate::extract_with(&scene, CameraView::flat(DVec3::new(0.0, 0.0, 0.0), 4.0, 1.0), options, &mut assets);
+        let item = frame.items.iter().find(|i| i.sprite.is_some()).unwrap();
+        (item.material.is_some(), assets.warnings)
+    };
+    let (with, warnings) = drawn("plain.bmaterial");
+    assert!(with && warnings.is_empty(), "{warnings:?}");
+    let (with, warnings) = drawn("lit.bmaterial");
+    assert!(!with, "drawn as a plain sprite");
+    assert!(warnings.iter().any(|w| w.contains("lit.bmaterial") && w.contains("Main Light")), "{warnings:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

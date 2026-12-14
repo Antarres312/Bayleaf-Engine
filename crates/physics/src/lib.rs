@@ -395,7 +395,13 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields, Uprights)) -> Option<Self> {
+    fn three(
+        scene: &Scene,
+        gravity: [f64; 3],
+        precision: Precision,
+        layers: LayerTable,
+        shapes: (ColliderModels, HeightFields, Uprights, Surfaces),
+    ) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
             Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, shapes))),
@@ -441,6 +447,9 @@ pub struct Extras {
     /// Scattered things that collide, by the object whose Scatter placed them: fixed upright
     /// cylinders on the object's body (one made for them when it has none).
     pub uprights: Uprights,
+    /// Triangles made for an object elsewhere (a model bent along a spline), in its own space:
+    /// each a fixed body of those triangles, standing in for the object's own Collider.
+    pub surfaces: Surfaces,
 }
 
 /// A Terrain's ground for physics: a grid of `samples` by `samples` heights (0 to 1, rows along Z
@@ -469,6 +478,9 @@ pub struct Upright {
 
 /// Uprights by the object whose Scatter placed them.
 pub type Uprights = HashMap<StableId, std::sync::Arc<Vec<Upright>>>;
+
+/// Surfaces of triangles by the object they are made for (see [`Extras::surfaces`]).
+pub type Surfaces = HashMap<StableId, std::sync::Arc<bayleaf_assets::collision::ColliderMesh>>;
 
 pub use bayleaf_assets::collision::ColliderModels;
 
@@ -509,7 +521,7 @@ impl Physics {
     pub fn build_with(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, extras: Extras) -> Self {
         Self {
             three: if worlds.three {
-                Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields, extras.uprights))
+                Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields, extras.uprights, extras.surfaces))
             } else {
                 None
             },

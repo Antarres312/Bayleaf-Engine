@@ -102,8 +102,10 @@ in the world too.
 ## Other modules
 
 - `splines` Splines (built): curves of points with handles, edited in the Scene view (Edit Spline
-  tool) and the Inspector; the Spline, Follow Spline and Spread Along Spline components; the
-  `spline.*` commands; the Point on Spline and Spline Length nodes and `Object::spline_at` in Rust.
+  tool) and the Inspector, with a handle mode and a roll per point; the Spline, Follow Spline,
+  Spread Along Spline and Bend Along Spline components; the `spline.*` commands (snapping points
+  to the ground needs a physics module, and a bent model collides only with one); the Point on
+  Spline and Spline Length nodes and `Object::spline_at` in Rust.
   The engine's `splines` feature (`crates/spline`); it needs no other module, and works in 2D
   games too (a spline on the XY plane).
 - `navigation` Navigation: walkable ground baked from colliders into a Navigation Area's `.bnav`

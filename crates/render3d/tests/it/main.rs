@@ -425,12 +425,17 @@ fn render_with_files(
     materials: &mut bayleaf_render::MaterialLibrary,
     camera: CameraView,
 ) -> bayleaf_render::Image {
+    gpu.render(&frame_with_files(scene, dir, materials, camera), 64, 64).unwrap()
+}
+
+/// The frame of `scene` with its files read from `dir`, which must all be there.
+fn frame_with_files(scene: &Scene, dir: &std::path::Path, materials: &mut bayleaf_render::MaterialLibrary, camera: CameraView) -> bayleaf_render::Frame {
     let mut cache = bayleaf_assets::AssetCache::new();
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
     let mut assets = bayleaf_render::FileAssets { base: dir.to_path_buf(), materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
     let frame = extract_with(scene, camera, OPTIONS, &mut assets);
     assert!(assets.warnings.is_empty(), "{:?}", assets.warnings);
-    gpu.render(&frame, 64, 64).unwrap()
+    frame
 }
 
 #[test]
@@ -1999,4 +2004,70 @@ fn still_shapes_draw_merged_in_fewer_calls_and_look_the_same() {
     assert!(differing < 96 * 96 / 100, "the same picture: {differing} pixels differ");
     let lit = (0..96).flat_map(|y| (0..96).map(move |x| (x, y))).filter(|(x, y)| brightness(merged.pixel(*x, *y).unwrap()) > 150).count();
     assert!(lit > 96 * 96 / 10, "the shapes are drawn: {lit} bright pixels");
+}
+
+#[test]
+fn a_sprite_s_material_works_out_its_colour_and_sprites_sharing_one_draw_in_one_call() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("sprite-material");
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 2.0), Vec3::ZERO, 50.0, 1.0);
+    // Green, whatever the sprite's image.
+    let mut green = Graph::new(&CATALOG);
+    let out = green.nodes[0].id;
+    green.set_value(&CATALOG, out, "baseColor", json!([0, 1, 0])).unwrap();
+    std::fs::write(dir.join("green.bmaterial"), green.to_json()).unwrap();
+    // The sprite's own colour times its image, read through Object Color.
+    let mut own = Graph::new(&CATALOG);
+    let out = own.nodes[0].id;
+    let color = own.add_node(&CATALOG, "objectColor", [0.0, 0.0]).unwrap();
+    link(&mut own, color, "color", out, "baseColor");
+    std::fs::write(dir.join("own.bmaterial"), own.to_json()).unwrap();
+    let sprite = |material: &str| json!({"color": [1, 1, 1, 1], "size": [2, 2], "image": "stripes.png", "material": material});
+
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", sprite("green.bmaterial"), [0.0; 3], [0.0; 3]);
+    let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let [r, g, b, _] = image.pixel(14, 32).unwrap();
+    assert!(g > 200 && r < 60 && b < 60, "the material's green, not the image's red: {r} {g} {b}");
+
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", sprite("own.bmaterial"), [0.0; 3], [0.0; 3]);
+    let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let [lr, _, lb, _] = image.pixel(14, 32).unwrap();
+    let [rr, _, rb, _] = image.pixel(50, 32).unwrap();
+    assert!(lr > 200 && lb < 60 && rb > 200 && rr < 60, "the image shows through Object Color: left {lr},{lb} right {rr},{rb}");
+
+    // Sprites sharing a material draw together: three take the calls one takes.
+    let calls = |count: u8| {
+        let mut scene = Scene::new();
+        for i in 0..count {
+            object(&mut scene, "sprite", sprite("green.bmaterial"), [f32::from(i) * 0.2 - 0.2, 0.0, 0.0], [0.0; 3]);
+        }
+        let frame = frame_with_files(&scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        renderer.stats().draw_calls
+    };
+    assert_eq!(calls(3), calls(1), "one instanced call for the sprites of one material");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn every_material_node_works_in_the_sprite_shader() {
+    let Some(gpu) = gpu() else { return };
+    let material = Arc::new(compile(&every_node_material()).unwrap());
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [2, 2], "material": "every.bmaterial"}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    // Given straight to the path: read from a file, a material with light nodes is left out of
+    // sprites, but its shader must still be one the GPU takes.
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let item = frame.items.iter_mut().find(|i| i.sprite.is_some()).unwrap();
+    item.material = Some(Arc::clone(&material));
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(!renderer.refused(&material), "{:?}", renderer.material_error());
 }

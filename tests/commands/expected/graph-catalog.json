@@ -423,7 +423,7 @@
         },
         {
           "category": "Inputs",
-          "description": "The colour set on the object's Mesh component.",
+          "description": "The colour set on the object's Mesh component; on a sprite, its colour times its image.",
           "inputs": [],
           "kind": "objectColor",
           "label": "Object Color",

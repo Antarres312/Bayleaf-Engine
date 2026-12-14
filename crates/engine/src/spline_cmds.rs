@@ -8,8 +8,20 @@
 use crate::{CommandSpec, Mutates, Prompt};
 
 /// The Splines module's commands.
-pub const IDS: &[&str] =
-    &["spline.get", "spline.point.add", "spline.point.remove", "spline.point.move", "spline.handle.set", "spline.closed", "spline.sample", "spline.nearest"];
+pub const IDS: &[&str] = &[
+    "spline.get",
+    "spline.point.add",
+    "spline.point.remove",
+    "spline.point.move",
+    "spline.handle.set",
+    "spline.point.set",
+    "spline.closed",
+    "spline.snap",
+    "spline.sample",
+    "spline.nearest",
+    "spline.bend.get",
+    "spline.spread.makeObjects",
+];
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let spec =
@@ -20,7 +32,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         read(
             "spline.get",
             "Read Spline",
-            "{id}: the object's Spline: {points: [{position, in, out}], closed, length, segments}; points and handles (offsets from their point) in the object's own space, length in world units",
+            "{id}: the object's Spline: {points: [{position, in, out, mode, roll}], closed, length, segments}; points and handles (offsets from their point) in the object's own space, each point's handle mode (corner, smooth or free) and roll in degrees, length in world units",
             imp::get,
         ),
         edit(
@@ -44,14 +56,26 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         edit(
             "spline.handle.set",
             "Set Spline Handle",
-            "{id, index, handle: \"in\"|\"out\", offset?: [x, y, z], end?: [x, y, z], free?: bool}: sets one handle of the point at index, as an offset from the point (the object's own space) or by where its end goes (end, world space); give one of them. Unless free, the other handle turns to point the opposite way, keeping its length. One undo step. Returns {in, out}",
+            "{id, index, handle: \"in\"|\"out\", offset?: [x, y, z], end?: [x, y, z], free?: bool}: sets one handle of the point at index, as an offset from the point (the object's own space) or by where its end goes (end, world space); give one of them. On a smooth point, unless free, the other handle turns to point the opposite way, keeping its length; a free point's other handle stays; a corner point becomes free. One undo step. Returns {in, out, mode}",
             imp::handle_set,
+        ),
+        edit(
+            "spline.point.set",
+            "Set Spline Point",
+            "{id, index, mode?: \"corner\"|\"smooth\"|\"free\", roll?: degrees}: sets how the point's handles move and its roll; give one or both. Corner points its handles a third of the way to the neighbouring points, and they follow them (straight lines into a sharp corner); smooth turns them onto one line, opposite, each keeping its length; free leaves them. The roll turns the spline's up about its direction at the point (above 0 to the right of the way it runs), eased to the next point's; at most 3600 either way. One undo step. Returns {mode, roll, in, out}",
+            imp::point_set,
         ),
         edit(
             "spline.closed",
             "Close Spline",
             "{id, closed: bool}: whether the Spline goes back from its last point to its first. One undo step. Returns {closed}",
             imp::closed,
+        ),
+        edit(
+            "spline.snap",
+            "Snap Spline to Ground",
+            "{id, indices?: [index], offset?: d, distance?: d = 1000}: drops each point (every one unless indices are given) straight down (world -Y) onto the first collider or Terrain below it, within distance, then raises it by offset; colliders of the spline's own object and the objects inside it are passed through. Needs a physics module and physics on in the project settings. Points with nothing below stay. One undo step for all of them; refused when no point has anything below. Returns {moved: [index], missed: [index]}",
+            imp::snap,
         ),
         read(
             "spline.sample",
@@ -65,18 +89,42 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{id, point: [x, y, z]}: the place on the Spline nearest to point (world space): {position, direction, up, distance, length, gap}, gap the distance from point to it",
             imp::nearest,
         ),
+        read(
+            "spline.bend.get",
+            "Read Bent Model",
+            "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why",
+            imp::bend_get,
+        ),
+        edit(
+            "spline.spread.makeObjects",
+            "Turn Spread into Objects",
+            "{id, collider?: \"none\"|\"box\"|\"mesh\"|\"convex\" = \"mesh\"}: turns the object's Spread Along Spline into child objects, one for each copy where it is drawn: a Mesh of its model with a Collider of that shape (the model's triangles unless said), or a linked copy of its prefab. The Spread Along Spline is taken away. At most 2000 objects. One undo step. Returns {ids, count}",
+            imp::spread_make_objects,
+        ),
     ]
 }
 
 #[cfg(feature = "splines")]
 pub(crate) use imp::{local_curve, named};
 
+/// What the views last drew of object `id`'s Bend Along Spline says, when the vertex limit left
+/// copies of its model out; nothing without the splines module.
+pub fn bend_note(session: &crate::Session, id: bayleaf_core::StableId) -> Option<String> {
+    #[cfg(feature = "splines")]
+    return crate::spline_bend::note(session, id);
+    #[cfg(not(feature = "splines"))]
+    {
+        let _ = (session, id);
+        None
+    }
+}
+
 #[cfg(feature = "splines")]
 mod imp {
     use bayleaf_core::StableId;
     use bayleaf_core::math::{DMat4, DVec3};
     use bayleaf_scene::Scene;
-    use bayleaf_scene::spline::{Spline, SplinePoint};
+    use bayleaf_scene::spline::{HandleMode, MAX_ROLL, Spline, SplinePoint};
     use bayleaf_spline::{Curve, Point, Sample};
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -93,7 +141,41 @@ mod imp {
     }
 
     fn point(p: &SplinePoint) -> Point {
-        Point { position: DVec3::from(p.position), in_handle: DVec3::from(p.in_handle), out_handle: DVec3::from(p.out_handle) }
+        Point { position: DVec3::from(p.position), in_handle: DVec3::from(p.in_handle), out_handle: DVec3::from(p.out_handle), roll: p.roll.to_radians() }
+    }
+
+    /// The positions of the points before and after point `i`, going round when the spline is closed.
+    fn neighbours(spline: &Spline, i: usize) -> (Option<DVec3>, Option<DVec3>) {
+        let n = spline.points.len();
+        let at = |j: usize| spline.points.get(j).map(|p| DVec3::from(p.position));
+        let before = if i > 0 {
+            at(i - 1)
+        } else if spline.closed && n > 2 {
+            at(n - 1)
+        } else {
+            None
+        };
+        let after = if i + 1 < n {
+            at(i + 1)
+        } else if spline.closed && n > 2 {
+            at(0)
+        } else {
+            None
+        };
+        (before, after)
+    }
+
+    /// Points each corner's handles at its neighbours as they now are.
+    pub(crate) fn fit_corners(spline: &mut Spline) {
+        for i in 0..spline.points.len() {
+            if spline.points[i].mode != HandleMode::Corner {
+                continue;
+            }
+            let (before, after) = neighbours(spline, i);
+            let (in_handle, out_handle) = bayleaf_spline::corner_handles(before, DVec3::from(spline.points[i].position), after);
+            spline.points[i].in_handle = in_handle.to_array();
+            spline.points[i].out_handle = out_handle.to_array();
+        }
     }
 
     /// The curve a Spline makes in its object's own space.
@@ -136,12 +218,14 @@ mod imp {
         if v.iter().all(|c| c.is_finite()) { Ok(DVec3::from(v)) } else { Err(CommandError::BadParams(format!("{what} must be finite numbers"))) }
     }
 
-    fn write(session: &mut Session, id: StableId, spline: Spline) -> Result<(), CommandError> {
+    /// Writes the spline back, its corners first pointed at their neighbours.
+    fn write(session: &mut Session, id: StableId, mut spline: Spline) -> Result<(), CommandError> {
+        fit_corners(&mut spline);
         session.scene.set(id, spline).map_err(CommandError::from)
     }
 
     fn point_json(p: &SplinePoint) -> Value {
-        json!({ "position": p.position, "in": p.in_handle, "out": p.out_handle })
+        json!({ "position": p.position, "in": p.in_handle, "out": p.out_handle, "mode": p.mode.name(), "roll": p.roll })
     }
 
     fn sample_json(s: &Sample, length: f64) -> Value {
@@ -322,19 +406,63 @@ mod imp {
             _ => return Err(CommandError::BadParams("give one of offset and end".to_owned())),
         };
         let point = &mut spline.points[index];
+        let mirror = point.mode == HandleMode::Smooth && !p.free;
+        // A corner's handles follow its neighbours: one set by hand frees the point.
+        if point.mode == HandleMode::Corner {
+            point.mode = HandleMode::Free;
+        }
         let (this, other) = match p.handle {
             Handle::In => (&mut point.in_handle, &mut point.out_handle),
             Handle::Out => (&mut point.out_handle, &mut point.in_handle),
         };
         *this = offset.to_array();
-        if !p.free {
+        if mirror {
             let kept = DVec3::from(*other).length();
             let away = -offset.normalize_or_zero();
             *other = if kept > 1e-12 { (away * kept).to_array() } else { (-offset).to_array() };
         }
-        let result = json!({ "in": point.in_handle, "out": point.out_handle });
+        let result = json!({ "in": point.in_handle, "out": point.out_handle, "mode": point.mode.name() });
         write(session, p.id, spline)?;
         Ok(result)
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PointSetParams {
+        id: StableId,
+        index: usize,
+        mode: Option<HandleMode>,
+        roll: Option<f64>,
+    }
+
+    pub(crate) fn point_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+        let p: PointSetParams = parse(params)?;
+        if p.mode.is_none() && p.roll.is_none() {
+            return Err(CommandError::BadParams("give a mode, a roll or both".to_owned()));
+        }
+        let mut spline = spline_of(session, p.id)?;
+        let index = index_in(&spline, p.index)?;
+        if let Some(roll) = p.roll {
+            if !(roll.is_finite() && roll.abs() <= MAX_ROLL) {
+                return Err(CommandError::BadParams(format!("roll must be a number of degrees between -{MAX_ROLL} and {MAX_ROLL}")));
+            }
+            spline.points[index].roll = roll;
+        }
+        if let Some(mode) = p.mode {
+            let (before, after) = neighbours(&spline, index);
+            let point = &mut spline.points[index];
+            if mode == HandleMode::Smooth && point.mode != HandleMode::Smooth {
+                let (in_handle, out_handle) =
+                    bayleaf_spline::aligned_handles(DVec3::from(point.in_handle), DVec3::from(point.out_handle), before, DVec3::from(point.position), after);
+                point.in_handle = in_handle.to_array();
+                point.out_handle = out_handle.to_array();
+            }
+            point.mode = mode;
+        }
+        fit_corners(&mut spline);
+        let point = spline.points[index];
+        write(session, p.id, spline)?;
+        Ok(json!({ "mode": point.mode.name(), "roll": point.roll, "in": point.in_handle, "out": point.out_handle }))
     }
 
     #[derive(Deserialize)]
@@ -350,6 +478,83 @@ mod imp {
         spline.closed = p.closed;
         write(session, p.id, spline)?;
         Ok(json!({ "closed": p.closed }))
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SnapParams {
+        id: StableId,
+        indices: Option<Vec<usize>>,
+        #[serde(default)]
+        offset: f64,
+        distance: Option<f64>,
+    }
+
+    /// How far above a point its ray starts, so a point lying on the ground finds it again.
+    const LIFT: f64 = 1e-3;
+
+    pub(crate) fn snap(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+        let p: SnapParams = parse(params)?;
+        let distance = p.distance.unwrap_or(1000.0);
+        if !(p.offset.is_finite() && p.offset.abs() <= bayleaf_scene::spline::MAX_COORDINATE && distance.is_finite() && distance >= 0.0) {
+            return Err(CommandError::BadParams("offset and distance must be finite numbers, distance 0 or more".to_owned()));
+        }
+        let mut spline = spline_of(session, p.id)?;
+        let indices = match p.indices {
+            Some(indices) => {
+                for i in &indices {
+                    index_in(&spline, *i)?;
+                }
+                indices
+            }
+            None => (0..spline.points.len()).collect(),
+        };
+        let (world, inverse) = placement(session, p.id)?;
+        let starts: Vec<DVec3> = indices.iter().map(|i| world.transform_point3(DVec3::from(spline.points[*i].position)) + DVec3::Y * LIFT).collect();
+        let grounds = ground_below(session, p.id, &starts, distance + LIFT)?;
+        let (mut moved, mut missed) = (Vec::new(), Vec::new());
+        for (index, ground) in indices.into_iter().zip(grounds) {
+            match ground {
+                Some(ground) => {
+                    spline.points[index].position = inverse.transform_point3(ground + DVec3::Y * p.offset).to_array();
+                    moved.push(index);
+                }
+                None => missed.push(index),
+            }
+        }
+        if moved.is_empty() {
+            return Err(CommandError::Said(crate::msg!("there is no collider or Terrain below the Spline's points to drop them onto")));
+        }
+        write(session, p.id, spline)?;
+        Ok(json!({ "moved": moved, "missed": missed }))
+    }
+
+    /// Where a ray straight down from each of `starts` first meets a collider or a Terrain
+    /// within `distance`, passing through object `id` and the objects inside it.
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
+    fn ground_below(session: &Session, id: StableId, starts: &[DVec3], distance: f64) -> Result<Vec<Option<DVec3>>, CommandError> {
+        let scene = &session.scene;
+        let ours = |object: StableId| object == id || scene.is_inside(object, id);
+        let found = crate::play::query_physics(session, |physics| {
+            Some(
+                starts
+                    .iter()
+                    .map(|start| {
+                        physics
+                            .raycast_all(*start, DVec3::NEG_Y, distance, bayleaf_physics::Filter::ALL, 64)
+                            .into_iter()
+                            .find(|hit| !ours(hit.object))
+                            .map(|hit| hit.point)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        found.ok_or_else(|| CommandError::Said(crate::msg!("snapping to the ground needs the 3D Physics or 2D Physics module turned on")))
+    }
+
+    #[cfg(not(any(feature = "physics", feature = "physics2d")))]
+    fn ground_below(_: &Session, _: StableId, _: &[DVec3], _: f64) -> Result<Vec<Option<DVec3>>, CommandError> {
+        Err(CommandError::Said(crate::msg!("this build has no physics module, which snapping to the ground needs")))
     }
 
     #[derive(Deserialize)]
@@ -379,6 +584,25 @@ mod imp {
         point: [f64; 3],
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MakeParams {
+        id: StableId,
+        #[serde(default)]
+        collider: crate::spline_play::CopyCollider,
+    }
+
+    pub(crate) fn spread_make_objects(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+        let p: MakeParams = parse(params)?;
+        let ids = crate::spline_play::spread_to_objects(session, p.id, p.collider)?;
+        Ok(json!({ "count": ids.len(), "ids": ids }))
+    }
+
+    pub(crate) fn bend_get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+        let p: IdParams = parse(params)?;
+        crate::spline_bend::get(session, p.id)
+    }
+
     pub(crate) fn nearest(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         let p: NearestParams = parse(params)?;
         let to = finite(p.point, "point")?;
@@ -403,5 +627,5 @@ mod imp {
             }
         )*};
     }
-    refuse!(get, point_add, point_remove, point_move, handle_set, closed, sample, nearest);
+    refuse!(get, point_add, point_remove, point_move, handle_set, point_set, closed, snap, sample, nearest, bend_get, spread_make_objects);
 }

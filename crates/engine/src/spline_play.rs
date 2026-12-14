@@ -6,11 +6,11 @@
 //! Spread Along Spline draws its copies as instances, the way Scatter does, instead of making
 //! child objects: they follow every edit of the spline at once, add nothing to the hierarchy or
 //! the file, and cost one draw item a part. The price is that copies are only drawn: they do not
-//! collide or run scripts. Placing objects that do is a job for prefabs placed by hand or by a
-//! script reading the spline.
+//! collide or run scripts. `spline.spread.makeObjects` turns them into child objects that do
+//! ([`spread_to_objects`]).
 
 #[cfg(feature = "splines")]
-pub(crate) use imp::{PlaySplines, Splines, draw};
+pub(crate) use imp::{PlaySplines, Splines, draw, spread_to_objects};
 pub(crate) use imp::{before_scripts, follow};
 
 #[cfg(feature = "splines")]
@@ -24,6 +24,7 @@ mod imp {
     use bayleaf_core::math::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec4};
     use bayleaf_render::{AssetSource, CameraView, DrawItem, Look, WHOLE_IMAGE};
     use bayleaf_scene::Scene;
+    use bayleaf_scene::components::SceneComponent;
     use bayleaf_scene::components::{Mesh, Shape, Transform};
     use bayleaf_scene::spline::{FollowSpline, Spline, SplineFacing, SplineRepeat, SpreadAlongSpline};
     use bayleaf_spline::{Curve, Sample};
@@ -227,6 +228,8 @@ mod imp {
     pub(crate) struct Splines {
         spreads: Mutex<HashMap<StableId, Spread>>,
         prefabs: Mutex<HashMap<String, PrefabParts>>,
+        /// Each Bend Along Spline's bent model.
+        pub(crate) bends: crate::spline_bend::Bends,
     }
 
     /// Where each copy goes, in world space: along `curve` from `start` every `spacing`, turned to
@@ -359,6 +362,100 @@ mod imp {
         }
     }
 
+    /// Most objects one Spread Along Spline is turned into.
+    pub(crate) const MAX_OBJECTS: usize = 2000;
+
+    /// What each object made from a spread's copy collides with.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) enum CopyCollider {
+        /// No Collider.
+        None,
+        /// A box of the copy's size.
+        Box,
+        /// The model's triangles as they are (copies stay still).
+        #[default]
+        Mesh,
+        /// The convex shape round the model's points.
+        Convex,
+    }
+
+    /// Turns object `id`'s Spread Along Spline into child objects, one for each copy where it is
+    /// drawn: a Mesh of the model (with a Collider as `collider` says) or a linked copy of the
+    /// prefab. The component is taken away, so nothing is drawn twice. Returns the new objects.
+    /// On a refusal or a failure partway, the scene is as it was.
+    pub(crate) fn spread_to_objects(session: &mut Session, id: StableId, collider: CopyCollider) -> Result<Vec<StableId>, crate::CommandError> {
+        use crate::CommandError;
+        let spread = session
+            .scene
+            .get::<SpreadAlongSpline>(id)
+            .cloned()
+            .ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no Spread Along Spline", id = id)))?;
+        let target = if spread.spline.trim().is_empty() { Some(id) } else { named(&session.scene, &spread.spline) };
+        let curve = target
+            .and_then(|t| Some((session.scene.get::<Spline>(t)?, session.scene.world_matrix(t)?)))
+            .and_then(|(spline, world)| local_curve(spline)?.transformed(world).ok())
+            .filter(|c| !c.points().is_empty())
+            .ok_or_else(|| CommandError::Said(crate::msg!("the Spread Along Spline finds no spline with points to spread along")))?;
+        let placed = copies(&curve, &spread);
+        if placed.is_empty() {
+            return Err(CommandError::Said(crate::msg!("the Spread Along Spline places no copies")));
+        }
+        if placed.len() > MAX_OBJECTS {
+            return Err(CommandError::Said(crate::msg!(
+                "the Spread Along Spline places {count} copies, more than the {limit} it can turn into objects; space them wider first",
+                count = placed.len(),
+                limit = MAX_OBJECTS
+            )));
+        }
+        let own = session.scene.world_matrix(id).unwrap_or(DMat4::IDENTITY);
+        if own.determinant().abs().partial_cmp(&1e-18) != Some(std::cmp::Ordering::Greater) {
+            return Err(CommandError::Said(crate::msg!("object {id} is scaled to nothing, so copies cannot be placed in it", id = id)));
+        }
+        let before = session.scene.to_doc();
+        let made = make_objects(session, id, &spread, &placed, own.inverse(), collider);
+        if made.is_err() {
+            session.scene = Scene::from_doc(&before).map_err(|e| CommandError::Failed(e.to_string()))?;
+        }
+        made
+    }
+
+    fn make_objects(
+        session: &mut Session,
+        id: StableId,
+        spread: &SpreadAlongSpline,
+        placed: &[DMat4],
+        to_own: DMat4,
+        collider: CopyCollider,
+    ) -> Result<Vec<StableId>, crate::CommandError> {
+        use bayleaf_scene::components::{Collider, ColliderShape};
+        let name = session.scene.name(id).unwrap_or("Copy").to_owned();
+        let mut made = Vec::with_capacity(placed.len());
+        for (i, copy) in placed.iter().enumerate() {
+            let child = if spread.prefab.is_empty() {
+                let child = session.scene.create_object(Some(id), &format!("{name} {}", i + 1))?;
+                let mesh = Mesh { model: spread.model.clone(), color: spread.color, ..Mesh::default() };
+                session.scene.set(child, mesh)?;
+                let shape = match collider {
+                    CopyCollider::None => None,
+                    CopyCollider::Box => Some(ColliderShape::Box),
+                    CopyCollider::Mesh => Some(ColliderShape::Mesh),
+                    CopyCollider::Convex => Some(ColliderShape::Convex),
+                };
+                if let Some(shape) = shape {
+                    session.scene.set(child, Collider { shape, ..Collider::default() })?;
+                }
+                child
+            } else {
+                crate::prefab_cmds::place(session, std::path::Path::new(&spread.prefab), Some(id), None)?
+            };
+            session.scene.set(child, Transform::from_matrix(to_own * *copy))?;
+            made.push(child);
+        }
+        session.scene.remove_component(id, SpreadAlongSpline::NAME)?;
+        Ok(made)
+    }
+
     /// Where object `id`'s copies go, in world space, made again only when the spline, its
     /// placement or the spread's settings changed.
     fn placed_copies(session: &Session, scene: &Scene, id: StableId, spread: &SpreadAlongSpline) -> Option<Arc<Vec<DMat4>>> {
@@ -378,6 +475,9 @@ mod imp {
         Some(copies)
     }
 }
+
+#[cfg(feature = "splines")]
+pub(crate) use imp::CopyCollider;
 
 #[cfg(not(feature = "splines"))]
 mod imp {

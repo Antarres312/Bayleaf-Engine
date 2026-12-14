@@ -297,16 +297,23 @@ struct PlaceParams {
 
 fn prefab_place(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: PlaceParams = parse(params)?;
-    let full = session.script_dir().join(&p.path);
+    let id = place(session, &p.path, p.parent, p.index)?;
+    Ok(json!({ "id": id }))
+}
+
+/// Adds a linked copy of the `.bprefab` at `path` (relative to the project folder) under `parent`
+/// at `index`; returns its root.
+pub(crate) fn place(session: &mut Session, path: &Path, parent: Option<StableId>, index: Option<usize>) -> Result<StableId, CommandError> {
+    let full = session.script_dir().join(path);
     let source = link_path(session, &full);
     let objects = read_prefab(session, &source)?;
-    let id = *session.scene.import(&objects[..], p.parent, p.index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
+    let id = *session.scene.import(&objects[..], parent, index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("the prefab is empty")))?;
     session.scene.set(id, Prefab::new(source.clone()))?;
     // Copies of other prefabs inside it come from their own files.
     for nested in nested_copies(&session.scene, id) {
         refresh(session, nested, true, &mut vec![source.clone()])?;
     }
-    Ok(json!({ "id": id }))
+    Ok(id)
 }
 
 #[derive(Deserialize)]

@@ -2292,7 +2292,7 @@
     "label": "Read Spline",
     "menu": "",
     "shortcut": "",
-    "params": "{id}: the object's Spline: {points: [{position, in, out}], closed, length, segments}; points and handles (offsets from their point) in the object's own space, length in world units",
+    "params": "{id}: the object's Spline: {points: [{position, in, out, mode, roll}], closed, length, segments}; points and handles (offsets from their point) in the object's own space, each point's handle mode (corner, smooth or free) and roll in degrees, length in world units",
     "prompt": "none",
     "enabled": true
   },
@@ -2328,7 +2328,16 @@
     "label": "Set Spline Handle",
     "menu": "",
     "shortcut": "",
-    "params": "{id, index, handle: \"in\"|\"out\", offset?: [x, y, z], end?: [x, y, z], free?: bool}: sets one handle of the point at index, as an offset from the point (the object's own space) or by where its end goes (end, world space); give one of them. Unless free, the other handle turns to point the opposite way, keeping its length. One undo step. Returns {in, out}",
+    "params": "{id, index, handle: \"in\"|\"out\", offset?: [x, y, z], end?: [x, y, z], free?: bool}: sets one handle of the point at index, as an offset from the point (the object's own space) or by where its end goes (end, world space); give one of them. On a smooth point, unless free, the other handle turns to point the opposite way, keeping its length; a free point's other handle stays; a corner point becomes free. One undo step. Returns {in, out, mode}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.set",
+    "label": "Set Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index, mode?: \"corner\"|\"smooth\"|\"free\", roll?: degrees}: sets how the point's handles move and its roll; give one or both. Corner points its handles a third of the way to the neighbouring points, and they follow them (straight lines into a sharp corner); smooth turns them onto one line, opposite, each keeping its length; free leaves them. The roll turns the spline's up about its direction at the point (above 0 to the right of the way it runs), eased to the next point's; at most 3600 either way. One undo step. Returns {mode, roll, in, out}",
     "prompt": "none",
     "enabled": true
   },
@@ -2338,6 +2347,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, closed: bool}: whether the Spline goes back from its last point to its first. One undo step. Returns {closed}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.snap",
+    "label": "Snap Spline to Ground",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, indices?: [index], offset?: d, distance?: d = 1000}: drops each point (every one unless indices are given) straight down (world -Y) onto the first collider or Terrain below it, within distance, then raises it by offset; colliders of the spline's own object and the objects inside it are passed through. Needs a physics module and physics on in the project settings. Points with nothing below stay. One undo step for all of them; refused when no point has anything below. Returns {moved: [index], missed: [index]}",
     "prompt": "none",
     "enabled": true
   },
@@ -2356,6 +2374,24 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, point: [x, y, z]}: the place on the Spline nearest to point (world space): {position, direction, up, distance, length, gap}, gap the distance from point to it",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.bend.get",
+    "label": "Read Bent Model",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.spread.makeObjects",
+    "label": "Turn Spread into Objects",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, collider?: \"none\"|\"box\"|\"mesh\"|\"convex\" = \"mesh\"}: turns the object's Spread Along Spline into child objects, one for each copy where it is drawn: a Mesh of its model with a Collider of that shape (the model's triangles unless said), or a linked copy of its prefab. The Spread Along Spline is taken away. At most 2000 objects. One undo step. Returns {ids, count}",
     "prompt": "none",
     "enabled": true
   }

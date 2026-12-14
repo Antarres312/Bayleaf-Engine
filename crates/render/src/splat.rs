@@ -42,6 +42,7 @@ pub fn splat_material(layers: &[TerrainLayer]) -> CompiledMaterial {
         transparent: false,
         animated: false,
         outline: None,
+        lights: false,
     }
 }
 

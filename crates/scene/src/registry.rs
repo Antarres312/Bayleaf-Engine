@@ -3,7 +3,7 @@
 use bayleaf_ecs::{Entity, World};
 use serde_json::Value;
 
-use crate::spline::{FollowSpline, Spline, SpreadAlongSpline};
+use crate::spline::{BendAlongSpline, FollowSpline, Spline, SpreadAlongSpline};
 use crate::terrain::{Scatter, Terrain};
 
 use crate::components::{
@@ -158,6 +158,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<Spline>(),
                 ComponentKind::of::<FollowSpline>(),
                 ComponentKind::of::<SpreadAlongSpline>(),
+                ComponentKind::of::<BendAlongSpline>(),
                 ComponentKind::of::<PlayerControl>(),
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),

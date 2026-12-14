@@ -378,6 +378,13 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let sound_open = crate::sound::open(session);
     #[cfg(any(feature = "physics", feature = "physics2d"))]
     let physics = build_physics(session, models.0);
+    // Bent models that should collide but cannot are said, not left silent.
+    #[cfg(all(feature = "splines", feature = "physics"))]
+    if physics.is_some() {
+        for problem in crate::spline_bend::surfaces(session).1 {
+            session.say(Level::Error, problem);
+        }
+    }
     // Particles starting on a model's surface read it from the project.
     let mut particles = bayleaf_particles::Particles::new();
     particles.set_base(session.script_dir());
@@ -583,7 +590,7 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
     let tile_sets = if worlds.two { crate::tile_cmds::tile_sets(session) } else { Default::default() };
     let layers = bayleaf_physics::LayerTable::new(project.layers.meets());
     let (heightfields, uprights) = grounds(session, worlds.three);
-    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights };
+    let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces: surfaces(session, worlds.three) };
     (settings.enabled && (worlds.three || worlds.two))
         .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
 }
@@ -600,6 +607,17 @@ fn grounds(session: &Session, three: bool) -> (bayleaf_physics::HeightFields, ba
     }
     let _ = (session, three);
     Default::default()
+}
+
+/// The bent models that collide, for the 3D world; none without the splines module.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+fn surfaces(session: &Session, three: bool) -> bayleaf_physics::Surfaces {
+    #[cfg(feature = "splines")]
+    if three {
+        return crate::spline_bend::surfaces(session).0;
+    }
+    let _ = (session, three);
+    bayleaf_physics::Surfaces::default()
 }
 
 /// Reads a scene file of the project for play: a `.bscene`, relative to the project folder.
@@ -1343,7 +1361,7 @@ fn hits_value(session: &Session, hits: Vec<bayleaf_physics::RayHit>) -> Value {
 
 /// Asks the playing physics, or outside play the scene as it is, and gives back the answer.
 #[cfg(any(feature = "physics", feature = "physics2d"))]
-fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physics) -> Option<T>) -> Result<Option<T>, CommandError> {
+pub(crate) fn query_physics<T>(session: &Session, ask: impl FnOnce(&bayleaf_physics::Physics) -> Option<T>) -> Result<Option<T>, CommandError> {
     Ok(match session.play.as_ref().and_then(|play| play.physics.as_ref()) {
         Some(physics) => ask(physics),
         None => {

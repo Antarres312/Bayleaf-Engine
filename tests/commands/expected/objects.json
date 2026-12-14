@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 59
+      "version": 60
     },
     {
       "ids": [
@@ -435,6 +435,11 @@
         "removable": true
       },
       {
+        "label": "Bend Along Spline",
+        "name": "bendAlongSpline",
+        "removable": true
+      },
+      {
         "label": "Player Control",
         "name": "playerControl",
         "removable": true
@@ -566,7 +571,7 @@
             "parent": null
           }
         ],
-        "version": 59
+        "version": 60
       }
     }
   ]

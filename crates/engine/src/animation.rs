@@ -200,6 +200,9 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
         self.assets.material(path)
     }
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        self.assets.sprite_material(path)
+    }
     fn image(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::Image>> {
         self.assets.image(path)
     }
@@ -252,6 +255,8 @@ impl bayleaf_render::AssetSource for Posed<'_> {
         crate::terrain_cmds::draw(self.session, scene, object, &mut bayleaf_terrain::draw::Out { world, camera, assets: &mut *self.assets, items });
         #[cfg(feature = "splines")]
         crate::spline_play::draw(self.session, scene, object, world, camera, &mut *self.assets, items);
+        #[cfg(feature = "splines")]
+        crate::spline_bend::draw(self.session, scene, object, world, camera, &mut *self.assets, items);
         #[cfg(not(any(feature = "terrain", feature = "splines")))]
         let _ = (scene, object, world, camera, items);
     }

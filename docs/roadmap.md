@@ -474,9 +474,26 @@ What a larger 3D scene needs to stay fast and look finished.
   not, drawn as instances like Scatter (they follow every edit at once and add no objects, but do
   not collide or run scripts). Scripts read splines: the Point on Spline and Spline Length nodes,
   `Object::spline_at` and `spline_length` in Rust, `spline_sample` in the ABI.
-  Still to come: meshes bent along a spline (roads, rails, pipes), spreading as real child objects
-  for copies that collide, handle modes per point (corner, smooth, free) shown in the Scene view,
-  a roll per point, and snapping points to the ground or a Terrain.)
+  Further (scene format 60): each point has a handle mode, Corner (its handles a third of the way
+  to its neighbours, following them, so the segments run straight into a sharp corner), Smooth
+  (the handles on one line, opposite) or Free, drawn in the Scene view as a diamond, a circle or a
+  square, chosen on the Spline card or by `spline.point.set`; a handle moved on a corner point
+  frees it. Each point has a roll (degrees, eased by distance to the next point) that turns the
+  up about the curve, which sampling, Follow Spline, scripts and bent models take. Snap to Ground
+  (`spline.snap`, a card button) drops points straight down onto the colliders and Terrains below
+  them with physics rays, passing through the spline's own object, in one undo step, and says
+  which points found nothing. Bend Along Spline (`bendAlongSpline`) lays a model along a spline,
+  repeated at its own length or stretched once, its vertices bent along the curve's frame with
+  its roll and scaled across, drawn through the renderer and remade only when the spline, the
+  model or the component changes; past 250,000 vertices it lays fewer copies and the Inspector,
+  `spline.bend.get` and the console say so. With Collides on, physics meets it as a fixed
+  triangle surface built when physics starts. `spline.spread.makeObjects` (Turn Copies into
+  Objects on the card) turns a Spread Along Spline into child objects where its copies were, each
+  a Mesh with a Collider (box, triangles or convex) or a linked copy of its prefab, in one undo
+  step, at most 2000.
+  Still to come: Navigation does not bake bent surfaces (it reads the scene's colliders, not the
+  surfaces physics builds), and a bent model is one mesh, so it is not split for culling far
+  along a long road.)
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
   (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the
@@ -583,8 +600,21 @@ What a larger 3D scene needs to stay fast and look finished.
   images over 512 pixels a side, and an image alone in its group; the images themselves still go
   along. Still to come: a script that switches a packed sprite to another image sets its Region too
   (the export does not change scripts), normal maps packed into matching sheets, Sprite Animations'
-  and Tile Sets' images packed with the rest, game interfaces' images, and 2D materials (a sprite
-  naming a `.bmaterial` whose graph runs in the 2D path).)
+  and Tile Sets' images packed with the rest, and game interfaces' images.
+  2D materials (scene format 60): a Sprite's Material names a `.bmaterial` whose graph works out the
+  sprite's colour in the 2D path. The graph is compiled as for meshes and put into the sprite shader
+  (`crates/render2d/src/shaders/sprite_material.wgsl`; what graphs compile against, the surface's
+  fields and the pattern helpers, is shared with the mesh shader in
+  `crates/render/src/shaders/material.wgsl`); Object Color reads the sprite's colour times its image
+  (cut in nine, its region and a Sprite Animation's frame as usual), texture coordinates run across
+  the sprite, and the result takes the light of 2D lights as a plain sprite does, with emission added; Custom Lighting Output
+  shows its colour as it is. Sprites of one material, image and order next to each other draw in
+  one instanced call. Main Light and Other Lights read 3D lights, which sprites do not take: a
+  sprite whose material uses them draws without it, and the Inspector and `scene.render`'s
+  warnings say so. A GPU test draws sprites through materials and counts the calls,
+  and every node kind is drawn in the sprite shader. Still to come: a material's normal map or
+  normal turning a sprite toward 2D lights (a sprite with a material keeps no normal map), an
+  outline round a sprite (a material's outline is not drawn in 2D), and materials on Tile Maps.)
 
 ## M16 Gameplay systems
 

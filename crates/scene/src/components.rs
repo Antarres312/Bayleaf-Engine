@@ -599,6 +599,10 @@ pub struct Sprite {
     /// width or height of 0 shows all of it. An exported game's sheets of packed images set it.
     #[serde(default)]
     pub region: Region,
+    /// A material graph (`.bmaterial`, version 60) that works out the sprite's colour in place of
+    /// its colour times its image; its Object Color node reads those. Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material: String,
 }
 
 /// A rectangle of an image, in its pixels from its top left.
@@ -698,6 +702,7 @@ impl Default for Sprite {
             overlay: false,
             slices: Slices::default(),
             region: Region::default(),
+            material: String::new(),
         }
     }
 }
@@ -712,6 +717,7 @@ impl SceneComponent for Sprite {
         unit_range("color", &self.color)?;
         file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
         file_field("normal", &self.normal, &["png", "jpg", "jpeg"])?;
+        file_field("material", &self.material, &["bmaterial"])?;
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }

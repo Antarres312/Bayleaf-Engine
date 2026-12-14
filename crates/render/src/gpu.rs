@@ -1744,11 +1744,13 @@ pub fn texture_key(item: &DrawItem) -> TextureKey {
             if image.data {
                 raw |= 1 << slot;
             }
-            // The first image says how the group's images are sampled.
-            if slot == 0 && image.sharp {
-                raw |= SHARP;
-            }
         }
+    }
+    // The first image says how the group's images are sampled; with a material, the first there
+    // is (a sprite whose material reads no image: the sprite's own, in slot 4).
+    let first = if built_in { item.textures.first().and_then(Option::as_ref) } else { item.textures.iter().flatten().next() };
+    if first.is_some_and(|image| image.sharp) {
+        raw |= SHARP;
     }
     (ids, raw)
 }

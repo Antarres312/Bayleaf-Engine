@@ -55,6 +55,8 @@ pub(crate) struct World {
     heightfields: crate::HeightFields,
     /// Scattered things that collide, by object.
     uprights: crate::Uprights,
+    /// Surfaces made for objects elsewhere, by object.
+    surfaces: crate::Surfaces,
 }
 
 fn vector(v: DVec3) -> rp::Vector {
@@ -92,7 +94,7 @@ impl World {
         scene: &Scene,
         gravity: [f64; 3],
         layers: crate::LayerTable,
-        (models, heightfields, uprights): (crate::ColliderModels, crate::HeightFields, crate::Uprights),
+        (models, heightfields, uprights, surfaces): (crate::ColliderModels, crate::HeightFields, crate::Uprights, crate::Surfaces),
     ) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
@@ -115,6 +117,7 @@ impl World {
             models,
             heightfields,
             uprights,
+            surfaces,
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
@@ -185,6 +188,11 @@ impl World {
         if let Some(field) = self.heightfields.get(&id) {
             let settings = fixed(None);
             return Some((settings, pose, scale, heightfield_for(field, scale.abs()), scattered));
+        }
+        // A surface made for it (a bent model) is fixed too, in place of its own Collider.
+        if let Some(surface) = self.surfaces.get(&id) {
+            let shape = Collider { shape: ColliderShape::Mesh, ..Collider::default() };
+            return Some((fixed(None), pose, scale, collider_for(&shape, scale.abs(), Some(&**surface)), scattered));
         }
         let body = scene.get::<RigidBody>(id);
         let collider = scene.get::<Collider>(id);
