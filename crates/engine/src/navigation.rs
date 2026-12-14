@@ -745,6 +745,10 @@ mod imp {
         let lift = if grid.flat { 0.0 } else { 0.03 };
         let corner = |cell: usize, a: f64, b: f64| -> Vec3 {
             let centre = grid.position(cell);
+            if grid.side {
+                // Seen from the side: a strip along the top of what it stands on.
+                return (centre + DVec3::new(a, b * 0.5, 0.0) * grid.cell - origin).as_vec3();
+            }
             let q = grid.plane(centre) + DVec2::new(a, b) * grid.cell;
             (grid.world(q, grid.height_of(centre) + lift) - origin).as_vec3()
         };
@@ -757,7 +761,7 @@ mod imp {
                 out.cells.push([corner(cell, -inset, -inset), corner(cell, inset, -inset), corner(cell, inset, inset), corner(cell, -inset, inset)]);
             }
             for (d, (da, db)) in DIRECTIONS.iter().enumerate() {
-                if grid.neighbour(cell, d).is_none() {
+                if grid.neighbour(cell, d).is_none() && !(grid.side && *db != 0) {
                     let (da, db) = (*da as f64 * 0.5, *db as f64 * 0.5);
                     // The side of the cell facing that way.
                     let (a0, b0, a1, b1) = if da != 0.0 { (da, -0.5, da, 0.5) } else { (-0.5, db, 0.5, db) };

@@ -497,8 +497,14 @@ What a larger 3D scene needs to stay fast and look finished.
   where their edges meet (side by side or overlapping): a cell at the edge of its ground that faces
   its box's side within the agent's radius is joined to the nearest cell of another area just past
   that side, at a height the agent can step to, and agents walk across the strip between the two
-  grounds; links may join areas too. Still to come: 2D navigation for platformers (jumps between
-  ledges).)
+  grounds; links may join areas too. A flat area can be seen from the side (Side View, Jump Height,
+  Jump Distance, scene format 59), as in a platformer: its cells run along X with floors stacked at
+  heights where 2D colliders have room for the agent above, and baking joins ledges by jumps (up as
+  high as Jump Height, across as far as Jump Distance, down from any height) where the agent's body
+  clears what is solid on the way, and up through and down through one-way colliders that face up,
+  which it stands on (`.bnav` version 3 keeps the side view and the jumps; older files still read).
+  Agents arc across those jumps. Still to come: jumps by physics for agents on a Character 2D (now
+  carried across, as across links), and jumps that depend on running speed.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain

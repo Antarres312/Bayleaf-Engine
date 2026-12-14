@@ -107,9 +107,10 @@ pub fn find_path_avoiding(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Li
 /// A place on the grids: the grid, and the cell on it.
 type Place = (usize, usize);
 
-/// A crossing between places that are not side by side on one grid: the link (none when stepping
-/// from one area onto the next), and from where to where.
-type Crossed = (Option<Link>, DVec3, DVec3);
+/// A crossing between places that are not side by side on one grid: how it is crossed and the
+/// link of the scene it is (neither when stepping from one area onto the next; a jump baked into a
+/// grid is no link of the scene), and from where to where.
+type Crossed = (Option<LinkKind>, Option<Link>, DVec3, DVec3);
 
 /// A step of a found way: to a place, across a crossing or not.
 #[derive(Clone, Copy, Debug)]
@@ -120,9 +121,17 @@ struct Step {
 
 type Jumps = HashMap<Place, Vec<(Place, f64, Crossed)>>;
 
-/// The links as ways from place to place: each end's place, its cost the distance across.
+/// The links as ways from place to place: each end's place, its cost the distance across; and the
+/// jumps baked into the grids (seen from the side), as links that are always there.
 fn link_edges(grids: &[NavGrid], links: &[Link]) -> Jumps {
     let mut out: Jumps = HashMap::new();
+    for (g, grid) in grids.iter().enumerate() {
+        for (from, to) in &grid.jumps {
+            let (a, b) = (*from as usize, *to as usize);
+            let (pa, pb) = (grid.position(a), grid.position(b));
+            out.entry((g, a)).or_default().push(((g, b), pa.distance(pb).max(grid.cell), (Some(LinkKind::Jump), None, pa, pb)));
+        }
+    }
     for link in links {
         let (Some(a), Some(b)) = (grid_at(grids, link.from), grid_at(grids, link.to)) else { continue };
         let (Some(ga), Some(gb)) = (grids.get(a.0), grids.get(b.0)) else { continue };
@@ -131,9 +140,9 @@ fn link_edges(grids: &[NavGrid], links: &[Link]) -> Jumps {
         }
         let cost = link.from.distance(link.to).max(ga.cell);
         let (pa, pb) = (ga.onto(a.1, link.from), gb.onto(b.1, link.to));
-        out.entry(a).or_default().push((b, cost, (Some(*link), pa, pb)));
+        out.entry(a).or_default().push((b, cost, (Some(link.kind), Some(*link), pa, pb)));
         if link.both_ways {
-            out.entry(b).or_default().push((a, cost, (Some(*link), pb, pa)));
+            out.entry(b).or_default().push((a, cost, (Some(link.kind), Some(*link), pb, pa)));
         }
     }
     out
@@ -168,15 +177,15 @@ fn joins(grids: &[NavGrid], place: Place) -> Vec<(Place, f64, Crossed)> {
         }
         let probe = here + g.along(DVec2::new(*da as f64, *db as f64)) * (gap + g.agent.radius + g.cell);
         for (h, other) in grids.iter().enumerate() {
-            if h == place.0 || other.flat != g.flat {
+            if h == place.0 || other.flat != g.flat || other.side != g.side {
                 continue;
             }
             let Some(there_cell) = other.nearest(probe, g.agent.radius + 2.0 * g.cell) else { continue };
             let there = other.position(there_cell);
-            if !g.flat && (there.y - here.y).abs() > g.agent.climb.max(other.agent.climb) + g.step.max(other.step) {
+            if g.heights() && (there.y - here.y).abs() > g.agent.climb.max(other.agent.climb) + g.step.max(other.step) {
                 continue;
             }
-            out.push(((h, there_cell), here.distance(there), (None, here, there)));
+            out.push(((h, there_cell), here.distance(there), (None, None, here, there)));
         }
     }
     out
@@ -266,11 +275,11 @@ fn pull(grids: &[NavGrid], steps: &[Step], from: DVec3, to: DVec3, open: &dyn Fn
     let mut stretch: Vec<usize> = Vec::new();
     let mut start_point = from;
     for step in steps {
-        if let Some((via, a, b)) = step.link {
+        if let Some((kind, via, a, b)) = step.link {
             if let Some(grid) = grids.get(area) {
                 straighten(grid, area, &stretch, start_point, a, open, &mut out);
             }
-            out.push(Waypoint { position: b, link: via.map(|l| l.kind), via, area: step.place.0 });
+            out.push(Waypoint { position: b, link: kind, via, area: step.place.0 });
             stretch.clear();
             start_point = b;
             area = step.place.0;

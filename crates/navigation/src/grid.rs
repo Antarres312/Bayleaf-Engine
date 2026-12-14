@@ -44,6 +44,10 @@ pub struct AgentShape {
 pub struct NavGrid {
     /// The XY plane (2D) instead of the ground (XZ, heights along Y).
     pub flat: bool,
+    /// Flat and seen from the side (a platformer): one row of columns along X, each with the
+    /// floors stacked in it at heights along Y, as on the ground; agents walk along the tops of
+    /// things and leap between them by the grid's `jumps`.
+    pub side: bool,
     /// The corner of the grid with the smallest coordinates, in world space. Flat, its Z is the
     /// plane's.
     pub origin: DVec3,
@@ -61,6 +65,9 @@ pub struct NavGrid {
     /// How far the grid is turned about the up axis (Y on the ground, Z flat), in radians, about
     /// the world's origin: the grid's rows and columns run along its own turned axes.
     pub turn: f64,
+    /// Leaps baked between cells, from the first to the second: jumps up to ledges and falls from
+    /// them (seen from the side).
+    pub jumps: Vec<(u32, u32)>,
 }
 
 /// `p` turned about the up axis (Y on the ground, Z flat) by `angle` radians, about the world's
@@ -77,7 +84,12 @@ impl NavGrid {
     /// A grid of no cells over `width` × `depth` columns.
     pub fn empty(flat: bool, origin: DVec3, cell: f64, step: f64, width: u32, depth: u32, agent: AgentShape) -> Self {
         let columns = width as usize * depth as usize;
-        Self { flat, origin, cell, step, width, depth, starts: vec![0; columns + 1], cells: Vec::new(), agent, turn: 0.0 }
+        Self { flat, side: false, origin, cell, step, width, depth, starts: vec![0; columns + 1], cells: Vec::new(), agent, turn: 0.0, jumps: Vec::new() }
+    }
+
+    /// Whether its floors are at heights (on the ground, and seen from the side).
+    pub fn heights(&self) -> bool {
+        !self.flat || self.side
     }
 
     /// A world point (or direction) in the grid's own frame: turned back by [`NavGrid::turn`].
@@ -93,27 +105,39 @@ impl NavGrid {
     /// The point `p` on the grid's plane: its first and second coordinates there, along the grid's
     /// own axes.
     pub fn plane(&self, p: DVec3) -> DVec2 {
+        if self.side {
+            return DVec2::new(p.x, 0.0);
+        }
         let p = self.frame(p);
         if self.flat { DVec2::new(p.x, p.y) } else { DVec2::new(p.x, p.z) }
     }
 
-    /// The height of `p` above the plane (Y on the ground; 0 flat).
+    /// The height of `p` above the plane (Y on the ground and seen from the side; 0 flat).
     pub fn height_of(&self, p: DVec3) -> f64 {
-        if self.flat { 0.0 } else { p.y }
+        if self.heights() { p.y } else { 0.0 }
     }
 
     /// The world point at plane coordinates `q` and height `h`.
     pub fn world(&self, q: DVec2, h: f64) -> DVec3 {
+        if self.side {
+            return DVec3::new(q.x, h, self.origin.z);
+        }
         self.unframe(if self.flat { DVec3::new(q.x, q.y, self.origin.z) } else { DVec3::new(q.x, h, q.y) })
     }
 
     /// A direction or velocity across the plane `q`, in world space.
     pub fn along(&self, q: DVec2) -> DVec3 {
+        if self.side {
+            return DVec3::new(q.x, 0.0, 0.0);
+        }
         self.unframe(if self.flat { DVec3::new(q.x, q.y, 0.0) } else { DVec3::new(q.x, 0.0, q.y) })
     }
 
     /// `p` moved across the plane to the plane point `q`, keeping its height (flat, its Z).
     fn at_plane(&self, p: DVec3, q: DVec2) -> DVec3 {
+        if self.side {
+            return DVec3::new(q.x, p.y, p.z);
+        }
         let f = self.frame(p);
         self.unframe(if self.flat { DVec3::new(q.x, q.y, f.z) } else { DVec3::new(q.x, f.y, q.y) })
     }
@@ -180,15 +204,15 @@ impl NavGrid {
         self.world(q, self.floor(cell))
     }
 
-    /// The height of a cell's floor in world units (0 flat).
+    /// The height of a cell's floor in world units (0 flat, not seen from the side).
     pub fn floor(&self, cell: usize) -> f64 {
-        if self.flat { 0.0 } else { self.origin.y + self.cells.get(cell).map_or(0.0, |c| f64::from(c.y) * self.step) }
+        if !self.heights() { 0.0 } else { self.origin.y + self.cells.get(cell).map_or(0.0, |c| f64::from(c.y) * self.step) }
     }
 
     /// The point `p` moved onto the floor of `cell`, keeping where it is across the plane (flat, `p`
     /// itself: it keeps its own Z).
     pub fn on_floor(&self, cell: usize, p: DVec3) -> DVec3 {
-        if self.flat { p } else { DVec3::new(p.x, self.floor(cell), p.z) }
+        if self.heights() { DVec3::new(p.x, self.floor(cell), p.z) } else { p }
     }
 
     /// Whether `p` is over the column of `cell`.
@@ -334,7 +358,9 @@ fn ring_columns(a: i64, b: i64, ring: i64) -> Vec<(i64, i64)> {
 /// The file's first bytes, and the version of its layout.
 const MAGIC: &[u8; 4] = b"BNAV";
 /// Version 2 added the turn about the up axis (after the agent); version 1 files read as not turned.
-const FILE_VERSION: u32 = 2;
+/// Version 3 keeps seen from the side as the flat word's second bit, and the baked jumps after the
+/// cells (a count, then each jump's two cells); older files have neither.
+const FILE_VERSION: u32 = 3;
 /// What a file holds before its columns.
 const HEADER: usize = 4 + 4 + 4 + 8 * 3 + 8 * 2 + 4 * 2 + 8 * 3 + 8 + 4;
 
@@ -344,7 +370,7 @@ impl NavGrid {
         let mut out = Vec::with_capacity(HEADER + self.starts.len() * 4 + self.cells.len() * 10);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&FILE_VERSION.to_le_bytes());
-        out.extend_from_slice(&u32::from(self.flat).to_le_bytes());
+        out.extend_from_slice(&(u32::from(self.flat) | (u32::from(self.side) << 1)).to_le_bytes());
         for v in [self.origin.x, self.origin.y, self.origin.z, self.cell, self.step] {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -362,6 +388,11 @@ impl NavGrid {
             out.extend_from_slice(&cell.y.to_le_bytes());
             out.extend_from_slice(&cell.links);
         }
+        out.extend_from_slice(&(self.jumps.len() as u32).to_le_bytes());
+        for (from, to) in &self.jumps {
+            out.extend_from_slice(&from.to_le_bytes());
+            out.extend_from_slice(&to.to_le_bytes());
+        }
         out
     }
 
@@ -375,7 +406,8 @@ impl NavGrid {
         if !(1..=FILE_VERSION).contains(&version) {
             return Err(format!("baked navigation version {version} is not known (this engine reads {FILE_VERSION}); bake it again"));
         }
-        let flat = r.u32()? != 0;
+        let kind = r.u32()?;
+        let (flat, side) = if version >= 3 { (kind & 1 != 0, kind & 2 != 0) } else { (kind != 0, false) };
         let origin = DVec3::new(r.f64()?, r.f64()?, r.f64()?);
         let (cell, step) = (r.f64()?, r.f64()?);
         let (width, depth) = (r.u32()?, r.u32()?);
@@ -393,11 +425,14 @@ impl NavGrid {
         if columns > MAX_COLUMNS || count > MAX_CELLS {
             return Err("the baked navigation is larger than the engine reads".to_owned());
         }
-        if (bytes.len() - r.at) as u64 != columns * 2 + count as u64 * 6 {
+        let body = columns * 2 + count as u64 * 6;
+        let left = (bytes.len() - r.at) as u64;
+        if (version < 3 && left != body) || (version >= 3 && left < body + 4) {
             return Err("the baked navigation's size does not match its grid".to_owned());
         }
         let mut grid = Self::empty(flat, origin, cell, step, width, depth, agent);
         grid.turn = turn;
+        grid.side = side && flat;
         let mut total = 0u32;
         for column in 0..columns as usize {
             total = total.checked_add(u32::from(r.u16()?)).ok_or("too many cells")?;
@@ -412,6 +447,20 @@ impl NavGrid {
                 let y = r.u16()?;
                 let links = r.take(4)?;
                 grid.cells.push(Cell { column, y, links: [links[0], links[1], links[2], links[3]] });
+            }
+        }
+        if version >= 3 {
+            let jumps = r.u32()? as usize;
+            if (bytes.len() - r.at) as u64 != jumps as u64 * 8 {
+                return Err("the baked navigation's jumps do not match its size".to_owned());
+            }
+            grid.jumps.reserve(jumps);
+            for _ in 0..jumps {
+                let (from, to) = (r.u32()?, r.u32()?);
+                if from as usize >= count || to as usize >= count {
+                    return Err("the baked navigation has a jump to a cell it does not have".to_owned());
+                }
+                grid.jumps.push((from, to));
             }
         }
         if r.at != bytes.len() {

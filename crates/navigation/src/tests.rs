@@ -6,7 +6,18 @@ use crate::grid::NavGrid;
 use crate::path::{Link, LinkKind, find_path, length};
 
 fn settings() -> BakeSettings {
-    BakeSettings { flat: false, agent_radius: 0.4, agent_height: 1.8, max_slope: 40.0, step_height: 0.35, cell_size: 0.2, turn: 0.0 }
+    BakeSettings {
+        flat: false,
+        agent_radius: 0.4,
+        agent_height: 1.8,
+        max_slope: 40.0,
+        step_height: 0.35,
+        cell_size: 0.2,
+        turn: 0.0,
+        side: false,
+        jump_height: 2.0,
+        jump_distance: 3.0,
+    }
 }
 
 /// A box's triangles, from its centre and half size, turned about X by `tilt` degrees.
@@ -20,7 +31,7 @@ fn floor_20() -> Vec<[DVec3; 3]> {
 }
 
 fn baked(triangles: Vec<[DVec3; 3]>, s: &BakeSettings) -> NavGrid {
-    bake(s, DVec3::new(-10.0, -1.0, -10.0), DVec3::new(10.0, 5.0, 10.0), &Geometry { triangles, shapes: Vec::new() }).unwrap()
+    bake(s, DVec3::new(-10.0, -1.0, -10.0), DVec3::new(10.0, 5.0, 10.0), &Geometry { triangles, ..Geometry::default() }).unwrap()
 }
 
 /// How far the plane point `p` is inside the rectangle from `lo` to `hi` (0 or less: outside).
@@ -120,7 +131,7 @@ fn a_link_joins_ground_baking_left_apart_and_a_path_crosses_it() {
 fn flat_ground_goes_around_2d_colliders() {
     let s = BakeSettings { flat: true, ..settings() };
     let wall = Shape2::Polygon(vec![DVec2::new(-6.0, -0.25), DVec2::new(6.0, -0.25), DVec2::new(6.0, 0.25), DVec2::new(-6.0, 0.25)]);
-    let geometry = Geometry { triangles: Vec::new(), shapes: vec![wall, Shape2::Circle(DVec2::new(8.0, 0.0), 0.5)] };
+    let geometry = Geometry { shapes: vec![wall, Shape2::Circle(DVec2::new(8.0, 0.0), 0.5)], ..Geometry::default() };
     let grid = bake(&s, DVec3::new(-10.0, -10.0, 0.0), DVec3::new(10.0, 10.0, 1.0), &geometry).unwrap();
     let path = find_path(std::slice::from_ref(&grid), DVec3::new(0.0, -5.0, 0.0), DVec3::new(0.0, 5.0, 0.0), &[]).expect("a way round");
     let flat: Vec<DVec2> = path.iter().map(|w| w.position.truncate()).collect();
@@ -488,6 +499,8 @@ fn a_turned_area_bakes_the_ground_inside_its_turned_box() {
     // The turn follows the agent: magic, version, flat, origin, cell, step, width, depth, agent.
     let at = 4 + 4 + 4 + 8 * 3 + 8 * 2 + 4 * 2 + 8 * 3;
     old.drain(at..at + 8);
+    // Nor did it have the count of jumps at the end (none here).
+    old.truncate(old.len() - 4);
     let read = NavGrid::from_bytes(&old).unwrap();
     assert_eq!(read.turn, 0.0);
     assert_eq!(read.cells, grid.cells);
@@ -587,7 +600,7 @@ fn a_path_goes_from_one_area_onto_the_next_where_their_edges_meet() {
     // third far off that meets neither.
     let mut tris = floor_20();
     tris.extend(block(DVec3::new(5.0, 0.1, 0.0), DVec3::new(5.0, 0.1, 10.0), 0.0));
-    let geometry = Geometry { triangles: tris, shapes: Vec::new() };
+    let geometry = Geometry { triangles: tris, ..Geometry::default() };
     let west = bake(&settings(), DVec3::new(-10.0, -1.0, -10.0), DVec3::new(0.0, 5.0, 10.0), &geometry).unwrap();
     let east = bake(&settings(), DVec3::new(0.0, -1.0, -10.0), DVec3::new(10.0, 5.0, 10.0), &geometry).unwrap();
     let grids = [west, east];
@@ -613,4 +626,104 @@ fn a_path_goes_from_one_area_onto_the_next_where_their_edges_meet() {
     }
     assert_eq!(crowd.agents[&1].status, Status::Arrived);
     assert!(crowd.agents[&1].position.distance(to) < 0.3, "{}", crowd.agents[&1].position);
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Shape2 {
+    Shape2::Polygon(vec![DVec2::new(x0, y0), DVec2::new(x1, y0), DVec2::new(x1, y1), DVec2::new(x0, y1)])
+}
+
+/// A level seen from the side: ground along y 0, a raised block (top 1.5) on the right, a high
+/// ledge (top 3.5) on the left out of reach from the ground, and a one-way platform (top 1.8)
+/// beside it that it can be jumped to from.
+fn platformer(jump_height: f64) -> NavGrid {
+    let s = BakeSettings { flat: true, side: true, jump_height, jump_distance: 3.0, ..settings() };
+    let geometry = Geometry {
+        shapes: vec![rect(-10.0, -1.0, 10.0, 0.0), rect(2.0, 0.0, 6.0, 1.5), rect(-10.0, 3.0, -7.0, 3.5)],
+        one_way: vec![rect(-7.0, 1.6, -2.0, 1.8)],
+        ..Geometry::default()
+    };
+    bake(&s, DVec3::new(-10.0, -1.0, -1.0), DVec3::new(10.0, 6.0, 1.0), &geometry).unwrap()
+}
+
+#[test]
+fn seen_from_the_side_agents_walk_on_top_of_things_and_jump_between_ledges() {
+    let grid = platformer(2.0);
+    assert!(grid.side && !grid.jumps.is_empty());
+    let grids = [grid];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    // Up onto the raised block: higher than a step, so only by a jump.
+    let up = find_path(&grids, on(8.0, 0.0), on(4.0, 1.5), &[]).expect("a jump up onto the block");
+    assert!(up.iter().any(|w| w.link == Some(LinkKind::Jump)));
+    assert!((up.last().unwrap().position.y - 1.5).abs() < 0.11, "{up:?}");
+    // The high ledge: from the ground to the one-way platform, then up to the ledge.
+    let high = find_path(&grids, on(8.0, 0.0), on(-8.5, 3.5), &[]).expect("by the one-way platform");
+    assert!(high.iter().filter(|w| w.link == Some(LinkKind::Jump)).count() >= 2, "{high:?}");
+    assert!(high.last().unwrap().position.distance(on(-8.5, 3.5)) < 0.3);
+    // Every corner on the ground is on a floor, not inside something solid.
+    assert!(high.iter().all(|w| w.position.y > -0.05));
+    // Through the one-way platform: straight up from under it and straight down from on it.
+    let through_up = find_path(&grids, on(-4.0, 0.0), on(-4.0, 1.8), &[]).unwrap();
+    let through_down = find_path(&grids, on(-4.0, 1.8), on(-4.0, 0.0), &[]).unwrap();
+    assert!(length(&through_up) < 2.5 && length(&through_down) < 2.5, "{through_up:?} {through_down:?}");
+    // Jumping lower, the block and the ledges are out of reach.
+    let low = [platformer(1.0)];
+    for to in [on(4.0, 1.5), on(-8.5, 3.5)] {
+        assert!(find_path(&low, on(8.0, 0.0), to, &[]).is_none_or(|p| p.last().unwrap().position.distance(to) > 1.0), "{to}");
+    }
+
+    // An agent goes the whole way: walking, jumping and landing on each ledge.
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, on(8.0, 0.0));
+    assert!(crowd.move_to(1, on(-8.5, 3.5), &grids, &[]));
+    let mut lowest = f64::INFINITY;
+    for _ in 0..(20 * 60) {
+        crowd.step(&grids, 1.0 / 60.0);
+        lowest = lowest.min(crowd.agents[&1].position.y);
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(crowd.agents[&1].position.distance(on(-8.5, 3.5)) < 0.3, "{}", crowd.agents[&1].position);
+    assert!(lowest > -0.05, "it never sank into the ground: {lowest}");
+}
+
+#[test]
+fn a_side_view_file_keeps_its_jumps_and_older_files_still_read() {
+    let grid = platformer(2.0);
+    let bytes = grid.to_bytes();
+    assert_eq!(NavGrid::from_bytes(&bytes).unwrap(), grid);
+    // A jump to a cell it does not have, or a cut-off list of jumps, is refused.
+    let mut wrong = bytes.clone();
+    let n = wrong.len();
+    wrong[n - 4..].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(NavGrid::from_bytes(&wrong).is_err());
+    assert!(NavGrid::from_bytes(&bytes[..n - 3]).is_err());
+    // Version 2 had no side view and no jumps: a grid from above reads back as it was.
+    let from_above = baked(floor_20(), &settings());
+    let mut old = from_above.to_bytes();
+    old[4..8].copy_from_slice(&2u32.to_le_bytes());
+    old.truncate(old.len() - 4);
+    let read = NavGrid::from_bytes(&old).unwrap();
+    assert!(!read.side && read.jumps.is_empty());
+    assert_eq!(read, from_above);
+}
+
+#[test]
+fn a_side_view_area_takes_its_settings_from_the_scene_and_one_way_colliders_facing_up_as_stood_on() {
+    use bayleaf_scene::components::{Collider2d, NavigationArea, Transform};
+    let mut scene = bayleaf_scene::Scene::new();
+    let area_id = scene.create_object(None, "Area").unwrap();
+    scene.set(area_id, NavigationArea { flat: true, side_view: true, jump_height: 1.25, size: [20.0, 8.0, 2.0], ..NavigationArea::default() }).unwrap();
+    let mut add = |name: &str, y: f64, c: Collider2d| {
+        let id = scene.create_object(None, name).unwrap();
+        scene.set(id, Transform { position: [0.0, y, 0.0], ..Transform::default() }).unwrap();
+        scene.set(id, c).unwrap();
+    };
+    add("Ground", -3.5, Collider2d { size: [20.0, 1.0], ..Collider2d::default() });
+    add("Ledge", 0.0, Collider2d { size: [4.0, 0.2], one_way: true, ..Collider2d::default() });
+    add("Wall", 0.0, Collider2d { size: [0.5, 4.0], one_way: true, one_way_angle: 90.0, ..Collider2d::default() });
+    let area = crate::gather::areas(&scene).remove(0);
+    assert!(area.settings.side && area.settings.jump_height == 1.25);
+    let geometry = crate::gather::geometry(&scene, &area, &Default::default());
+    // The ledge is stood on and passed through; one solid only from its side is in the way.
+    assert_eq!((geometry.shapes.len(), geometry.one_way.len()), (2, 1));
 }

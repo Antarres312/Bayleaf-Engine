@@ -2672,6 +2672,14 @@ pub struct NavigationArea {
     pub size: [f32; 3],
     /// Bakes the XY plane from 2D colliders instead of the ground from 3D colliders.
     pub flat: bool,
+    /// Flat, sees the XY plane from the side, with Y up (version 59): agents walk along the tops of
+    /// 2D colliders (one-way ones too, which they can also jump up through and drop down through)
+    /// and jump between ledges, as in a platformer.
+    pub side_view: bool,
+    /// Seen from the side, how high agents jump, in world units.
+    pub jump_height: f32,
+    /// Seen from the side, how far across agents jump or drop from a ledge, in world units.
+    pub jump_distance: f32,
     /// How far from walls and edges the agents' centres stay, in world units.
     pub agent_radius: f32,
     /// How much room above the ground the agents need, in world units (not used flat).
@@ -2693,6 +2701,9 @@ impl Default for NavigationArea {
         Self {
             size: [20.0, 6.0, 20.0],
             flat: false,
+            side_view: false,
+            jump_height: 2.0,
+            jump_distance: 3.0,
             agent_radius: 0.4,
             agent_height: 1.8,
             max_slope: 40.0,
@@ -2728,6 +2739,9 @@ impl SceneComponent for NavigationArea {
         }
         if !(self.cell_size.is_finite() && (0.01..=10.0).contains(&self.cell_size)) {
             return Err("cell size must be between 0.01 and 10".to_owned());
+        }
+        if ![self.jump_height, self.jump_distance].iter().all(|v| v.is_finite() && (0.0..=100.0).contains(v)) {
+            return Err("jump height and distance must be between 0 and 100".to_owned());
         }
         Ok(())
     }

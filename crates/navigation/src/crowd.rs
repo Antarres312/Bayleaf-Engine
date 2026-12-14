@@ -227,7 +227,7 @@ impl<K: Ord + Copy> Crowd<K> {
             // Mid-leap: the new way starts where it lands.
             return match path::find_path_avoiding(grids, c.to, to, links, obstacles) {
                 Some(found) => {
-                    agent.path = vec![Waypoint::on_ground(c.from, c.area), Waypoint { position: c.to, link: c.via.map(|l| l.kind), via: c.via, area: c.area }];
+                    agent.path = vec![Waypoint::on_ground(c.from, c.area), Waypoint { position: c.to, link: Some(c.kind), via: c.via, area: c.area }];
                     agent.path.extend(found.into_iter().skip(1));
                     agent.status = Status::Moving;
                     true
@@ -447,7 +447,7 @@ fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64, shut: &[HashSet<usize>
             return;
         }
         let mut at = agent.position + grid.along(moved);
-        if !grid.flat {
+        if grid.heights() {
             // `left` is more than the step, so not 0.
             at.y += (start.position.y - agent.position.y) * moved.length() / left;
         }
@@ -495,8 +495,8 @@ fn cross(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
     let Some(mut c) = agent.crossing else { return };
     c.done = (c.done + dt / c.seconds).min(1.0);
     let mut at = c.from.lerp(c.to, c.done);
-    let flat = agent.grid.and_then(|(g, _)| grids.get(g)).is_some_and(|g| g.flat);
-    if c.kind == LinkKind::Jump && !flat {
+    let level = agent.grid.and_then(|(g, _)| grids.get(g)).is_some_and(|g| !g.heights());
+    if c.kind == LinkKind::Jump && !level {
         let rise = 0.25 * c.from.distance(c.to) + 0.5 * (c.to.y - c.from.y).abs();
         at.y += 4.0 * rise * c.done * (1.0 - c.done);
     }

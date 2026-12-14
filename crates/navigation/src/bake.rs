@@ -13,6 +13,13 @@
 //! Flat (2D) is the same grid on the XY plane with one floor per column: a column is blocked where
 //! its middle is within half a cell of a 2D collider, every open column joins its open neighbours,
 //! and the same wearing back keeps the agent's radius from what is in the way.
+//!
+//! Seen from the side (a platformer) the grid is one row of columns along X, each sampled up its
+//! middle in steps: a floor is where solid space (or a one-way shape facing up) has room for the
+//! agent above it, and floors side by side join as on the ground. Ledges are then joined by jumps:
+//! from the end of a ledge across to the floors within Jump Distance (down any way, up as high as
+//! Jump Height), and up through or down through one-way shapes, wherever the agent's body clears
+//! what is solid on the way (going up first, or across first when it drops).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -33,6 +40,11 @@ pub struct BakeSettings {
     pub cell_size: f64,
     /// How far the area is turned about the up axis (Y on the ground, Z flat), in radians.
     pub turn: f64,
+    /// Flat and seen from the side, Y up (not turned).
+    pub side: bool,
+    /// Seen from the side, how high and how far across agents jump, in world units.
+    pub jump_height: f64,
+    pub jump_distance: f64,
 }
 
 /// A 2D shape in the way, on the XY plane.
@@ -99,6 +111,9 @@ fn polygon_distance(p: DVec2, points: &[DVec2]) -> f64 {
 pub struct Geometry {
     pub triangles: Vec<[DVec3; 3]>,
     pub shapes: Vec<Shape2>,
+    /// 2D shapes solid only from above (one-way, facing up): seen from the side agents stand on
+    /// them and pass through them otherwise; from above they are in the way as other shapes are.
+    pub one_way: Vec<Shape2>,
 }
 
 /// A run of solid space in a column, in steps of the cell height, walkable on top or not.
@@ -118,6 +133,9 @@ pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry
         return Err("the area's size and cell size must be numbers above 0".to_owned());
     }
     let size = max - min;
+    if settings.flat && settings.side {
+        return bake_side(settings, min, max, geometry);
+    }
     let (along_a, along_b) = if settings.flat { (size.x, size.y) } else { (size.x, size.z) };
     let width = (along_a / cell).ceil().max(1.0);
     let depth = (along_b / cell).ceil().max(1.0);
@@ -137,7 +155,7 @@ pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry
     grid.turn = settings.turn;
     grid.origin = grid.unframe(corner);
     let floors = if settings.flat {
-        let shapes: Vec<Shape2> = geometry.shapes.iter().map(|s| s.framed(&grid)).collect();
+        let shapes: Vec<Shape2> = geometry.shapes.iter().chain(&geometry.one_way).map(|s| s.framed(&grid)).collect();
         flat_floors(&grid, &shapes)
     } else {
         let triangles: Vec<[DVec3; 3]> = geometry.triangles.iter().map(|t| t.map(|p| grid.frame(p))).collect();
@@ -147,6 +165,153 @@ pub fn bake(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry
     let kept = wear(&grid, &floors, &joined, settings.agent_radius);
     compact(&mut grid, &floors, &joined, &kept)?;
     Ok(grid)
+}
+
+/// Bakes an area seen from the side: one row of columns along X, floors stacked up each.
+fn bake_side(settings: &BakeSettings, min: DVec3, max: DVec3, geometry: &Geometry) -> Result<NavGrid, String> {
+    let cell = settings.cell_size;
+    let size = max - min;
+    let width = (size.x / cell).ceil().max(1.0);
+    if width > MAX_COLUMNS as f64 {
+        return Err(format!("the area is {width} cells across, more than {MAX_COLUMNS}: make the cells larger or the area smaller"));
+    }
+    let step = (cell * 0.5).min((settings.step_height * 0.5).max(0.01));
+    let top = (size.y / step).ceil();
+    if top > f64::from(u16::MAX) - 1.0 {
+        return Err("the area is too tall for its cell size: make it lower or the cells larger".to_owned());
+    }
+    let agent = AgentShape { radius: settings.agent_radius, height: settings.agent_height, climb: settings.step_height };
+    let mut grid = NavGrid::empty(true, DVec3::new(min.x, min.y, (min.z + max.z) * 0.5), cell, step, width as u32, 1, agent);
+    grid.side = true;
+    let room = (settings.agent_height / step).ceil() as i32;
+    let solid = Solid::new(&geometry.shapes);
+    let thin = Solid::new(&geometry.one_way);
+    let mut floors: Floors = Vec::with_capacity(width as usize);
+    let mut on_thin: Vec<Vec<bool>> = Vec::with_capacity(width as usize);
+    for a in 0..width as u32 {
+        let x = min.x + (f64::from(a) + 0.5) * cell;
+        let at = |k: i32| min.y + (f64::from(k) + 0.5) * step;
+        let hard: Vec<bool> = (0..top as i32).map(|k| solid.at(DVec2::new(x, at(k)))).collect();
+        let soft: Vec<bool> = (0..top as i32).map(|k| thin.at(DVec2::new(x, at(k)))).collect();
+        let (mut column, mut thins) = (Vec::new(), Vec::new());
+        for k in 1..top as i32 {
+            let (below, here) = (k as usize - 1, k as usize);
+            if hard[here] || soft[here] || !(hard[below] || soft[below]) {
+                continue;
+            }
+            let ceiling = (here..hard.len()).find(|i| hard[*i]).map_or(i32::MAX, |i| i as i32);
+            if ceiling.saturating_sub(k) >= room {
+                column.push((k, ceiling));
+                thins.push(!hard[below]);
+            }
+        }
+        floors.push(column);
+        on_thin.push(thins);
+    }
+    let joined = join(&grid, &floors, settings);
+    let kept = wear(&grid, &floors, &joined, settings.agent_radius);
+    compact(&mut grid, &floors, &joined, &kept)?;
+    let thin_cells: Vec<bool> = on_thin.iter().zip(&kept).flat_map(|(t, k)| t.iter().zip(k).filter(|(_, k)| **k).map(|(t, _)| *t)).collect();
+    grid.jumps = side_jumps(&grid, settings, &solid, &thin_cells);
+    Ok(grid)
+}
+
+/// Shapes looked up by where they are along X.
+struct Solid<'a> {
+    shapes: Vec<(f64, f64, &'a Shape2)>,
+}
+
+impl<'a> Solid<'a> {
+    fn new(shapes: &'a [Shape2]) -> Self {
+        Self {
+            shapes: shapes
+                .iter()
+                .filter_map(|s| {
+                    let (lo, hi) = s.bounds();
+                    (lo.is_finite() && hi.is_finite()).then_some((lo.x, hi.x, s))
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether `p` is inside a shape.
+    fn at(&self, p: DVec2) -> bool {
+        self.shapes.iter().any(|(lo, hi, s)| *lo <= p.x && p.x <= *hi && s.distance(p) <= 0.0)
+    }
+
+    /// Whether an agent `height` tall goes from feet at `a` to feet at `b` in a straight line
+    /// without its body (its middle up from a little over its feet to its head) going into a shape.
+    fn clear(&self, a: DVec2, b: DVec2, height: f64, spacing: f64) -> bool {
+        let samples = ((b - a).length() / spacing.max(1e-3)).ceil().clamp(1.0, 4096.0) as usize;
+        (0..=samples).all(|i| {
+            let p = a.lerp(b, i as f64 / samples as f64);
+            [0.15, 0.5, 0.9].iter().all(|f| !self.at(p + DVec2::new(0.0, height * f)))
+        })
+    }
+}
+
+/// The jumps of a grid seen from the side: from each end of a ledge across to the floors within
+/// Jump Distance beyond it (and back up where that is no higher than Jump Height), and from a
+/// floor up through a one-way shape above it and down through one it stands on.
+fn side_jumps(grid: &NavGrid, settings: &BakeSettings, solid: &Solid, thin: &[bool]) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let climb = settings.step_height;
+    let feet = |c: usize| {
+        let p = grid.position(c);
+        DVec2::new(p.x, p.y)
+    };
+    let mut add = |from: usize, to: usize, out: &mut Vec<(u32, u32)>| {
+        if from != to && seen.insert((from, to)) {
+            out.push((from as u32, to as u32));
+        }
+    };
+    // The way the body goes: up first and then across when it lands higher, across first and then
+    // down when it lands lower.
+    let way_clear = |from: usize, to: usize| {
+        let (a, b) = (feet(from), feet(to));
+        let corner = if b.y >= a.y { DVec2::new(a.x, b.y) } else { DVec2::new(b.x, a.y) };
+        let lift = DVec2::new(0.0, grid.step);
+        solid.clear(a + lift, corner + lift, settings.agent_height, grid.cell * 0.5)
+            && solid.clear(corner + lift, b + lift, settings.agent_height, grid.cell * 0.5)
+    };
+    let reach = (settings.jump_distance / grid.cell).floor().max(1.0) as i64;
+    for from in 0..grid.cells.len() {
+        let Some(cell) = grid.cells.get(from) else { continue };
+        let (a, _) = grid.coords(cell.column);
+        let here = feet(from);
+        for (d, (da, _)) in DIRECTIONS.iter().enumerate() {
+            if *da == 0 || grid.neighbour(from, d).is_some() {
+                continue;
+            }
+            // The end of a ledge facing `da`: the floors of the columns beyond.
+            for k in 1..=reach {
+                let Some(column) = grid.column(a + da * k, 0) else { break };
+                for to in grid.column_cells(column) {
+                    let rise = feet(to).y - here.y;
+                    if rise > settings.jump_height || (k == 1 && rise.abs() <= climb) || !way_clear(from, to) {
+                        continue;
+                    }
+                    add(from, to, &mut out);
+                    if -rise <= settings.jump_height {
+                        add(to, from, &mut out);
+                    }
+                }
+            }
+        }
+        // Through one-way shapes: down from one it stands on, up to one above.
+        let below = grid.column_cells(cell.column).filter(|c| feet(*c).y < here.y).max_by(|p, q| feet(*p).y.total_cmp(&feet(*q).y));
+        if let Some(below) = below
+            && thin.get(from).copied().unwrap_or(false)
+            && way_clear(from, below)
+        {
+            add(from, below, &mut out);
+            if here.y - feet(below).y <= settings.jump_height {
+                add(below, from, &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// Each column's floors: the height of each, in steps, and the room above it.
@@ -295,8 +460,9 @@ fn add_span(column: &mut Vec<Span>, mut new: Span, merge: i32) {
 
 /// For each floor, the floor of each neighbouring column it joins (its place there), or [`NONE`].
 fn join(grid: &NavGrid, floors: &Floors, settings: &BakeSettings) -> Vec<Vec<[u8; 4]>> {
-    let climb = if settings.flat { 0 } else { (settings.step_height / grid.step).floor() as i32 };
-    let room = if settings.flat { 0 } else { (settings.agent_height / grid.step).ceil() as i32 };
+    let heights = !settings.flat || settings.side;
+    let climb = if heights { (settings.step_height / grid.step).floor() as i32 } else { 0 };
+    let room = if heights { (settings.agent_height / grid.step).ceil() as i32 } else { 0 };
     floors
         .iter()
         .enumerate()
@@ -341,9 +507,11 @@ fn wear(grid: &NavGrid, floors: &Floors, joined: &[Vec<[u8; 4]>], radius: f64) -
         Some((grid.column(a + da, b + db)? as usize, usize::from(link)))
     };
     let mut queue = BinaryHeap::new();
+    // Seen from the side only the ways along the row are edges: there are none across it.
+    let edge = |l: &[u8; 4]| if grid.side { l[0] == NONE || l[2] == NONE } else { l.contains(&NONE) };
     for (column, links) in joined.iter().enumerate() {
         for (layer, l) in links.iter().enumerate() {
-            if l.contains(&NONE) {
+            if edge(l) {
                 distance[column][layer] = 0;
                 queue.push(Reverse((0u32, column, layer)));
             }

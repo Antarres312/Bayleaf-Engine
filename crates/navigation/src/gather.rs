@@ -52,6 +52,9 @@ fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
         step_height: f64::from(area.step_height),
         cell_size: f64::from(area.cell_size),
         turn,
+        side: area.flat && area.side_view,
+        jump_height: f64::from(area.jump_height),
+        jump_distance: f64::from(area.jump_distance),
     };
     PlacedArea { id, min: centre - half, max: centre + half, settings, area: area.clone() }
 }
@@ -108,7 +111,10 @@ pub fn geometry(scene: &Scene, area: &PlacedArea, sources: &Sources) -> Geometry
         }
         if area.settings.flat {
             if let Some(c) = scene.get::<Collider2d>(id).filter(|c| !c.trigger) {
-                out.shapes.push(shape_2d(c, world));
+                // One-way and facing up (within about 45 degrees): stood on, passed through.
+                let side = c.solid_side();
+                let up = world.transform_vector3(DVec3::new(side[0], side[1], 0.0)).normalize_or_zero();
+                if c.one_way && up.y > 0.7 { out.one_way.push(shape_2d(c, world)) } else { out.shapes.push(shape_2d(c, world)) }
             }
             if let Some(map) = scene.get::<TileMap>(id)
                 && let Some(set) = sources.tile_sets.get(&map.tile_set)
