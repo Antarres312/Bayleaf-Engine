@@ -68,6 +68,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"resolution": u32::MAX, "size": [-1, 0], "height": f64::NAN, "path": "../../outside.bterrain"}),
         json!({"id": real, "path": "../../outside.png"}),
         json!({"id": real, "path": "C:/Windows/heights.png"}),
+        json!({"id": real, "tiles": u32::MAX}),
+        json!({"id": real, "tiles": 0, "folder": "../../outside"}),
         json!({"id": real, "tool": "cutHole", "points": [[f64::MAX, f64::MIN]], "radius": -1, "strength": 2}),
         json!({"id": real, "layer": 0, "points": [[0, 0, 0]], "radius": 1e9, "count": 1000, "onto": "everything"}),
         json!({"id": real, "layer": 0, "points": [[f64::MAX, 0, f64::MIN]], "radius": 1, "onto": "surfaces"}),

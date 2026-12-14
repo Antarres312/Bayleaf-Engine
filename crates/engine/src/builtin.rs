@@ -89,10 +89,14 @@ fn restore(session: &mut Session, snapshot: Snapshot) -> Result<Snapshot, Comman
         }
         Snapshot::Timeline(_) => crate::timeline_cmds::restore(session, &snapshot),
         #[cfg(feature = "terrain")]
-        Snapshot::Terrain(path, bytes) => {
-            let current = crate::terrain_cmds::put_back(session, &path, &bytes)?;
+        Snapshot::Terrain(maps) => {
+            let mut current = Vec::with_capacity(maps.len());
+            for (path, bytes) in maps {
+                let now = crate::terrain_cmds::put_back(session, &path, &bytes)?;
+                current.push((path, now));
+            }
             session.dirty = true;
-            Ok(Snapshot::Terrain(path, current))
+            Ok(Snapshot::Terrain(current))
         }
     }
 }

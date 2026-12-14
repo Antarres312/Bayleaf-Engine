@@ -416,3 +416,79 @@ fn navigation_walks_a_terrains_ground_round_its_hole() {
     assert!(round["length"].as_f64().unwrap() > 19.0, "round the hole, not across it: {round}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The id of the object named `name`.
+fn named(session: &Session, name: &str) -> Option<String> {
+    let scene = session.scene();
+    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some(name)).map(|id| id.to_string())
+}
+
+/// Splits the session's Terrain (64 by 64, centred on the world's middle) into 2 by 2 tiles of 32.
+fn split_in_four(registry: &CommandRegistry, session: &mut Session, id: &str) -> Value {
+    let split = registry.execute(session, "terrain.split", &json!({"id": id, "tiles": 2})).unwrap();
+    assert_eq!(split["tiles"].as_array().unwrap().len(), 4, "{split}");
+    split
+}
+
+#[test]
+fn a_terrain_split_into_tiles_keeps_its_ground_and_a_stroke_across_a_seam_leaves_no_gap() {
+    let (registry, mut session, dir, id) = terrain_session("tiles");
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "raise", "points": [[-6, -8]], "radius": 10, "strength": 4})).unwrap();
+    let before = height_at(&registry, &mut session, &id, -6.0, -8.0);
+    assert!(registry.execute(&mut session, "terrain.split", &json!({"id": id, "tiles": 3})).is_err(), "64 cells do not split in 3");
+    split_in_four(&registry, &mut session, &id);
+    assert!(dir.join("level-terrain-tile-1-0.bterrain").is_file());
+    assert!(registry.execute(&mut session, "terrain.get", &json!({"id": id})).is_err(), "the object keeps everything but its Terrain");
+    let (left, right) = (named(&session, "Terrain Tile 0, 0").unwrap(), named(&session, "Terrain Tile 1, 0").unwrap());
+    assert!((height_at(&registry, &mut session, &left, -6.0, -8.0) - before).abs() < 1e-4, "the ground stays where it was");
+
+    // A stroke along the seam between two tiles, smoothing and raising, under one key; it reaches
+    // the right tile only from its second dab.
+    let seam = |registry: &CommandRegistry, session: &mut Session| {
+        (-14..=-2)
+            .map(|z| (height_at(registry, session, &left, 0.0, f64::from(z)), height_at(registry, session, &right, 0.0, f64::from(z))))
+            .collect::<Vec<_>>()
+    };
+    let untouched = seam(&registry, &mut session);
+    for (tool, x, strength) in [("raise", -20, 3.0), ("raise", -1, 3.0), ("smooth", 0, 1.0)] {
+        let dab = json!({"id": left, "tool": tool, "points": [[x, -8]], "radius": 5, "strength": strength});
+        registry.execute_merging(&mut session, "terrain.sculpt", &dab, Some("seam")).unwrap();
+    }
+    let stroked = seam(&registry, &mut session);
+    assert!(stroked.iter().all(|(l, r)| (l - r).abs() < 1e-5), "no gap along the seam: {stroked:?}");
+    assert!(stroked.iter().zip(&untouched).any(|(now, was)| now.1 > was.1 + 0.5), "the tile beside was raised too");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(seam(&registry, &mut session), untouched, "one undo step puts both tiles back");
+
+    // The tiles are written with the scene; undoing the split brings back the one Terrain.
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert!(named(&session, "Terrain Tile 0, 0").is_none());
+    assert!((height_at(&registry, &mut session, &id, -6.0, -8.0) - before).abs() < 1e-4);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(all(feature = "streaming", feature = "physics"))]
+#[test]
+fn terrain_tiles_stream_in_with_their_areas_and_are_ground_for_physics() {
+    let (registry, mut session, dir, id) = terrain_session("streamed-tiles");
+    split_in_four(&registry, &mut session, &id);
+    let camera = json!({"transform": {"position": [-16, 5, -16], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "camera": serde_json::to_value(bayleaf_scene::components::Camera::default()).unwrap()});
+    registry.execute(&mut session, "scene.object.create", &json!({"name": "Camera", "components": camera})).unwrap();
+    // The object that held the Terrain stays; each tile goes to a cell of its own.
+    let split = registry.execute(&mut session, "stream.split", &json!({"cellSize": 32, "folder": "cells", "loadDistance": 20, "keepMargin": 2})).unwrap();
+    assert_eq!(split["areas"].as_array().unwrap().len(), 4, "{split}");
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "stream.wait", &json!({})).unwrap();
+    assert!(named(&session, "Terrain Tile 0, 0").is_some() && named(&session, "Terrain Tile 1, 1").is_none(), "only the tile near the camera came");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.02})).unwrap();
+    let down =
+        |session: &mut Session, x: f64, z: f64| registry.execute(session, "physics.raycast", &json!({"origin": [x, 40, z], "direction": [0, -1, 0]})).unwrap();
+    let hit = down(&mut session, -16.0, -16.0);
+    assert_eq!(hit["name"], "Terrain Tile 0, 0", "the streamed tile is ground: {hit}");
+    assert_eq!(down(&mut session, 16.0, 16.0)["hit"], false, "a tile still away is not");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}

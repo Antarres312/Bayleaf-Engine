@@ -61,6 +61,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             imp::import,
         ),
         spec(
+            "terrain.split",
+            "Split Terrain into Tiles",
+            "{id, tiles: 2 to 16}: cuts the object's Terrain into tiles by tiles along each side, each a Terrain of its own with its own height map (next to the map, named after it with -tile-x-z; none of them may be there yet), placed where its part of the ground was, side by side under the same parent; the object keeps everything but its Terrain. Neighbours share their edge samples, and a brush on one also changes the tiles beside it it reaches, keeping the edges they share the same. The map's samples less one must divide by tiles into tiles of at least 2 samples. To stream the tiles in and out, split the scene with stream.split at the tiles' size. One undo step (the map files stay). Returns {tiles: [{id, heights}]}",
+            Mutates::Scene,
+            imp::split,
+        ),
+        spec(
             "terrain.get",
             "Read Terrain",
             "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest, holes} (lowest and highest in world Y; holes the samples cut out)",
@@ -107,16 +114,18 @@ fn points(value: &[Vec<f64>]) -> Result<Vec<[f64; 3]>, CommandError> {
         .collect()
 }
 
-/// The full path of the height map a terrain command's `params` name (checked for writing).
+/// The full paths of the height maps a terrain command's `params` change (checked for writing):
+/// the one of the Terrain they name first, then those of the tiles beside it a brush reaches.
 #[cfg(feature = "terrain")]
-pub(crate) fn target(session: &Session, params: &Value) -> Result<std::path::PathBuf, CommandError> {
-    imp::target(session, params)
+pub(crate) fn targets(session: &Session, params: &Value) -> Result<Vec<std::path::PathBuf>, CommandError> {
+    imp::targets(session, params)
 }
 
-/// The undo step a terrain command on the map at `path` (from [`target`]) makes: its bytes before it.
+/// The undo step a terrain command on the maps at `paths` (from [`targets`]) makes: their bytes
+/// before it.
 #[cfg(feature = "terrain")]
-pub(crate) fn snapshot(session: &mut Session, path: std::path::PathBuf) -> Result<crate::Snapshot, CommandError> {
-    imp::snapshot(session, path)
+pub(crate) fn snapshot(session: &mut Session, paths: Vec<std::path::PathBuf>) -> Result<crate::Snapshot, CommandError> {
+    imp::snapshot(session, paths)
 }
 
 pub(crate) use imp::Kept;
@@ -172,7 +181,7 @@ pub fn ground_under(session: &Session, id: bayleaf_core::StableId, at: [f64; 3])
 #[cfg(feature = "terrain")]
 pub(crate) use imp::draw;
 #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d", feature = "navigation")))]
-pub(crate) use imp::{heightfields_of, scatter_colliders_of};
+pub(crate) use imp::{heightfields_among, heightfields_of, scatter_colliders_of};
 
 #[cfg(feature = "terrain")]
 mod imp {
@@ -185,10 +194,12 @@ mod imp {
     use bayleaf_core::StableId;
     use bayleaf_core::math::{DMat4, DVec3};
     use bayleaf_scene::Scene;
+    use bayleaf_scene::components::Transform;
     use bayleaf_scene::terrain::{EXTENSION, Scatter, Terrain};
     use bayleaf_terrain::brush::{Brush, Tool};
     use bayleaf_terrain::draw::{DrawCache, MapRef, Out};
     use bayleaf_terrain::scatter::{self as placing, Surface};
+    use bayleaf_terrain::tiles::Placed;
     use bayleaf_terrain::{DEFAULT_RESOLUTION, Ground, HeightMap};
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -276,19 +287,93 @@ mod imp {
         id: StableId,
     }
 
-    pub(crate) fn target(session: &Session, params: &Value) -> Result<PathBuf, CommandError> {
+    pub(crate) fn targets(session: &Session, params: &Value) -> Result<Vec<PathBuf>, CommandError> {
         let id = params.get("id").cloned().map(serde_json::from_value::<StableId>).transpose().map_err(|e| CommandError::BadParams(e.to_string()))?;
         let id = id.ok_or_else(|| CommandError::BadParams("give the id of the object with the Terrain".to_owned()))?;
         let terrain = terrain_of(session, id)?;
         if terrain.heights.is_empty() {
             return Err(no_file(id));
         }
-        map_path(session, &terrain, Access::Write)
+        let mut paths = vec![map_path(session, &terrain, Access::Write)?];
+        // A brush's points and radius: the tiles beside it that it reaches change too. Points the
+        // command will refuse reach none.
+        let points = params.get("points").cloned().and_then(|p| serde_json::from_value::<Vec<Vec<f64>>>(p).ok());
+        let radius = params.get("radius").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0);
+        if let (Some(points), Some(radius)) = (points, radius)
+            && let Ok(world) = super::points(&points)
+            && let Ok((local, radius)) = local(&session.scene, id, &world, radius as f32)
+        {
+            let flat: Vec<[f32; 2]> = local.iter().map(|q| [q[0], q[2]]).collect();
+            for (other, _) in beside(&session.scene, id, &flat, radius) {
+                if let Some(tile) = session.scene.get::<Terrain>(other)
+                    && let Ok(path) = map_path(session, tile, Access::Write)
+                    && !paths.contains(&path)
+                {
+                    paths.push(path);
+                }
+            }
+        }
+        Ok(paths)
     }
 
-    pub(crate) fn snapshot(session: &mut Session, path: PathBuf) -> Result<Snapshot, CommandError> {
-        let bytes = with_map(session, &path, |held| held.map.to_bytes())?;
-        Ok(Snapshot::Terrain(path, bytes))
+    pub(crate) fn snapshot(session: &mut Session, paths: Vec<PathBuf>) -> Result<Snapshot, CommandError> {
+        let mut maps = Vec::with_capacity(paths.len());
+        for path in paths {
+            let bytes = with_map(session, &path, |held| held.map.to_bytes())?;
+            maps.push((path, bytes));
+        }
+        Ok(Snapshot::Terrain(maps))
+    }
+
+    /// The tiles beside Terrain `id` that a brush at `points` (its own X and Z) with `radius` (its
+    /// units) reaches: other Terrains with a height map, under the same parent, turned and scaled
+    /// as it is, at its level and of its height, whose ground comes within the radius of a point.
+    /// Each with where its middle is in `id`'s space.
+    fn beside(scene: &Scene, id: StableId, points: &[[f32; 2]], radius: f32) -> Vec<(StableId, [f32; 2])> {
+        let (Some(own), Some(terrain)) = (scene.get::<Transform>(id).cloned().or(Some(Transform::default())), scene.get::<Terrain>(id)) else {
+            return Vec::new();
+        };
+        let inverse = own.matrix().inverse();
+        if !inverse.is_finite() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for &other in scene.children(scene.parent(id)) {
+            let Some(tile) = scene.get::<Terrain>(other).filter(|t| other != id && !t.heights.is_empty() && t.heights != terrain.heights) else { continue };
+            let placed = scene.get::<Transform>(other).cloned().unwrap_or_default();
+            if placed.rotation != own.rotation || placed.scale != own.scale || tile.height != terrain.height {
+                continue;
+            }
+            let middle = inverse.transform_point3(DVec3::from(placed.position));
+            if middle.y.abs() > 1e-4 {
+                continue;
+            }
+            let middle = [middle.x as f32, middle.z as f32];
+            let reaches = |p: &[f32; 2]| (p[0] - middle[0]).abs() <= tile.size[0] * 0.5 + radius && (p[1] - middle[1]).abs() <= tile.size[1] * 0.5 + radius;
+            if points.iter().any(reaches) {
+                found.push((other, middle));
+            }
+        }
+        found
+    }
+
+    /// Makes the shared edges of the maps at `a` and `b` agree (see `bayleaf_terrain::tiles::stitch`).
+    fn stitch_maps(session: &Session, (a, at_a): (&Path, Placed), (b, at_b): (&Path, Placed)) -> Result<(), CommandError> {
+        if a == b {
+            return Ok(());
+        }
+        with_map(session, a, |_| ())?;
+        with_map(session, b, |_| ())?;
+        let mut maps = lock(&session.terrain.maps);
+        let Some(Ok(mut first)) = maps.remove(a) else { return Ok(()) };
+        if let Some(Ok(second)) = maps.get_mut(b) {
+            let (before_a, before_b) = (first.map.edits(), second.map.edits());
+            bayleaf_terrain::tiles::stitch(&mut first.map, at_a, &mut second.map, at_b);
+            first.dirty |= first.map.edits() != before_a;
+            second.dirty |= second.map.edits() != before_b;
+        }
+        maps.insert(a.to_path_buf(), Ok(first));
+        Ok(())
     }
 
     /// The maps a prefab edit (`prefab.open`) changed, as they were before it: the bytes of one
@@ -478,27 +563,59 @@ mod imp {
         Ok((local, radius))
     }
 
-    fn brush_on(session: &mut Session, id: StableId, tool: Tool, points: &[[f32; 2]], radius: f32, strength: f32, falloff: f32) -> Result<Value, CommandError> {
-        use bayleaf_terrain::brush::{MAX_WORK, apply, work};
+    /// Object `id`'s Terrain and its map's path, once the brush is known not to reach too many of
+    /// its samples at `points`.
+    fn brush_ready(session: &Session, id: StableId, brush: &Brush, points: &[[f32; 2]]) -> Result<(Terrain, PathBuf), CommandError> {
+        use bayleaf_terrain::brush::{MAX_WORK, work};
         let terrain = terrain_of(session, id)?;
         if terrain.heights.is_empty() {
             return Err(no_file(id));
         }
+        let path = map_path(session, &terrain, Access::Write)?;
+        let cost = with_map(session, &path, |held| work(&held.map, terrain.size, brush, points))?;
+        if cost > MAX_WORK {
+            return Err(CommandError::BadParams(format!(
+                "the brush would reach {cost} samples in all, more than {MAX_WORK}: give fewer points or a smaller radius"
+            )));
+        }
+        Ok((terrain, path))
+    }
+
+    /// The brush on object `id`'s Terrain at `points` (its own X and Z), and on the tiles beside it
+    /// the brush reaches (see [`beside`]), whose shared edges are then made to agree so no seam
+    /// opens. Every map is checked before any changes.
+    fn brush_tiles(
+        session: &mut Session,
+        id: StableId,
+        tool: Tool,
+        points: &[[f32; 2]],
+        radius: f32,
+        strength: f32,
+        falloff: f32,
+    ) -> Result<Value, CommandError> {
+        use bayleaf_terrain::brush::apply;
         let brush = Brush { tool, radius, strength, falloff };
         brush.check().map_err(CommandError::BadParams)?;
-        let path = map_path(session, &terrain, Access::Write)?;
-        keep_for_prefab(session, &path);
-        let changed = with_map(session, &path, |held| {
-            let cost = work(&held.map, terrain.size, &brush, points);
-            if cost > MAX_WORK {
-                return Err(CommandError::BadParams(format!(
-                    "the brush would reach {cost} samples in all, more than {MAX_WORK}: give fewer points or a smaller radius"
-                )));
+        let mut ready = vec![(brush_ready(session, id, &brush, points)?, points.to_vec(), [0.0, 0.0])];
+        for (other, middle) in beside(&session.scene, id, points, radius) {
+            let moved: Vec<[f32; 2]> = points.iter().map(|p| [p[0] - middle[0], p[1] - middle[1]]).collect();
+            ready.push((brush_ready(session, other, &brush, &moved)?, moved, middle));
+        }
+        let mut changed = 0;
+        for ((terrain, path), moved, _) in &ready {
+            keep_for_prefab(session, path);
+            changed += with_map(session, path, |held| {
+                let changed = apply(&mut held.map, terrain.size, terrain.height, &brush, moved);
+                held.dirty |= changed > 0;
+                changed
+            })?;
+        }
+        for (i, ((a, path_a), _, middle_a)) in ready.iter().enumerate() {
+            for ((b, path_b), _, middle_b) in &ready[i + 1..] {
+                let (at_a, at_b) = (Placed { middle: *middle_a, size: a.size }, Placed { middle: *middle_b, size: b.size });
+                stitch_maps(session, (path_a, at_a), (path_b, at_b))?;
             }
-            let changed = apply(&mut held.map, terrain.size, terrain.height, &brush, points);
-            held.dirty |= changed > 0;
-            Ok(changed)
-        })??;
+        }
         Ok(json!({ "changed": changed }))
     }
 
@@ -534,7 +651,7 @@ mod imp {
             }
             _ => p.strength,
         };
-        brush_on(session, p.id, tool, &flat, radius, strength, p.falloff)
+        brush_tiles(session, p.id, tool, &flat, radius, strength, p.falloff)
     }
 
     /// The terrain's height (its own space) under the point (`x`, `z`) of its own space.
@@ -577,7 +694,7 @@ mod imp {
         let world = super::points(&p.points)?;
         let (local, radius) = local(&session.scene, p.id, &world, p.radius)?;
         let flat: Vec<[f32; 2]> = local.iter().map(|q| [q[0], q[2]]).collect();
-        brush_on(session, p.id, Tool::Paint(layer), &flat, radius, p.strength, p.falloff)
+        brush_tiles(session, p.id, Tool::Paint(layer), &flat, radius, p.strength, p.falloff)
     }
 
     #[derive(Deserialize)]
@@ -614,6 +731,65 @@ mod imp {
             Ok::<_, CommandError>(held.map.resolution())
         })??;
         Ok(json!({ "resolution": resolution, "picture": [picture.width, picture.height] }))
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SplitParams {
+        id: StableId,
+        tiles: u32,
+    }
+
+    /// Most tiles a Terrain splits into along each side.
+    const MAX_TILES: u32 = 16;
+
+    pub(crate) fn split(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+        let p: SplitParams = parse(params)?;
+        if !(2..=MAX_TILES).contains(&p.tiles) {
+            return Err(CommandError::BadParams(format!("tiles must be 2 to {MAX_TILES}")));
+        }
+        let terrain = terrain_of(session, p.id)?;
+        if terrain.heights.is_empty() {
+            return Err(no_file(p.id));
+        }
+        let path = map_path(session, &terrain, Access::Read)?;
+        let maps = with_map(session, &path, |held| bayleaf_terrain::tiles::split(&held.map, p.tiles))?.map_err(CommandError::BadParams)?;
+        // Each tile's file next to the map, checked before any is written.
+        let stem = terrain.heights.strip_suffix(&format!(".{EXTENSION}")).unwrap_or(&terrain.heights).to_owned();
+        let base = session.script_dir();
+        let mut planned = Vec::with_capacity(maps.len());
+        for (k, map) in maps.into_iter().enumerate() {
+            let (x, z) = (k as u32 % p.tiles, k as u32 / p.tiles);
+            let relative = format!("{stem}-tile-{x}-{z}.{EXTENSION}");
+            let full = session.allowed(&base.join(&relative), Access::Write)?;
+            if bayleaf_core::files::is_file(&full) {
+                return Err(CommandError::Said(crate::msg!("{path} is already there", path = relative)));
+            }
+            planned.push((x, z, relative, full, map));
+        }
+        for (_, _, relative, full, map) in &planned {
+            map.save(full).map_err(|e| CommandError::Failed(format!("{relative}: {e}")))?;
+        }
+        let transform = session.scene.get::<Transform>(p.id).cloned().unwrap_or_default();
+        let placing = transform.matrix();
+        let parent = session.scene.parent(p.id);
+        let name = session.scene.name(p.id).unwrap_or("Terrain").to_owned();
+        let count = p.tiles as f32;
+        let size = [terrain.size[0] / count, terrain.size[1] / count];
+        let mut made = Vec::with_capacity(planned.len());
+        for (x, z, relative, full, map) in planned {
+            // The tile's middle in the object's space, then in its parent's.
+            let middle =
+                DVec3::new(f64::from(-terrain.size[0] * 0.5 + (x as f32 + 0.5) * size[0]), 0.0, f64::from(-terrain.size[1] * 0.5 + (z as f32 + 0.5) * size[1]));
+            let tile = session.scene.create_object(parent, &format!("{name} Tile {x}, {z}"))?;
+            session.scene.set(tile, Transform { position: placing.transform_point3(middle).to_array(), ..transform.clone() })?;
+            session.scene.set(tile, Terrain { heights: relative.clone(), size, ..terrain.clone() })?;
+            let generation = session.terrain.generation();
+            lock(&session.terrain.maps).insert(full, Ok(Held { map, generation, dirty: false }));
+            made.push(json!({ "id": tile, "heights": relative }));
+        }
+        session.scene.remove_component(p.id, "terrain")?;
+        Ok(json!({ "tiles": made }))
     }
 
     pub(crate) fn get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -975,8 +1151,15 @@ mod imp {
     /// navigation. A map that does not read is left out.
     #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
     pub(crate) fn heightfields_of(session: &Session) -> Vec<(StableId, Field)> {
+        let all: Vec<StableId> = session.scene.world_matrices().into_iter().map(|(id, _)| id).collect();
+        heightfields_among(session, &all)
+    }
+
+    /// As [`heightfields_of`], for the objects `ids` only.
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
+    pub(crate) fn heightfields_among(session: &Session, ids: &[StableId]) -> Vec<(StableId, Field)> {
         let mut out = Vec::new();
-        for (id, _) in session.scene.world_matrices() {
+        for &id in ids {
             let Some(terrain) = session.scene.get::<Terrain>(id).filter(|t| t.collision) else { continue };
             let size = [terrain.size[0], terrain.height, terrain.size[1]];
             if terrain.heights.is_empty() {
@@ -1100,5 +1283,5 @@ mod imp {
             }
         )*};
     }
-    refuse!(create, sculpt, paint, import, get, sample, scatter_paint, scatter_get);
+    refuse!(create, sculpt, paint, import, split, get, sample, scatter_paint, scatter_get);
 }

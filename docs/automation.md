@@ -416,6 +416,13 @@ among the project's height maps). `terrain.sculpt` (`{id, tool, points, radius, 
 falloff?, height?}`) shapes it with `raise`, `lower`, `smooth` and `flatten`, and cuts holes with
 `cutHole` (filled again with `fillHole`): a cell with a hole at a corner is not drawn, has no
 collision and grows no scattered things, and `terrain.sample` gives `hole: true` and no `y` there.
+`terrain.split` (`{id, tiles}`) cuts a Terrain into tiles by tiles a side (2 to 16), each a Terrain
+with its own `.bterrain` next to the map (`<map>-tile-<x>-<z>.bterrain`, refused if one is there),
+placed side by side under the same parent where its part of the ground was; the object keeps the
+rest of its components. `terrain.sculpt` and `terrain.paint` on a tile also work on the tiles beside
+it that the brush reaches (same parent, turn, scale, level and height), in the same undo step, and
+make the edges they share agree. `stream.split` with the tiles' size as `cellSize` streams them; a
+Terrain that arrives during play is ground for physics from the next step.
 `terrain.import` (`{id, path}`) sets the heights from a PNG inside the readable folders, its
 brightness the height (8 or 16 bits a sample; a colour picture's red), stretched to the map's
 samples; it keeps the painting and the holes, and is one undo step. The map file is version 2 (it

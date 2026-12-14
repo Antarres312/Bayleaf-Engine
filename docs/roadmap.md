@@ -431,8 +431,17 @@ What a larger 3D scene needs to stay fast and look finished.
   a normal map (`normal`, scene format 58): the layers' maps are put together into one picture of
   four quarters for the splat shader's fifth image, each repeated as its layer's image is. The
   brush's outline in the 2D view, which sees the ground from its side: the ground's line across the
-  brush's width, with its ends marked, instead of a ring seen edge on. Still to come: a map larger
-  than one file (tiles that stream with Streamed Areas) and terrain on the GPU's own tessellation.)
+  brush's width, with its ends marked, instead of a ring seen edge on. A ground larger than one map:
+  `terrain.split` cuts a Terrain into tiles (2 to 16 a side), each a Terrain with a `.bterrain` of
+  its own placed where its part of the ground was, neighbours sharing their edge samples. A brush on
+  one tile also works on the tiles beside it that it reaches, as one undo step, and then makes the
+  edges they share agree, so smoothing across a seam opens no gap. `stream.split` at the tiles' size
+  puts each in a Streamed Area of its own; a tile that streams in during play (or comes with an
+  added scene) becomes ground for physics like one there from the start. Not done: terrain on the
+  GPU's own tessellation, as wgpu follows WebGPU, which has no tessellation stages; the ground's
+  levels of detail stay the chunks the terrain module makes simpler with distance. Still to come:
+  scattered things that collide on a tile streamed in during play (their cylinders are built when
+  physics starts) and a Scene view action for splitting.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
   (Done: a Scatter component with up to 16 layers, each a model (a basic shape is one of the
