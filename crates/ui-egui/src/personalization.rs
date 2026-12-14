@@ -97,6 +97,8 @@ pub struct Personalization {
     pub snap: SnapSteps,
     /// What a drag with the right button does in the Scene view.
     pub right_drag: RightDrag,
+    /// The game's folder opens in the system's file manager when an export succeeds.
+    pub open_export_folder: bool,
 }
 
 impl Default for Personalization {
@@ -110,6 +112,7 @@ impl Default for Personalization {
             link_scale: false,
             snap: SnapSteps::default(),
             right_drag: RightDrag::default(),
+            open_export_folder: true,
         }
     }
 }
