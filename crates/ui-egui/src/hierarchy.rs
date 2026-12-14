@@ -252,7 +252,7 @@ fn empty_space(ui: &mut egui::Ui, state: &mut RowState) -> egui::Rect {
 }
 
 /// True on the frame the menu key or Shift+F10 is pressed while `response` has keyboard focus.
-fn menu_key(response: &egui::Response) -> bool {
+pub(crate) fn menu_key(response: &egui::Response) -> bool {
     response.has_focus()
         && response.ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10) || i.consume_key(egui::Modifiers::NONE, egui::Key::Menu))
 }
@@ -260,7 +260,7 @@ fn menu_key(response: &egui::Response) -> bool {
 /// A context menu that opens on a right-click at the pointer, or by keyboard (`by_key`) under the
 /// widget. `add_contents` is told whether the keyboard opened it, so its first entry can take
 /// focus; Escape then gives focus back to the widget.
-fn context_menu(response: &egui::Response, by_key: bool, add_contents: impl FnOnce(&mut egui::Ui, bool)) {
+pub(crate) fn context_menu(response: &egui::Response, by_key: bool, add_contents: impl FnOnce(&mut egui::Ui, bool)) {
     let ctx = &response.ctx;
     let popup_id = egui::Popup::default_response_id(response);
     let place_id = popup_id.with("place");

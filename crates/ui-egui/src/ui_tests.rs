@@ -7263,3 +7263,131 @@ fn with_a_gpu_the_editor_is_drawn_in_the_chosen_themes_own_colours() {
         assert!(backgrounds.contains(&most), "{id:?}: the window is mostly {most:?}, not one of its backgrounds");
     }
 }
+
+/// A new project with an `art` folder, its files shown in the Project panel.
+fn folder_style_project(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-folder-style-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    (harness, dir)
+}
+
+/// Opens the focused folder's menu with Shift+F10, then `menu` in it and `entry` in that, each by
+/// moving the keyboard's focus to it and pressing Enter.
+fn choose_by_keyboard(harness: &mut Harness<'static, Editor>, menu: &str, entry: &str) {
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.run();
+    for label in [menu, entry] {
+        harness.get_by_label(label).focus();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    }
+}
+
+#[test]
+fn a_folder_takes_a_colour_and_a_badge_from_its_menu_by_keyboard_and_keeps_them_in_the_project() {
+    let (mut harness, dir) = folder_style_project("keys");
+    harness.get_by_label("art, Folder").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.run();
+    assert!(harness.query_by_label("Open Folder").is_some(), "Shift+F10 opens the folder's menu");
+    assert!(harness.get_by_label("Open Folder").is_focused(), "Shift+F10 opens the folder's menu with focus on its first entry");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.get_by_label("art, Folder").is_focused(), "Escape gives focus back to the folder");
+
+    choose_by_keyboard(&mut harness, "Colour", "Teal");
+    let folder = harness.get_by_label("art, Folder, Teal");
+    assert!(folder.is_focused(), "the folder takes the keyboard back, and its name now says its colour");
+    choose_by_keyboard(&mut harness, "Badge", "Star");
+    assert!(harness.get_by_label("art, Folder, Teal, Star badge").is_focused(), "and its badge");
+    assert!(harness.query_by_label("art, Teal, Star badge").is_some(), "the folder tree says the same");
+    harness.check_accessibility();
+    let styles = harness.state_mut().dispatch("project.folder.styles", &json!({}), None).unwrap();
+    assert_eq!(styles["folders"]["art"], json!({ "color": "teal", "badge": "star" }), "kept in the project file");
+
+    // The project opened again, in another editor, draws the folder the same.
+    let mut again = self::harness();
+    again.state_mut().dispatch("project.open", &json!({ "path": dir }), None);
+    again.run_steps(2);
+    assert!(again.query_by_label("art, Folder, Teal, Star badge").is_some(), "the style is the project's, not the editor's");
+
+    // Reset draws it as every folder again.
+    again.get_by_label("art, Folder, Teal, Star badge").focus();
+    again.run();
+    again.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    again.run();
+    again.get_by_label("Reset Colour and Badge").focus();
+    again.run();
+    again.key_press(egui::Key::Enter);
+    again.run();
+    assert!(again.get_by_label("art, Folder").is_focused());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn renaming_a_styled_folder_in_the_project_panel_keeps_its_colour() {
+    let (mut harness, dir) = folder_style_project("rename");
+    harness.state_mut().dispatch("project.folder.style", &json!({ "path": "art", "color": "pink" }), None).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("art, Folder, Pink").focus();
+    harness.run();
+    harness.key_press(egui::Key::F2);
+    harness.run();
+    let field = harness.get_by_label("New name of art");
+    field.type_text("pictures");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("pictures, Folder, Pink").is_some(), "the colour went along with the new name");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_styled_folders_are_drawn_in_their_colours_with_their_badges() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-folder-look-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    let looks = [
+        ("red", "heart"),
+        ("orange", "flag"),
+        ("yellow", "lock"),
+        ("green", "tools"),
+        ("teal", "image"),
+        ("blue", "sound"),
+        ("purple", "code"),
+        ("pink", "scene"),
+        ("grey", "warning"),
+    ];
+    for (color, badge) in looks {
+        std::fs::create_dir_all(dir.join(color).join("inside")).unwrap();
+        harness.state_mut().dispatch("project.folder.style", &json!({ "path": color, "color": color, "badge": badge }), None).unwrap();
+    }
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let drawn = picture(&mut harness);
+    keep_for_review(&drawn, "folders-icons");
+    let teal = harness.get_by_label("teal, Folder, Teal, Image badge").rect();
+    let t = crate::theme::tokens_for(&harness.ctx);
+    let (_, front) = crate::folder_icon::shades(t, bayleaf_engine::folder_styles::FolderColor::Teal);
+    let mut found = false;
+    for y in teal.top() as u32..teal.bottom() as u32 {
+        for x in teal.left() as u32..teal.right() as u32 {
+            let at = ((y * drawn.width + x) * 4) as usize;
+            found |= drawn.rgba[at..at + 3] == [front.r(), front.g(), front.b()];
+        }
+    }
+    assert!(found, "the teal folder is drawn in the theme's teal");
+    harness.get_by_label("List").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "folders-list");
+    std::fs::remove_dir_all(&dir).ok();
+}

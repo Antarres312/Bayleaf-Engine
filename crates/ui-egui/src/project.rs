@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bayleaf_engine::asset_cmds::AssetKind;
+use bayleaf_engine::folder_styles::{FolderBadge, FolderColor, FolderStyle};
 use serde_json::json;
 
 use crate::theme::{self, LIST_ROW, Tokens};
@@ -169,6 +170,8 @@ struct Entry {
     path: PathBuf,
     name: String,
     kind: Kind,
+    /// A folder's colour and badge, from the project file.
+    style: FolderStyle,
 }
 
 impl Entry {
@@ -455,6 +458,22 @@ impl ProjectView {
         (!held.is_empty()).then(|| held.join(", "))
     }
 
+    /// Gives each listed folder of the project its style from `styles` (by path relative to the
+    /// project folder); the others are drawn as every folder is.
+    fn apply_styles(&mut self, styles: &bayleaf_engine::folder_styles::FolderStyles) {
+        let Some(root) = self.root.clone() else { return };
+        for entry in self.tree.values_mut().flatten().filter(|e| e.kind == Kind::Folder) {
+            let key = entry.path.starts_with(&root).then(|| relative_path(&root, &entry.path));
+            entry.style = key.and_then(|k| styles.get(&k).copied()).unwrap_or_default();
+        }
+    }
+
+    /// A listed folder's style.
+    fn style_of(&self, folder: &Path) -> FolderStyle {
+        let listed = folder.parent().and_then(|parent| self.tree.get(parent)).and_then(|entries| entries.iter().find(|e| e.path == folder));
+        listed.map(|e| e.style).unwrap_or_default()
+    }
+
     /// The pack filter follows a pack renamed from `from` to `to`.
     pub(crate) fn pack_renamed(&mut self, from: &str, to: &str) {
         if self.pack_filter.as_deref() == Some(from) {
@@ -649,6 +668,14 @@ enum Action {
     Import(Vec<PathBuf>, PathBuf),
     /// Give the images, models and sounds in this folder the project's import defaults.
     ApplyImportDefaults(PathBuf),
+    /// Give a folder a colour or a badge (what is `None` stays), through `project.folder.style`;
+    /// then the keyboard goes back to the widget whose menu it was (`back_to`).
+    StyleFolder {
+        path: PathBuf,
+        color: Option<FolderColor>,
+        badge: Option<FolderBadge>,
+        back_to: egui::Id,
+    },
 }
 
 /// What the panel's parts ask for after drawing.
@@ -685,6 +712,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let root = project_root(editor, view.engine.as_deref());
     if view.root != root || view.scanned.is_none_or(|at| at.elapsed() > RESCAN_INTERVAL) {
         view.rescan(root);
+        view.apply_styles(&bayleaf_engine::folder_styles::styles_of(&editor.session));
         view.shape_menus = shape_menus(editor);
         ui.ctx().request_repaint_after(RESCAN_INTERVAL);
     }
@@ -865,6 +893,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 }
             }
         }
+        Some(Action::StyleFolder { path, color, badge, back_to }) => style_folder(editor, ui.ctx(), &path, color, badge, back_to),
         Some(Action::AskDelete(path)) => editor.project.deleting = Some(path),
         Some(Action::BuildScript(dir)) => editor.build_script(&dir),
         Some(Action::AddScript(module)) => {
@@ -875,6 +904,32 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         None => {}
     }
     delete_dialog(editor, ui.ctx());
+}
+
+/// Gives a folder a colour or a badge (what is `None` stays) through `project.folder.style`, says
+/// so in the status bar, and gives the keyboard back to `back_to`, the widget whose menu it was, so
+/// the folder's name, now with its colour and badge, is read again.
+fn style_folder(editor: &mut Editor, ctx: &egui::Context, path: &Path, color: Option<FolderColor>, badge: Option<FolderBadge>, back_to: egui::Id) {
+    let mut params = json!({ "path": path });
+    if let Some(color) = color {
+        params["color"] = json!(color.key());
+    }
+    if let Some(badge) = badge {
+        params["badge"] = json!(badge.key());
+    }
+    if let Some(done) = editor.dispatch("project.folder.style", &params, None) {
+        let style = FolderStyle {
+            color: done["color"].as_str().and_then(FolderColor::from_key).unwrap_or_default(),
+            badge: done["badge"].as_str().and_then(FolderBadge::from_key).unwrap_or_default(),
+        };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        editor.status = match crate::folder_icon::described(style) {
+            Some(look) => crate::i18n::tf("{folder}: {look}", &[("folder", &name), ("look", &look)]),
+            None => crate::i18n::tf("{folder}: drawn as every folder", &[("folder", &name)]),
+        };
+        editor.project.scanned = None;
+    }
+    ctx.memory_mut(|m| m.request_focus(back_to));
 }
 
 /// Asks before a file or folder goes to the Recycle Bin. The confirm button has focus, so Enter
@@ -1254,9 +1309,15 @@ fn top_folders(ui: &mut egui::Ui, view: &ProjectView, rows: &mut Vec<egui::Rect>
         let at_top = view.current == dir;
         let id = ui.make_persistent_id(("project top folder", name));
         let hover = if dir.as_os_str().is_empty() { "No project folder: open or save a scene".to_owned() } else { dir.display().to_string() };
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open || view.current.starts_with(&dir) && !dir.as_os_str().is_empty())
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            open || view.current.starts_with(&dir) && !dir.as_os_str().is_empty(),
+        );
+        let expanded = state.is_open();
+        state
             .show_header(ui, |ui| {
-                let response = folder_row(ui, name, at_top).on_hover_text(hover);
+                let response = folder_row(ui, name, at_top, expanded, FolderStyle::default()).on_hover_text(hover);
                 object_drop(ui, &response, &dir, outcome);
                 folder_menu(&response, view, &dir, outcome);
                 if response.clicked() {
@@ -1280,9 +1341,11 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
         if has_subfolders {
             let id = ui.make_persistent_id(("project folder", &entry.path));
             let open_by_default = view.current.starts_with(&entry.path);
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default)
+            let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default);
+            let expanded = state.is_open();
+            state
                 .show_header(ui, |ui| {
-                    let response = folder_row(ui, &entry.name, is_current);
+                    let response = folder_row(ui, &entry.name, is_current, expanded, entry.style);
                     object_drop(ui, &response, &entry.path, outcome);
                     folder_menu(&response, view, &entry.path, outcome);
                     if response.clicked() {
@@ -1294,8 +1357,9 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
         } else {
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
-                let response = folder_row(ui, &entry.name, is_current);
+                let response = folder_row(ui, &entry.name, is_current, false, entry.style);
                 object_drop(ui, &response, &entry.path, outcome);
+                folder_menu(&response, view, &entry.path, outcome);
                 if response.clicked() {
                     outcome.enter = Some(entry.path.clone());
                 }
@@ -1341,9 +1405,19 @@ fn new_prefab_path(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or_else(|| folder.join(format!("{stem}.{extension}")))
 }
 
-fn folder_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
+/// A folder in the tree: its icon (open while its folders show), then its name. A screen reader
+/// hears its colour and badge after the name.
+fn folder_row(ui: &mut egui::Ui, name: &str, selected: bool, open: bool, style: FolderStyle) -> egui::Response {
     let width = ui.available_width();
-    ui.add(egui::Button::selectable(selected, (name, egui::Atom::grow())).truncate().min_size(egui::vec2(width, LIST_ROW)))
+    let t = theme::tokens(ui);
+    let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| crate::folder_icon::paint(ui.painter(), args.rect, open, style, t));
+    let response = ui.add(egui::Button::selectable(selected, (icon, name, egui::Atom::grow())).truncate().min_size(egui::vec2(width, LIST_ROW)));
+    let label = match crate::folder_icon::described(style) {
+        Some(look) => format!("{name}, {look}"),
+        None => name.to_owned(),
+    };
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+    response
 }
 
 /// The open folder's entries, or every file matching the search.
@@ -1494,12 +1568,23 @@ fn picture(ui: &egui::Ui, thumbnails: &mut Thumbnails, entry: &Entry) -> Thumb {
     if entry.kind == Kind::Material && visible { thumbnails.get(&entry.path) } else { Thumb::Waiting }
 }
 
-/// What a file is called to a screen reader: its name, its kind, and a material that does not compile.
+/// What a file is called to a screen reader: its name, its kind, and a material that does not
+/// compile; a folder's colour and badge, so they are not told by colour and shape alone.
 fn spoken(entry: &Entry, name: &str, picture: &Thumb) -> String {
     let kind = tl(entry.kind.label());
-    match picture {
-        Thumb::Failed(_) => crate::i18n::tf("{name}, {kind}, does not compile", &[("name", name), ("kind", kind)]),
-        _ => format!("{name}, {kind}"),
+    match (picture, crate::folder_icon::described(entry.style)) {
+        (Thumb::Failed(_), _) => crate::i18n::tf("{name}, {kind}, does not compile", &[("name", name), ("kind", kind)]),
+        (_, Some(look)) => format!("{name}, {kind}, {look}"),
+        (_, None) => format!("{name}, {kind}"),
+    }
+}
+
+/// A folder drawn in its colour and badge, else the file's picture or its kind's icon.
+fn paint_entry(painter: &egui::Painter, rect: egui::Rect, kind: Kind, style: FolderStyle, picture: &Thumb, t: &Tokens) {
+    if kind == Kind::Folder {
+        crate::folder_icon::paint(painter, rect, false, style, t);
+    } else {
+        paint_picture(painter, rect, kind, picture, t);
     }
 }
 
@@ -1557,7 +1642,7 @@ fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_
             painter.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.5, t.focus), egui::StrokeKind::Inside);
         }
         let icon = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 6.0 + icon_size / 2.0), egui::vec2(icon_size, icon_size));
-        paint_picture(painter, icon, entry.kind, picture, t);
+        paint_entry(painter, icon, entry.kind, entry.style, picture, t);
         let color = if selected { t.on_accent } else { t.text };
         let mut job = egui::text::LayoutJob::simple(name.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color, tile_size.x - 6.0);
         job.wrap.max_rows = 2;
@@ -1585,7 +1670,8 @@ fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, h
     let kind = entry.kind;
     // The icon is an atom of the button, so it takes its own space before the name.
     let shown = picture.clone();
-    let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| paint_picture(ui.painter(), args.rect, kind, &shown, t));
+    let style = entry.style;
+    let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| paint_entry(ui.painter(), args.rect, kind, style, &shown, t));
     let kind = match &packs {
         Some(packs) => format!("{} · {packs}", tl(entry.kind.label())),
         None => tl(entry.kind.label()).to_owned(),
@@ -1665,7 +1751,8 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             drag_ghost(ui, entry.shown(view.hide_extensions), pointer);
         }
     }
-    response.context_menu(|ui| {
+    // A right-click, the menu key or Shift+F10 opens the menu; by keyboard its first entry takes focus.
+    crate::hierarchy::context_menu(response, crate::hierarchy::menu_key(response), |ui, by_key| {
         if entry.kind == Kind::ScriptSource && ui.button(tl("Build Script")).on_hover_text(tl("Build it to WebAssembly, next to its folder")).clicked() {
             outcome.action = Some(Action::BuildScript(entry.path.clone()));
             ui.close();
@@ -1735,6 +1822,8 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
                 outcome.action = Some(Action::ApplyImportDefaults(entry.path.clone()));
                 ui.close();
             }
+            ui.separator();
+            style_menus(ui, &entry.path, entry.style, response.id, outcome);
         }
         if entry.kind != Kind::Folder
             && let Some(own) = view.project_relative(&entry.path)
@@ -1759,13 +1848,14 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
                 ui.close();
             }
         }
+        focus_first_entry(ui, by_key);
     });
 }
 
 /// A folder's context menu: create in it and give its files the import defaults (inside the
 /// project), show it in the system's file manager, and read the folders again.
 fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, outcome: &mut Outcome) {
-    response.context_menu(|ui| {
+    crate::hierarchy::context_menu(response, crate::hierarchy::menu_key(response), |ui, by_key| {
         if view.is_in_project(folder) {
             ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(folder), &view.shape_menus, outcome));
             if ui
@@ -1777,6 +1867,11 @@ fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, out
                 ui.close();
             }
             ui.separator();
+            // The project folder itself has no style: it is the top of the tree, not one of its folders.
+            if view.root.as_deref() != Some(folder) {
+                style_menus(ui, folder, view.style_of(folder), response.id, outcome);
+                ui.separator();
+            }
         }
         if ui.button(tl("Show in File Explorer")).clicked() {
             outcome.action = Some(Action::Reveal(folder.to_path_buf()));
@@ -1786,7 +1881,59 @@ fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, out
             outcome.action = Some(Action::Refresh);
             ui.close();
         }
+        focus_first_entry(ui, by_key);
     });
+}
+
+/// Called after a menu's entries: in a menu the keyboard opened (`by_key`), the first entry that
+/// can take focus takes it, whichever entries this file or folder has.
+fn focus_first_entry(ui: &mut egui::Ui, by_key: bool) {
+    // The menu's first frame may only measure it; the focus waits for a frame that draws it.
+    let pending = ui.layer_id().id.with("focus first entry");
+    if by_key {
+        ui.data_mut(|d| d.insert_temp(pending, true));
+    }
+    if ui.is_sizing_pass() || !ui.data(|d| d.get_temp::<bool>(pending).unwrap_or(false)) {
+        return;
+    }
+    ui.data_mut(|d| d.remove::<bool>(pending));
+    let (layer, area) = (ui.layer_id(), ui.min_rect());
+    let first =
+        ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).find(|w| w.enabled && w.sense.is_focusable() && area.contains_rect(w.rect)).map(|w| w.id));
+    if let Some(first) = first {
+        ui.memory_mut(|m| m.request_focus(first));
+    }
+}
+
+/// A folder's Colour and Badge menus, and Reset to draw it as every folder again. Each entry shows
+/// what it gives and says whether it is the folder's now.
+fn style_menus(ui: &mut egui::Ui, folder: &Path, style: FolderStyle, back_to: egui::Id, outcome: &mut Outcome) {
+    let t = theme::tokens(ui);
+    let set = |color: Option<FolderColor>, badge: Option<FolderBadge>| Action::StyleFolder { path: folder.to_path_buf(), color, badge, back_to };
+    ui.menu_button(tl("Colour"), |ui| {
+        for color in FolderColor::ALL {
+            let look = FolderStyle { color, badge: FolderBadge::None };
+            let swatch = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| crate::folder_icon::paint(ui.painter(), args.rect, false, look, t));
+            if ui.add(egui::Button::selectable(style.color == color, (swatch, tl(color.name())))).clicked() {
+                outcome.action = Some(set(Some(color), None));
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button(tl("Badge"), |ui| {
+        for badge in FolderBadge::ALL {
+            let mark = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| crate::folder_icon::paint_badge(ui.painter(), args.rect, badge, t));
+            if ui.add(egui::Button::selectable(style.badge == badge, (mark, tl(badge.name())))).clicked() {
+                outcome.action = Some(set(None, Some(badge)));
+                ui.close();
+            }
+        }
+    });
+    let reset = ui.add_enabled(!style.is_default(), egui::Button::new(tl("Reset Colour and Badge")));
+    if reset.on_hover_text(tl("Draw it as every folder is drawn")).clicked() {
+        outcome.action = Some(set(Some(FolderColor::Default), Some(FolderBadge::None)));
+        ui.close();
+    }
 }
 
 /// What double-clicking a file does: the editor's own tool for what it has one for, else the
@@ -1891,12 +2038,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
     let stroke = |color| egui::Stroke::new((s / 20.0).max(1.0), color);
     let at = |x: f32, y: f32| rect.min + egui::vec2(x * s, y * s);
     match kind {
-        Kind::Folder => {
-            let tab = egui::Rect::from_min_max(at(0.08, 0.18), at(0.45, 0.32));
-            let body = egui::Rect::from_min_max(at(0.08, 0.28), at(0.92, 0.82));
-            painter.rect_filled(tab, s * 0.04, t.warning.gamma_multiply(0.8));
-            painter.rect_filled(body, s * 0.06, t.warning);
-        }
+        Kind::Folder => crate::folder_icon::paint(painter, rect, false, FolderStyle::default(), t),
         Kind::Scene | Kind::Project | Kind::Prefab | Kind::Model => {
             // A cube seen from above and in front: outlined for a scene, filled for a project file,
             // a prefab and a model, each in its own colour.
@@ -2219,7 +2361,7 @@ impl ProjectView {
                     if kind == Kind::Project {
                         return None;
                     }
-                    Some(Entry { path, name, kind })
+                    Some(Entry { path, name, kind, style: FolderStyle::default() })
                 })
                 .collect();
             entries.sort_by(|a, b| (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
