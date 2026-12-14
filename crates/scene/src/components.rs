@@ -148,7 +148,9 @@ impl SceneComponent for Layer {
     }
 }
 
-/// Built-in mesh shapes, all one unit across and centred on the origin.
+/// The basic shapes, all one unit across and centred on the origin. A project holds each as a
+/// model file in its `shapes` folder ([`Shape::model`]), which a Mesh names like any other model;
+/// the engine also makes each in code, for where that file is not there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
@@ -161,16 +163,47 @@ pub enum Shape {
     Quad,
 }
 
+/// The folder of a project the shapes' model files are in.
+pub const SHAPES_FOLDER: &str = "shapes";
+
 impl Shape {
     pub const ALL: [Shape; 4] = [Shape::Cube, Shape::Sphere, Shape::Plane, Shape::Quad];
-    const NAMES: &'static [&'static str] = &["cube", "sphere", "plane", "quad"];
+    pub(crate) const NAMES: &'static [&'static str] = &["cube", "sphere", "plane", "quad"];
+
+    /// Its name as its file is called: `Cube`, `Sphere`, `Plane` or `Quad`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Shape::Cube => "Cube",
+            Shape::Sphere => "Sphere",
+            Shape::Plane => "Plane",
+            Shape::Quad => "Quad",
+        }
+    }
+
+    /// Its model file in a project, as a Mesh names it: `shapes/Cube.glb`.
+    pub fn model(self) -> String {
+        format!("{SHAPES_FOLDER}/{}.glb", self.label())
+    }
+
+    /// The shape whose file a model path names (`shapes/Cube.glb`; letter case and `\` for `/`
+    /// aside), else `None`.
+    pub fn of_model(path: &str) -> Option<Shape> {
+        let path = path.replace('\\', "/");
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        Shape::ALL.into_iter().find(|shape| path.eq_ignore_ascii_case(&shape.model()))
+    }
+
+    /// The shape a name as scene files wrote it (`cube`, `sphere`, `plane`, `quad`) gives.
+    pub fn named(name: &str) -> Option<Shape> {
+        Shape::NAMES.iter().position(|n| *n == name).and_then(|i| Shape::ALL.get(i).copied())
+    }
 }
 
 /// How light falls across a mesh's triangles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Shading {
-    /// As the model or shape was made: its own normals.
+    /// As the model was made: its own normals.
     #[default]
     AsMade,
     /// Rounded: where triangles meet at a corner, they share one normal, so light passes smoothly
@@ -184,11 +217,10 @@ impl Shading {
     const NAMES: &'static [&'static str] = &["asMade", "smooth", "flat"];
 }
 
-/// A lit shape with a simple physically based material.
+/// A lit model with a simple physically based material.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mesh {
-    pub shape: Shape,
     /// Linear RGBA, each 0 to 1. Alpha below 1 draws the mesh as transparent.
     pub color: [f32; 4],
     /// 0 for dielectrics such as plastic or wood, 1 for bare metal.
@@ -199,8 +231,10 @@ pub struct Mesh {
     /// and roughness above. With a material, its Object Color node reads `color`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material: String,
-    /// A glTF 2.0 model (`.glb`, or `.gltf` with its buffers beside it), relative to the project
-    /// folder; drawn instead of `shape`.
+    /// The model it draws: glTF 2.0 (`.glb`, or `.gltf` with its buffers beside it), OBJ or FBX,
+    /// relative to the project folder. The basic shapes are models too, in the project's `shapes`
+    /// folder ([`Shape::model`]); where that file is not there, the engine's own copy of the shape
+    /// stands in. Empty, or a model that cannot be read, draws a cube.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     /// With `model`: the one node of it this mesh draws, by its name in the file (a model placed as
@@ -220,18 +254,25 @@ pub struct Mesh {
     pub still: bool,
 }
 
+impl Mesh {
+    /// The basic shape the engine draws itself where the model cannot be read (a shape's file the
+    /// project lacks, for one): the shape whose file the model is, else a cube.
+    pub fn stand_in(&self) -> Shape {
+        Shape::of_model(&self.model).unwrap_or_default()
+    }
+}
+
 /// Most morph weights a Mesh holds.
 pub const MAX_MORPH_WEIGHTS: usize = 256;
 
 impl Default for Mesh {
     fn default() -> Self {
         Self {
-            shape: Shape::Cube,
             color: [0.8, 0.8, 0.8, 1.0],
             metallic: 0.0,
             roughness: 0.5,
             material: String::new(),
-            model: String::new(),
+            model: Shape::Cube.model(),
             node: String::new(),
             shading: Shading::AsMade,
             morphs: std::collections::BTreeMap::new(),
@@ -265,7 +306,6 @@ impl SceneComponent for Mesh {
 
     fn options(field: &str) -> &'static [&'static str] {
         match field {
-            "shape" => Shape::NAMES,
             "shading" => Shading::NAMES,
             _ => &[],
         }

@@ -188,6 +188,25 @@ fn right_clicking_the_empty_hierarchy_adds_a_top_object_named_in_place_and_one_u
 }
 
 #[test]
+fn a_ready_made_sphere_names_the_project_s_shape_file_and_says_when_the_engine_s_own_stands_in() {
+    let mut harness = harness();
+    create_named(&mut harness, "Parent");
+    let below = harness.get_by_label("Parent").rect().center() + egui::vec2(0.0, 120.0);
+    right_click_at(&mut harness, below);
+    harness.get_by_label("Sphere").click();
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let editor = harness.state();
+    let id = editor.selected.unwrap();
+    let mesh = editor.session.scene().component(id, "mesh").unwrap();
+    assert_eq!(mesh["model"], "shapes/Sphere.glb", "the sphere is the project's model file: {mesh}");
+    assert!(mesh.get("shape").is_none(), "a mesh has only its model: {mesh}");
+    // Without a project there is no such file: the Inspector says the engine's own sphere shows.
+    assert!(harness.query_all_by_label_contains("shapes/Sphere.glb is not there: the engine's own Sphere is shown").next().is_some());
+}
+
+#[test]
 fn an_objects_add_menu_makes_a_child_of_it_and_names_it_in_place() {
     let mut harness = harness();
     create_named(&mut harness, "Parent");
@@ -602,7 +621,7 @@ fn buttons_at_the_end_of_inspector_rows_stay_inside_their_section() {
     // The demo's visual script declares properties; overriding one shows Reset at the end of its row.
     let bob = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo/scripts/bob.bscript");
     let params = json!({ "name": "Bobber", "components": {
-        "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "missing.bmaterial" },
+        "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "missing.bmaterial" },
         "scripts": [{ "module": bob.to_string_lossy().replace('\\', "/"), "properties": { "speed": 5.0 } }] } });
     harness.state_mut().dispatch("scene.object.create", &params, None);
     harness.run();
@@ -721,7 +740,7 @@ fn a_mesh_s_morph_targets_are_held_by_their_rows_and_released() {
     let mut harness = harness();
     let editor = harness.state_mut();
     editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
-    let mesh = json!({ "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf" });
+    let mesh = json!({ "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf" });
     editor.dispatch("scene.object.create", &json!({ "name": "Face", "components": { "mesh": mesh } }), None);
     let id = editor.selected.unwrap();
     harness.run();
@@ -776,7 +795,7 @@ fn meshes_pick_a_model_and_sprites_pick_an_image_from_the_project() {
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Thing", "components": { "mesh": null, "sprite": null } }), None);
     harness.run();
     let shows = |harness: &Harness<'static, Editor>, label: &str, value: &str| harness.query_all_by_label(label).any(|n| n.value().as_deref() == Some(value));
-    assert!(shows(&harness, "Model", "None (the shape above)"), "the Mesh card offers a model");
+    assert!(shows(&harness, "Model", "shapes/Cube.glb"), "the Mesh card offers a model, a cube's file at first");
     assert!(shows(&harness, "Image", "None (plain colour)"), "the Sprite card offers an image");
     let id = harness.state().selected.unwrap();
     harness.state_mut().dispatch(
@@ -1347,7 +1366,7 @@ fn inspector_lists_sit_beside_their_labels_not_over_them() {
     };
     harness.state_mut().select_only(Some(cube));
     harness.run();
-    for label in ["Shape", "Shading", "Material", "Model"] {
+    for label in ["Shading", "Material", "Model"] {
         let at = harness
             .query_all(egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(label)))
             .next()
@@ -1732,7 +1751,7 @@ fn a_file_field_takes_a_dragged_file_of_its_kind_and_refuses_others() {
     harness.run();
     harness.state_mut().dispatch(
         "scene.object.create",
-        &json!({ "name": "Boulder", "components": { "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 } } }),
+        &json!({ "name": "Boulder", "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 } } }),
         None,
     );
     harness.run();
@@ -4525,7 +4544,7 @@ fn a_cards_menu_resets_it_from_the_keyboard_and_offers_reset_to_prefab_on_a_copy
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let mut harness = harness();
-    let mesh = |red: f32| json!({ "shape": "sphere", "color": [red, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1 });
+    let mesh = |red: f32| json!({ "model": "shapes/Sphere.glb", "color": [red, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1 });
     harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("room.bscene") }), None).unwrap();
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "mesh": mesh(0.1) } }), None).unwrap();
     harness.run();
@@ -5313,7 +5332,7 @@ fn with_a_gpu_the_bounds_tool_sizes_an_object_from_its_other_side_and_moves_it_f
     let made = editor
         .dispatch(
             "scene.object.create",
-            &json!({ "name": "Plank", "components": { "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2, 1, 1] } } }),
+            &json!({ "name": "Plank", "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2, 1, 1] } } }),
             None,
         )
         .unwrap();
@@ -5588,7 +5607,7 @@ fn crates_in_a_row(harness: &mut Harness<'static, Editor>) -> Vec<(bayleaf_core:
             let made = editor
                 .dispatch(
                     "scene.object.create",
-                    &json!({ "name": format!("Crate {i}"), "components": { "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [x, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } } }),
+                    &json!({ "name": format!("Crate {i}"), "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [x, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } } }),
                     None,
                 )
                 .unwrap();

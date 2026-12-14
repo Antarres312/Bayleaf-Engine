@@ -337,6 +337,17 @@ The renderer mixes them on the CPU into a copy of the model for each object, mad
 the weights change; a skinned model's bound pose moves with them before skinning. A flat-shaded
 model's morphs move its vertices but keep its normals.
 
+A Mesh draws its `model` and nothing else (scene format 54 took away its `shape`, and a Scatter
+layer's): the basic shapes are model files every project holds, `shapes/Cube.glb`, `Sphere.glb`,
+`Plane.glb` and `Quad.glb`, each one unit across and centred on its origin, which `project.new`
+writes and `project.open` writes into a project from before format 20 where they are missing (where
+the session may not write there, the console says so and the project opens all the same). A Mesh
+added without values names `shapes/Cube.glb`. A scene or prefab from before format 54 gets its
+shape's file as its model where it named none. When a model path is one of the shapes' files and
+the file is not there, the engine draws, collides and navigates with its own copy of that shape,
+and says so: in `scene.render`'s `warnings`, in play's problems for a Collider shaped by it, and in
+the Inspector. A model that cannot be read otherwise draws a cube, as before.
+
 A Mesh's `still` (scene format 48) says it never moves: the renderer joins the still shapes that
 look the same (no `material`, the same colour, metallic, roughness and the model's own look) within
 one 32-unit cell of the world into one mesh and draws them in one call. The merged mesh is made

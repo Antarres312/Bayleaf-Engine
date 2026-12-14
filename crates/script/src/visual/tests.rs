@@ -1094,7 +1094,7 @@ fn a_raycast_finds_the_nearest_turned_box_and_misses_when_nothing_is_there() {
     }
     let ghost = scene.create_object(None, "Ghost").unwrap();
     scene.add_component(ghost, "mesh").unwrap();
-    scene.set_component(ghost, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.set_component(ghost, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
     scene.set_component(ghost, "transform", json!({"position": [2, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     let text = host.take_logs()[0].text.clone();
@@ -1284,7 +1284,7 @@ fn areas_and_every_ray_hit_find_colliders_only() {
     place("Far", "collider", solid(false), [4.6, 0.0, 0.0], 1.0);
     place("Pole", "collider", solid(false), [6.0, 1.2, 0.0], 0.4);
     place("Zone", "collider", solid(true), [-1.0, 0.0, 0.0], 1.0);
-    place("Decor", "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [1.0, 0.0, 0.0], 1.0);
+    place("Decor", "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [1.0, 0.0, 0.0], 1.0);
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
     assert_eq!(

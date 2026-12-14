@@ -1391,11 +1391,20 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             editable: true,
         });
         let model = (!mesh.model.is_empty()).then(|| editor.scene_view.assets.model_node(&base.join(&mesh.model), &mesh.node).err()).flatten();
+        // A basic shape's file the project lacks: the engine's own copy is shown instead.
+        let model = match bayleaf_engine::scene::components::Shape::of_model(&mesh.model) {
+            Some(shape) if model.is_some() => Some(if base.join(&mesh.model).exists() {
+                crate::i18n::tf("{file} cannot be read: the engine's own {shape} is shown", &[("file", &mesh.model), ("shape", crate::i18n::tl(shape.label()))])
+            } else {
+                crate::i18n::tf("{file} is not there: the engine's own {shape} is shown", &[("file", &mesh.model), ("shape", crate::i18n::tl(shape.label()))])
+            }),
+            _ => model,
+        };
         fields.push(FileField {
             component: "mesh",
             field: "model",
             label: "Model",
-            none: "None (the shape above)",
+            none: "None (a cube)",
             no_files: "No models (.glb, .gltf, .obj, .fbx) in the project folder",
             files: editor.project.model_files(),
             problem: model,

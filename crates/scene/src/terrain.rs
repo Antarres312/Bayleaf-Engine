@@ -132,12 +132,11 @@ impl SceneComponent for Terrain {
 pub struct ScatterLayer {
     /// What the painting brush calls it.
     pub name: String,
-    /// A model (`.glb`, `.gltf`, `.obj`, `.fbx`), relative to the project folder; empty draws `shape`.
+    /// A model (`.glb`, `.gltf`, `.obj`, `.fbx`), relative to the project folder: one of the basic
+    /// shapes' files in its `shapes` folder ([`Shape::model`], standing on the ground rather than
+    /// half in it) or any other. Empty, or a model that cannot be read, draws a cube.
     #[serde(default)]
     pub model: String,
-    /// Drawn without a model.
-    #[serde(default)]
-    pub shape: Shape,
     /// Linear RGBA; with a model, it tints the model's own colour.
     pub color: [f32; 4],
     /// How many are scattered over each 100 square units of the object's ground (its Terrain, or
@@ -159,11 +158,11 @@ pub struct ScatterLayer {
 }
 
 impl ScatterLayer {
-    pub fn new(name: &str, shape: Shape, color: [f32; 4]) -> Self {
+    /// A layer of `model`, as a Mesh names it.
+    pub fn new(name: &str, model: &str, color: [f32; 4]) -> Self {
         Self {
             name: name.to_owned(),
-            model: String::new(),
-            shape,
+            model: model.to_owned(),
             color,
             density: 0.0,
             scale: [0.8, 1.2],
@@ -195,7 +194,7 @@ pub struct Scatter {
 
 impl Default for Scatter {
     fn default() -> Self {
-        Self { layers: vec![ScatterLayer::new("Rocks", Shape::Sphere, [0.45, 0.43, 0.4, 1.0])], area: [20.0, 20.0], seed: 1, painted: Vec::new() }
+        Self { layers: vec![ScatterLayer::new("Rocks", &Shape::Sphere.model(), [0.45, 0.43, 0.4, 1.0])], area: [20.0, 20.0], seed: 1, painted: Vec::new() }
     }
 }
 

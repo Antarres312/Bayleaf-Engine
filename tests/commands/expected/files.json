@@ -267,9 +267,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -305,8 +305,7 @@
                 "metallic": 0.0,
                 "model": "models/windmill.gltf",
                 "roughness": 1.0,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "modelAnimation": {
                 "animation": "Spin",
@@ -351,8 +350,7 @@
                 "metallic": 0.0,
                 "model": "models/crate.obj",
                 "roughness": 0.800000011920929,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Crate",
               "transform": {
@@ -388,8 +386,7 @@
                 "metallic": 0.0,
                 "model": "models/crate.obj",
                 "roughness": 0.800000011920929,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Crate 2",
               "transform": {
@@ -425,8 +422,7 @@
                 "metallic": 0.0,
                 "model": "models/crate.obj",
                 "roughness": 0.800000011920929,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Crate 3",
               "transform": {
@@ -460,9 +456,9 @@
                   1.0
                 ],
                 "metallic": 0.10000000149011612,
+                "model": "shapes/Sphere.glb",
                 "roughness": 0.4000000059604645,
-                "shading": "asMade",
-                "shape": "sphere"
+                "shading": "asMade"
               },
               "name": "Spark Orb",
               "particleEmitter": {

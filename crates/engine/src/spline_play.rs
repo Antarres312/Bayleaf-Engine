@@ -326,24 +326,25 @@ mod imp {
         let limit = items.len().saturating_add(MAX_DRAWN);
         for part in parts.iter() {
             let mesh = if part.node.is_empty() { assets.model(&part.model) } else { assets.model_node(&part.model, &part.node) };
-            let Some(mesh) = mesh else { continue };
+            // A model that cannot be read draws its basic shape, as a Mesh's does.
+            let shape = Shape::of_model(&part.model).unwrap_or_default();
             let material = if part.material.is_empty() { None } else { assets.material(&part.material) };
             for copy in copies.iter() {
                 let model = to_frame * (*copy * part.relative).as_mat4();
-                let detail = bayleaf_render::at_detail(Arc::clone(&mesh), model, camera);
-                if items.len().saturating_add(detail.parts.len().max(1)) > limit {
+                let detail = mesh.as_ref().map(|m| bayleaf_render::at_detail(Arc::clone(m), model, camera));
+                if items.len().saturating_add(detail.as_ref().map_or(1, |d| d.parts.len().max(1))) > limit {
                     return;
                 }
                 let item = DrawItem {
                     object: id,
-                    shape: Shape::Cube,
+                    shape,
                     model,
                     color: Vec4::from(part.color),
                     metallic: part.metallic,
                     roughness: part.roughness,
                     unlit: false,
                     material: material.clone(),
-                    mesh: Some(Arc::clone(&detail)),
+                    mesh: detail.clone(),
                     textures: Vec::new(),
                     part: None,
                     additive: false,
@@ -353,7 +354,7 @@ mod imp {
                     sprite: None,
                     fade: None,
                 };
-                bayleaf_render::push_parts(items, item, Some(&detail));
+                bayleaf_render::push_parts(items, item, detail.as_ref());
             }
         }
     }

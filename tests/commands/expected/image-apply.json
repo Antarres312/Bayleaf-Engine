@@ -238,9 +238,9 @@
                 ],
                 "material": "assets/png-rgba8 2.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -275,9 +275,9 @@
                 ],
                 "material": "assets/png-rgba8.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "scripts": [

@@ -240,6 +240,8 @@ pub(crate) fn read_prefab(session: &Session, source: &str) -> Result<Vec<ObjectD
     if file.format != PREFAB_FORMAT || !(1..=bayleaf_scene::doc::VERSION).contains(&file.version) {
         return Err(CommandError::Said(crate::msg!("{path} is not a prefab this engine can read", path = path.display())));
     }
+    let mut file = file;
+    bayleaf_scene::migrate_objects(file.version, &mut file.objects);
     match file.objects.first() {
         Some(root) if root.parent.is_none() => Ok(file.objects),
         _ => Err(CommandError::Said(crate::msg!("{path} has no root object", path = path.display()))),

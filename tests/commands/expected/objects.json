@@ -24,9 +24,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Sphere.glb",
           "roughness": 0.30000001192092896,
-          "shading": "asMade",
-          "shape": "sphere"
+          "shading": "asMade"
         },
         "name": "Lamp",
         "pointLight": {
@@ -138,9 +138,9 @@
                 1.0
               ],
               "metallic": 0.0,
+              "model": "shapes/Cube.glb",
               "roughness": 0.5,
-              "shading": "asMade",
-              "shape": "cube"
+              "shading": "asMade"
             },
             "name": "Lamp",
             "scripts": [

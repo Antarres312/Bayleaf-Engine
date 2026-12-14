@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.project",
-  "version": 8,
+  "version": 20,
   "name": "Showcase",
   "mainScene": "scenes/main.bscene",
   "settings": {
@@ -35,7 +35,32 @@
         "depthFog": true,
         "occlusion": true,
         "antialiasing": true
+      },
+      "multisampling": 4
+    },
+    "import": {
+      "image": {
+        "mipmaps": true,
+        "colorSpace": "color",
+        "compression": "none"
+      },
+      "model": {
+        "scale": 1.0,
+        "upAxis": "y"
+      },
+      "sound": {
+        "stream": false
       }
+    },
+    "layers": {
+      "names": {},
+      "apart": []
+    },
+    "text": {
+      "languages": [
+        "en"
+      ],
+      "defaultLanguage": "en"
     }
   }
 }

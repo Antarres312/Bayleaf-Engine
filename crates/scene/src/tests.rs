@@ -118,8 +118,10 @@ fn reparenting_can_keep_the_world_placement() {
 fn render_components_validate_their_ranges() {
     let (mut scene, [a, ..]) = tree();
     for (component, bad) in [
-        ("mesh", json!({"shape": "teapot", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
-        ("mesh", json!({"shape": "cube", "color": [2, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
+        ("mesh", json!({"model": "teapot.png", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
+        ("mesh", json!({"model": "shapes/Cube.glb", "color": [2, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
+        // A mesh draws only its model now: the shape it once had is not a field.
+        ("mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
         ("camera", json!({"projection": "perspective", "fov": 0, "size": 5, "near": 0.1, "far": 100})),
         ("camera", json!({"projection": "perspective", "fov": 60, "size": 5, "near": 10, "far": 1})),
         ("directionalLight", json!({"color": [1, 1, 1], "intensity": -1})),
@@ -191,6 +193,38 @@ fn version_1_scenes_load_with_their_script_moved_into_the_list() {
     assert_eq!(scripts.0.len(), 1);
     assert_eq!(scripts.0[0].display_name(), "Spinner");
     assert_eq!(scene.to_doc().version, doc::VERSION);
+}
+
+#[test]
+fn older_meshes_and_scatter_layers_get_their_shape_s_file_as_their_model() {
+    let object = |id: &str, components: serde_json::Value| json!({"id": id, "parent": null, "components": components});
+    let mesh = |extra: serde_json::Value| {
+        let mut mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5});
+        mesh.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        mesh
+    };
+    let layer = |extra: serde_json::Value| {
+        let mut layer = json!({"name": "L", "color": [1, 1, 1, 1], "density": 1, "scale": [1, 1], "fade": [1, 2], "maxSlope": 30});
+        layer.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        layer
+    };
+    let older = |version: u32| -> SceneDoc {
+        serde_json::from_value(json!({"format": "bayleaf.scene", "version": version, "objects": [
+            object("00000000000000000000000000000001", json!({"mesh": mesh(json!({"shape": "sphere"}))})),
+            object("00000000000000000000000000000002", json!({"mesh": mesh(json!({"shape": "quad", "model": "models/rock.glb"}))})),
+            object("00000000000000000000000000000003", json!({"mesh": mesh(json!({}))})),
+            object("00000000000000000000000000000004", json!({"scatter": {"layers": [layer(json!({"shape": "plane"})), layer(json!({}))]}})),
+        ]}))
+        .unwrap()
+    };
+    let scene = Scene::from_doc(&older(53)).unwrap();
+    let models: Vec<String> = scene.children(None).iter().filter_map(|id| scene.get::<crate::components::Mesh>(*id)).map(|m| m.model.clone()).collect();
+    assert_eq!(models, ["shapes/Sphere.glb", "models/rock.glb", "shapes/Cube.glb"], "a model already named stays");
+    let scatter = scene.children(None).iter().find_map(|id| scene.get::<crate::terrain::Scatter>(*id)).unwrap();
+    assert_eq!(scatter.layers.iter().map(|l| l.model.as_str()).collect::<Vec<_>>(), ["shapes/Plane.glb", "shapes/Cube.glb"]);
+    let saved = serde_json::to_string(&scene.to_doc()).unwrap();
+    assert!(!saved.contains("\"shape\""), "saving writes only the model: {saved}");
+    assert!(Scene::from_doc(&older(doc::VERSION)).is_err(), "a scene of this version has no shape to move");
 }
 
 #[test]

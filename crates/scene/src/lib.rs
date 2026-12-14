@@ -410,8 +410,11 @@ impl Scene {
             return Err(SceneError::Format(format!("unsupported version {}", scene_doc.version)));
         }
         let migrated;
-        let scene_doc = if scene_doc.version == 1 {
-            migrated = migrate_v1(scene_doc);
+        let scene_doc = if scene_doc.version < doc::VERSION {
+            let mut older = if scene_doc.version == 1 { migrate_v1(scene_doc) } else { scene_doc.clone() };
+            migrate_objects(scene_doc.version, &mut older.objects);
+            older.version = doc::VERSION;
+            migrated = older;
             &migrated
         } else {
             scene_doc
@@ -575,6 +578,41 @@ impl Scene {
             }
         }
         found
+    }
+}
+
+/// Brings the components of objects written in scene format `version` (a scene's or a prefab's)
+/// up to this one's, where their fields changed rather than only grew: before version 54 a Mesh
+/// and a Scatter layer drew a built-in `shape` unless they named a model; now the shape's file in
+/// the project's `shapes` folder is their model (a cube's when no shape was given). A shape name
+/// that is not one is left for reading to refuse.
+pub fn migrate_objects(version: u32, objects: &mut [ObjectDoc]) {
+    if version >= 54 {
+        return;
+    }
+    // The model a mesh or layer gets from its old shape, which goes; `None` keeps a shape that
+    // names none.
+    fn shape_to_model(fields: &mut serde_json::Map<String, Value>) {
+        let shape = match fields.get("shape") {
+            None => Some(components::Shape::Cube),
+            Some(Value::String(name)) => components::Shape::named(name),
+            Some(_) => None,
+        };
+        let Some(shape) = shape else { return };
+        fields.remove("shape");
+        if fields.get("model").and_then(Value::as_str).is_none_or(str::is_empty) {
+            fields.insert("model".to_owned(), Value::String(shape.model()));
+        }
+    }
+    for object in objects {
+        if let Some(Value::Object(mesh)) = object.components.get_mut("mesh") {
+            shape_to_model(mesh);
+        }
+        if let Some(Value::Array(layers)) = object.components.get_mut("scatter").and_then(|s| s.get_mut("layers")) {
+            for layer in layers.iter_mut().filter_map(Value::as_object_mut) {
+                shape_to_model(layer);
+            }
+        }
     }
 }
 

@@ -169,15 +169,15 @@ fn create_with_components_is_one_undo_step_and_fails_atomically() {
     let id = create(
         &registry,
         &mut session,
-        json!({"name": "Ball", "components": {"mesh": {"shape": "sphere", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5}, "tags": null}}),
+        json!({"name": "Ball", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5}, "tags": null}}),
     );
     let id = bayleaf_core::StableId::parse_hex(&id).unwrap();
-    assert_eq!(session.scene().component(id, "mesh").unwrap()["shape"], "sphere");
+    assert_eq!(session.scene().component(id, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     assert!(session.scene().component(id, "tags").is_ok());
     registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
     assert_eq!(session.scene().object_count(), 0);
     // An invalid component value refuses the whole creation.
-    assert!(registry.execute(&mut session, "scene.object.create", &json!({"components": {"mesh": {"shape": "teapot"}}})).is_err());
+    assert!(registry.execute(&mut session, "scene.object.create", &json!({"components": {"mesh": {"model": "teapot.png"}}})).is_err());
     assert_eq!(session.scene().object_count(), 0);
 }
 
@@ -389,7 +389,7 @@ fn scripts_are_added_edited_and_removed_one_by_one() {
 fn reset_puts_a_component_or_one_script_back_to_its_defaults_in_one_undo_step() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
-    let mesh = json!({"shape": "sphere", "color": [0.1, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1});
+    let mesh = json!({"model": "shapes/Sphere.glb", "color": [0.1, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1});
     let id = create(&registry, &mut session, json!({"components": {"mesh": mesh}}));
     let sid = bayleaf_core::StableId::parse_hex(&id).unwrap();
     let mut fresh = bayleaf_scene::Scene::new();
@@ -652,7 +652,7 @@ fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
     let crate_id = create(
         &registry,
         &mut session,
-        json!({"name": "Crate", "components": {"mesh": {"shape": "cube", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
+        json!({"name": "Crate", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
     );
     create(&registry, &mut session, json!({"name": "Lid", "parent": crate_id}));
     let made = registry.execute(&mut session, "scene.prefab.create", &json!({"id": crate_id, "path": "prefabs/crate.bprefab"})).unwrap();
@@ -675,14 +675,14 @@ fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
         .execute(
             &mut session,
             "scene.component.set",
-            &json!({"id": crate_id, "component": "mesh", "value": {"shape": "sphere", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}),
+            &json!({"id": crate_id, "component": "mesh", "value": {"model": "shapes/Sphere.glb", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}),
         )
         .unwrap();
     create(&registry, &mut session, json!({"name": "Handle", "parent": crate_id}));
     let steps = session.history().len();
     assert_eq!(registry.execute(&mut session, "scene.prefab.apply", &json!({"id": crate_id})).unwrap()["updated"], 1);
     assert_eq!(session.history().len(), steps + 1, "one undo step");
-    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["shape"], "sphere");
+    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     assert_eq!(session.scene().children(Some(second_id)).len(), 2);
     assert_eq!(session.scene().component(second_id, "transform").unwrap()["position"][0], 5.0, "a copy keeps its own transform");
     assert!(session.scene().component(second_id, "prefab").is_ok(), "and its link");
@@ -692,11 +692,11 @@ fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
         .execute(
             &mut session,
             "scene.component.set",
-            &json!({"id": second, "component": "mesh", "value": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}),
+            &json!({"id": second, "component": "mesh", "value": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}),
         )
         .unwrap();
     registry.execute(&mut session, "scene.prefab.revert", &json!({"id": second})).unwrap();
-    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["shape"], "sphere");
+    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     let plain = create(&registry, &mut session, json!({}));
     assert!(registry.execute(&mut session, "scene.prefab.apply", &json!({"id": plain})).is_err(), "not a placed prefab");
     std::fs::remove_dir_all(&dir).ok();
@@ -945,7 +945,7 @@ fn prefab_copies_keep_their_own_changes_nest_and_update_when_the_scene_opens() {
     std::fs::create_dir_all(&dir).unwrap();
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
     let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
-    let mesh = |color: [f32; 3]| json!({"shape": "sphere", "color": [color[0], color[1], color[2], 1], "metallic": 0, "roughness": 0.5});
+    let mesh = |color: [f32; 3]| json!({"model": "shapes/Sphere.glb", "color": [color[0], color[1], color[2], 1], "metallic": 0, "roughness": 0.5});
     let color = |session: &Session, id: bayleaf_core::StableId| session.scene().component(id, "mesh").unwrap()["color"][0].as_f64().unwrap();
     let bulb_of = |session: &Session, lamp: &str| session.scene().children(Some(bayleaf_core::StableId::parse_hex(lamp).unwrap()))[0];
 
@@ -1007,7 +1007,7 @@ fn reset_on_a_prefab_copy_returns_to_the_prefab_and_drops_the_override() {
     std::fs::create_dir_all(&dir).unwrap();
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
     let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
-    let mesh = |red: f32| json!({"shape": "sphere", "color": [red, 0, 0, 1], "metallic": 0, "roughness": 0.5});
+    let mesh = |red: f32| json!({"model": "shapes/Sphere.glb", "color": [red, 0, 0, 1], "metallic": 0, "roughness": 0.5});
     let lamp = create(&registry, &mut session, json!({"name": "Lamp"}));
     create(&registry, &mut session, json!({"name": "Bulb", "parent": lamp, "components": {"mesh": mesh(0.9)}}));
     run(&mut session, "scene.prefab.create", json!({"id": lamp, "path": "lamp.bprefab"}));
@@ -2022,6 +2022,82 @@ fn input_maps_answer_per_object_count_triggers_once_and_switch() {
 }
 
 #[test]
+fn a_project_holds_the_basic_shapes_as_models_and_an_older_one_gains_them_where_it_may_write() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-shape-files-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let dir = base.join("game");
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // Whatever the start, the four shapes, each read back as the engine's own.
+    for name in bayleaf_render::assets::shapes::NAMES {
+        let read = bayleaf_render::assets::load_model(&dir.join("shapes").join(format!("{name}.glb"))).unwrap();
+        assert_eq!(read.indices, bayleaf_render::assets::shapes::mesh(name).unwrap().indices, "{name}");
+    }
+    // A project from before them: opening it writes the ones it lacks, and its file says so.
+    let file = crate::project_cmds::project_file_in(&dir).unwrap();
+    let as_version_19 = || {
+        let mut project: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        project["version"] = json!(19);
+        std::fs::write(&file, project.to_string()).unwrap();
+        std::fs::remove_dir_all(dir.join("shapes")).unwrap();
+    };
+    let version = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["version"].clone();
+    as_version_19();
+    // Where it may not write, it opens all the same and says the engine's own shapes draw.
+    let mut confined = Session::default();
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    confined.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&base), std::slice::from_ref(&elsewhere)).unwrap()));
+    registry.execute(&mut confined, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!dir.join("shapes").exists() && version() == json!(19), "nothing is written outside the write roots");
+    assert!(confined.console().iter().any(|l| l.text.contains("could not be added") && l.text.contains("engine's own shapes")), "{:?}", confined.console());
+    // Where it may, the shapes are written and the file is at the current version.
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.open", &json!({"path": dir})).unwrap();
+    assert!(bayleaf_render::assets::shapes::NAMES.iter().all(|n| dir.join("shapes").join(format!("{n}.glb")).is_file()));
+    assert_eq!(version(), json!(crate::project_cmds::PROJECT_VERSION));
+    assert!(session.console().iter().any(|l| l.text.contains("Sphere.glb")), "{:?}", session.console());
+    // A shape deleted from a current project stays deleted.
+    std::fs::remove_file(dir.join("shapes/Quad.glb")).unwrap();
+    registry.execute(&mut session, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!dir.join("shapes/Quad.glb").exists());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_collider_shaped_by_a_basic_shape_s_missing_file_takes_the_engine_s_own_shape() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let ball = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ball", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5},
+            "collider": {"shape": "convex", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}}}),
+    );
+    let (models, problems) = crate::play::collider_models(&session);
+    let shape = models.get("convex:shapes/Sphere.glb").expect("the engine's own sphere, not a box");
+    assert!(shape.ray([0.0, 0.0, -5.0], [0.0, 0.0, 1.0]).is_some_and(|t| (t - 4.5).abs() < 0.01), "a sphere of diameter 1");
+    assert!(problems.iter().any(|p| p.to_string().contains("engine's own shape")), "{problems:?} for {ball}");
+}
+
+#[test]
+fn an_older_prefab_s_mesh_names_its_shape_s_file_as_its_model() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-old-prefab-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
+    let old = json!({"format": "bayleaf.prefab", "version": 53, "objects": [{"id": "00000000000000000000000000000001", "components": {
+        "name": "Ball", "mesh": {"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}]});
+    std::fs::write(dir.join("ball.bprefab"), old.to_string()).unwrap();
+    let placed = registry.execute(&mut session, "scene.prefab.place", &json!({"path": "ball.bprefab"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let placed = bayleaf_core::StableId::parse_hex(&placed).unwrap();
+    assert_eq!(session.scene().component(placed, "mesh").unwrap()["model"], "shapes/Sphere.glb");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn opening_an_old_project_moves_its_inline_actions_into_an_input_map() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -3024,7 +3100,7 @@ fn noise_has_no_seams_between_its_cells() {
         &mut session,
         json!({"name": "Wall", "components": {
             "transform": {"position": [0, 0, 0], "rotation": [90, 0, 0], "scale": [200, 1, 200]},
-            "mesh": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "noise.bmaterial"}}}),
+            "mesh": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "noise.bmaterial"}}}),
     );
     let png = base.join("noise.png");
     if registry.execute(&mut session, "scene.render", &json!({"path": png, "width": 512, "height": 512})).is_err() {
@@ -3080,21 +3156,21 @@ fn a_meshs_shading_changes_how_light_falls_on_a_shape() {
     let shape = create(
         &registry,
         &mut session,
-        json!({"name": "Shape", "components": {"mesh": {"shape": "sphere", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6}}}),
+        json!({"name": "Shape", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6}}}),
     );
     let base = std::env::temp_dir().join(format!("bayleaf-shading-{}", std::process::id()));
     std::fs::create_dir_all(&base).unwrap();
     let render = |session: &mut Session, shape_name: &str, shading: &str| {
-        let mesh = json!({"shape": shape_name, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6, "shading": shading});
+        let mesh = json!({"model": format!("shapes/{shape_name}.glb"), "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6, "shading": shading});
         registry.execute(session, "scene.component.set", &json!({"id": shape, "component": "mesh", "value": mesh})).unwrap();
         let png = base.join(format!("{shape_name}-{shading}.png"));
         registry.execute(session, "scene.render", &json!({"path": png, "width": 96, "height": 96})).ok()?;
         Some(bayleaf_render::assets::load_image(&png).unwrap().rgba)
     };
-    let Some(round) = render(&mut session, "sphere", "asMade") else { return }; // no GPU here
-    let faceted = render(&mut session, "sphere", "flat").unwrap();
-    let boxy = render(&mut session, "cube", "asMade").unwrap();
-    let rounded = render(&mut session, "cube", "smooth").unwrap();
+    let Some(round) = render(&mut session, "Sphere", "asMade") else { return }; // no GPU here
+    let faceted = render(&mut session, "Sphere", "flat").unwrap();
+    let boxy = render(&mut session, "Cube", "asMade").unwrap();
+    let rounded = render(&mut session, "Cube", "smooth").unwrap();
     let differing = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
     assert!(differing(&round, &faceted) > 100, "a flat sphere shows its faces");
     assert!(differing(&boxy, &rounded) > 100, "a smooth cube's light passes round its edges");
@@ -3121,7 +3197,7 @@ fn a_scenes_post_processing_asset_changes_its_render_as_far_as_the_project_allow
     create(
         &registry,
         &mut session,
-        json!({"name": "Red", "components": {"mesh": {"shape": "cube", "color": [0.9, 0.1, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
+        json!({"name": "Red", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [0.9, 0.1, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
     );
 
     let centre = |session: &mut Session, name: &str| -> Option<[u8; 4]> {
@@ -4493,7 +4569,10 @@ fn export_takes_a_player_holding_the_project_modules_and_warns_of_parts_left_out
     // A 2D game may keep a 3D part with 3D Drawing turned off: the export warns that the game leaves it out.
     let main = flat_project.join("scenes/main.bscene");
     let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&main).unwrap()).unwrap();
-    doc["objects"].as_array_mut().unwrap().push(json!({"id": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7", "components": {"name": "Statue", "mesh": {"shape": "cube"}}}));
+    doc["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7", "components": {"name": "Statue", "mesh": {"model": "shapes/Cube.glb"}}}));
     std::fs::write(&main, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
     let report = check(&mut flat);
     assert!(messages(&report, "warning").iter().any(|w| w.contains("main.bscene") && w.contains("3D Drawing")), "{report}");
@@ -4601,7 +4680,7 @@ fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leav
         .execute(
             &mut session,
             "scene.object.create",
-            &json!({"name": "Cube", "components": {"mesh": {"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
+            &json!({"name": "Cube", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
         )
         .unwrap();
     let cube = bayleaf_core::StableId::parse_hex(cube["id"].as_str().unwrap()).unwrap();
@@ -4780,7 +4859,7 @@ fn a_script_holds_a_morph_of_its_model_and_stopping_play_lets_go() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("face.bscene")})).unwrap();
-    let mesh = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf"});
+    let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf"});
     let id = create(&registry, &mut session, json!({"name": "Face", "components": {"mesh": mesh, "scripts": [{"module": "smile.bscript"}]}}));
     let face = bayleaf_core::StableId::parse_hex(&id).unwrap();
     let morphs = |s: &Session| s.scene().component(face, "mesh").unwrap()["morphs"].clone();
@@ -4908,7 +4987,11 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err(), "a scene without an area has nothing to bake");
-    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1}}}));
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"mesh": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1}}}),
+    );
     let small = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
     let area = create(&registry, &mut session, json!({"name": "Area", "components": {"bakedLightArea": small}}));
     assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err(), "an unsaved scene has nowhere to put its light");

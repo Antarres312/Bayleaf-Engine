@@ -99,7 +99,11 @@ impl FileAssets<'_> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                let message = format!("{path}: {error}");
+                // A basic shape's file the project lacks still draws: the engine's own copy.
+                let message = match Shape::of_model(path) {
+                    Some(shape) => format!("{path}: {error}; the engine's own {} is drawn in its place", shape.label().to_lowercase()),
+                    None => format!("{path}: {error}"),
+                };
                 if !self.warnings.contains(&message) {
                     self.warnings.push(message);
                 }
@@ -334,10 +338,12 @@ pub struct Ray {
     pub direction: Vec3,
 }
 
-/// One drawn shape.
+/// One drawn thing: a model, a sprite, a particle or a basic shape.
 #[derive(Clone, Debug)]
 pub struct DrawItem {
     pub object: StableId,
+    /// The basic shape drawn when `mesh` is `None`: a sprite's quad, a particle's shape, or the
+    /// shape standing in for a model that cannot be read (see `Mesh::stand_in`).
     pub shape: Shape,
     pub model: Mat4,
     pub color: Vec4,
@@ -1033,12 +1039,12 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             }
             // Far away, a simpler level of the model.
             let model = model.map(|model| at_detail(model, world, &camera));
-            // Smooth or flat: the model, or the shape as a mesh of its own, with its normals made again.
+            // Smooth or flat: the model, or the shape standing in for it, with its normals made again.
             let model = match mesh.shading {
                 Shading::AsMade => model,
                 Shading::Smooth | Shading::Flat => {
                     let normals = if mesh.shading == Shading::Smooth { Normals::Smooth } else { Normals::Flat };
-                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.shape));
+                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.stand_in()));
                     Some(assets.shaded(&made, normals))
                 }
             };
@@ -1046,7 +1052,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
             let item = DrawItem {
                 object: id,
-                shape: mesh.shape,
+                shape: mesh.stand_in(),
                 model: world,
                 color: Vec4::from(mesh.color),
                 metallic: mesh.metallic,

@@ -209,6 +209,15 @@ fn copies_spread_along_a_spline_follow_its_edits() {
     // Twice as long, twice as many: the copies follow the spline as it is edited.
     registry.execute(&mut session, "spline.point.move", &json!({"id": path, "index": 1, "position": [20, 0, 0]})).unwrap();
     assert_eq!(places(&session).len(), 9);
+    // A model that cannot be read is not left out: a basic shape stands in for it, as for a Mesh.
+    registry
+        .execute(
+            &mut session,
+            "scene.component.set",
+            &json!({"id": fence, "component": "spreadAlongSpline", "value": {"spline": "Path", "model": "gone.obj", "spacing": 5}}),
+        )
+        .unwrap();
+    assert_eq!(places(&session).len(), 9, "the copies of a missing model still show");
     // Without its spline nothing is drawn.
     registry.execute(&mut session, "scene.component.remove", &json!({"id": path, "component": "spline"})).unwrap();
     assert!(places(&session).is_empty());
