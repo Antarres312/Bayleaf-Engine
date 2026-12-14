@@ -1,6 +1,7 @@
 //! A terrain cut into chunks of `chunk_cells` cells a side, each a mesh with simpler copies for far
 //! away (every second, fourth and eighth sample), and a skirt hanging from its edges so no gap
-//! shows where a chunk meets a simpler neighbour.
+//! shows where a chunk meets a simpler neighbour. Holes leave out their cells (in a simpler copy,
+//! each of its larger cells with a hole anywhere in it), and the skirt beside them.
 
 use std::sync::Arc;
 
@@ -56,8 +57,12 @@ pub fn chunk_mesh(ground: &Ground, from: [u32; 2], to: [u32; 2], step: u32, id: 
         }
     }
     let mut indices = Vec::with_capacity((nx - 1) * (nz - 1) * 6 + 12 * (nx + nz));
+    let holes = ground.map.hole_in(from, to);
     for j in 0..nz - 1 {
         for i in 0..nx - 1 {
+            if holes && ground.map.hole_in([xs[i], zs[j]], [xs[i + 1], zs[j + 1]]) {
+                continue;
+            }
             let a = (j * nx + i) as u32;
             let (b, c, d) = (a + 1, a + nx as u32, a + nx as u32 + 1);
             indices.extend_from_slice(&[a, c, b, b, c, d]);
@@ -78,6 +83,11 @@ pub fn chunk_mesh(ground: &Ground, from: [u32; 2], to: [u32; 2], step: u32, id: 
             colors.push(colors[k]);
         }
         for n in 0..edge.len() - 1 {
+            // Beside a hole the skirt would hang in it.
+            let sample = |k: usize| [xs[k % nx], zs[k / nx]];
+            if holes && ground.map.hole_in(sample(edge[n]), sample(edge[n + 1])) {
+                continue;
+            }
             let (top, next) = (edge[n] as u32, edge[n + 1] as u32);
             let (low, low_next) = (first + n as u32, first + n as u32 + 1);
             indices.extend_from_slice(&[top, low, next, next, low, low_next]);
