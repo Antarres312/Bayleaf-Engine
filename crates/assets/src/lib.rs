@@ -1,4 +1,5 @@
-//! L2: reading asset files: images (PNG) and 3D models (glTF 2.0).
+//! L2: reading asset files: images (PNG) and 3D models (glTF 2.0), and the basic shapes
+//! ([`shapes`]) every project holds as model files.
 //!
 //! Loaders turn files into plain data the renderer uploads. Each result carries an id that
 //! changes when the file changes, so caches know when to load again. Limits keep a broken or
@@ -22,6 +23,7 @@ pub mod morph;
 mod neutral;
 pub mod sequence;
 pub mod shading;
+pub mod shapes;
 pub mod skeleton;
 
 /// Largest image side, in pixels.
