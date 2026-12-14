@@ -170,6 +170,12 @@ computer's system), and the check says when they are missing. In native mode
 `project.export` builds the game's own player with its Rust scripts in (minutes the first time);
 with `wait: false` it returns once the build can start, with `build: {folder, program}` and `native`
 (the modules built in), and a program builds it with `native_export::build` in the background.
+The result also gives `bytes`, the size of the game's folder. A program that shows how far an export
+is, as the editor does, calls `export::prepare` with the same params (it checks and settles
+everything, paths included, and writes nothing), then `export::run` on a thread of its own: `run`
+tells a callback each step (`gathering`, `compiling`, `reading`, `sheets`, `packing`, `writing`,
+`building`) with the parts done and in all, and stops when its flag is set, except while it writes the
+game's folder (`Step::can_stop`); stopped, it has written nothing there.
 
 `scene.settings` returns the open scene's own settings (`{lighting}`) and `scene.settings.set`
 (`{lighting?}`) changes them, as an undo step. A lighting asset (`.blight`) holds a scene's sky,

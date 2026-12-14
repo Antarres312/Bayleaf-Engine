@@ -802,7 +802,7 @@ fn checkerboard(painter: &egui::Painter, rect: egui::Rect, a: egui::Color32, b: 
 }
 
 /// A byte count in the unit that reads best.
-fn file_size(bytes: u64) -> String {
+pub(crate) fn file_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
         return crate::i18n::tf("{bytes} bytes", &[("bytes", &bytes.to_string())]);

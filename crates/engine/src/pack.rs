@@ -50,10 +50,19 @@ pub struct Entry {
 /// Writes the files (paths relative to the game, with `/`) into one pack: the table of contents,
 /// then each file, compressed when that makes it smaller.
 pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    pack_reporting(files, &mut |_| true).unwrap_or_default()
+}
+
+/// [`pack`], telling `report` how many files are in before each next one; `None` when `report`
+/// says to stop.
+pub fn pack_reporting(files: &[(String, Vec<u8>)], report: &mut dyn FnMut(usize) -> bool) -> Option<Vec<u8>> {
     let mut table = Vec::new();
     let mut data = Vec::new();
     table.extend_from_slice(&(files.len() as u32).to_le_bytes());
-    for (path, bytes) in files {
+    for (n, (path, bytes)) in files.iter().enumerate() {
+        if !report(n) {
+            return None;
+        }
         let squeezed = miniz_oxide::deflate::compress_to_vec(bytes, 6);
         let (kept, method) = if squeezed.len() < bytes.len() { (squeezed.as_slice(), DEFLATED) } else { (bytes.as_slice(), STORED) };
         table.extend_from_slice(&(path.len() as u32).to_le_bytes());
@@ -69,7 +78,7 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(&(table.len() as u64).to_le_bytes());
     out.extend_from_slice(&table);
     out.extend_from_slice(&data);
-    out
+    Some(out)
 }
 
 fn number(bytes: &[u8]) -> u64 {

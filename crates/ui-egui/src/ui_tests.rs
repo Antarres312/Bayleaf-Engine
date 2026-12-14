@@ -4633,10 +4633,7 @@ fn a_cards_menu_resets_it_from_the_keyboard_and_offers_reset_to_prefab_on_a_copy
 #[test]
 fn a_native_build_shows_how_far_it_is_in_the_status_bar_and_says_how_it_went() {
     let mut harness = harness();
-    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::native_export::Progress { done: 3, total: 10, doing: "serde".to_owned() }));
-    let (sender, answer) = std::sync::mpsc::channel();
-    harness.state_mut().native_build =
-        Some(crate::export_window::Building { path: "out/My Game".to_owned(), progress: std::sync::Arc::clone(&progress), answer });
+    let (progress, _stop, sender) = running_export(&mut harness, bayleaf_engine::export::Step::Building, 3, 10);
     harness.run();
     assert!(harness.query_by_label_contains("3 of 10 parts").is_some(), "the status bar shows the parts built, with the Export window closed");
     if let Ok(mut now) = progress.lock() {
@@ -4644,9 +4641,10 @@ fn a_native_build_shows_how_far_it_is_in_the_status_bar_and_says_how_it_went() {
     }
     harness.run();
     assert!(harness.query_by_label_contains("7 of 10 parts").is_some(), "and follows the build");
-    sender.send(Ok(())).unwrap();
+    let result = json!({ "path": "out/My Game", "program": "out/My Game/My Game.exe" });
+    sender.send(Ok(bayleaf_engine::export::Finished { result, lines: Vec::new() })).unwrap();
     harness.run();
-    assert!(harness.state().native_build.is_none(), "a finished build is over");
+    assert!(harness.state().exports.running.is_none(), "a finished build is over");
     assert!(harness.state().status.contains("out/My Game"), "the status says where it went: {}", harness.state().status);
 }
 
@@ -7262,4 +7260,138 @@ fn with_a_gpu_the_editor_is_drawn_in_the_chosen_themes_own_colours() {
         let backgrounds = [t.backdrop, t.panel, t.surface, t.field].map(|c| [c.r(), c.g(), c.b()]);
         assert!(backgrounds.contains(&most), "{id:?}: the window is mostly {most:?}, not one of its backgrounds");
     }
+}
+
+/// What a test holds of an export it says is running: how far it is, its stop, and where its answer goes.
+type HeldExport = (
+    std::sync::Arc<std::sync::Mutex<bayleaf_engine::export::Progress>>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::mpsc::Sender<Result<bayleaf_engine::export::Finished, bayleaf_engine::CommandError>>,
+);
+
+/// An export the test runs by hand: at `step`, with `done` of `total` parts.
+fn running_export(harness: &mut Harness<'static, Editor>, step: bayleaf_engine::export::Step, done: usize, total: usize) -> HeldExport {
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::export::Progress { step, done, total, doing: "serde".to_owned() }));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (sender, answer) = std::sync::mpsc::channel();
+    harness.state_mut().exports.running = Some(crate::export_progress::Running {
+        started: std::time::Instant::now(),
+        progress: std::sync::Arc::clone(&progress),
+        stop: std::sync::Arc::clone(&stop),
+        answer,
+    });
+    (progress, stop, sender)
+}
+
+#[test]
+fn an_export_says_where_the_game_went_aloud_and_opens_its_folder() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-done-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir.join("Game") }), None);
+    harness.run();
+    let player = dir.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &bayleaf_engine::export::FORMATS].concat()).unwrap();
+    crate::export_progress::start(harness.state_mut(), &json!({ "folder": dir.join("out"), "player": player }));
+    assert!(harness.state().exports.running.is_some(), "it writes in the background");
+    for _ in 0..400 {
+        // One frame at a time: the export's thread finishes when it does.
+        harness.run_steps(1);
+        if harness.state().exports.running.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // The notice's first frame only sizes it.
+    harness.run();
+    assert!(harness.state().exports.running.is_none(), "the export finished: {}", harness.state().status);
+    let said = harness.query_all_by_label_contains("Export finished").next().expect("the editor says it finished");
+    let said = egui_kittest::kittest::NodeT::accesskit_node(&said);
+    assert_eq!(said.live(), egui::accesskit::Live::Polite, "and screen readers read it out");
+    let text = said.label().or_else(|| said.value()).unwrap_or_default();
+    assert!(text.contains(&dir.join("out").join("Game").display().to_string()), "with where the game is: {text}");
+    assert!(harness.query_by_label_contains("Took ").is_some(), "and how long it took");
+    let out = dir.join("out").join("Game");
+    let opened = harness.state().exports.opened.clone();
+    assert!(opened.len() == 1 && opened[0].starts_with(&out), "the game's folder is shown once: {opened:?}");
+    assert!(harness.state().session.console().iter().any(|l| l.text.starts_with("Exported")), "the console says so too");
+
+    harness.get_by_label("Open Folder").click();
+    harness.run();
+    assert_eq!(harness.state().exports.opened.len(), 2, "Open Folder shows it again");
+    harness.get_by_label("Dismiss").click();
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Export finished").next().is_none(), "the notice goes when dismissed");
+
+    // With Open the folder when done unticked, the next export opens nothing.
+    harness.state_mut().personalization.open_export_folder = false;
+    crate::export_progress::start(harness.state_mut(), &json!({ "folder": dir.join("again"), "player": player }));
+    for _ in 0..400 {
+        // One frame at a time: the export's thread finishes when it does.
+        harness.run_steps(1);
+        if harness.state().exports.running.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // The notice's first frame only sizes it.
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Export finished").next().is_some(), "{}", harness.state().status);
+    assert_eq!(harness.state().exports.opened.len(), 2, "nothing more was opened");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_failed_export_says_why_with_the_build_log_to_copy_and_opens_nothing() {
+    let mut harness = harness();
+    let (_progress, _stop, sender) = running_export(&mut harness, bayleaf_engine::export::Step::Building, 3, 10);
+    harness.run();
+    let log = "the native player did not build:\nerror[E0425]: cannot find value `speed` in this scope\nerror: could not compile `mover`";
+    sender.send(Err(bayleaf_engine::CommandError::Failed(log.to_owned()))).unwrap();
+    harness.run();
+    let said = harness.query_all_by_label_contains("Export failed: the native player did not build").next().expect("the editor says why");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite);
+    assert!(harness.state().exports.opened.is_empty(), "no folder opens after a failure");
+    assert!(harness.query_by_label_contains("could not compile").is_none(), "the notice keeps the log for the Export window");
+
+    harness.get_by_label("Show Log").click();
+    harness.run_steps(3);
+    assert!(harness.state().export_window.is_some(), "Show Log opens the Export window");
+    assert!(harness.query_by_label_contains("error: could not compile `mover`").is_some(), "which shows the build's last lines");
+    harness.get_by_label("Copy Log").click();
+    harness.run_steps(2);
+    assert!(harness.state().status.contains("copied"), "{}", harness.state().status);
+}
+
+#[test]
+fn a_running_export_shows_its_step_in_the_status_bar_and_cancel_stops_it_where_it_can() {
+    use bayleaf_engine::export::Step;
+    let mut harness = harness();
+    let (progress, stop, sender) = running_export(&mut harness, Step::Reading, 2, 5);
+    harness.run();
+    let bar = harness.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Reading the game's files: 2 of 5");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&bar).numeric_value().is_some_and(|v| v > 0.0), "the bar exposes how far it is");
+    bar.click();
+    harness.run_steps(3);
+    assert!(harness.state().export_window.is_some(), "the status bar's progress opens the Export window");
+
+    // While the game's folder is written, Cancel cannot stop it, and says so.
+    if let Ok(mut now) = progress.lock() {
+        *now = bayleaf_engine::export::Progress { step: Step::Writing, ..Default::default() };
+    }
+    harness.run_steps(2);
+    let cancel = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&cancel).is_disabled(), "not while the folder is written");
+    if let Ok(mut now) = progress.lock() {
+        *now = bayleaf_engine::export::Progress { step: Step::Building, done: 1, total: 4, doing: String::new() };
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    harness.run_steps(2);
+    assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "Cancel asks the build to stop");
+    assert!(harness.query_by_label_contains("Stopping…").is_some());
+    sender.send(Err(bayleaf_engine::CommandError::Failed("the build was stopped".to_owned()))).unwrap();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label_contains("Export cancelled").next().is_some(), "it says it was cancelled, not that it failed");
+    assert!(harness.state().exports.opened.is_empty(), "and opens nothing");
 }
