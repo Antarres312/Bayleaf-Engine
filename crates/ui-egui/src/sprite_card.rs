@@ -204,7 +204,7 @@ pub(crate) fn clip_card(
             ui.horizontal(|ui| {
                 let frame = ui.label(tl("Frame"));
                 let mut shown_frame = event.frame + 1;
-                let response = ui.add(egui::DragValue::new(&mut shown_frame).range(1..=last + 1)).labelled_by(frame.id);
+                let response = ui.add(crate::number::whole(&mut shown_frame, |d| d.range(1..=last + 1))).labelled_by(frame.id);
                 if response.changed() {
                     event.frame = shown_frame.saturating_sub(1).min(last);
                     changed = true;

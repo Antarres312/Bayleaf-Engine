@@ -379,7 +379,7 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
                     .on_hover_text(tl("Texels per side of each shadow map: larger is sharper and uses more graphics memory"));
             });
             crate::value_editor::row(ui, t, "Shadow Lights", |ui, label, width| {
-                ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(&mut graphics.shadow_lights).range(1..=4).speed(0.05))
+                ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut graphics.shadow_lights, |d| d.range(1..=4).speed(0.05)))
                     .wrap_drag()
                     .labelled_by(label)
                     .on_hover_text(tl("How many lights cast shadows at once, 1 to 4; sun-like lights come first, then the nearest"));
@@ -398,7 +398,7 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
     );
     theme::headed(t, "Sun Shadows").about(about).show(ui, |ui| {
         crate::value_editor::row(ui, t, "Cascades", |ui, label, width| {
-            ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(&mut graphics.shadow_cascades).range(1..=4).speed(0.05))
+            ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut graphics.shadow_cascades, |d| d.range(1..=4).speed(0.05)))
                 .wrap_drag()
                 .labelled_by(label)
                 .on_hover_text(tl("How many maps a sun's shadow is split into by distance, 1 to 4: near shadows stay sharp in a large scene"));

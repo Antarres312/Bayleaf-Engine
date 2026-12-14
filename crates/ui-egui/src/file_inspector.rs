@@ -180,8 +180,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label(tl("Tile size"));
-                        ui.add(egui::DragValue::new(&mut file.tile_size[0]).range(1..=4096).suffix(" px")).labelled_by(label.id);
-                        ui.add(egui::DragValue::new(&mut file.tile_size[1]).range(1..=4096).suffix(" px")).labelled_by(label.id);
+                        ui.add(crate::number::whole(&mut file.tile_size[0], |d| d.range(1..=4096).suffix(" px"))).labelled_by(label.id);
+                        ui.add(crate::number::whole(&mut file.tile_size[1], |d| d.range(1..=4096).suffix(" px"))).labelled_by(label.id);
                         if ui.button(tl("Make Tile Set")).on_hover_text(tl("Cut the image into tiles of this size, in a .btileset file beside it")).clicked() {
                             make_tiles = Some((relative.to_string_lossy().replace('\\', "/"), file.tile_size));
                         }

@@ -365,8 +365,8 @@ pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<(&'static
         // Without a chosen point the last one stands for it, as Add Point adds after it.
         let before = card.chosen.unwrap_or(card.count - 1) + 1;
         let mut shown = before;
-        // A step of one, so Up and Down move to the next point (an integer's own speed is a quarter).
-        let changed = ui.add(egui::DragValue::new(&mut shown).range(1..=card.count).speed(1.0)).labelled_by(label.id).changed();
+        // Up and Down move to the next point: a whole-number field steps by one.
+        let changed = ui.add(crate::number::whole(&mut shown, |d| d.range(1..=card.count))).labelled_by(label.id).changed();
         ui.label(tf("of {count}", &[("count", &card.count.to_string())]));
         if changed && shown != before && shown >= 1 {
             card.chosen = Some(shown - 1);

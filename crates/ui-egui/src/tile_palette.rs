@@ -313,8 +313,8 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk>
     ui.horizontal_wrapped(|ui| {
         let corner = |ui: &mut egui::Ui, label: &str, cell: &mut [i32; 2]| {
             let text = ui.label(label);
-            ui.add(egui::DragValue::new(&mut cell[0]).speed(0.1).prefix("x ")).labelled_by(text.id);
-            ui.add(egui::DragValue::new(&mut cell[1]).speed(0.1).prefix("y ")).labelled_by(text.id);
+            ui.add(crate::number::whole(&mut cell[0], |d| d.speed(0.1).prefix("x "))).labelled_by(text.id);
+            ui.add(crate::number::whole(&mut cell[1], |d| d.speed(0.1).prefix("y "))).labelled_by(text.id);
         };
         corner(ui, tl("From"), &mut brush.from);
         corner(ui, tl("To"), &mut brush.to);

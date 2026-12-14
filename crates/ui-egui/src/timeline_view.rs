@@ -489,7 +489,7 @@ fn timing_tools(editor: &mut Editor, ui: &mut egui::Ui, doc: &TimelineDoc, asks:
     }
     let mut rate = doc.timeline.frame_rate;
     let drag = ui
-        .add(egui::DragValue::new(&mut rate).range(1..=bayleaf_engine::scene::timeline::MAX_FRAME_RATE).speed(0.2).suffix(tl(" frames/s")))
+        .add(crate::number::whole(&mut rate, |d| d.range(1..=bayleaf_engine::scene::timeline::MAX_FRAME_RATE).speed(0.2).suffix(tl(" frames/s"))))
         .on_hover_text(tl("Frames a second: dragged keys snap to them"));
     ui.ctx().accesskit_node_builder(drag.id, |node| node.set_label(tl("Frame rate, frames a second")));
     if drag.changed() && rate != doc.timeline.frame_rate {
