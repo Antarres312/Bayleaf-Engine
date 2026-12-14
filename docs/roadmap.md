@@ -486,6 +486,14 @@ What a larger 3D scene needs to stay fast and look finished.
   ledges); agents moved by physics bodies and Characters; obstacles that move.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
+  (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain
+  above), and one-way 2D colliders (scene format 57): a Collider 2D's One Way makes it solid from one
+  side only, the side One Way Angle turns its up to (degrees counter-clockwise; 0 is its top, and a
+  mirrored object mirrors it). Bodies coming from the other side pass through and land on the solid
+  side, and one halfway through goes on through, by a contact hook in the 2D world; a Character 2D
+  passes a one-way collider while it moves out through the solid side or stands inside it, and
+  stands on it otherwise. Rays and shape casts still meet them from every side. Still to come:
+  one-way tiles in Tile Maps, and dropping down through a one-way collider on purpose.)
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for

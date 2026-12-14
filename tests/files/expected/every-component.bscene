@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 55,
+  "version": 57,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -348,6 +348,8 @@
             0.25,
             0.0
           ],
+          "oneWay": true,
+          "oneWayAngle": 15.0,
           "points": [
             [
               0.0,

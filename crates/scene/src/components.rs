@@ -1754,6 +1754,14 @@ pub struct Collider2d {
     pub restitution: f32,
     /// Notices other colliders passing through instead of blocking them.
     pub trigger: bool,
+    /// Solid from one side only (version 57): bodies and characters coming from the other side pass
+    /// through it, and land on it from the solid side, as on a ledge jumped onto from below.
+    #[serde(default)]
+    pub one_way: bool,
+    /// With One Way, which way the solid side faces: degrees turned counter-clockwise from the
+    /// object's own up (its Y); 0 is its top.
+    #[serde(default)]
+    pub one_way_angle: f32,
 }
 
 impl Default for Collider2d {
@@ -1766,7 +1774,17 @@ impl Default for Collider2d {
             friction: 0.5,
             restitution: 0.0,
             trigger: false,
+            one_way: false,
+            one_way_angle: 0.0,
         }
+    }
+}
+
+impl Collider2d {
+    /// The way a one-way collider's solid side faces, in the object's own X and Y, at unit length.
+    pub fn solid_side(&self) -> [f64; 2] {
+        let (sin, cos) = f64::from(self.one_way_angle).to_radians().sin_cos();
+        [-sin, cos]
     }
 }
 
@@ -1783,6 +1801,9 @@ impl SceneComponent for Collider2d {
         }
         if self.shape == ColliderShape2d::Polygon && convex_outline(&self.points).is_none() {
             return Err("a polygon's points must be at least 3 corners in order around an outline that does not bend inward".to_owned());
+        }
+        if !(self.one_way_angle.is_finite() && self.one_way_angle.abs() <= 360.0) {
+            return Err("oneWayAngle must be between -360 and 360 degrees".to_owned());
         }
         Ok(())
     }

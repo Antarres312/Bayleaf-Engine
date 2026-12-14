@@ -58,6 +58,35 @@ pub(crate) struct World {
     maps: HashMap<StableId, (rp::RigidBodyHandle, TileMap)>,
     /// Which layers meet which.
     layers: crate::LayerTable,
+    /// One-way colliders, by the way their solid side faces in the collider's own frame
+    /// (radians from its X).
+    one_way: HashMap<rp::ColliderHandle, f64>,
+}
+
+/// How far, in radians, a contact's normal may lean from a one-way collider's solid side and
+/// still hold: a body landing on a ledge a little aslant lands; one meeting it from below or
+/// from the side passes.
+const ONE_WAY_SPREAD: f64 = 1.0;
+
+/// The contacts of one-way colliders: those of bodies coming from their solid side hold, others
+/// are dropped until the two are apart again (so a body halfway through goes on through).
+struct OneWay<'a>(&'a HashMap<rp::ColliderHandle, f64>);
+
+impl rp::PhysicsHooks for OneWay<'_> {
+    fn modify_solver_contacts(&self, context: &mut rp::ContactModificationContext) {
+        let turn = |handle| context.colliders.get(handle).map_or(0.0, |c| wide(c.position().rotation.angle()));
+        // Rapier's contact normal points out of the first collider, in its own frame.
+        let local = if let Some(&side) = self.0.get(&context.collider1) {
+            side
+        } else if let Some(&side) = self.0.get(&context.collider2) {
+            // The second's solid side, seen from the first, turned round.
+            turn(context.collider2) + side - turn(context.collider1) + std::f64::consts::PI
+        } else {
+            return;
+        };
+        let (sin, cos) = local.sin_cos();
+        context.update_as_oneway_platform(rp::Vector::new(real(cos), real(sin)), real(ONE_WAY_SPREAD));
+    }
 }
 
 /// X and Y of a vector.
@@ -112,13 +141,14 @@ impl World {
             tile_sets,
             maps: HashMap::new(),
             layers,
+            one_way: HashMap::new(),
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
         physics.sync_objects(scene);
         // Scene queries (raycasts) work before the first step: a step of no time fills them in.
         physics.world.integration_parameters.dt = real(0.0);
-        physics.world.step_with_events(&(), &physics.collector);
+        physics.world.step_with_events(&OneWay(&physics.one_way), &physics.collector);
         physics.world.integration_parameters.dt = real(f64::from(STEP));
         physics
     }
@@ -136,6 +166,7 @@ impl World {
             }
         }
         self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
+        self.one_way.retain(|handle, _| self.world.colliders.get(*handle).is_some());
         for (id, world) in scene.world_matrices() {
             if self.bodies.contains_key(&id) {
                 continue;
@@ -161,9 +192,15 @@ impl World {
             .ccd_enabled(kind == BodyKind::Dynamic);
             let builder = if lock_rotation { builder.lock_rotations() } else { builder };
             let handle = self.world.bodies.insert(builder);
-            let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
+            let settings = collider.cloned().unwrap_or_default();
+            let shape = collider_for(&settings, scale.abs());
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(mass))), Some(handle));
             self.owners.insert(collider_handle, id);
+            if settings.one_way && !settings.trigger {
+                // A mirrored object (a negative scale) mirrors its solid side too.
+                let [x, y] = settings.solid_side();
+                self.one_way.insert(collider_handle, (y * scale.y.signum()).atan2(x * scale.x.signum()));
+            }
             self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None, before: None, character: None });
         }
         self.sync_tile_maps(scene);
@@ -229,7 +266,7 @@ impl World {
                 }
             }
             self.walk_characters();
-            self.world.step_with_events(&(), &self.collector);
+            self.world.step_with_events(&OneWay(&self.one_way), &self.collector);
             self.pending -= STEP;
         }
         let ahead = (-self.pending).max(0.0);
@@ -386,9 +423,22 @@ impl World {
             let desired = (walker.walk + walker.carried).with_z(0.0) * dt;
             // The character meets only what its layer meets.
             let groups = rb.colliders().first().and_then(|c| self.world.colliders.get(*c)).map(|c| c.collision_groups());
-            let filter = rp::QueryFilter { groups, ..rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors() };
-            let queries = self.world.query_pipeline_with_filter(filter);
             let pose = *rb.position();
+            // One-way colliders it is moving out of through their solid side, or is inside, let it by.
+            let passing: Vec<rp::ColliderHandle> = self
+                .one_way
+                .iter()
+                .filter(|(handle, side)| {
+                    let Some(collider) = self.world.colliders.get(**handle) else { return false };
+                    let (sin, cos) = (wide(collider.position().rotation.angle()) + **side).sin_cos();
+                    desired.x * cos + desired.y * sin > 0.0
+                        || intersection_test(&pose, &*walker.shape, collider.position(), collider.shape()).is_ok_and(|hit| hit.intersecting)
+                })
+                .map(|(handle, _)| *handle)
+                .collect();
+            let solid = |handle: rp::ColliderHandle, _: &rp::Collider| !passing.contains(&handle);
+            let filter = rp::QueryFilter { groups, ..rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors().predicate(&solid) };
+            let queries = self.world.query_pipeline_with_filter(filter);
             let moved = walker.controller.move_shape(real(dt), &queries, &*walker.shape, &pose, vector(desired), |_| {});
             walker.grounded = moved.grounded;
             if moved.grounded && walker.carried.y < 0.0 {
@@ -634,6 +684,7 @@ fn collider_for(shape: &Collider2d, scale: DVec3) -> rp::ColliderBuilder {
             rp::ColliderBuilder::convex_hull(&corners).unwrap_or_else(|| rectangle(w, h))
         }
     };
+    let builder = if shape.one_way { builder.active_hooks(rp::ActiveHooks::MODIFY_SOLVER_CONTACTS) } else { builder };
     builder
         .translation(vector(offset))
         .friction(real(f64::from(shape.friction)))
