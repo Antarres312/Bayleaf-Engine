@@ -221,6 +221,7 @@ fn agent_get(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 
 #[cfg(feature = "navigation")]
 mod imp {
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -287,11 +288,45 @@ mod imp {
         (grids, problems, unbaked)
     }
 
-    /// What baking reads besides the scene: collider models, and the Tile Maps' tile sets when the
-    /// project uses tile maps.
+    /// What baking reads besides the scene: collider models, the Tile Maps' tile sets when the
+    /// project uses tile maps, and what physics builds for the optional modules: Terrains' ground,
+    /// scattered things that collide and bent models that collide.
     fn sources_of(session: &Session) -> gather::Sources {
         let tile_sets = if crate::modules::is_on(session, "tilemap") { crate::tile_cmds::tile_sets(session) } else { Default::default() };
-        gather::Sources { models: crate::play::collider_models(session).0, tile_sets }
+        let (grounds, uprights) = grounds_of(session);
+        gather::Sources { models: crate::play::collider_models(session).0, tile_sets, grounds, uprights, surfaces: bent_of(session) }
+    }
+
+    type Grounds = (HashMap<StableId, Arc<gather::Ground>>, HashMap<StableId, Arc<Vec<gather::Upright>>>);
+
+    /// The Terrains' ground and the scattered things that collide, as physics takes them; none
+    /// without the terrain module.
+    fn grounds_of(session: &Session) -> Grounds {
+        #[cfg(feature = "terrain")]
+        if crate::modules::is_on(session, "terrain") {
+            let grounds = crate::terrain_cmds::heightfields_of(session)
+                .into_iter()
+                .map(|(id, f)| (id, Arc::new(gather::Ground { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+                .collect();
+            let uprights = crate::terrain_cmds::scatter_colliders_of(session)
+                .into_iter()
+                .map(|(id, things)| (id, Arc::new(things.into_iter().map(|t| gather::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect())))
+                .collect();
+            return (grounds, uprights);
+        }
+        let _ = session;
+        Grounds::default()
+    }
+
+    /// The bent models that collide, as physics takes them; none without the splines module.
+    fn bent_of(session: &Session) -> HashMap<StableId, Arc<bayleaf_render::assets::collision::ColliderMesh>> {
+        #[cfg(feature = "splines")]
+        return crate::spline_bend::surfaces(session).0;
+        #[cfg(not(feature = "splines"))]
+        {
+            let _ = session;
+            HashMap::new()
+        }
     }
 
     fn read_baked(session: &Session, relative: &str) -> Result<NavGrid, String> {

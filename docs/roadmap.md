@@ -495,9 +495,8 @@ What a larger 3D scene needs to stay fast and look finished.
   Objects on the card) turns a Spread Along Spline into child objects where its copies were, each
   a Mesh with a Collider (box, triangles or convex) or a linked copy of its prefab, in one undo
   step, at most 2000.
-  Still to come: Navigation does not bake bent surfaces (it reads the scene's colliders, not the
-  surfaces physics builds), and a bent model is one mesh, so it is not split for culling far
-  along a long road.)
+  Navigation bakes a bent model that collides as physics meets it (see Navigation).
+  Still to come: a bent model is one mesh, so it is not split for culling far along a long road.)
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
   (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the
@@ -542,8 +541,12 @@ What a larger 3D scene needs to stay fast and look finished.
   high as Jump Height, across as far as Jump Distance, down from any height) where the agent's body
   clears what is solid on the way, and up through and down through one-way colliders that face up,
   which it stands on (`.bnav` version 3 keeps the side view and the jumps; older files still read).
-  Agents arc across those jumps. Still to come: jumps by physics for agents on a Character 2D (now
-  carried across, as across links), and jumps that depend on running speed.)
+  Agents arc across those jumps. Baking also takes the surfaces physics builds for the other
+  modules, gathered as physics gathers them: a Terrain's ground that collides (only its cells
+  under the area, its holes left out), the surface of a Bend Along Spline that collides (in place
+  of its object's Collider) and the upright cylinders of scattered things that collide, which
+  paths go round. Still to come: jumps by physics for agents on a Character 2D (now carried
+  across, as across links), and jumps that depend on running speed.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain

@@ -218,9 +218,9 @@ fn bent_from_files(session: &Session, id: StableId) -> Result<Made, String> {
     Ok(bent_mesh(id, &model, &curve, bend))
 }
 
-/// The fixed surfaces of the Bend Along Splines that collide, by object, for physics; and what
-/// kept any from having one.
-#[cfg(feature = "physics")]
+/// The fixed surfaces of the Bend Along Splines that collide, by object, for physics and for
+/// baking navigation; and what kept any from having one.
+#[cfg(any(feature = "physics", feature = "navigation"))]
 pub(crate) fn surfaces(session: &Session) -> (HashMap<StableId, Arc<bayleaf_render::assets::collision::ColliderMesh>>, Vec<crate::Message>) {
     let (mut surfaces, mut problems) = (HashMap::new(), Vec::new());
     if !crate::modules::is_on(session, "splines") {

@@ -379,3 +379,21 @@ fn painting_scatter_onto_surfaces_puts_things_on_whatever_is_under_them() {
     assert_eq!(registry.execute(&mut session, "scatter.paint", &ground).unwrap()["placed"], 4);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_walks_a_terrains_ground_round_its_hole() {
+    let (registry, mut session, dir, id) = terrain_session("navigation");
+    let area =
+        json!({"navigationArea": {"size": [24, 10, 24], "cellSize": 0.4}, "transform": {"position": [0, 2, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}});
+    registry.execute(&mut session, "scene.object.create", &json!({"name": "Area", "components": area})).unwrap();
+    let way = |session: &mut Session| registry.execute(session, "navigation.path", &json!({"from": [0, 0, -9], "to": [0, 0, 9]})).unwrap();
+    let straight = way(&mut session);
+    assert_eq!(straight["found"], true, "the Terrain's ground is walked on: {straight}");
+    assert!(straight["length"].as_f64().unwrap() < 18.5, "{straight}");
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "cutHole", "points": [[0, 0]], "radius": 4, "strength": 1})).unwrap();
+    let round = way(&mut session);
+    assert_eq!(round["found"], true);
+    assert!(round["length"].as_f64().unwrap() > 19.0, "round the hole, not across it: {round}");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -601,8 +601,17 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
 fn grounds(session: &Session, three: bool) -> (bayleaf_physics::HeightFields, bayleaf_physics::Uprights) {
     #[cfg(feature = "terrain")]
     if three && crate::modules::is_on(session, "terrain") {
-        let fields = crate::terrain_cmds::heightfields_of(session).into_iter().map(|(id, field)| (id, std::sync::Arc::new(field))).collect();
-        let uprights = crate::terrain_cmds::scatter_colliders_of(session).into_iter().map(|(id, things)| (id, std::sync::Arc::new(things))).collect();
+        let fields = crate::terrain_cmds::heightfields_of(session)
+            .into_iter()
+            .map(|(id, f)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+            .collect();
+        let uprights = crate::terrain_cmds::scatter_colliders_of(session)
+            .into_iter()
+            .map(|(id, things)| {
+                let things = things.into_iter().map(|t| bayleaf_physics::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect();
+                (id, std::sync::Arc::new(things))
+            })
+            .collect();
         return (fields, uprights);
     }
     let _ = (session, three);

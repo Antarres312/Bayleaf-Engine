@@ -727,3 +727,104 @@ fn a_side_view_area_takes_its_settings_from_the_scene_and_one_way_colliders_faci
     // The ledge is stood on and passed through; one solid only from its side is in the way.
     assert_eq!((geometry.shapes.len(), geometry.one_way.len()), (2, 1));
 }
+
+/// A scene with a Navigation Area 20 wide and deep round the origin, from y -2 to 4.
+fn scene_with_area() -> (bayleaf_scene::Scene, crate::gather::PlacedArea) {
+    use bayleaf_scene::components::{NavigationArea, Transform};
+    let mut scene = bayleaf_scene::Scene::new();
+    let id = scene.create_object(None, "Area").unwrap();
+    scene.set(id, Transform { position: [0.0, 1.0, 0.0], ..Transform::default() }).unwrap();
+    let s = settings();
+    let area = NavigationArea {
+        size: [20.0, 6.0, 20.0],
+        agent_radius: s.agent_radius as f32,
+        cell_size: s.cell_size as f32,
+        step_height: s.step_height as f32,
+        ..NavigationArea::default()
+    };
+    scene.set(id, area).unwrap();
+    let placed = crate::gather::areas(&scene).remove(0);
+    (scene, placed)
+}
+
+fn way(
+    scene: &bayleaf_scene::Scene,
+    area: &crate::gather::PlacedArea,
+    sources: &crate::gather::Sources,
+    from: DVec3,
+    to: DVec3,
+) -> Option<(NavGrid, Vec<crate::Waypoint>)> {
+    let grid = bake(&area.settings, area.min, area.max, &crate::gather::geometry(scene, area, sources)).unwrap();
+    let path = find_path(std::slice::from_ref(&grid), from, to, &[])?;
+    Some((grid, path))
+}
+
+/// A flat square surface 20 a side on y 0.
+fn flat_surface() -> std::sync::Arc<bayleaf_assets::collision::ColliderMesh> {
+    let corners = [[-10.0, 0.0, -10.0], [10.0, 0.0, -10.0], [10.0, 0.0, 10.0], [-10.0, 0.0, 10.0]];
+    bayleaf_assets::collision::ColliderMesh::surface(&corners, &[0, 1, 2, 0, 2, 3]).unwrap()
+}
+
+#[test]
+fn a_terrains_ground_is_walked_on_and_its_holes_are_gone_round() {
+    use crate::gather::{Ground, Sources};
+    use bayleaf_scene::components::Transform;
+    let (mut scene, area) = scene_with_area();
+    let id = scene.create_object(None, "Terrain").unwrap();
+    // 40 cells a side over 20 units, rising along X by half a unit.
+    let n = 41usize;
+    let heights: Vec<f32> = (0..n * n).map(|i| 0.25 * (i % n) as f32 / 40.0).collect();
+    let ground = Ground { heights, samples: n as u32, size: [20.0, 2.0, 20.0], holes: Vec::new() };
+    let mut sources = Sources { grounds: [(id, std::sync::Arc::new(ground.clone()))].into(), ..Sources::default() };
+    let (from, to) = (DVec3::new(0.0, 0.25, -5.0), DVec3::new(0.0, 0.25, 5.0));
+    assert!(way(&scene, &area, &Sources::default(), from, to).is_none(), "no ground without the Terrain");
+    let (_, straight) = way(&scene, &area, &sources, from, to).expect("over the Terrain");
+    assert!(length(&straight) < 10.5, "straight across: {straight:?}");
+    // On the ground's height where it ends: half way along X stands a quarter unit up.
+    assert!((straight.last().unwrap().position.y - 0.25).abs() < 0.15, "{straight:?}");
+    // A hole across the middle, from the left edge to x 6: the way goes round its end.
+    let holes = (0..32).flat_map(|x| [[x, 19], [x, 20]]).collect();
+    sources.grounds.insert(id, std::sync::Arc::new(Ground { holes, ..ground }));
+    let (_, round) = way(&scene, &area, &sources, from, to).expect("round the hole");
+    let flat: Vec<DVec2> = round.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect();
+    assert!(!crosses(&flat, DVec2::new(-10.0, -0.5), DVec2::new(6.0, 0.5), 0.1), "not over the hole: {flat:?}");
+    assert!(length(&round) > length(&straight) + 5.0, "round the end");
+    // Moved with its object, the ground goes with it: none is left under the area.
+    scene.set(id, Transform { position: [40.0, 0.0, 0.0], ..Transform::default() }).unwrap();
+    assert!(way(&scene, &area, &sources, from, to).is_none());
+}
+
+#[test]
+fn a_bent_surface_stands_in_for_its_objects_collider() {
+    use bayleaf_scene::components::{Collider, Transform};
+    let (mut scene, area) = scene_with_area();
+    let id = scene.create_object(None, "Road").unwrap();
+    // Its own Collider is a block with its top at y 3.5; the surface made for it is a flat road.
+    scene.set(id, Transform::default()).unwrap();
+    scene.set(id, Collider { size: [20.0, 1.0, 20.0], offset: [0.0, 3.0, 0.0], ..Collider::default() }).unwrap();
+    let sources = crate::gather::Sources { surfaces: [(id, flat_surface())].into(), ..Default::default() };
+    let (alone, _) = way(&scene, &area, &Default::default(), DVec3::new(0.0, 3.5, 0.0), DVec3::new(1.0, 3.5, 0.0)).expect("on the block");
+    assert!((0..alone.cells.len()).all(|c| alone.position(c).y > 3.0), "the Collider alone: its top");
+    let (grid, path) = way(&scene, &area, &sources, DVec3::new(-5.0, 0.0, -5.0), DVec3::new(5.0, 0.0, 5.0)).expect("along the road");
+    assert!(path.iter().all(|w| w.position.y.abs() < 0.15), "{path:?}");
+    assert!((0..grid.cells.len()).all(|c| grid.position(c).y < 0.5), "the block is not baked as well");
+}
+
+#[test]
+fn scattered_things_that_collide_are_gone_round() {
+    use crate::gather::{Sources, Upright};
+    let (mut scene, area) = scene_with_area();
+    let floor = scene.create_object(None, "Floor").unwrap();
+    let trees = scene.create_object(None, "Trees").unwrap();
+    // A close row of trunks across the middle, from the left edge to x 6.
+    let row: Vec<Upright> = (0..33).map(|i| Upright { foot: [-10.0 + 0.5 * i as f32, 0.0, 0.0], radius: 0.3, height: 2.0 }).collect();
+    let mut sources = Sources { surfaces: [(floor, flat_surface())].into(), ..Sources::default() };
+    let (from, to) = (DVec3::new(0.0, 0.0, -5.0), DVec3::new(0.0, 0.0, 5.0));
+    let (_, straight) = way(&scene, &area, &sources, from, to).unwrap();
+    assert!(length(&straight) < 10.5);
+    sources.uprights.insert(trees, std::sync::Arc::new(row));
+    let (_, round) = way(&scene, &area, &sources, from, to).expect("round the row");
+    let flat: Vec<DVec2> = round.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect();
+    assert!(!crosses(&flat, DVec2::new(-10.0, -0.3), DVec2::new(6.0, 0.3), 0.3), "between no trunks: {flat:?}");
+    assert!(length(&round) > length(&straight) + 5.0, "round the end");
+}

@@ -171,7 +171,7 @@ pub fn ground_under(session: &Session, id: bayleaf_core::StableId, at: [f64; 3])
 }
 #[cfg(feature = "terrain")]
 pub(crate) use imp::draw;
-#[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
+#[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d", feature = "navigation")))]
 pub(crate) use imp::{heightfields_of, scatter_colliders_of};
 
 #[cfg(feature = "terrain")]
@@ -933,18 +933,36 @@ mod imp {
         Some(world.transform_point3(DVec3::new(p.x, f64::from(y), p.z)).to_array())
     }
 
-    /// The height fields physics gives the scene's Terrains that collide: for each, its samples'
-    /// heights (rows along Z of samples along X, 0 to 1), the samples along a side, its size (width,
-    /// height and depth) and the cells its holes leave out (column along X, row along Z). A map
-    /// that does not read is left out.
-    #[cfg(any(feature = "physics", feature = "physics2d"))]
-    pub(crate) fn heightfields_of(session: &Session) -> Vec<(StableId, bayleaf_physics::HeightField)> {
+    /// A Terrain's ground as physics and navigation take it: its samples' heights (rows along Z of
+    /// samples along X, 0 to 1), the samples along a side, its size (width, height and depth) and
+    /// the cells its holes leave out (column along X, row along Z).
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
+    pub(crate) struct Field {
+        pub heights: Vec<f32>,
+        pub samples: u32,
+        pub size: [f32; 3],
+        pub holes: Vec<[u32; 2]>,
+    }
+
+    /// A scattered thing's upright cylinder: its foot in its object's own space, its radius and
+    /// its height.
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
+    pub(crate) struct Trunk {
+        pub foot: [f32; 3],
+        pub radius: f32,
+        pub height: f32,
+    }
+
+    /// The ground of the scene's Terrains that collide, for physics' height fields and for baking
+    /// navigation. A map that does not read is left out.
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
+    pub(crate) fn heightfields_of(session: &Session) -> Vec<(StableId, Field)> {
         let mut out = Vec::new();
         for (id, _) in session.scene.world_matrices() {
             let Some(terrain) = session.scene.get::<Terrain>(id).filter(|t| t.collision) else { continue };
             let size = [terrain.size[0], terrain.height, terrain.size[1]];
             if terrain.heights.is_empty() {
-                out.push((id, bayleaf_physics::HeightField { heights: vec![0.0; 4], samples: 2, size, holes: Vec::new() }));
+                out.push((id, Field { heights: vec![0.0; 4], samples: 2, size, holes: Vec::new() }));
                 continue;
             }
             let Ok(path) = map_path(session, terrain, Access::Read) else { continue };
@@ -959,22 +977,22 @@ mod imp {
                 (map.heights().to_vec(), map.resolution(), holes)
             });
             if let Ok((heights, samples, holes)) = field {
-                out.push((id, bayleaf_physics::HeightField { heights, samples, size, holes }));
+                out.push((id, Field { heights, samples, size, holes }));
             }
         }
         out
     }
 
     /// Most upright colliders scattered things give physics in one scene, all Scatters together.
-    #[cfg(any(feature = "physics", feature = "physics2d"))]
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
     pub(crate) const MAX_SCATTER_COLLIDERS: usize = 50_000;
 
     /// The upright colliders of the scene's scattered things whose layer has a collision radius:
     /// for each Scatter, each thing's foot in the object's own space, its radius and its height (at
     /// its size; as tall as its model's box, or 1 for a basic shape or a model that cannot be
     /// read). At most [`MAX_SCATTER_COLLIDERS`] in all, the painted ones first.
-    #[cfg(any(feature = "physics", feature = "physics2d"))]
-    pub(crate) fn scatter_colliders_of(session: &Session) -> Vec<(StableId, Vec<bayleaf_physics::Upright>)> {
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
+    pub(crate) fn scatter_colliders_of(session: &Session) -> Vec<(StableId, Vec<Trunk>)> {
         let mut out = Vec::new();
         let mut left = MAX_SCATTER_COLLIDERS;
         for (id, _) in session.scene.world_matrices() {
@@ -1002,11 +1020,7 @@ mod imp {
                 if uprights.len() >= left {
                     break;
                 }
-                uprights.push(bayleaf_physics::Upright {
-                    foot: thing.position,
-                    radius: layer.collision_radius * thing.scale,
-                    height: tall[thing.layer] * thing.scale,
-                });
+                uprights.push(Trunk { foot: thing.position, radius: layer.collision_radius * thing.scale, height: tall[thing.layer] * thing.scale });
             }
             left -= uprights.len();
             if !uprights.is_empty() {
