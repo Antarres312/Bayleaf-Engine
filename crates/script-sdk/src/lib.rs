@@ -786,6 +786,23 @@ impl Object {
         abi::velocity_of(self.0)
     }
 
+    /// Where its Spline is `distance` world units along from its first point, as the step began
+    /// (round again on a closed spline, held at the ends of an open one), in world space; `None`
+    /// when it has no Spline or the Splines module is off.
+    pub fn spline_at(self, distance: f32) -> Option<SplinePlace> {
+        abi::spline_sample(self.0, distance).map(|v| SplinePlace {
+            point: [v[0], v[1], v[2]],
+            direction: [v[3], v[4], v[5]],
+            up: [v[6], v[7], v[8]],
+            length: v[9],
+        })
+    }
+
+    /// How long its Spline is, in world units, as the step began; `None` when it has none.
+    pub fn spline_length(self) -> Option<f32> {
+        self.spline_at(0.0).map(|place| place.length)
+    }
+
     /// Sends a message and a number to its scripts ([`Script::message`]), after this step.
     /// False when this call already sent too many.
     pub fn send(self, message: &str, value: f32) -> bool {
@@ -973,6 +990,18 @@ pub fn message_name() -> String {
 /// after this step. False when this call already asked too much.
 pub fn spawn(prefab: &str, position: [f32; 3]) -> bool {
     abi::spawn(prefab, position)
+}
+
+/// A place on a Spline ([`Object::spline_at`]), in world space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplinePlace {
+    pub point: [f32; 3],
+    /// The way the spline runs there, unit length.
+    pub direction: [f32; 3],
+    /// Square to the direction, as near to world +Y as that allows.
+    pub up: [f32; 3],
+    /// The whole spline's length, in world units.
+    pub length: f32,
 }
 
 /// What a ray or a moving ball hit.

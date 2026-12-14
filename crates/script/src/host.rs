@@ -273,6 +273,7 @@ pub struct ScriptHost {
     grounded: Arc<HashSet<StableId>>,
     carried: Arc<Velocities>,
     navigation: Arc<crate::NavigationView>,
+    splines: Arc<crate::SplineView>,
     animation: Arc<crate::AnimationView>,
     behaviour: Arc<crate::BehaviourView>,
     interface: Arc<crate::InterfaceValues>,
@@ -334,6 +335,7 @@ impl ScriptHost {
             grounded: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
+            splines: Arc::default(),
             animation: Arc::new(crate::AnimationView::default()),
             behaviour: Arc::new(crate::BehaviourView::default()),
             interface: Arc::new(crate::InterfaceValues::new()),
@@ -777,6 +779,7 @@ impl ScriptHost {
             grounded: &self.grounded,
             carried: &self.carried,
             navigation: &self.navigation,
+            splines: &self.splines,
             animation: &self.animation,
             behaviour: &self.behaviour,
             interface: &self.interface,
@@ -1001,6 +1004,7 @@ impl ScriptHost {
             grounded: &self.grounded,
             carried: &self.carried,
             navigation: &self.navigation,
+            splines: &self.splines,
             animation: &self.animation,
             behaviour: &self.behaviour,
             interface: &self.interface,
@@ -1128,6 +1132,11 @@ impl ScriptHost {
     /// The agents' statuses and the paths scripts find, in the next calls.
     pub fn set_navigation(&mut self, navigation: crate::NavigationView) {
         self.navigation = Arc::new(navigation);
+    }
+
+    /// What scripts sample of the scene's Splines in the next step (`spline_sample`).
+    pub fn set_splines(&mut self, splines: crate::SplineView) {
+        self.splines = Arc::new(splines);
     }
 
     /// The game and player state scripts share (empty at the start of play).
@@ -1327,6 +1336,7 @@ struct Shares<'a> {
     grounded: &'a Arc<HashSet<StableId>>,
     carried: &'a Arc<Velocities>,
     navigation: &'a Arc<crate::NavigationView>,
+    splines: &'a Arc<crate::SplineView>,
     animation: &'a Arc<crate::AnimationView>,
     behaviour: &'a Arc<crate::BehaviourView>,
     interface: &'a Arc<crate::InterfaceValues>,
@@ -1358,6 +1368,7 @@ impl Shares<'_> {
         share(&mut state.grounded, self.grounded);
         share(&mut state.carried, self.carried);
         share(&mut state.navigation, self.navigation);
+        share(&mut state.splines, self.splines);
         share(&mut state.animation, self.animation);
         share(&mut state.behaviour, self.behaviour);
         share(&mut state.interface, self.interface);
@@ -2484,6 +2495,23 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let bytes: Vec<u8> = corners.iter().take(cap).flat_map(|p| p.map(|c| c as f32)).flat_map(f32::to_le_bytes).collect();
             write_guest(&mut caller, out, &bytes, "nav_path")?;
             Ok(i32::try_from(corners.len()).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "spline_sample", |mut caller: Caller<'_, HostState>, handle: i32, distance: f32, out: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("spline_sample: there is no object with handle {handle}")));
+            };
+            if !distance.is_finite() {
+                return Err(fault(&mut caller, "spline_sample: the distance must be a finite number".to_owned()));
+            }
+            let found = caller.data().splines.sample.as_ref().and_then(|sample| sample(object, f64::from(distance)));
+            let values: [f32; 10] = found.map_or([0.0; 10], |s| {
+                let [x, y, z] = s.position.map(|v| v as f32);
+                let ([dx, dy, dz], [ux, uy, uz]) = (s.direction, s.up);
+                [x, y, z, dx, dy, dz, ux, uy, uz, s.length as f32]
+            });
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "spline_sample")?;
+            Ok(i32::from(found.is_some()))
         })?;
         linker.func_wrap("bayleaf", "velocity_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

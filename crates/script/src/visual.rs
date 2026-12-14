@@ -1307,6 +1307,26 @@ pub const CATALOG: Catalog = Catalog {
             &[pin("arrived", "Arrived", Bool), pin("moving", "Moving", Bool), pin("noPath", "No Path", Bool)],
         ),
         NodeDef {
+            kind: "splineAt",
+            label: "Point on Spline",
+            category: "Splines",
+            description: "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
+            inputs: &[TARGET, number("distance", "Distance", Float, 0.0)],
+            outputs: &[pin("found", "Found", Bool), pin("point", "Point", Vec3), pin("direction", "Direction", Vec3), pin("up", "Up", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "splineLength",
+            label: "Spline Length",
+            category: "Splines",
+            description: "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
+            inputs: &[TARGET],
+            outputs: &[pin("length", "Length", Float)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
             kind: "raycast",
             label: "Cast Ray",
             category: "Object",
@@ -2765,6 +2785,21 @@ impl Compiler<'_> {
     }
 
     /// A value Get Lighting gives.
+    /// Point on Spline (`at`, which reads its Distance) and Spline Length: the target's Spline
+    /// sampled through `$spline_value`, its found flag straight from the host.
+    fn spline_value(&mut self, node: u32, at: bool, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        let distance = if at { self.input(node, "distance").and_then(|v| as_float(node, v))? } else { lit(0.0) };
+        let part = |offset: u32| format!("(call $spline_value {handle} {distance} (i32.const {offset}))");
+        Ok(match pin {
+            "found" => Val::B(format!("(call $spline_sample {handle} {distance} (i32.const 576))")),
+            "point" => Val::V([part(0), part(4), part(8)]),
+            "direction" => Val::V([part(12), part(16), part(20)]),
+            "up" => Val::V([part(24), part(28), part(32)]),
+            _ => Val::F(part(36)),
+        })
+    }
+
     fn lighting_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let field = LIGHTING_PINS.iter().find(|f| f.name == pin).ok_or_else(|| Problem::on(node, format!("the lighting has no value {pin}")))?;
         let (at, len) = self.text(field.name.as_bytes());
@@ -3672,6 +3707,7 @@ impl Compiler<'_> {
             "characterVelocity" => Val::V([0, 4, 8].map(|offset| format!("(call $carried_value (i32.const {offset}))"))),
             "gravity" => Val::V([0, 4, 8].map(|offset| format!("(call $gravity_value (i32.const {offset}))"))),
             "velocity" => Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value (i32.const {offset}))"))),
+            "splineAt" | "splineLength" => self.spline_value(node, n.kind == "splineAt", pin)?,
             "raycast" => {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
                 let [dx, dy, dz] = self.input(node, "direction").and_then(|v| as_vec(node, v))?;
@@ -4278,6 +4314,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "apply_impulse" (func $apply_impulse (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
+  (import "bayleaf" "spline_sample" (func $spline_sample (param i32 f32 i32) (result i32)))
   (import "bayleaf" "sweep" (func $sweep (param i32 i32) (result i32)))
   (import "bayleaf" "overlap" (func $overlap (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32 i32) (result i32)))
@@ -4312,6 +4349,11 @@ const PRELUDE: &str = r#"(module
   (func $velocity_value (param $offset i32) (result f32)
     (drop (call $velocity_of (call $self_handle) (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
+  ;; Samples the Spline of the object with handle h at distance d through bytes 576..616 (point,
+  ;; direction and up x/y/z, then the length) and returns the value at $offset; 0 without a Spline.
+  (func $spline_value (param $h i32) (param $d f32) (param $offset i32) (result f32)
+    (drop (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
+    (f32.load (i32.add (i32.const 576) (local.get $offset))))
   ;; The velocity this object's character carries, part at $offset, through the same bytes.
   (func $carried_value (param $offset i32) (result f32)
     (drop (call $character_velocity (call $self_handle) (i32.const 64)))

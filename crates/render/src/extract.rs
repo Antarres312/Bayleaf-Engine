@@ -75,9 +75,10 @@ pub trait AssetSource {
     fn sprite_frame(&mut self, _object: StableId) -> Option<u32> {
         None
     }
-    /// What a module draws for `object`, which has a Terrain or a Scatter: the terrain's chunks and
-    /// the things scattered over it, placed by `world` (the object in the frame's coordinates) and
-    /// seen by `camera`. Without the terrain module (the engine's `terrain` feature), nothing.
+    /// What a module draws for `object`, which has a Terrain, a Scatter or a Spread Along Spline:
+    /// the terrain's chunks, the things scattered over it and the copies spread along a spline,
+    /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
+    /// terrain or splines module (the engine's features of those names), nothing.
     fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
 }
 
@@ -1135,7 +1136,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if let Some(map) = scene.get::<TileMap>(id) {
             tile_items(id, map, world, options.time, assets, &mut items);
         }
-        if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some() || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some() {
+        if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some()
+            || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some()
+            || scene.get::<bayleaf_scene::spline::SpreadAlongSpline>(id).is_some()
+        {
             assets.module_items(scene, id, world, &camera, &mut items);
         }
         let direction = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Y);

@@ -638,6 +638,7 @@ dependencies = [
  "bayleaf-render3d",
  "bayleaf-scene",
  "bayleaf-script",
+ "bayleaf-spline",
  "bayleaf-streaming",
  "bayleaf-terrain",
  "miniz_oxide 0.8.9",
@@ -810,6 +811,13 @@ dependencies = [
 [[package]]
 name = "bayleaf-script-sdk"
 version = "0.4.0"
+
+[[package]]
+name = "bayleaf-spline"
+version = "0.4.0"
+dependencies = [
+ "bayleaf-core",
+]
 
 [[package]]
 name = "bayleaf-streaming"

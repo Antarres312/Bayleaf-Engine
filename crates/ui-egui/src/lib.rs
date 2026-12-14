@@ -50,6 +50,7 @@ mod scene_tools;
 mod scene_view;
 mod script_info;
 mod script_panel;
+mod spline_tool;
 mod sprite_card;
 mod style_editor;
 mod terrain_brush;
@@ -202,6 +203,8 @@ pub struct Editor {
     tiles: tile_palette::Tiles,
     /// The Scene view's ground brushes (Sculpt Terrain, Paint Terrain, Paint Scatter).
     terrain_brush: terrain_brush::Brush,
+    /// The chosen point of the selected Spline, and what the last change to its points did.
+    spline: spline_tool::SplineState,
     /// The Sprite Animation card's clip and frame being edited.
     sprite_clips: sprite_card::ClipEditing,
     /// Gamepads, read in play mode.
@@ -280,6 +283,7 @@ impl Default for Editor {
             inspected_file: None,
             tiles: tile_palette::Tiles::default(),
             terrain_brush: terrain_brush::Brush::default(),
+            spline: spline_tool::SplineState::default(),
             sprite_clips: sprite_card::ClipEditing::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),

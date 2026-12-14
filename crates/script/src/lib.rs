@@ -335,6 +335,29 @@ pub struct NavigationView {
     pub paths: Option<PathFinder>,
 }
 
+/// A place on a Spline, in world space, and how long the whole spline is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplineSample {
+    pub position: [f64; 3],
+    /// Along the spline, unit length.
+    pub direction: [f32; 3],
+    /// Square to the direction, as near to world +Y as that allows.
+    pub up: [f32; 3],
+    pub length: f64,
+}
+
+/// Samples the Spline of an object at a distance along it in world units (round again on a closed
+/// one, held at the ends of an open one); `None` when the object has no Spline.
+pub type SplineSampler = Box<dyn Fn(StableId, f64) -> Option<SplineSample> + Send + Sync>;
+
+/// What the splines module tells scripts as a step begins: a way to sample the scene's Splines.
+/// Without the module (or with it turned off) there is none, and every object reads as having no
+/// Spline.
+#[derive(Default)]
+pub struct SplineView {
+    pub sample: Option<SplineSampler>,
+}
+
 /// The values of the scene's lighting scripts read and set (`lighting_get`, `lighting_set`), by
 /// their names: colours, numbers, true/false, and the sun's rotation in degrees.
 pub const LIGHTING_FIELDS: &[&str] =
@@ -1037,6 +1060,8 @@ struct HostState<L> {
     carried: Arc<Velocities>,
     /// Agents' statuses and paths, for `nav_status` and `nav_path`.
     navigation: Arc<NavigationView>,
+    /// The scene's Splines in world space, for `spline_sample`.
+    splines: Arc<SplineView>,
     animation: Arc<AnimationView>,
     behaviour: Arc<BehaviourView>,
     /// Interface elements as they show, for `ui_value` and `ui_text`.
@@ -1337,6 +1362,7 @@ impl<L> HostState<L> {
             grounded: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
+            splines: Arc::default(),
             animation: Arc::new(AnimationView::default()),
             behaviour: Arc::new(BehaviourView::default()),
             interface: Arc::new(InterfaceValues::new()),

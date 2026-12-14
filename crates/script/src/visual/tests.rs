@@ -854,6 +854,18 @@ fn every_node_kind_compiles_and_runs() {
     let said_text = b.node("log", json!({ "message": "" }));
     b.link(to_language, "then", said_text, "run");
     b.link(worded, "text", said_text, "text");
+    // A spline: this object has none, so Found is false and the length 0.
+    let on_spline = b.node("splineAt", json!({ "distance": 1.5 }));
+    let spline_length = b.node("splineLength", json!({}));
+    let spline_gate = b.node("branch", json!({}));
+    b.link(said_text, "then", spline_gate, "run");
+    b.link(on_spline, "found", spline_gate, "condition");
+    let to_spline = b.node("setPositionOf", json!({ "object": "Scripted" }));
+    b.link(spline_gate, "true", to_spline, "run");
+    b.link(on_spline, "point", to_spline, "position");
+    let spline_log = b.node("log", json!({ "message": "spline" }));
+    b.link(spline_gate, "false", spline_log, "run");
+    b.link(spline_length, "length", spline_log, "value");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -862,6 +874,40 @@ fn every_node_kind_compiles_and_runs() {
     assert!(host.take_faults().is_empty());
     // Sine of 0 is 0, so its power and root are 0; the made vector (0, 0.5, 0) is 0.5 long.
     assert_eq!(host.take_logs()[0].text, "Hello 0.5");
+}
+
+#[test]
+fn spline_nodes_read_the_place_the_engine_gives_at_the_distance_asked() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let on_spline = b.node("splineAt", json!({ "distance": 2.5 }));
+    let length = b.node("splineLength", json!({}));
+    let gate = b.node("branch", json!({}));
+    b.link(update, "then", gate, "run");
+    b.link(on_spline, "found", gate, "condition");
+    let place = b.node("setPosition", json!({}));
+    b.link(gate, "true", place, "run");
+    b.link(on_spline, "point", place, "position");
+    let turn = b.node("setRotation", json!({}));
+    b.link(place, "then", turn, "run");
+    b.link(on_spline, "direction", turn, "rotation");
+    let log = b.node("log", json!({ "message": "length" }));
+    b.link(turn, "then", log, "run");
+    b.link(length, "length", log, "value");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    // Without the module's view, no object has a Spline: nothing moves.
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert_eq!(transform(&scene, id).position, [0.0; 3]);
+    let sample: crate::SplineSampler = Box::new(move |object, distance| {
+        (object == id).then_some(crate::SplineSample { position: [distance, 1.0, 0.0], direction: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], length: 12.0 })
+    });
+    host.set_splines(crate::SplineView { sample: Some(sample) });
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let t = transform(&scene, id);
+    assert_eq!(t.position, [2.5, 1.0, 0.0], "the point at the distance asked");
+    assert_eq!(t.rotation, [0.0, 0.0, -1.0], "the direction there");
+    assert_eq!(host.take_logs().last().map(|l| l.text.clone()), Some("length 12".to_owned()));
 }
 
 /// Two objects: "Sender" sends `ping` with its counter to "Receiver" on each step, and "Receiver"

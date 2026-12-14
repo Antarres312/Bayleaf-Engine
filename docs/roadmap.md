@@ -436,6 +436,29 @@ What a larger 3D scene needs to stay fast and look finished.
   flat area), wind, cheaper far versions (flat cards), and collision for scattered trees.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
+  (Done: the `splines` module (`crates/spline`, the engine's `splines` feature, on in the apps and
+  in both player sets). A curve is a list of points, each with an in and an out handle, joined by
+  cubic Bezier segments, open or closed; it is measured by an arc-length table refined by Newton
+  steps, so a distance along it is a distance of curve, and it gives the point, the direction, an
+  up square to it (as near world +Y as allowed, so roads do not roll) and the nearest place to any
+  point. The Spline component (scene format 55) keeps points and handles in the object's own
+  space. `spline.get`, `spline.point.add` (halfway along a segment keeping its shape, or past the
+  end), `spline.point.remove`, `spline.point.move`, `spline.handle.set` (the other handle turns
+  opposite unless free), `spline.closed`, `spline.sample` (by distance or fraction) and
+  `spline.nearest` (world space); each edit one undo step. The Scene view's Edit Spline tool (key
+  N) drags points and handle ends (one undo step a drag; Alt moves a handle alone), chooses a point
+  by a click or [ and ], adds one after it by Ctrl+click or Insert and removes it by Alt+click or
+  Backspace, reading out what it did; the Inspector's Spline card chooses a point, adds and removes
+  points and edits them as numbers; the selected spline is drawn in the 3D and 2D views. Follow Spline moves its
+  object along a spline (its parent's, or one named) at a speed, looping, once or back and forth,
+  facing along it or only turning about Y, in play mode. Spread Along Spline draws copies of a
+  model (`shapes/Cube.glb` unless set) or a prefab's meshes along a spline at a spacing, aligned or
+  not, drawn as instances like Scatter (they follow every edit at once and add no objects, but do
+  not collide or run scripts). Scripts read splines: the Point on Spline and Spline Length nodes,
+  `Object::spline_at` and `spline_length` in Rust, `spline_sample` in the ABI.
+  Still to come: meshes bent along a spline (roads, rails, pipes), spreading as real child objects
+  for copies that collide, handle modes per point (corner, smooth, free) shown in the Scene view,
+  a roll per point, and snapping points to the ground or a Terrain.)
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
   (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the

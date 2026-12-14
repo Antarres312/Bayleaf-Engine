@@ -99,10 +99,13 @@ stand behind a 3D wall) or in screen layers over it, as each sprite's layer says
 interface draws last. A 2D camera sees the world on the XY plane; a 3D camera can look at sprites
 in the world too.
 
-## Other modules planned
+## Other modules
 
-- `splines` Splines: curves of points with handles, edited in the Scene view; nodes and SDK calls
-  that sample a point, a direction or a length along one; objects that follow or spread along one.
+- `splines` Splines (built): curves of points with handles, edited in the Scene view (Edit Spline
+  tool) and the Inspector; the Spline, Follow Spline and Spread Along Spline components; the
+  `spline.*` commands; the Point on Spline and Spline Length nodes and `Object::spline_at` in Rust.
+  The engine's `splines` feature (`crates/spline`); it needs no other module, and works in 2D
+  games too (a spline on the XY plane).
 - `navigation` Navigation: walkable ground baked from colliders into a Navigation Area's `.bnav`
   file, paths on it, agents that follow them and avoid each other, jump and door links; 2D and 3D.
 - Later candidates: cinematic cameras, terrain.
@@ -194,7 +197,7 @@ in the world too.
    export takes the smallest that holds the project's modules, reading the list each player carries
    in its program; a native export builds its player with just the project's modules; a player
    refuses a game that uses a module it lacks.)
-5. `splines`.
+5. `splines`. (Done: see `docs/roadmap.md`, M15 Splines.)
 
 ## Decisions (2026-12-07)
 

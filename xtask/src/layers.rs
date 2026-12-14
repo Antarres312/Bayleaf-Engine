@@ -10,6 +10,8 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("bayleaf-assets", 2),
     ("bayleaf-graph", 2),
     ("bayleaf-interface", 2),
+    // Curves of points with handles; the engine's splines feature and scripts sample them.
+    ("bayleaf-spline", 2),
     ("bayleaf-render", 3),
     ("bayleaf-animation", 3),
     // The renderer's drawing paths, on the base in bayleaf-render.
