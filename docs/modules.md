@@ -1,7 +1,7 @@
 # Modules
 
 Status: rules decided 2026-12-07 (see Decisions at the end). Step 1 of the order of work is built:
-the manifest (`crates/engine/src/modules.rs`), the project's list and Project Settings > Modules.
+the manifest (`crates/engine/src/modules.rs`), the project's list and the Modules window.
 Step 2 is under way: sprites have their own drawing path (2a below).
 
 A project chooses which modules it uses. A module is a part of the engine that a game may not need:
@@ -12,7 +12,39 @@ always there. A game exported from a project carries only the modules that proje
 Today's modules are `render3d` (3D Drawing), `render2d` (2D Drawing), `physics` (3D Physics),
 `physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
 also a cargo feature of `bayleaf-engine` (the drawing ones on by default). The editor and the player are built with all of them; a
-project turns them on and off in Project Settings > Modules or with `project.modules.set`.
+project turns them on and off in the Modules window (Window > Modules…) or with `project.modules.set`.
+
+## The Modules window
+
+Window > Modules… (also Project Settings > Modules > Open Modules…) opens a window of its own:
+
+- Along the top, the title, what modules are, how many of all of them are on ("4 of 13 on"), and
+  a search that narrows the list by a module's name, description, area or components, saying how
+  many match.
+- Below, every module under its area (the manifest's `area`: 3D, 2D, World, Gameplay, Sound, with
+  how many of each are on), each a card: its name, its one-line description, a line on what it
+  needs and how many components, graph nodes and commands it adds, and on the right a switch with
+  the word On or Off beside it. A card warns when the module is off and objects of the open scene
+  keep its components, and marks a module this build of the editor lacks ("Not in this build":
+  it does nothing here, but a project may still turn it on for an exported game whose player has
+  it).
+- On the right, the details of the module last switched, clicked or reached by the keyboard: whether
+  it is on, its description, how many objects of the scene use it, what it needs, what needs it,
+  and its components, graph nodes and commands by name.
+- At the bottom, what the last change did, and Close.
+
+A switch changes the project at once through `project.modules.set`, as Project Settings changes
+its settings at once; there is no Apply. Turning on a module brings what it needs, and the window
+says so ("Tile Maps is on, with 2D Drawing, which it needs."). Turning off a module that others
+that are on need asks first, naming them ("Turning off 2D Drawing also turns off 2D Lights, Tile
+Maps, Sprite Animation, which need it."), with Turn Off, which turns them all off, and Keep On.
+Outside a project, or in play mode, the switches are off limits and the window says why.
+
+Each switch is a switch to screen readers, named after its module, with its state; Tab moves
+through the search and the switches, Space or Enter flips one, Esc answers a question with Keep On
+and otherwise closes the window. The question takes the keyboard on Turn Off and gives it back to
+the switch once answered; what a change did, the question and the search's count are said through
+live regions.
 
 Until each module is split into its own crates (rule 1), its manifest names what it adds (component
 keys, visual script node kinds, command ids) and the core lists that hold them consult it: Add
@@ -51,8 +83,8 @@ The core builds, runs and passes its tests with no module on (Principle 2 in `do
    tiles on its Presets tab and every module on its Modules tab, with the chosen one's details on
    the right, above the project's name, folder and Create. "Add a sample game" also writes the starting point's small
 game into `sample/` and opens it (3D and Large World: a ball rolling to gems; 2D: a sprite
-walking and jumping to coins by lamp light); Empty has none. Project Settings >
-   Modules turns them on and off, saying what each one adds and what needs it; the command
+walking and jumping to coins by lamp light); Empty has none. The Modules window
+   turns them on and off, saying what each one adds and what needs it; the command
    `project.modules.set` does the same for agents and the CLI.
 4. **A module that is off is gone from the editor, not from the files.**
    - Its components are not in Add Component, its nodes not in the node menu, its kinds not in the
@@ -114,7 +146,7 @@ in the world too.
 
 ## Order of work
 
-1. The manifest, the project's module list and Project Settings > Modules, with today's features
+1. The manifest, the project's module list and Project Settings > Modules (since the Modules window), with today's features
    (`physics`, `gameplay`, `audio`, `streaming`) as the first modules; scenes that use a module
    that is off keep their data and say so.
 2. Split drawing into the base, `render3d` and `render2d`, with the 2D camera and sprites, in parts:

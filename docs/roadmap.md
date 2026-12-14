@@ -162,6 +162,10 @@ Items earlier milestones left open, and gaps found while building the sample gam
   Through `project.modules.set` for agents too. (Done: `project.modules.set` adds the modules a
   module needs and lists them as `added`; the Modules page no longer greys out a module whose needs
   are off and says what turning it on brings.)
+- **A window for modules.** Modules get a window of their own instead of a Project Settings page:
+  grouped by area, each a card with a switch, its description and what it adds, details beside
+  them, a search and a count of those on; turning off one others need asks first. (Done: Window >
+  Modules…, see `docs/modules.md`; Project Settings > Modules now opens it.)
 - **A Rect tool: move and size together.** Like Edit Collider, a tool that shows the selected
   object's bounds with grips on its edges and corners: dragging an edge or corner sizes the object
   from the opposite side (Shift keeps proportions, Alt sizes from the centre), dragging inside

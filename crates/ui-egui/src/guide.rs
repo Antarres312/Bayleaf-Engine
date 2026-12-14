@@ -58,7 +58,7 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
         "Project settings",
         &[
             "Play mode uses the project's physics, layer and input settings from its next start.",
-            "A new project's preset turns its modules on; change them in Project Settings > Modules.",
+            "A new project's preset turns its modules on; change them in the Modules window (Window > Modules…), which says what each one adds and needs.",
             "The Scene and Game views show graphics settings at once; the exported game and scene renders use them too.",
         ],
     ),

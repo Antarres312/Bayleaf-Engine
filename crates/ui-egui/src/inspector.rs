@@ -287,7 +287,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let chosen = card(ui, t, ("component card", *name), kind.label, None, menu, |ui| {
                 if let Some(module) = off {
                     let text = crate::i18n::tf(
-                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Project Settings > Modules).",
+                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Window > Modules).",
                         &[("module", crate::i18n::tl(module.name))],
                     );
                     ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());

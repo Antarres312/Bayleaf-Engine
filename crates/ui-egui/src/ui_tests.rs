@@ -5004,12 +5004,18 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
     harness.run_steps(2);
     harness.get_by_label("Modules").click();
     harness.run();
-    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").click();
+    // Project Settings > Modules opens the Modules window, where the modules are switched.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Open Modules…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "3D Physics").click();
     harness.run_steps(2);
     let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
     let physics = listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == "physics").unwrap().clone();
     assert_eq!(physics["on"], false, "the switch turns the module off in the project");
-    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the page says what the scene keeps of it");
+    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the window says what the scene keeps of it");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    harness.run();
+    assert!(harness.state().modules_window.is_none(), "Close closes the window");
 
     harness.state_mut().show_panel(crate::Panel::Inspector);
     harness.run_steps(2);
@@ -5044,14 +5050,15 @@ fn a_module_turned_on_later_brings_what_it_needs_and_its_colliders_join_add_comp
         };
         assert!(!search(&mut harness), "a {start} project starts without {module}");
 
-        harness.state_mut().show_panel(crate::Panel::ProjectSettings);
-        harness.run_steps(2);
-        harness.get_by_label("Modules").click();
+        open_modules_window(&mut harness);
+        harness.get_by_role_and_label(egui::accesskit::Role::Switch, module).scroll_to_me();
         harness.run();
-        let checkbox = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, module);
-        assert!(!egui_kittest::kittest::NodeT::accesskit_node(&checkbox).is_disabled(), "{module} can be turned on in a {start} project");
-        checkbox.click();
+        let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, module);
+        assert!(!egui_kittest::kittest::NodeT::accesskit_node(&switch).is_disabled(), "{module} can be turned on in a {start} project");
+        switch.click();
         harness.run_steps(2);
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+        harness.run();
         harness.state_mut().show_panel(crate::Panel::Inspector);
         harness.run_steps(2);
         assert!(search(&mut harness), "{collider} is offered under {folder} at once");
@@ -5063,17 +5070,13 @@ fn a_module_turned_on_later_brings_what_it_needs_and_its_colliders_join_add_comp
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-later-needs-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "3d" }), None).unwrap();
-    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
-    harness.run_steps(2);
-    harness.get_by_label("Modules").click();
+    open_modules_window(&mut harness);
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").scroll_to_me();
     harness.run();
-    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Tile Maps").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").click();
     harness.run_steps(2);
-    let on = |harness: &mut Harness<'static, Editor>, id: &str| {
-        let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
-        listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"] == true
-    };
-    assert!(on(&mut harness, "tilemap") && on(&mut harness, "render2d"), "Tile Maps came with 2D Drawing");
+    assert!(module_on(&mut harness, "tilemap") && module_on(&mut harness, "render2d"), "Tile Maps came with 2D Drawing");
+    assert!(harness.query_by_label("Tile Maps is on, with 2D Drawing, which it needs.").is_some(), "and the window says so");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -7179,5 +7182,126 @@ fn a_sprite_card_picks_a_material_and_says_when_sprites_cannot_draw_it() {
     harness.state_mut().dispatch("scene.component.set", &json!({ "id": id, "component": "sprite", "value": lit }), None).unwrap();
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("Main Light").next().is_some(), "the card says why the sprite draws without it");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Opens the Modules window from Window > Modules….
+fn open_modules_window(harness: &mut Harness<'static, Editor>) {
+    harness.get_by_label("Window").click();
+    harness.run();
+    harness.get_by_label("Modules…").click();
+    harness.run_steps(2);
+    assert!(harness.state().modules_window.is_some(), "Window > Modules… opens the window");
+}
+
+/// Whether the open project has the module `id` on.
+fn module_on(harness: &mut Harness<'static, Editor>, id: &str) -> bool {
+    let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
+    listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"] == true
+}
+
+/// A new project from the starting point `start`, with the Modules window open.
+fn modules_window_harness(start: &str, name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-modules-window-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": start }), None).unwrap();
+    harness.run();
+    open_modules_window(&mut harness);
+    (harness, dir)
+}
+
+#[test]
+fn the_modules_window_switches_a_module_by_keyboard_and_says_what_changed() {
+    let (mut harness, dir) = modules_window_harness("3d", "keys");
+    assert!(harness.get_by_label("Search modules").is_focused(), "the search takes the keyboard as the window opens");
+    // The header counts the modules on, out of every module.
+    let total = format!(" of {} on", bayleaf_engine::modules::MODULES.len());
+    let count = |harness: &Harness<'static, Editor>| {
+        let node = harness.get_by_label_contains(&total);
+        let node = egui_kittest::kittest::NodeT::accesskit_node(&node);
+        node.label().or_else(|| node.value()).unwrap_or_default()
+    };
+    let before = count(&harness);
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Sound");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&switch).toggled(), Some(egui::accesskit::Toggled::True), "the switch shows the module on");
+    switch.focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(!module_on(&mut harness, "audio"), "Space on the switch turns the module off");
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Sound");
+    assert!(switch.is_focused(), "the keyboard stays on the switch");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&switch).toggled(), Some(egui::accesskit::Toggled::False), "and it shows the module off");
+    let said = harness.get_by_label("Sound is off.");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the change is said to screen readers");
+    assert_ne!(count(&harness), before, "the count of modules on changed");
+    // The details follow the switch the keyboard is on: Sound's, with what it adds.
+    assert!(harness.query_by_label("Off for this project").is_some(), "the details show the module switched, and that it is off");
+    assert!(harness.query_all_by_label_contains("Audio Source").next().is_some(), "and its components");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "audio"), "Enter turns it on again");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().modules_window.is_none(), "Esc closes the window");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn turning_off_a_module_others_need_asks_and_names_them() {
+    let (mut harness, dir) = modules_window_harness("2d", "needs");
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "2D Drawing").click();
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "render2d"), "nothing changes before the answer");
+    let asked = harness.get_by_label_contains("Turning off 2D Drawing also turns off 2D Lights, Tile Maps, Sprite Animation");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&asked).live(), egui::accesskit::Live::Polite, "the question is said to screen readers");
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Turn Off").is_focused(), "the answer takes the keyboard");
+    keep_for_review(&picture(&mut harness), "modules");
+
+    // Keep On leaves them all on and gives the keyboard back to the switch.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Keep On").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Turning off 2D Drawing").is_none(), "the question is gone");
+    assert!(module_on(&mut harness, "render2d") && module_on(&mut harness, "tilemap"));
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Switch, "2D Drawing").is_focused(), "the keyboard is back on the switch");
+
+    // Asked again and answered, it turns off with what needs it; what needs nothing stays.
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    for id in ["render2d", "lights2d", "tilemap", "animation2d"] {
+        assert!(!module_on(&mut harness, id), "{id} turned off");
+    }
+    assert!(module_on(&mut harness, "physics2d"), "2D Physics does not need 2D Drawing and stays on");
+    assert!(harness.query_by_label_contains("2D Drawing is off, with").is_some(), "the window says what turned off");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_modules_window_search_narrows_the_list_and_says_how_many_match() {
+    let (mut harness, dir) = modules_window_harness("3d", "search");
+    let switches = |harness: &Harness<'static, Editor>| harness.query_all_by_role(egui::accesskit::Role::Switch).count();
+    let all = switches(&harness);
+    harness.get_by_label("Search modules").type_text("tile");
+    harness.run_steps(2);
+    assert_eq!(switches(&harness), 1, "only Tile Maps is left");
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").is_some());
+    let said = harness.get_by_label("1 module matches");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the count is said as the list narrows");
+    // A component's name finds its module too.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_label("Search modules").type_text("rigid body");
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Switch, "3D Physics").is_some(), "Rigid Body finds 3D Physics");
+    assert!(switches(&harness) < all);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_label("Search modules").type_text("nothing like this");
+    harness.run_steps(2);
+    assert_eq!(switches(&harness), 0);
+    assert!(harness.query_by_label("No modules match").is_some(), "the window says nothing matches");
     std::fs::remove_dir_all(&dir).ok();
 }

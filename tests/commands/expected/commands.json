@@ -2192,7 +2192,7 @@
     "label": "Project Modules",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
+    "params": "none; returns {project, modules: [{id, name, description, area, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; area is the part of a game it belongs to (3d, 2d, world, gameplay or sound); starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
     "prompt": "none",
     "enabled": true
   },

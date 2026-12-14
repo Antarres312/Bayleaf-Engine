@@ -617,7 +617,7 @@ mod imp {
     pub(super) fn find(session: &Session, from: DVec3, to: DVec3) -> Result<Option<Vec<(DVec3, bool)>>, CommandError> {
         if !crate::modules::is_on(session, "navigation") {
             return Err(CommandError::Said(crate::msg!(
-                "This command needs the Navigation module, which this project has turned off; turn it on in Project Settings > Modules"
+                "This command needs the Navigation module, which this project has turned off; turn it on in Window > Modules"
             )));
         }
         let links = gather::links(session.scene());
