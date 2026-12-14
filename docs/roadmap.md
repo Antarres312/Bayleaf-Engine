@@ -534,7 +534,18 @@ What a larger 3D scene needs to stay fast and look finished.
   sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
   a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
   caster. Still to come: Tile Maps' solid tiles casting shadows, shadows that let some light through,
-  and lights that cast from a shape of their own rather than a point.)
+  and lights that cast from a shape of their own rather than a point.
+  Images packed into sheets at export: an exported game's sprites' images go side by side into a few
+  larger images (`sheets/`, at most 2048 pixels a side, each image ringed by copies of its edge
+  pixels), images with the same import settings together, and each sprite in the game's scenes and
+  prefabs shows its sheet and the part of it that holds its image, by the Sprite's new Region (the
+  part of its image a sprite shows, in pixels; scene format 57). A test exports a project and draws
+  its scene before and after. Left as they are: sprites with a normal map or a Sprite Animation,
+  images over 512 pixels a side, and an image alone in its group; the images themselves still go
+  along. Still to come: a script that switches a packed sprite to another image sets its Region too
+  (the export does not change scripts), normal maps packed into matching sheets, Sprite Animations'
+  and Tile Sets' images packed with the rest, game interfaces' images, and 2D materials (a sprite
+  naming a `.bmaterial` whose graph runs in the 2D path).)
 
 ## M16 Gameplay systems
 

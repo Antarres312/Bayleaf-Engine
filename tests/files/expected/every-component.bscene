@@ -219,6 +219,12 @@
           "layer": 2,
           "order": -1,
           "overlay": true,
+          "region": {
+            "height": 20.0,
+            "width": 30.0,
+            "x": 1.0,
+            "y": 2.0
+          },
           "size": [
             2.0,
             1.0

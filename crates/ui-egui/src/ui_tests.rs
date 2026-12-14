@@ -816,7 +816,7 @@ fn the_inspector_cuts_a_sprite_in_nine_and_makes_a_collider_2d_one_way() {
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Panel", "components": { "sprite": null, "collider2d": null } }), None);
     harness.run();
     let id = harness.state().selected.unwrap();
-    for label in ["Slices", "Left", "Right", "Top", "Bottom", "Pixels Per Unit", "One Way Angle"] {
+    for label in ["Slices", "Left", "Right", "Top", "Bottom", "Pixels Per Unit", "Region", "One Way Angle"] {
         assert!(harness.query_by_label(label).is_some(), "the Inspector shows {label}");
     }
     let toggled = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();

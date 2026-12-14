@@ -239,6 +239,7 @@ fn version_55_2d_objects_load_with_the_settings_57_added_left_off() {
     let collider = scene.get::<crate::components::Collider2d>(id).unwrap();
     assert!(!collider.one_way, "solid from every side, as before");
     assert!(!scene.get::<crate::components::Sprite>(id).unwrap().slices.cut(), "the whole image stretched, as before");
+    assert!(!scene.get::<crate::components::Sprite>(id).unwrap().region.is_part(), "all of its image shown, as before");
     assert_eq!(scene.get::<crate::components::Light2d>(id).unwrap().shadows, crate::components::Shadows2d::None, "light passes everything, as before");
 }
 

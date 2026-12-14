@@ -1137,7 +1137,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 Some((image, normal, uv, pivot)) => (sprite_textures(Some(image), normal.or_else(|| own_normal(assets))), uv, pivot),
                 None => {
                     let image = if sprite.image.is_empty() { None } else { assets.image(&sprite.image) };
-                    (sprite_textures(image, own_normal(assets)), WHOLE_IMAGE, [0.5, 0.5])
+                    let uv = image.as_ref().map_or(WHOLE_IMAGE, |i| sprite.region.uv_rect(i.width, i.height));
+                    (sprite_textures(image, own_normal(assets)), uv, [0.5, 0.5])
                 }
             };
             // A sheet's pivot stands on the object: the quad moves so that point of it is there.

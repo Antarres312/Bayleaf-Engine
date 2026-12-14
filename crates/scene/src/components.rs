@@ -595,6 +595,48 @@ pub struct Sprite {
     /// stretch or repeat to fill it, as for frames and panels.
     #[serde(default)]
     pub slices: Slices,
+    /// The part of the image it shows (version 57), in the image's pixels from its top left; a
+    /// width or height of 0 shows all of it. An exported game's sheets of packed images set it.
+    #[serde(default)]
+    pub region: Region,
+}
+
+/// A rectangle of an image, in its pixels from its top left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Farthest a sprite's region reaches, in image pixels.
+pub const MAX_REGION: f32 = 65_536.0;
+
+impl Region {
+    /// Whether it is a part of the image rather than all of it.
+    pub fn is_part(&self) -> bool {
+        self.width > 0.0 && self.height > 0.0
+    }
+
+    /// The part of an image `width` by `height` pixels it shows, in texture coordinates: offset x
+    /// and y, then width and height. All of it when it is not a part.
+    pub fn uv_rect(&self, width: u32, height: u32) -> [f32; 4] {
+        if !self.is_part() || width == 0 || height == 0 {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let (w, h) = (width as f32, height as f32);
+        [self.x / w, self.y / h, self.width / w, self.height / h]
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite() && (0.0..=MAX_REGION).contains(v)) {
+            Ok(())
+        } else {
+            Err(format!("region values must be between 0 and {MAX_REGION} pixels"))
+        }
+    }
 }
 
 /// How a sprite's image is cut in nine: borders of the image that keep their size at each side,
@@ -655,6 +697,7 @@ impl Default for Sprite {
             order: 0,
             overlay: false,
             slices: Slices::default(),
+            region: Region::default(),
         }
     }
 }
@@ -673,6 +716,7 @@ impl SceneComponent for Sprite {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
         self.slices.validate()?;
+        self.region.validate()?;
         if self.size.iter().all(|s| s.is_finite() && *s > 0.0) { Ok(()) } else { Err("size must be greater than 0".to_owned()) }
     }
 }

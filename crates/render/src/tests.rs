@@ -546,3 +546,15 @@ fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     let flat = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut rocks);
     assert_eq!(level_of(&flat, near), level_of(&flat, far), "in 2D only its size on screen counts");
 }
+
+#[test]
+fn a_sprite_with_a_region_shows_only_that_part_of_its_image() {
+    let mut scene = Scene::new();
+    let whole = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png"}), [0.0; 3], [0.0; 3]);
+    let part = json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png", "region": {"x": 1, "y": 0, "width": 1, "height": 2}});
+    let right = object(&mut scene, "sprite", part, [2.0, 0.0, 0.0], [0.0; 3]);
+    let frame = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut Sheets);
+    let shown = |id: StableId| frame.items.iter().find(|i| i.object == id).unwrap().uv_rect;
+    assert_eq!(shown(whole), crate::WHOLE_IMAGE);
+    assert_eq!(shown(right), [0.5, 0.0, 0.5, 1.0], "the right half of the 2 by 2 image");
+}
