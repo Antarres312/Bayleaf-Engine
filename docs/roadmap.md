@@ -749,6 +749,14 @@ What a larger 3D scene needs to stay fast and look finished.
   whole scene (an open question in `docs/vision.md`).
 - **Version control.** Scene and prefab files that merge cleanly, and a way to mend a conflicted file
   in the editor.
+- **Editor themes.** (Done: Project Settings > Preferences > Theme offers eight themes besides Auto:
+  the standard Dark and Light, Soft Dark (dimmer, for less glare), Ink and Snow (high contrast dark and
+  light, text at 7:1 and outlined controls), Ember (warm dark), Tide (cool blue dark) and Linen (warm,
+  paper-like light). Each is a tile with a small picture drawn in its own colours, a radio button by
+  keyboard; a chosen tile applies at once and stays whatever the system says. Auto follows the system
+  between a dark and a light theme the person picks. Kept with the personalization; older settings'
+  Light and Dark read back as the standard themes. Every theme meets the contrast tests in
+  `crates/ui-egui/src/theme.rs`. Later: an accent colour of one's own, within the same contrast rules.)
 
 ## M18 Platforms and reach
 

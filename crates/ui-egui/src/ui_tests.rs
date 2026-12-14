@@ -5655,7 +5655,7 @@ fn the_theme_follows_the_system_unless_light_or_dark_is_chosen_in_preferences() 
     let kept = harness.state().personalization_text();
     let mut again = Editor::default();
     again.restore_personalization(&kept);
-    assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Light);
+    assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Always(crate::personalization::ThemeId::Light));
     again.restore_personalization(r#"{"treeLines": false}"#);
     assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Auto);
     harness.get_by_label("Auto").click();
@@ -7180,4 +7180,86 @@ fn a_sprite_card_picks_a_material_and_says_when_sprites_cannot_draw_it() {
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("Main Light").next().is_some(), "the card says why the sprite draws without it");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Project Settings open at Preferences, where the Theme section is.
+fn open_preferences(harness: &mut Harness<'static, Editor>) {
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Preferences").click();
+    harness.run_steps(2);
+}
+
+#[test]
+fn a_high_contrast_theme_is_chosen_from_its_tile_by_keyboard_and_the_editor_draws_with_it() {
+    use crate::personalization::{ThemeChoice, ThemeId};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    open_preferences(&mut harness);
+    let panel_fill = |harness: &Harness<'static, Editor>| harness.ctx.style_of(harness.ctx.theme()).visuals.panel_fill;
+    let before = panel_fill(&harness);
+    for (tile, id, kind) in [("Ink, high contrast", ThemeId::Ink, egui::Theme::Dark), ("Snow, high contrast", ThemeId::Snow, egui::Theme::Light)] {
+        assert_eq!(harness.get_by_role_and_label(Role::RadioButton, tile).accesskit_node().toggled(), Some(Toggled::False));
+        harness.get_by_role_and_label(Role::RadioButton, tile).focus();
+        harness.run();
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        assert_eq!(harness.state().personalization.theme, ThemeChoice::Always(id));
+        assert_eq!(harness.ctx.theme(), kind, "{tile} draws on egui's {kind:?} base, whatever the system says");
+        assert_eq!(crate::theme::tokens_for(&harness.ctx).panel, id.tokens().panel, "the tokens are {tile}'s");
+        assert_eq!(panel_fill(&harness), id.tokens().panel, "egui's own panels follow");
+        assert_eq!(harness.get_by_role_and_label(Role::RadioButton, tile).accesskit_node().toggled(), Some(Toggled::True), "the tile reads as chosen");
+    }
+    assert_ne!(panel_fill(&harness), before, "the colours changed");
+    // Kept with the editor's settings.
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert_eq!(again.personalization.theme, ThemeChoice::Always(ThemeId::Snow));
+}
+
+#[test]
+fn auto_goes_between_the_dark_and_the_light_theme_chosen_for_it_as_the_system_changes() {
+    use crate::personalization::{ThemeChoice, ThemeId};
+    use egui::accesskit::Role;
+    let mut harness = harness();
+    open_preferences(&mut harness);
+    for (combo, option, other_kind) in [("Dark theme", "Tide", "Linen"), ("Light theme", "Linen", "Tide")] {
+        harness.get_by_role_and_label(Role::ComboBox, combo).click();
+        harness.run_steps(2);
+        assert!(harness.query_by_role_and_label(Role::Button, other_kind).is_none(), "{combo} offers only themes of its kind");
+        harness.get_by_role_and_label(Role::Button, option).click();
+        harness.run_steps(2);
+    }
+    let mine = harness.state().personalization;
+    assert_eq!((mine.theme, mine.auto.dark, mine.auto.light), (ThemeChoice::Auto, ThemeId::Tide, ThemeId::Linen));
+    for (system, id) in [(egui::Theme::Dark, ThemeId::Tide), (egui::Theme::Light, ThemeId::Linen)] {
+        harness.input_mut().system_theme = Some(system);
+        harness.run_steps(2);
+        assert_eq!(harness.ctx.theme(), system);
+        assert_eq!(crate::theme::tokens_for(&harness.ctx).panel, id.tokens().panel, "Auto uses {id:?} while the system is {system:?}");
+        assert_eq!(harness.ctx.style_of(harness.ctx.theme()).visuals.panel_fill, id.tokens().panel);
+    }
+}
+
+#[test]
+fn with_a_gpu_the_editor_is_drawn_in_the_chosen_themes_own_colours() {
+    use crate::personalization::{ThemeChoice, ThemeId};
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    open_preferences(&mut harness);
+    for id in ThemeId::ALL {
+        harness.state_mut().personalization.theme = ThemeChoice::Always(id);
+        harness.run_steps(3);
+        let picture = picture(&mut harness);
+        keep_for_review(&picture, &format!("theme-{}", id.key()));
+        // The colour most of the window is drawn in is one of the theme's own backgrounds.
+        let mut counts = std::collections::HashMap::new();
+        for pixel in picture.rgba.as_chunks::<4>().0.iter().step_by(7) {
+            *counts.entry([pixel[0], pixel[1], pixel[2]]).or_insert(0usize) += 1;
+        }
+        let (most, _) = counts.into_iter().max_by_key(|(_, n)| *n).unwrap();
+        let t = id.tokens();
+        let backgrounds = [t.backdrop, t.panel, t.surface, t.field].map(|c| [c.r(), c.g(), c.b()]);
+        assert!(backgrounds.contains(&most), "{id:?}: the window is mostly {most:?}, not one of its backgrounds");
+    }
 }
