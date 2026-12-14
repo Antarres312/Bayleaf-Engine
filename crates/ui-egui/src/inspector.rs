@@ -157,6 +157,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         terrain,
         brush: editor.terrain_brush.clone(),
         middle,
+        // The pictures heights can be imported from.
+        pictures: editor.project.image_files().into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".png")).collect(),
     });
     let mut scatter_card = scene.get::<bayleaf_engine::scene::terrain::Scatter>(id).cloned().map(|scatter| crate::terrain_brush::ScatterCard {
         id,
@@ -525,12 +527,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
 }
 
 /// The field of component `name` its card shows instead of the rows that edit values, taken out
-/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them), a Terrain's height
-/// map (made by its card's button) and a Scatter's painted ones (placed by its brush).
+/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them) and a
+/// Scatter's painted ones (placed by its brush). A Terrain's height map is a file field.
 fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
     let field = match name {
         "tileMap" => "tileLayers",
-        "terrain" => "heights",
         "scatter" => "painted",
         _ => return None,
     };
@@ -1316,6 +1317,19 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             no_files: "No sound files (WAV, Ogg Vorbis, MP3…) in the project folder",
             files: editor.project.sound_files(),
             problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &source.clip.to_string())])),
+            editable: false,
+        });
+    }
+    if let Some(terrain) = scene.get::<bayleaf_engine::scene::terrain::Terrain>(id) {
+        let missing = !terrain.heights.is_empty() && !base.join(&terrain.heights).is_file();
+        fields.push(FileField {
+            component: "terrain",
+            field: "heights",
+            label: "Height Map",
+            none: "None (flat; the button below makes one)",
+            no_files: "No height maps (.bterrain) in the project folder",
+            files: editor.project.height_map_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &terrain.heights.to_string())])),
             editable: false,
         });
     }
