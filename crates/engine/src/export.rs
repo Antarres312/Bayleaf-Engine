@@ -148,7 +148,11 @@ fn gather(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), CommandError> {
         entries.sort();
         for path in entries {
             let relative = path.strip_prefix(dir).map(Path::to_path_buf).unwrap_or_default();
-            if path.is_dir() {
+            // A link to a folder is left behind, as the pack stamp and the text walk leave it: it may
+            // lead outside the project, or back up and round.
+            if path.is_dir() && std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                left.push(relative);
+            } else if path.is_dir() {
                 if skipped_folder(&path) {
                     left.push(relative);
                 } else {

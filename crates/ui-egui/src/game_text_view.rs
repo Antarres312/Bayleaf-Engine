@@ -514,6 +514,12 @@ struct Grid<'a> {
 /// one more on each side, so Tab and Shift+Tab reach the next row and bring it into view.
 fn grid(ui: &mut egui::Ui, grid: &Grid, height: f32, view: &mut GameTextView) {
     if grid.table.texts.is_empty() {
+        // The last key went while a row had the keyboard: the new key's name takes it, and nothing
+        // is left to follow later.
+        let had = view.focused.take().is_some_and(|(.., id)| ui.memory(|m| m.focused().is_none_or(|f| f == id)));
+        if view.follow.take().is_some() || had {
+            view.focus_new_key = true;
+        }
         ui.add(egui::Label::new(egui::RichText::new(tl("No keys yet. Add one below.")).color(grid.t.text_muted)).wrap());
         return;
     }

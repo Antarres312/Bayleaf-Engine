@@ -1475,7 +1475,7 @@
     "label": "Check Packs",
     "menu": "",
     "shortcut": "",
-    "params": "none; checks the open project's content packs against what its scenes use: {findings: [{severity: error|warning|note, message, scene?, file?, packs?: [name]}], ready}: a scene that lists a pack the project does not name (an error: the game cannot load that scene), a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses (the game never loads it). A file a script names only while playing is not seen",
+    "params": "none; checks the open project's content packs against what its scenes use: {findings: [{severity: error|warning|note, message, scene?, file?, packs?: [name]}], ready}: a scene that lists a pack the project does not name (an error: the game cannot load that scene; a warning when the project has no packs, as the game then ignores the list), a file tagged with a pack that stays in the base because the game reads it in every scene (a note), a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses (the game never loads it). A file a script names only while playing is not seen",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first"

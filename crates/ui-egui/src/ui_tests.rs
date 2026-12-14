@@ -3570,6 +3570,23 @@ fn the_game_text_panel_lets_go_of_a_table_of_another_project() {
 }
 
 #[test]
+fn removing_the_last_game_text_key_gives_the_keyboard_to_the_new_key_and_a_new_key_to_its_text() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-last", &[], &[("menu.quit", "en", "Quit")]);
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove Key menu.quit, which cannot be undone").click();
+    harness.run_steps(4);
+    assert!(bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.is_empty(), "{}", harness.state().status);
+    assert!(harness.get_by_label("New key").is_focused(), "the keyboard goes to the new key's name");
+    harness.get_by_label("New key").type_text("menu.play");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(harness.get_by_label("menu.play in en, missing").is_focused(), "the new key's text takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn game_text_keeps_the_keyboard_where_the_person_is() {
     let mut harness = harness();
     let texts = [("a.one", "en", "One"), ("b.two", "en", "Two"), ("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")];
@@ -6285,6 +6302,24 @@ fn deleting_a_pack_asks_in_place_first_and_escape_or_cancel_keeps_it() {
     harness.run_steps(2);
     assert!(pack_names(&mut harness).is_empty(), "confirming deletes it through pack.delete");
     assert_eq!(tags_of(&mut harness, "art/a.png"), json!([]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_open_delete_question_leaves_escape_to_the_field_that_has_the_keyboard() {
+    let (mut harness, dir) = packs_harness("delete-escape", &["Forest", "Caves"]);
+    open_pack_settings(&mut harness);
+    harness.get_by_label("Delete the pack Forest").click();
+    harness.run_steps(2);
+    let field = "Name of the pack Caves";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest", "Caves"], "Escape in the other pack's name keeps its old name");
+    assert!(harness.query_by_label("Delete Pack Forest, which cannot be undone").is_some(), "and leaves the question open");
     std::fs::remove_dir_all(&dir).ok();
 }
 

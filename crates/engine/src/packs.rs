@@ -154,6 +154,9 @@ pub struct Plan {
     pub base: BTreeSet<String>,
     /// The named packs, in the project's order.
     pub packs: Vec<PackPlan>,
+    /// The files the game reads whichever scene it is in (what the project file names, and the text
+    /// tables): in the base whatever packs they are tagged with.
+    pub kept: BTreeSet<String>,
 }
 
 /// What one named pack holds.
@@ -247,8 +250,8 @@ pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) 
     // So are the game's text tables, which play reads all of when it starts.
     let text = format!(".{}", bayleaf_scene::text::TEXT_EXTENSION);
     kept.extend(game.files.iter().filter(|f| f.to_ascii_lowercase().ends_with(&text)).cloned());
-    let kept = crate::uses::walk(project, &kept, |f| !is_scene(f));
-    let mut base: BTreeSet<String> = kept.files.into_iter().filter(|f| !is_scene(f)).collect();
+    let kept: BTreeSet<String> = crate::uses::walk(project, &kept, |f| !is_scene(f)).files.into_iter().filter(|f| !is_scene(f)).collect();
+    let mut base = kept.clone();
     if !game.start.is_empty() {
         let first = crate::uses::walk(project, std::slice::from_ref(&game.start), |f| !start_held.contains(&f.to_owned()));
         base.extend(first.files.into_iter().filter(|f| !start_held.contains(f)));
@@ -271,7 +274,7 @@ pub fn plan(project: &Path, packs: &Packs, game: &Game, start_packs: &[String]) 
         plans.push(PackPlan { name: pack.name.clone(), builds_on: pack.builds_on.clone(), tagged: packs.tagged(&pack.name), holds });
     }
     plans.sort_by_key(|p| packs.list.iter().position(|d| d.name == p.name));
-    Plan { base, packs: plans }
+    Plan { base, packs: plans, kept }
 }
 
 /// The open project's folder and its packs.
@@ -465,7 +468,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Check Packs",
             menu: "",
             shortcut: "",
-            params: "none; checks the open project's content packs against what its scenes use: {findings: [{severity: error|warning|note, message, scene?, file?, packs?: [name]}], ready}: a scene that lists a pack the project does not name (an error: the game cannot load that scene), a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses (the game never loads it). A file a script names only while playing is not seen",
+            params: "none; checks the open project's content packs against what its scenes use: {findings: [{severity: error|warning|note, message, scene?, file?, packs?: [name]}], ready}: a scene that lists a pack the project does not name (an error: the game cannot load that scene; a warning when the project has no packs, as the game then ignores the list), a file tagged with a pack that stays in the base because the game reads it in every scene (a note), a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses (the game never loads it). A file a script names only while playing is not seen",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: in_project,
@@ -819,13 +822,13 @@ pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError
     let mut used: BTreeSet<String> = BTreeSet::new();
     for scene in &game.scenes {
         for unknown in scene_packs(project, scene).iter().filter(|p| packs.list.iter().all(|d| d.name != **p)) {
-            findings.push(Finding {
-                severity: Severity::Error,
-                message: format!("{scene} needs the pack {unknown}, which the project does not name, so the game cannot load the scene."),
-                scene: Some(scene.clone()),
-                file: None,
-                packs: vec![unknown.clone()],
-            });
+            // A game without packs loads every file with the game, so the list does nothing there.
+            let (severity, message) = if packs.list.is_empty() {
+                (Severity::Warning, format!("{scene} lists the pack {unknown}, but the project has no packs, so the game ignores the list."))
+            } else {
+                (Severity::Error, format!("{scene} needs the pack {unknown}, which the project does not name, so the game cannot load the scene."))
+            };
+            findings.push(Finding { severity, message, scene: Some(scene.clone()), file: None, packs: vec![unknown.clone()] });
         }
         let loaded = loaded_with(project, &plan, scene);
         for name in &loaded {
@@ -842,6 +845,17 @@ pub fn check(project: &Path, packs: &Packs) -> Result<Vec<Finding>, CommandError
                 format!("{scene} uses {file}, which only {} holds: add that pack to the scene, or tag the file with one of its packs.", holders.join(", "))
             };
             findings.push(Finding { severity: Severity::Warning, message, scene: Some(scene.clone()), file: Some(file.clone()), packs: holders });
+        }
+    }
+    for pack in &plan.packs {
+        for file in pack.tagged.iter().filter(|f| plan.kept.contains(*f)) {
+            findings.push(Finding {
+                severity: Severity::Note,
+                message: format!("{file} is tagged with {}, but the game reads it in every scene, so it stays in the base.", pack.name),
+                scene: None,
+                file: Some(file.clone()),
+                packs: vec![pack.name.clone()],
+            });
         }
     }
     for pack in plan.packs.iter().filter(|p| !used.contains(&p.name)) {
@@ -915,6 +929,66 @@ mod tests {
         write("chars/b.bmaterial", r#"{"nodes": [{"values": {"image": "chars/b.png"}}]}"#);
         write("chars/b.png", "");
         (registry, session, dir)
+    }
+
+    #[test]
+    fn a_pack_list_in_a_game_without_packs_only_warns_and_a_tag_the_base_overrides_is_noted() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("no-packs");
+        let run = |session: &mut crate::Session, id: &str, params: serde_json::Value| registry.execute(session, id, &params);
+        // A level copied from another project still lists that project's pack.
+        std::fs::write(dir.join("levels/two.bscene"), r#"{"objects": [], "settings": {"packs": ["Old"]}}"#).unwrap();
+        let checked = run(&mut session, "pack.check", json!({})).unwrap();
+        let old = checked["findings"].as_array().unwrap().iter().find(|f| strings(&f["packs"]) == ["Old"]).cloned();
+        assert!(old.as_ref().is_some_and(|f| f["severity"] == "warning"), "a game without packs loads the scene anyway: {checked}");
+        let export = run(&mut session, "project.export.check", json!({})).unwrap();
+        assert!(
+            !export["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "error" && f["message"].as_str().is_some_and(|m| m.contains("Old"))),
+            "{export}"
+        );
+
+        // Once the project has packs, the scene cannot load without the one it names.
+        run(&mut session, "pack.create", json!({"name": "Characters"})).unwrap();
+        let checked = run(&mut session, "pack.check", json!({})).unwrap();
+        assert!(checked["findings"].as_array().unwrap().iter().any(|f| strings(&f["packs"]) == ["Old"] && f["severity"] == "error"), "{checked}");
+
+        // Text tables are read in every scene: a pack's tag on one is overridden, and the check says so.
+        std::fs::write(dir.join("chars/menu.btext"), r#"{"format": "bayleaf.text", "version": 1, "texts": {"menu.start": {"en": "Start"}}}"#).unwrap();
+        run(&mut session, "pack.tag", json!({"files": ["chars/menu.btext"], "pack": "Characters"})).unwrap();
+        let checked = run(&mut session, "pack.check", json!({})).unwrap();
+        assert!(
+            checked["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["file"] == "chars/menu.btext" && f["severity"] == "note" && strings(&f["packs"]) == ["Characters"]),
+            "{checked}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_to_a_folder_is_left_out_of_the_packs_as_the_change_stamp_leaves_it() {
+        use serde_json::json;
+        let (registry, mut session, dir) = project_with_a_character("link");
+        let outside = dir.with_extension("outside");
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("far.png"), "").unwrap();
+        if !crate::game_text::tests::link_folder(&outside, &dir.join("far")) {
+            eprintln!("skipped: this system makes no links to folders");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let before = super::stamp(&dir);
+        std::fs::write(outside.join("near.png"), "").unwrap();
+        assert_eq!(super::stamp(&dir), before, "the stamp does not look through the link");
+        let listed = registry.execute(&mut session, "pack.list", &json!({})).unwrap();
+        let base = strings(&listed["base"]["files"]);
+        assert!(base.iter().any(|f| f == "chars/b.png"), "the project's own files are listed: {base:?}");
+        assert!(!base.iter().any(|f| f.starts_with("far")), "so the files behind the link are not taken along: {base:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     fn strings(value: &serde_json::Value) -> Vec<String> {
@@ -996,7 +1070,8 @@ mod tests {
         run(&mut session, "pack.delete", json!({"name": "People"})).unwrap();
         assert!(session.scene().settings().packs.is_empty() && super::scene_packs(&dir, "levels/two.bscene").is_empty());
 
-        // A scene that lists a pack the project does not name is found.
+        // In a project with packs, a scene that lists a pack the project does not name is found.
+        run(&mut session, "pack.create", json!({"name": "Forest"})).unwrap();
         std::fs::write(dir.join("levels/two.bscene"), r#"{"objects": [], "settings": {"packs": ["Gone"]}}"#).unwrap();
         let checked = run(&mut session, "pack.check", json!({})).unwrap();
         assert!(checked["findings"].as_array().unwrap().iter().any(|f| f["scene"] == "levels/two.bscene" && strings(&f["packs"]) == ["Gone"]), "{checked}");
