@@ -1,0 +1,9 @@
+{
+  "error": "invalid params: a Tile Map keeps at least one tile layer",
+  "failedStep": 1,
+  "results": [
+    {
+      "id": "<id 0>"
+    }
+  ]
+}

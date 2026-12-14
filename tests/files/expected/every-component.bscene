@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 54,
+  "version": 56,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -260,31 +260,45 @@
             0.5,
             0.5
           ],
-          "cells": [
-            [
-              -2,
-              -1,
-              4
-            ],
-            [
-              0,
-              -1,
-              5
-            ],
-            [
-              1,
-              0,
-              0
-            ]
-          ],
           "color": [
             1.0,
             1.0,
             1.0,
             1.0
           ],
+          "grid": "square",
           "layer": -1,
           "order": 3,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  -2,
+                  -1,
+                  4
+                ],
+                [
+                  0,
+                  -1,
+                  5
+                ],
+                [
+                  1,
+                  0,
+                  0
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Layer 1",
+              "visible": true
+            }
+          ],
           "tileSet": "tiles/ground.btileset"
         },
         "transform": {

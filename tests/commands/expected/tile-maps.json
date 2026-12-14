@@ -1,0 +1,185 @@
+{
+  "results": [
+    {
+      "id": "<id 0>"
+    },
+    {
+      "changed": 3
+    },
+    {
+      "changed": 2
+    },
+    {
+      "cellSize": [
+        1.0,
+        1.0
+      ],
+      "cells": [
+        [
+          0,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          2,
+          0,
+          8
+        ],
+        [
+          1,
+          1,
+          4
+        ]
+      ],
+      "grid": "square",
+      "tileLayers": [
+        "Ground"
+      ],
+      "tileSet": "$root/tests/files/tiles.btileset"
+    },
+    {
+      "changed": 2
+    },
+    {
+      "cellSize": [
+        1.0,
+        1.0
+      ],
+      "cells": [
+        [
+          0,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          9
+        ],
+        [
+          1,
+          1,
+          4
+        ]
+      ],
+      "grid": "square",
+      "tileLayers": [
+        "Ground"
+      ],
+      "tileSet": "$root/tests/files/tiles.btileset"
+    },
+    {
+      "index": 1,
+      "name": "Trees"
+    },
+    {
+      "painted": 1
+    },
+    {
+      "tileLayer": {
+        "collides": false,
+        "color": [
+          1.0,
+          0.5,
+          0.5,
+          0.75
+        ],
+        "name": "Trees",
+        "visible": false
+      }
+    },
+    {
+      "tileLayers": [
+        "Trees",
+        "Ground"
+      ]
+    },
+    {
+      "cellSize": [
+        1.0,
+        1.0
+      ],
+      "cells": [
+        [
+          0,
+          3,
+          100
+        ]
+      ],
+      "grid": "square",
+      "tileLayers": [
+        "Trees",
+        "Ground"
+      ],
+      "tileSet": "$root/tests/files/tiles.btileset"
+    },
+    {
+      "tileLayers": [
+        "Ground"
+      ]
+    },
+    {
+      "id": "<id 1>"
+    },
+    {
+      "centre": [
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "cell": [
+        1,
+        0
+      ]
+    },
+    {
+      "id": "<id 2>"
+    },
+    {
+      "cell": [
+        0,
+        1
+      ],
+      "centre": [
+        1.7319999933242798,
+        1.25,
+        0.0
+      ]
+    },
+    {
+      "cellSize": [
+        1.0,
+        1.0
+      ],
+      "cells": [
+        [
+          0,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          9
+        ],
+        [
+          1,
+          1,
+          4
+        ]
+      ],
+      "grid": "square",
+      "tileLayers": [
+        "Ground"
+      ],
+      "tileSet": "$root/tests/files/tiles.btileset"
+    }
+  ]
+}

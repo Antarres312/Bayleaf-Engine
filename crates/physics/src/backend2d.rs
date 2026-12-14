@@ -172,8 +172,9 @@ impl World {
     }
 
     /// A fixed body for each Tile Map with solid tiles, made again when its cells change; none for
-    /// maps that are gone or have no solid tile. Each row's run of solid cells side by side is one
-    /// rectangle.
+    /// maps that are gone or have no solid tile. Only the layers that collide count; on a square
+    /// grid each row's run of solid cells side by side is one rectangle, on the others each solid
+    /// cell is its diamond or hexagon.
     fn sync_tile_maps(&mut self, scene: &Scene) {
         let mut stale: Vec<StableId> = self.maps.iter().filter(|(id, (_, made))| scene.get::<TileMap>(**id) != Some(made)).map(|(id, _)| *id).collect();
         stale.sort_unstable();
@@ -189,19 +190,26 @@ impl World {
             }
             let Some(map) = scene.get::<TileMap>(id) else { continue };
             let Some(tiles) = self.tile_sets.get(&map.tile_set).cloned() else { continue };
-            let runs = solid_runs(map, &tiles);
-            if runs.is_empty() {
+            let pieces = bayleaf_scene::tile_grid::solid_pieces(map, &tiles);
+            if pieces.is_empty() {
                 continue;
             }
             let (pose, scale, _) = pose_of(world);
             let handle = self.world.bodies.insert(rp::RigidBodyBuilder::fixed().pose(pose));
-            let (w, h) = (f64::from(map.cell_size[0]) * scale.x.abs(), f64::from(map.cell_size[1]) * scale.y.abs());
-            for (y, from, to) in runs {
-                let length = f64::from(to - from + 1);
-                let centre = DVec3::new((f64::from(from) + length * 0.5) * w, (f64::from(y) + 0.5) * h, 0.0);
-                let collider = rp::ColliderBuilder::cuboid(real(length * w * 0.5), real(h * 0.5))
-                    .translation(vector(centre))
-                    .active_events(rp::ActiveEvents::COLLISION_EVENTS);
+            let (sx, sy) = (scale.x.abs(), scale.y.abs());
+            for piece in pieces {
+                let collider = match piece {
+                    bayleaf_scene::tile_grid::SolidPiece::Box(lo, hi) => {
+                        let centre = DVec3::new((lo[0] + hi[0]) * 0.5 * sx, (lo[1] + hi[1]) * 0.5 * sy, 0.0);
+                        rp::ColliderBuilder::cuboid(real((hi[0] - lo[0]) * 0.5 * sx), real((hi[1] - lo[1]) * 0.5 * sy)).translation(vector(centre))
+                    }
+                    bayleaf_scene::tile_grid::SolidPiece::Outline(corners) => {
+                        let corners: Vec<rp::Vector> = corners.iter().map(|c| vector(DVec3::new(c[0] * sx, c[1] * sy, 0.0))).collect();
+                        let Some(shape) = rp::ColliderBuilder::convex_hull(&corners) else { continue };
+                        shape
+                    }
+                }
+                .active_events(rp::ActiveEvents::COLLISION_EVENTS);
                 let collider_handle = self.world.insert_collider(collider, Some(handle));
                 self.owners.insert(collider_handle, id);
             }
@@ -589,21 +597,6 @@ fn shared_shape(shape: CastShape) -> rp::SharedShape {
 fn layer_groups(table: &crate::LayerTable, layer: u8) -> rp::InteractionGroups {
     let bit = 1u32.checked_shl(u32::from(layer)).unwrap_or(0);
     rp::InteractionGroups::new(rp::Group::from_bits_retain(bit), rp::Group::from_bits_retain(table.meets_of(layer)), rp::InteractionTestMode::And)
-}
-
-/// Each row's runs of solid cells side by side, as (row, first column, last column).
-fn solid_runs(map: &TileMap, tiles: &TileSet) -> Vec<(i32, i32, i32)> {
-    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
-    for &[x, y, tile] in &map.cells {
-        if !tiles.is_solid(tile as u32) {
-            continue;
-        }
-        match runs.last_mut() {
-            Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
-            _ => runs.push((y, x, x)),
-        }
-    }
-    runs
 }
 
 /// A direction's way across the plane (unit length) and how far it goes on the plane for each

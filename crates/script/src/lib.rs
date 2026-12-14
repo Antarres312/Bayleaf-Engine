@@ -830,7 +830,7 @@ impl WorldView {
             .filter(|(_, inverse, _, shape)| {
                 let area = area.moved(*inverse);
                 match shape {
-                    RayShape::Boxes(boxes) => boxes.iter().any(|(lo, hi)| area.meets(&RayShape::Box(*lo, *hi))),
+                    RayShape::Pieces(pieces) => pieces.iter().any(|piece| area.meets(piece)),
                     shape => area.meets(shape),
                 }
             })
@@ -1526,8 +1526,8 @@ enum RayShape {
     Stadium(DVec3, f64, f64),
     /// A 2D polygon's outline.
     Polygon(Outline),
-    /// Several boxes: a Tile Map's solid tiles.
-    Boxes(Arc<[(DVec3, DVec3)]>),
+    /// Several shapes: a Tile Map's solid tiles.
+    Pieces(Arc<[RayShape]>),
     /// A model's shape, at the scale given. Rays meet its triangles (or its convex shape); swept
     /// balls and areas meet the box around it.
     Model(Arc<bayleaf_assets::collision::ColliderMesh>, DVec3),
@@ -1583,7 +1583,7 @@ impl RayShape {
     fn hit(&self, o: DVec3, d: DVec3) -> Option<f64> {
         match *self {
             RayShape::Box(lo, hi) => box_hit(o, d, lo, hi),
-            RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| box_hit(o, d, *lo, *hi)).reduce(f64::min),
+            RayShape::Pieces(ref pieces) => pieces.iter().filter_map(|piece| piece.hit(o, d)).reduce(f64::min),
             RayShape::Disc(center, r) => disc_hit(o, d, center, r),
             RayShape::Stadium(center, half, r) => {
                 let ends = [disc_hit(o, d, center + DVec3::Y * half, r), disc_hit(o, d, center - DVec3::Y * half, r)];
@@ -1629,7 +1629,7 @@ impl RayShape {
     fn swept_hit(&self, o: DVec3, d: DVec3, r: f64) -> Option<f64> {
         match *self {
             RayShape::Box(lo, hi) => rounded_box_hit(o, d, lo, hi, r),
-            RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| rounded_box_hit(o, d, *lo, *hi, r)).reduce(f64::min),
+            RayShape::Pieces(ref pieces) => pieces.iter().filter_map(|piece| piece.swept_hit(o, d, r)).reduce(f64::min),
             RayShape::Model(ref model, scale) => {
                 let (lo, hi) = model_box(model, scale);
                 rounded_box_hit(o, d, lo, hi, r)
@@ -1673,8 +1673,8 @@ impl RayShape {
                 let (lo, hi) = model_box(model, scale);
                 p.clamp(lo, hi)
             }
-            RayShape::Boxes(ref boxes) => {
-                boxes.iter().map(|(lo, hi)| p.clamp(*lo, *hi)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
+            RayShape::Pieces(ref pieces) => {
+                pieces.iter().map(|piece| piece.closest(p)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
             }
             RayShape::Sphere(r) => toward(DVec3::ZERO, p, r),
             RayShape::Capsule(half, r) => toward(DVec3::new(0.0, p.y.clamp(-half, half), 0.0), p, r),
@@ -1844,9 +1844,9 @@ enum ShapeSpec {
     Collider2d(bayleaf_scene::components::ColliderShape2d, DVec3, DVec3, Outline),
     /// A Mesh or Convex collider's model shape and offset, scaled by the object's world scale.
     Model(Arc<bayleaf_assets::collision::ColliderMesh>, DVec3),
-    /// A Tile Map's solid tiles, as boxes (each a row's run of them) in the object's own (scaled)
-    /// space, endless along Z as 2D bodies are.
-    Tiles(Arc<[(DVec3, DVec3)]>),
+    /// A Tile Map's solid tiles in the object's own space, endless along Z as 2D bodies are: on a
+    /// square grid boxes (each a row's run of them), on the others each cell's outline.
+    Tiles(Arc<[bayleaf_scene::tile_grid::SolidPiece]>),
 }
 
 /// Tile sets by the path Tile Maps give them ([`ScriptHost::set_tile_sets`]).
@@ -1862,30 +1862,12 @@ struct ShapeFiles {
     models: ColliderModels,
 }
 
-/// A Tile Map's solid tiles as boxes, a row's run of neighbours in one, in the map's own space;
-/// `None` when it has none (or its tile set is not known).
+/// A Tile Map's solid tiles on its layers that collide, in the map's own space; `None` when it has
+/// none (or its tile set is not known).
 fn solid_tiles(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
     let map = scene.get::<bayleaf_scene::components::TileMap>(id)?;
-    let tiles = tile_sets.get(&map.tile_set)?;
-    let (w, h) = (f64::from(map.cell_size[0]), f64::from(map.cell_size[1]));
-    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
-    for &[x, y, tile] in &map.cells {
-        if u32::try_from(tile).is_ok_and(|t| tiles.is_solid(t)) {
-            match runs.last_mut() {
-                Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
-                _ => runs.push((y, x, x)),
-            }
-        }
-    }
-    let boxes: Vec<(DVec3, DVec3)> = runs
-        .into_iter()
-        .map(|(y, from, to)| {
-            let lo = DVec3::new(f64::from(from) * w, f64::from(y) * h, 0.0);
-            let hi = DVec3::new(f64::from(to + 1) * w, f64::from(y + 1) * h, 0.0);
-            (lo.min(hi).with_z(f64::NEG_INFINITY), lo.max(hi).with_z(f64::INFINITY))
-        })
-        .collect();
-    (!boxes.is_empty()).then(|| ShapeSpec::Tiles(boxes.into()))
+    let pieces = bayleaf_scene::tile_grid::solid_pieces(map, tile_sets.get(&map.tile_set)?);
+    (!pieces.is_empty()).then(|| ShapeSpec::Tiles(pieces.into()))
 }
 
 fn shape_spec(scene: &Scene, id: StableId, files: &ShapeFiles) -> Option<ShapeSpec> {
@@ -1958,11 +1940,20 @@ impl ShapeSpec {
                 let (pose, scale) = unscaled();
                 (pose * DMat4::from_translation(offset * scale), RayShape::Model(Arc::clone(model), scale))
             }
-            ShapeSpec::Tiles(ref boxes) => {
+            ShapeSpec::Tiles(ref pieces) => {
+                use bayleaf_scene::tile_grid::SolidPiece;
                 let (pose, scale) = unscaled();
-                let scale = scale.with_z(1.0);
-                let scaled: Arc<[(DVec3, DVec3)]> = boxes.iter().map(|(lo, hi)| ((*lo * scale).min(*hi * scale), (*lo * scale).max(*hi * scale))).collect();
-                (pose, RayShape::Boxes(scaled))
+                let scaled: Arc<[RayShape]> = pieces
+                    .iter()
+                    .map(|piece| match piece {
+                        SolidPiece::Box(lo, hi) => {
+                            let (lo, hi) = (DVec3::new(lo[0] * scale.x, lo[1] * scale.y, 0.0), DVec3::new(hi[0] * scale.x, hi[1] * scale.y, 0.0));
+                            RayShape::Box(lo.min(hi).with_z(f64::NEG_INFINITY), lo.max(hi).with_z(f64::INFINITY))
+                        }
+                        SolidPiece::Outline(corners) => RayShape::Polygon(corners.iter().map(|c| [c[0] * scale.x, c[1] * scale.y]).collect()),
+                    })
+                    .collect();
+                (pose, RayShape::Pieces(scaled))
             }
         }
     }

@@ -192,6 +192,12 @@ fn sequence_import(session: &mut Session, params: &Value) -> Result<Value, Comma
         pivot: sequence::pivot_in_tile(sheet.frame_size, sheet.trim, pivot),
         pixels_per_unit,
         sequence: Some(SequenceSource { from, rate, pivot }),
+        // Joined groups and animated tiles stay while their tiles are still there.
+        groups: earlier.as_ref().map(|e| e.groups.iter().filter(|g| g.tiles.iter().all(|[_, t]| *t < count)).cloned().collect()).unwrap_or_default(),
+        animated: earlier
+            .as_ref()
+            .map(|e| e.animated.iter().filter(|a| a.tile < count && a.frames.iter().all(|f| f.tile < count)).cloned().collect())
+            .unwrap_or_default(),
     };
     set.save(&path)?;
     Ok(json!({

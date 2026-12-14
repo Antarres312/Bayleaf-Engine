@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bayleaf_core::math::{DMat4, Vec3};
-use bayleaf_engine::scene::tiles::TileSet;
+use bayleaf_engine::scene::components::TileMap;
+use bayleaf_engine::scene::tiles::{JoinKind, TileFrame, TileSet};
 use serde_json::{Value, json};
 
 use crate::gizmo::Projector;
@@ -32,12 +33,26 @@ pub(crate) struct Brush {
     /// The corners of the rectangle Fill paints, for painting without a mouse.
     pub from: [i32; 2],
     pub to: [i32; 2],
+    /// The tile layer painted, from 0.
+    pub tile_layer: usize,
+    /// The joined group painted instead of one tile, by name.
+    pub group: Option<String>,
 }
 
 impl Brush {
-    /// The tile a paint command puts down: none when erasing.
-    pub(crate) fn tile_param(&self) -> Value {
-        if self.erase { Value::Null } else { json!(self.tile) }
+    /// The command and params that paint `cells` of map `id` (or empty them when `erase`): one
+    /// tile, or the joined group, whose painting turns the neighbours too.
+    pub(crate) fn paint_command(&self, id: bayleaf_core::StableId, cells: &[[i32; 2]], erase: bool) -> (&'static str, Value) {
+        match &self.group {
+            Some(group) => {
+                let group = if erase { Value::Null } else { json!(group) };
+                ("tilemap.joined.paint", json!({ "id": id, "group": group, "cells": cells, "tileLayer": self.tile_layer }))
+            }
+            None => {
+                let tile = if erase { Value::Null } else { json!(self.tile) };
+                ("tilemap.paint", json!({ "id": id, "tile": tile, "cells": cells, "tileLayer": self.tile_layer }))
+            }
+        }
     }
 }
 
@@ -178,6 +193,13 @@ pub(crate) fn palette(ui: &mut egui::Ui, shown: &Shown, selected: &mut u32, labe
                     let corner = vec![cell.right_top(), cell.right_top() + egui::vec2(0.0, mark), cell.right_top() - egui::vec2(mark, 0.0)];
                     painter.add(egui::Shape::convex_polygon(corner, t.warning, egui::Stroke::new(1.0, t.on_warning)));
                 }
+                if set.animation(n).is_some() {
+                    // A play mark in the bottom left corner.
+                    let mark = (tile.x.min(tile.y) * 0.35).max(6.0);
+                    let corner = cell.left_bottom() + egui::vec2(2.0, -2.0);
+                    let play = vec![corner, corner - egui::vec2(0.0, mark), corner + egui::vec2(mark * 0.8, -mark * 0.5)];
+                    painter.add(egui::Shape::convex_polygon(play, t.accent, egui::Stroke::new(1.0, t.on_accent)));
+                }
             }
         }
         let chosen = at(*selected);
@@ -187,10 +209,16 @@ pub(crate) fn palette(ui: &mut egui::Ui, shown: &Shown, selected: &mut u32, labe
             painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
         }
         let solid = if set.is_solid(*selected) { tl(", solid") } else { "" };
-        let name = tf(
+        let mut name = tf(
             "{label}: tile {tile} of {count}{solid}",
             &[("label", label), ("tile", &selected.to_string()), ("count", &set.count().to_string()), ("solid", solid)],
         );
+        if set.animation(*selected).is_some() {
+            name.push_str(tl(", animated"));
+        }
+        if let Some(group) = set.group_of(*selected) {
+            name.push_str(&tf(", in the group {group}", &[("group", &group.name)]));
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &name));
         response.on_hover_text(tl("Click a tile to choose it, or use the arrow keys; right-click makes it solid or not"));
     });
@@ -200,29 +228,33 @@ pub(crate) fn palette(ui: &mut egui::Ui, shown: &Shown, selected: &mut u32, labe
 /// The Tile Map card's own rows, under its fields.
 pub(crate) struct MapCard {
     pub id: bayleaf_core::StableId,
-    /// The tile set, relative to the project folder; empty when none is chosen.
-    pub tile_set: String,
+    pub map: TileMap,
     pub shown: Option<Result<Shown, String>>,
-    pub cells: usize,
     pub brush: Brush,
     pub said: String,
+    /// A change made by dragging (a layer's tint) ended this frame.
+    pub ended: bool,
 }
 
-/// How many cells are painted, the tile set's palette and the brush. Returns the command its
-/// buttons ask for, with its params.
-pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<(&'static str, Value)> {
+/// What a card asks for: a command and its params, and whether it is a step of a drag, which
+/// undoes as one with the steps before it.
+pub(crate) type CardAsk = (&'static str, Value, bool);
+
+/// How many cells are painted, the map's tile layers, the tile set's palette and the brush.
+/// Returns the command its buttons ask for.
+pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk> {
     let t = theme::tokens(ui);
-    let mut ask = None;
-    ui.label(egui::RichText::new(tn(card.cells as u64, "1 cell painted", "{n} cells painted")).small().color(t.text_muted));
+    ui.label(egui::RichText::new(tn(card.map.cell_count() as u64, "1 cell painted", "{n} cells painted")).small().color(t.text_muted));
+    let mut ask = layer_rows(ui, card);
     let shown = match &card.shown {
         None => {
             let hint = tl("Choose a tile set above to paint with its tiles. To make one, select an image in the Project panel and choose Make Tile Set.");
             ui.add(egui::Label::new(egui::RichText::new(hint).small().color(t.text_muted)).wrap());
-            return None;
+            return ask;
         }
         Some(Err(problem)) => {
             ui.add(egui::Label::new(egui::RichText::new(tf("The tile set does not read: {problem}", &[("problem", problem)])).color(t.warning)).wrap());
-            return None;
+            return ask;
         }
         Some(Ok(shown)) => shown.clone(),
     };
@@ -237,6 +269,31 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<(&'stati
         ui.radio_value(&mut brush.erase, false, tl("Paint"));
         ui.radio_value(&mut brush.erase, true, tl("Erase"));
     });
+    // One tile, or a joined group whose tiles follow their neighbours.
+    if brush.group.as_deref().is_some_and(|name| shown.set.group(name).is_none()) {
+        brush.group = None;
+    }
+    if !shown.set.groups.is_empty() {
+        ui.horizontal(|ui| {
+            let label = ui.label(tl("Paint with"));
+            let current = brush.group.clone().unwrap_or_else(|| tl("One Tile").to_owned());
+            let response = craft_ui::ComboBox::from_id_salt(("paint with", card.id)).selected_text(current).show_ui(ui, |ui| {
+                if ui.selectable_label(brush.group.is_none(), tl("One Tile")).clicked() {
+                    brush.group = None;
+                }
+                for group in &shown.set.groups {
+                    if ui.selectable_label(brush.group.as_deref() == Some(group.name.as_str()), &group.name).clicked() {
+                        brush.group = Some(group.name.clone());
+                    }
+                }
+            });
+            response.response.labelled_by(label.id).on_hover_text(tl("A joined group picks each cell's tile by which of its neighbours are of the group"));
+        });
+        if brush.group.is_some() && !bayleaf_engine::scene::tile_grid::joins_on(card.map.grid) {
+            let note = tl("Joined groups paint on square and isometric grids, not hexagonal ones.");
+            ui.add(egui::Label::new(egui::RichText::new(note).small().color(t.warning)).wrap());
+        }
+    }
     let picked = palette(ui, &shown, &mut brush.tile, tl("Tiles"));
     let mut toggle = picked.toggle;
     ui.horizontal(|ui| {
@@ -248,7 +305,7 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<(&'stati
     });
     if let Some(tile) = toggle {
         let solid = !shown.set.is_solid(tile);
-        ask = Some(("tileset.solid.set", json!({ "path": card.tile_set, "tiles": [tile], "solid": solid })));
+        ask = Some(("tileset.solid.set", json!({ "path": card.map.tile_set, "tiles": [tile], "solid": solid }), false));
         card.said =
             if solid { tf("Tile {tile} is solid", &[("tile", &tile.to_string())]) } else { tf("Tile {tile} is not solid", &[("tile", &tile.to_string())]) };
     }
@@ -263,7 +320,10 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<(&'stati
         corner(ui, tl("To"), &mut brush.to);
         let label = if brush.erase { tl("Erase Cells") } else { tl("Fill Cells") };
         if ui.button(label).on_hover_text(tl("Paint or erase every cell from one corner to the other")).clicked() {
-            ask = Some(("tilemap.paint", json!({ "id": card.id, "tile": brush.tile_param(), "from": brush.from, "to": brush.to })));
+            let (command, mut params) = brush.paint_command(card.id, &[], brush.erase);
+            params["from"] = json!(brush.from);
+            params["to"] = json!(brush.to);
+            ask = Some((command, params, false));
             let (from, to) = (format!("{}, {}", brush.from[0], brush.from[1]), format!("{}, {}", brush.to[0], brush.to[1]));
             card.said = if brush.erase {
                 tf("Erased from {from} to {to}", &[("from", &from), ("to", &to)])
@@ -277,16 +337,219 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<(&'stati
     ask
 }
 
-/// The cell of a tile map at `world` under screen point `pos`, by cells of `cell_size`; `None` off
-/// the map's plane or past its reach.
-pub(crate) fn cell_under(projector: &Projector, world: DMat4, cell_size: [f32; 2], pos: egui::Pos2) -> Option<[i32; 2]> {
+/// The map's tile layers, the top one first: which one is painted, whether each shows and
+/// collides, and the chosen one's name and tint, with buttons to add, remove and move layers.
+fn layer_rows(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk> {
+    let t = theme::tokens(ui);
+    let mut ask = None;
+    let id = card.id;
+    let count = card.map.tile_layers.len();
+    let brush = &mut card.brush;
+    brush.tile_layer = brush.tile_layer.min(count.saturating_sub(1));
+    ui.label(egui::RichText::new(tl("Tile Layers")).small().color(t.text_muted));
+    for (index, layer) in card.map.tile_layers.iter().enumerate().rev() {
+        ui.horizontal(|ui| {
+            let chosen = brush.tile_layer == index;
+            let pick = ui.add(egui::Button::selectable(chosen, &layer.name).min_size(egui::vec2(0.0, ROW_HEIGHT))).on_hover_text(tl("Paint on this layer"));
+            let name = layer.name.clone();
+            pick.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, &name));
+            if pick.clicked() {
+                brush.tile_layer = index;
+                card.said = tf("Painting on {layer}", &[("layer", &layer.name)]);
+            }
+            let mut visible = layer.visible;
+            let shows = ui.checkbox(&mut visible, tl("Visible")).on_hover_text(tl("Draw this layer's tiles"));
+            let label = tf("Visible: {layer}", &[("layer", &layer.name)]);
+            shows.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, visible, &label));
+            if shows.changed() {
+                ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": index, "visible": visible }), false));
+            }
+            let mut collides = layer.collides;
+            let hits = ui.checkbox(&mut collides, tl("Collides")).on_hover_text(tl("With 2D Physics, this layer's solid tiles collide"));
+            let label = tf("Collides: {layer}", &[("layer", &layer.name)]);
+            hits.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, collides, &label));
+            if hits.changed() {
+                ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": index, "collides": collides }), false));
+            }
+            ui.label(egui::RichText::new(tn(layer.cells.len() as u64, "1 cell", "{n} cells")).small().color(t.text_muted));
+        });
+    }
+    let chosen = brush.tile_layer;
+    let Some(layer) = card.map.tile_layers.get(chosen) else { return ask };
+    // The chosen layer's name, kept as typed until Enter or leaving the field; Escape keeps the old.
+    ui.horizontal(|ui| {
+        let label = ui.label(tl("Name"));
+        let key = egui::Id::unique(("tile layer name", id, chosen));
+        let mut text = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| layer.name.clone());
+        let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0)).labelled_by(label.id);
+        if field.changed() {
+            ui.data_mut(|d| d.insert_temp(key, text.clone()));
+        }
+        if field.lost_focus() {
+            let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if !escaped && !text.trim().is_empty() && text != layer.name {
+                ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": chosen, "name": text }), false));
+            }
+            ui.data_mut(|d| d.remove::<String>(key));
+        } else if !field.has_focus() {
+            ui.data_mut(|d| d.remove::<String>(key));
+        }
+        let tint = ui.label(tl("Tint"));
+        let [r, g, b, a] = layer.color;
+        let mut rgba = egui::Rgba::from_rgba_unmultiplied(r, g, b, a);
+        let picker = egui::color_picker::color_edit_button_rgba(ui, &mut rgba, egui::color_picker::Alpha::OnlyBlend).labelled_by(tint.id);
+        let picker = picker.on_hover_text(tl("Tints the layer's tiles; its alpha fades them"));
+        if picker.changed() {
+            let alpha = rgba.a();
+            let color = if alpha > 0.0 { [rgba.r() / alpha, rgba.g() / alpha, rgba.b() / alpha, alpha] } else { [0.0; 4] };
+            let color = color.map(|c| c.clamp(0.0, 1.0));
+            ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": chosen, "color": color }), true));
+        } else if picker.clicked_elsewhere() {
+            card.ended = true;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl("Add Layer")).on_hover_text(tl("A new empty layer over the others")).clicked() {
+            ask = Some(("tilemap.layer.add", json!({ "id": id }), false));
+            brush.tile_layer = count;
+        }
+        let remove = ui.add_enabled(count > 1, egui::Button::new(tl("Remove Layer"))).on_hover_text(tl("Remove the chosen layer and its tiles"));
+        if remove.clicked() {
+            ask = Some(("tilemap.layer.remove", json!({ "id": id, "tileLayer": chosen }), false));
+        }
+        let up = ui.add_enabled(chosen + 1 < count, egui::Button::new(tl("Move Layer Up"))).on_hover_text(tl("Draw the chosen layer over the one above it"));
+        if up.clicked() {
+            ask = Some(("tilemap.layer.move", json!({ "id": id, "tileLayer": chosen, "to": chosen + 1 }), false));
+            brush.tile_layer = chosen + 1;
+        }
+        let down = ui.add_enabled(chosen > 0, egui::Button::new(tl("Move Layer Down"))).on_hover_text(tl("Draw the chosen layer under the one below it"));
+        if down.clicked() {
+            ask = Some(("tilemap.layer.move", json!({ "id": id, "tileLayer": chosen, "to": chosen - 1 }), false));
+            brush.tile_layer = chosen - 1;
+        }
+    });
+    ask
+}
+
+/// What the tile set card's joined groups and animation rows are making.
+#[derive(Clone, Debug)]
+pub(crate) struct RulesForm {
+    /// The name of a group Add Group makes.
+    pub group_name: String,
+    pub kind: JoinKind,
+    /// The tile a frame Add Frame adds shows, and for how long.
+    pub frame_tile: u32,
+    pub frame_seconds: f32,
+}
+
+impl Default for RulesForm {
+    fn default() -> Self {
+        Self { group_name: String::new(), kind: JoinKind::Sides, frame_tile: 0, frame_seconds: 0.25 }
+    }
+}
+
+/// A join kind as shown.
+fn kind_label(kind: JoinKind) -> &'static str {
+    match kind {
+        JoinKind::Sides => tl("Sides (16 tiles)"),
+        JoinKind::SidesAndCorners => tl("Sides and Corners (47 tiles)"),
+    }
+}
+
+/// A tile set's joined groups, with a group made from the chosen tile on, and the chosen tile's
+/// animation frames. Returns the `tileset.*` command its buttons ask for, without the path.
+pub(crate) fn rules_rows(ui: &mut egui::Ui, set: &TileSet, tile: u32, form: &mut RulesForm) -> Option<(&'static str, Value)> {
+    let t = theme::tokens(ui);
+    let mut ask = None;
+    ui.label(egui::RichText::new(tl("Joined Groups")).small().color(t.text_muted));
+    if set.groups.is_empty() {
+        let hint = tl("None yet. A joined group's tiles follow their neighbours when painted: its kind's tiles lie in order from the chosen tile.");
+        ui.add(egui::Label::new(egui::RichText::new(hint).small().color(t.text_muted)).wrap());
+    }
+    for group in &set.groups {
+        ui.horizontal(|ui| {
+            let summary =
+                tf("{group}: {kind}, {count} tiles", &[("group", &group.name), ("kind", kind_label(group.kind)), ("count", &group.tiles.len().to_string())]);
+            ui.label(&summary);
+            let remove = ui.button(tl("Remove")).on_hover_text(tl("Remove this group; the tiles painted with it stay"));
+            let name = tf("Remove {group}", &[("group", &group.name)]);
+            remove.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            if remove.clicked() {
+                ask = Some(("tileset.group.remove", json!({ "name": group.name })));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(tl("Group name"));
+        ui.add(egui::TextEdit::singleline(&mut form.group_name).desired_width(110.0)).labelled_by(label.id);
+        let kind = ui.label(tl("Kind"));
+        craft_ui::ComboBox::from_id_salt("joined group kind")
+            .selected_text(kind_label(form.kind))
+            .show_ui(ui, |ui| {
+                for choice in [JoinKind::Sides, JoinKind::SidesAndCorners] {
+                    ui.selectable_value(&mut form.kind, choice, kind_label(choice));
+                }
+            })
+            .response
+            .labelled_by(kind.id);
+        let named = !form.group_name.trim().is_empty();
+        let add = ui
+            .add_enabled(named, egui::Button::new(tf("Add Group from Tile {tile}", &[("tile", &tile.to_string())])))
+            .on_hover_text(tl("The kind's tiles, in order from the chosen tile, become a group"));
+        if add.clicked() {
+            ask = Some(("tileset.group.set", json!({ "name": form.group_name.trim(), "kind": form.kind, "first": tile })));
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tf("Animation of Tile {tile}", &[("tile", &tile.to_string())])).small().color(t.text_muted));
+    let frames: Vec<TileFrame> = set.animation(tile).map(|a| a.frames.clone()).unwrap_or_default();
+    if frames.is_empty() {
+        ui.label(egui::RichText::new(tl("Not animated: add frames for the tile to show in turn.")).small().color(t.text_muted));
+    }
+    for (index, frame) in frames.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let number = (index + 1).to_string();
+            let (tile_text, seconds) = (frame.tile.to_string(), format!("{:.2}", frame.seconds));
+            ui.label(tf("Frame {n}: tile {tile} for {seconds} s", &[("n", &number), ("tile", &tile_text), ("seconds", &seconds)]));
+            let remove = ui.button(tl("Remove"));
+            let name = tf("Remove frame {n}", &[("n", &number)]);
+            remove.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            if remove.clicked() {
+                let mut left = frames.clone();
+                left.remove(index);
+                ask = Some(("tileset.animation.set", json!({ "tile": tile, "frames": left })));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let shows = ui.label(tl("Shows tile"));
+        ui.add(egui::DragValue::new(&mut form.frame_tile).range(0..=set.count().saturating_sub(1))).labelled_by(shows.id);
+        let lasts = ui.label(tl("Seconds"));
+        ui.add(egui::DragValue::new(&mut form.frame_seconds).range(0.01..=60.0).speed(0.01).max_decimals(2)).labelled_by(lasts.id);
+        if ui.button(tl("Add Frame")).on_hover_text(tl("Add a frame showing this tile for these seconds")).clicked() {
+            let mut more = frames.clone();
+            more.push(TileFrame { tile: form.frame_tile, seconds: form.frame_seconds });
+            ask = Some(("tileset.animation.set", json!({ "tile": tile, "frames": more })));
+        }
+    });
+    ask
+}
+
+/// The cell of `map` at `world` under screen point `pos`, on its grid; `None` off the map's plane
+/// or past its reach.
+pub(crate) fn cell_under(projector: &Projector, world: DMat4, map: &TileMap, pos: egui::Pos2) -> Option<[i32; 2]> {
     let relative = projector.relative(world);
     let normal = relative.transform_vector3(Vec3::Z);
     let hit = projector.on_plane(pos, relative.w_axis.truncate(), normal)?;
     let local = relative.inverse().transform_point3(hit);
-    let (x, y) = ((local.x / cell_size[0]).floor(), (local.y / cell_size[1]).floor());
-    let reach = bayleaf_engine::scene::components::MAX_TILE_REACH as f32;
-    (x.is_finite() && y.is_finite() && x.abs() <= reach && y.abs() <= reach).then_some([x as i32, y as i32])
+    let reach = bayleaf_engine::scene::components::MAX_TILE_REACH;
+    // Far points are left out before their cell is worked out, which saturates there.
+    let far = (reach as f32 + 2.0) * map.cell_size[0].max(map.cell_size[1]);
+    if !(local.x.is_finite() && local.y.is_finite() && local.x.abs() <= far && local.y.abs() <= far) {
+        return None;
+    }
+    let (x, y) = map.cell_at(local.x, local.y);
+    (x.abs() <= reach && y.abs() <= reach).then_some([x, y])
 }
 
 /// The cells on a straight line from `a` to `b`, both included, so a fast drag leaves no gaps.
@@ -310,15 +573,11 @@ pub(crate) fn line(a: [i32; 2], b: [i32; 2]) -> Vec<[i32; 2]> {
     cells
 }
 
-/// Outlines the cell `cell` of a tile map at `world`.
-pub(crate) fn paint_cell(painter: &egui::Painter, projector: &Projector, world: DMat4, cell_size: [f32; 2], cell: [i32; 2], stroke: egui::Stroke) {
+/// Outlines the cell `cell` of `map` at `world`: a rectangle, diamond or hexagon as its grid has.
+pub(crate) fn paint_cell(painter: &egui::Painter, projector: &Projector, world: DMat4, map: &TileMap, cell: [i32; 2], stroke: egui::Stroke) {
     let relative = projector.relative(world);
-    let [w, h] = cell_size;
-    let (x, y) = (cell[0] as f32 * w, cell[1] as f32 * h);
-    let corners: Option<Vec<egui::Pos2>> = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-        .iter()
-        .map(|(cx, cy)| projector.project(relative.transform_point3(Vec3::new(*cx, *cy, 0.0))))
-        .collect();
+    let corners: Option<Vec<egui::Pos2>> =
+        map.cell_outline(cell[0], cell[1]).iter().map(|[cx, cy]| projector.project(relative.transform_point3(Vec3::new(*cx, *cy, 0.0)))).collect();
     if let Some(corners) = corners {
         painter.add(egui::Shape::closed_line(corners, stroke));
     }

@@ -124,7 +124,7 @@ fn frame_summary(path: &Path) -> String {
                 "textures": i.textures.iter().map(|t| t.as_ref().map(|image| [image.width, image.height])).collect::<Vec<_>>(),
                 "additive": i.additive,
                 "uvRect": i.uv_rect,
-                "sprite": i.sprite.map(|s| json!({"layer": s.layer, "order": s.order, "overlay": s.overlay})),
+                "sprite": i.sprite.map(|s| sprite_summary(&s)),
                 "skin": i.skin.as_ref().map(|s| json!({"matrices": s.matrices.len(), "min": s.min.to_array(), "max": s.max.to_array()})),
             })
         })
@@ -165,6 +165,15 @@ fn frame_summary(path: &Path) -> String {
         "warnings": assets.warnings.len(),
     });
     serde_json::to_string_pretty(&summary).unwrap_or_default() + "\n"
+}
+
+/// Where a sprite draws among the others; a tile's place among its map's others only when it has one.
+fn sprite_summary(s: &crate::SpriteOrder) -> serde_json::Value {
+    let mut summary = serde_json::json!({"layer": s.layer, "order": s.order, "overlay": s.overlay});
+    if s.tile_order != [0, 0] {
+        summary["tileOrder"] = serde_json::json!(s.tile_order);
+    }
+    summary
 }
 
 /// Every scene of the examples and `tests/files` gives the frame the expected files say

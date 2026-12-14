@@ -1210,6 +1210,31 @@ fn a_raycast_meets_a_tile_maps_solid_tiles_and_passes_the_others() {
 }
 
 #[test]
+fn a_raycast_meets_a_hexagonal_map_s_solid_hexagon_on_layers_that_collide() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [0.75, 6.0, 0.0], "distance": 50.0 }));
+    let log_ray = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log_ray, "run");
+    b.link(ray, "distance", log_ray, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    // Cell (0, 0)'s hexagon has its top corner at (0.5, 1); a solid cell higher up is on a layer
+    // that does not collide.
+    let map = scene.create_object(None, "Level").unwrap();
+    scene.add_component(map, "tileMap").unwrap();
+    let layers = json!([{"name": "Ground", "cells": [[0, 0, 1]]}, {"name": "Decor", "collides": false, "cells": [[0, 4, 1]]}]);
+    let value = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "grid": "hexPointyTop", "tileLayers": layers});
+    scene.set_component(map, "tileMap", value).unwrap();
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![1], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    host.set_tile_sets([("tiles.btileset".to_owned(), Arc::new(tiles))].into());
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let logs = host.take_logs();
+    let ray: f32 = logs[0].text.parse().unwrap();
+    assert!((ray - 5.125).abs() < 1e-3, "the ray passes the layer that does not collide and meets the hexagon's sloping top: {ray}");
+}
+
+#[test]
 fn areas_and_every_ray_hit_find_colliders_only() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));

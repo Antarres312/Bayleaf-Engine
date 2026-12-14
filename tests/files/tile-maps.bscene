@@ -1,0 +1,58 @@
+{
+  "format": "bayleaf.scene",
+  "version": 56,
+  "objects": [
+    {
+      "id": "00000000000000000000000000000a01",
+      "parent": null,
+      "components": {
+        "name": "Square Map",
+        "transform": {"position": [-6, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+        "tileMap": {
+          "tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 0, "grid": "square",
+          "tileLayers": [
+            {"name": "Ground", "visible": true, "color": [1, 1, 1, 1], "collides": true, "cells": [[0, 0, 3], [1, 0, 7], [2, 0, 6], [0, 1, 100]]},
+            {"name": "Shade", "visible": true, "color": [0.2, 0.2, 0.4, 0.5], "collides": false, "cells": [[1, 0, 16]]},
+            {"name": "Hidden", "visible": false, "color": [1, 1, 1, 1], "collides": false, "cells": [[2, 1, 5]]}
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000a02",
+      "parent": null,
+      "components": {
+        "name": "Isometric Map",
+        "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+        "tileMap": {
+          "tileSet": "tiles.btileset", "cellSize": [2, 1], "color": [1, 1, 1, 1], "layer": 1, "order": 0, "grid": "isometric",
+          "tileLayers": [{"name": "Layer 1", "cells": [[0, 0, 0], [1, 0, 1], [0, 1, 102]]}]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000a03",
+      "parent": null,
+      "components": {
+        "name": "Pointy Hex Map",
+        "transform": {"position": [4, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+        "tileMap": {
+          "tileSet": "tiles.btileset", "cellSize": [0.866, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 1, "grid": "hexPointyTop",
+          "tileLayers": [{"name": "Layer 1", "cells": [[0, 0, 2], [0, 1, 2], [1, 1, 3]]}]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000a04",
+      "parent": null,
+      "components": {
+        "name": "Flat Hex Map",
+        "transform": {"position": [7, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+        "tileMap": {
+          "tileSet": "", "cellSize": [1, 0.866], "color": [0.5, 0.8, 0.3, 1], "layer": 0, "order": 2, "grid": "hexFlatTop",
+          "tileLayers": [{"name": "Layer 1", "cells": [[0, 0, 4], [1, 0, 4]]}]
+        }
+      }
+    }
+  ]
+}

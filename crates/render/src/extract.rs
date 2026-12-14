@@ -408,6 +408,9 @@ pub struct SpriteOrder {
     pub order: i32,
     /// Over the 3D scene instead of in it.
     pub overlay: bool,
+    /// A Tile Map's tile among the others of its layer and order: its tile layer, then its row
+    /// (see [`bayleaf_scene::tile_grid::draw_rank`]), lowest first; 0 and 0 for other sprites.
+    pub tile_order: [i32; 2],
 }
 
 /// Where a skinned model's vertices go: the matrix each of its bindings moves them by (see
@@ -419,17 +422,25 @@ pub struct Skin {
     pub max: Vec3,
 }
 
-/// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image.
-/// Without a tile set that loads, each cell shows the map's colour; a tile past the set's last
-/// shows nothing.
-fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
-    if map.cells.is_empty() {
+/// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image:
+/// its visible layers first to last, tinted by the map's and the layer's colour, an animated tile
+/// showing its frame at `time`. On a square grid a tile fills its cell; on the others it is as wide
+/// as the cell, as tall as the tile set's tiles are for that width, and stands on the bottom of the
+/// cell's box, rows farther up drawn first. Without a tile set that loads, each cell shows the
+/// colour; a tile past the set's last shows nothing.
+fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
+    use bayleaf_scene::components::TileGrid;
+    if map.cell_count() == 0 {
         return;
     }
     let tiles = if map.tile_set.is_empty() { None } else { assets.tile_set(&map.tile_set) };
     let image = tiles.as_ref().and_then(|t| assets.image(&t.image));
     let normal = tiles.as_ref().filter(|t| !t.normal.is_empty()).and_then(|t| assets.image(&t.normal));
     let [w, h] = map.cell_size;
+    let tall = match (map.grid, &tiles) {
+        (TileGrid::Square, _) | (_, None) => h,
+        (_, Some(t)) => w * t.tile_size[1] as f32 / t.tile_size[0].max(1) as f32,
+    };
     let base = DrawItem {
         object: id,
         shape: Shape::Quad,
@@ -446,23 +457,30 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         look: Look::PLAIN,
         uv_rect: WHOLE_IMAGE,
         skin: None,
-        sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
+        sprite: None,
         fade: None,
     };
-    for &[x, y, tile] in &map.cells {
-        let uv_rect = match (&tiles, &image) {
-            // The sprite shader reads no nearer a tile's edges than half a pixel, so a
-            // neighbouring tile never bleeds in.
-            (Some(tiles), Some(_)) => match tiles.uv_rect(tile as u32) {
-                Some(uv) => uv,
-                None => continue,
-            },
-            (Some(tiles), None) if tile as u32 >= tiles.count() => continue,
-            _ => WHOLE_IMAGE,
-        };
-        let centre = Vec3::new((x as f32 + 0.5) * w, (y as f32 + 0.5) * h, 0.0);
-        let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, h, 1.0));
-        items.push(DrawItem { model, uv_rect, ..base.clone() });
+    for (index, layer) in map.tile_layers.iter().enumerate().filter(|(_, l)| l.visible) {
+        let color = Vec4::from(map.color) * Vec4::from(layer.color);
+        for &[x, y, painted] in &layer.cells {
+            let tile = tiles.as_ref().map_or(painted as u32, |t| t.shown(painted as u32, time));
+            let uv_rect = match (&tiles, &image) {
+                // The sprite shader reads no nearer a tile's edges than half a pixel, so a
+                // neighbouring tile never bleeds in.
+                (Some(tiles), Some(_)) => match tiles.uv_rect(tile) {
+                    Some(uv) => uv,
+                    None => continue,
+                },
+                (Some(tiles), None) if tile >= tiles.count() => continue,
+                _ => WHOLE_IMAGE,
+            };
+            let [cx, cy] = map.cell_centre(x, y);
+            let centre = Vec3::new(cx, cy - h * 0.5 + tall * 0.5, 0.0);
+            let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, tall, 1.0));
+            let tile_order = [index as i32, bayleaf_scene::tile_grid::draw_rank(map.grid, x, y)];
+            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order });
+            items.push(DrawItem { model, uv_rect, color, sprite, ..base.clone() });
+        }
     }
 }
 
@@ -1110,12 +1128,12 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 look: Look::PLAIN,
                 uv_rect,
                 skin: None,
-                sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
+                sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay, tile_order: [0, 0] }),
                 fade: None,
             });
         }
         if let Some(map) = scene.get::<TileMap>(id) {
-            tile_items(id, map, world, assets, &mut items);
+            tile_items(id, map, world, options.time, assets, &mut items);
         }
         if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some() || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some() {
             assets.module_items(scene, id, world, &camera, &mut items);

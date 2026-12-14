@@ -17,6 +17,7 @@ pub mod post;
 pub mod registry;
 pub mod terrain;
 pub mod text;
+pub mod tile_grid;
 pub mod tiles;
 pub mod timeline;
 
