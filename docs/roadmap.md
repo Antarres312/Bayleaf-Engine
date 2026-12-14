@@ -599,8 +599,12 @@ What a larger 3D scene needs to stay fast and look finished.
   is in shadow where an edge facing away from the light stands between them, so a caster's own
   sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
   a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
-  caster. Still to come: Tile Maps' solid tiles casting shadows, shadows that let some light through,
-  and lights that cast from a shape of their own rather than a point.
+  caster. Further (scene format 61): a Shadow Caster 2D on a Tile Map casts from the outline of its
+  solid tiles on the layers that collide (sides two solid cells share left out, straight runs
+  joined, on every grid); a caster's Opacity (0 to 1) lets the rest of the light through, each
+  edge between a pixel and the light taking its share; and a Light 2D's Size makes its soft shadows
+  blur as from a disc that wide (eight points across it), rather than a tenth of its radius. Still
+  to come: lights shaped other than a disc, and shadows coloured by what they pass through.
   Images packed into sheets at export: an exported game's sprites' images go side by side into a few
   larger images (`sheets/`, at most 2048 pixels a side, each image ringed by copies of its edge
   pixels), images with the same import settings together, and each sprite in the game's scenes and

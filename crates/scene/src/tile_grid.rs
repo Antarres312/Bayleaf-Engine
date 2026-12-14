@@ -161,6 +161,69 @@ pub fn solid_parts(map: &TileMap, set: &TileSet) -> Vec<(SolidPiece, Option<OneW
         .collect()
 }
 
+/// The outline of the solid cells of the layers that collide (one-way tiles too): each cell's
+/// sides but those it shares with another solid cell, joined where they run on in a line, in the
+/// map's own space. Each edge goes counter-clockwise round the solid part it bounds (clockwise
+/// round a hole in it), so what is solid lies on its left.
+pub fn solid_outline(map: &TileMap, set: &TileSet) -> Vec<[[f64; 2]; 2]> {
+    let mut cells: Vec<(i32, i32)> = map
+        .tile_layers
+        .iter()
+        .filter(|l| l.collides)
+        .flat_map(|l| l.cells.iter())
+        .filter(|[_, _, tile]| u32::try_from(*tile).is_ok_and(|t| set.is_solid(t)))
+        .map(|[x, y, _]| (*x, *y))
+        .collect();
+    cells.sort_unstable();
+    cells.dedup();
+    let [w, h] = map.cell_size.map(f64::from);
+    if !(w > 0.0 && h > 0.0) {
+        return Vec::new();
+    }
+    // Corners in whole 1024ths of a cell, so the corner two cells share is one point.
+    type Point = (i64, i64);
+    let key = |[x, y]: [f32; 2]| -> Point { ((f64::from(x) / w * 1024.0).round() as i64, (f64::from(y) / h * 1024.0).round() as i64) };
+    let mut sides: Vec<(Point, Point)> = Vec::new();
+    for (x, y) in cells {
+        let corners: Vec<Point> = map.cell_outline(x, y).into_iter().map(key).collect();
+        sides.extend((0..corners.len()).map(|i| (corners[i], corners[(i + 1) % corners.len()])));
+    }
+    let all: std::collections::HashSet<(Point, Point)> = sides.iter().copied().collect();
+    let outer: Vec<(Point, Point)> = sides.into_iter().filter(|(a, b)| a != b && !all.contains(&(*b, *a))).collect();
+    let mut starting: std::collections::HashMap<Point, Vec<usize>> = std::collections::HashMap::new();
+    for (i, (a, _)) in outer.iter().enumerate() {
+        starting.entry(*a).or_default().push(i);
+    }
+    let way = |(a, b): (Point, Point)| (b.0 - a.0, b.1 - a.1);
+    let in_line = |p: (i64, i64), q: (i64, i64)| p.0 * q.1 == p.1 * q.0 && p.0 * q.0 + p.1 * q.1 > 0;
+    // The side that runs on from side `i` in the same line, if there is one.
+    let next = |i: usize| starting.get(&outer[i].1).and_then(|after| after.iter().copied().find(|j| in_line(way(outer[i]), way(outer[*j]))));
+    let mut has_before = vec![false; outer.len()];
+    for i in 0..outer.len() {
+        if let Some(j) = next(i) {
+            has_before[j] = true;
+        }
+    }
+    let mut used = vec![false; outer.len()];
+    let mut joined: Vec<(Point, Point)> = Vec::new();
+    for i in 0..outer.len() {
+        if used[i] || has_before[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut last = i;
+        while let Some(j) = next(last).filter(|j| !used[*j]) {
+            used[j] = true;
+            last = j;
+        }
+        joined.push((outer[i].0, outer[last].1));
+    }
+    // Any left over (never: a closed outline turns somewhere) stay as they are.
+    joined.extend((0..outer.len()).filter(|i| !used[*i]).map(|i| outer[i]));
+    let place = |(x, y): Point| [x as f64 / 1024.0 * w, y as f64 / 1024.0 * h];
+    joined.into_iter().map(|(a, b)| [place(a), place(b)]).collect()
+}
+
 /// The eight cells around a cell, as (dx, dy), in the order of a joined group's pattern bits:
 /// north (+y), north-east, east, south-east, south, south-west, west, north-west.
 pub const AROUND: [(i32, i32); 8] = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)];
@@ -305,6 +368,25 @@ mod tests {
         assert_eq!(solid_pieces(&map, &set).len(), parts.len(), "rays meet one-way tiles too");
         let not_solid = TileSet { solid: vec![1], ..set.clone() };
         assert!(not_solid.validate().is_err(), "a one-way tile is a solid one");
+    }
+
+    #[test]
+    fn the_solid_outline_leaves_out_shared_sides_joins_straight_runs_and_goes_counter_clockwise() {
+        let area = |edges: &[[[f64; 2]; 2]]| edges.iter().map(|[a, b]| a[0] * b[1] - b[0] * a[1]).sum::<f64>() * 0.5;
+        let set = TileSet { solid: vec![1], ..TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+        let mut map = TileMap { cell_size: [2.0, 1.0], ..TileMap::default() };
+        // An L of three solid cells, a cell that is not solid beside it, and a lone solid cell.
+        map.tile_layers[0].cells = vec![[0, 0, 1], [1, 0, 1], [2, 0, 0], [5, 0, 1], [0, 1, 1]];
+        let edges = solid_outline(&map, &set);
+        assert_eq!(edges.len(), 6 + 4, "the L's six sides and the lone cell's four: {edges:?}");
+        assert!((area(&edges) - 4.0 * 2.0).abs() < 1e-9, "four cells of 2 by 1, counter-clockwise: {}", area(&edges));
+        assert!(edges.contains(&[[0.0, 0.0], [4.0, 0.0]]), "the L's foot is one edge: {edges:?}");
+        // Two hexagons side by side share one side.
+        map.grid = TileGrid::HexPointyTop;
+        map.tile_layers[0].cells = vec![[0, 0, 1], [1, 0, 1]];
+        let edges = solid_outline(&map, &set);
+        assert_eq!(edges.len(), 10, "{edges:?}");
+        assert!(area(&edges) > 0.0);
     }
 
     #[test]

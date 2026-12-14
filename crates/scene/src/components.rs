@@ -762,7 +762,14 @@ pub struct Light2d {
     /// Whether Shadow Casters 2D stop a point or spot light's light (version 57).
     #[serde(default)]
     pub shadows: Shadows2d,
+    /// How wide the light itself is, in world units, for soft shadows: they blur as from a disc
+    /// this wide; 0 for a tenth of its radius (version 61).
+    #[serde(default)]
+    pub size: f32,
 }
+
+/// Widest a Light 2D is, in world units.
+pub const MAX_LIGHT_SIZE_2D: f32 = 1000.0;
 
 /// How a point or spot Light 2D's light is stopped by Shadow Casters 2D.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -773,8 +780,8 @@ pub enum Shadows2d {
     None,
     /// Shadows with sharp edges, as from a light that is a point.
     Hard,
-    /// Shadows whose edges blur wider away from the caster, as from a light a tenth of its radius
-    /// across.
+    /// Shadows whose edges blur wider away from the caster, as from a light its Size across (a
+    /// tenth of its radius when it has none).
     Soft,
 }
 
@@ -789,6 +796,7 @@ impl Default for Light2d {
             angle: 60.0,
             softness: 0.3,
             shadows: Shadows2d::None,
+            size: 0.0,
         }
     }
 }
@@ -803,6 +811,9 @@ impl SceneComponent for Light2d {
         unit_range("color", &self.color)?;
         light_amounts(self.intensity, self.radius).map_err(|e| e.replace("range", "radius"))?;
         unit_range("falloff and softness", &[self.falloff, self.softness])?;
+        if !(self.size.is_finite() && (0.0..=MAX_LIGHT_SIZE_2D).contains(&self.size)) {
+            return Err(format!("size must be 0 to {MAX_LIGHT_SIZE_2D} units"));
+        }
         if self.angle.is_finite() && self.angle > 0.0 && self.angle <= 360.0 { Ok(()) } else { Err("angle must be more than 0 and at most 360".to_owned()) }
     }
 
@@ -816,17 +827,32 @@ impl SceneComponent for Light2d {
 }
 
 /// Makes the object's 2D shape stop the light of point and spot 2D lights that cast shadows: its
-/// Collider 2D's shape, else its Sprite's rectangle. Its own sprite stays lit; what lies behind it,
-/// seen from the light, is in shadow.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Collider 2D's shape, else its Sprite's rectangle; on a Tile Map, the outline of its solid
+/// tiles. Its own sprite stays lit; what lies behind it, seen from the light, is in shadow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ShadowCaster2d {}
+pub struct ShadowCaster2d {
+    /// How much of the light it stops, 0 to 1: below 1 some light comes through, as through
+    /// coloured glass or leaves (version 61).
+    #[serde(default = "one")]
+    pub opacity: f32,
+}
+
+impl Default for ShadowCaster2d {
+    fn default() -> Self {
+        Self { opacity: 1.0 }
+    }
+}
 
 impl SceneComponent for ShadowCaster2d {
     const NAME: &'static str = "shadowCaster2d";
     const LABEL: &'static str = "Shadow Caster 2D";
     const MENU: &'static str = "Light/Shadow Caster 2D";
     const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        unit_range("opacity", &[self.opacity])
+    }
 }
 
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's

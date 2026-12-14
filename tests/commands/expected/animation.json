@@ -811,7 +811,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 60
+        "version": 61
       }
     }
   ]
