@@ -339,20 +339,16 @@ mod imp {
         for (id, was, was_moving) in before {
             let Some(agent) = runtime.crowd.agents.get(&id) else { continue };
             let facing = || session.scene.get::<NavigationAgent>(id).filter(|a| a.face_movement && !flat).and_then(|_| gather::facing(agent.velocity));
-            match movers.get(&id).copied().unwrap_or(Mover::Placed) {
-                Mover::Placed => {
-                    if agent.position.distance_squared(was) > 1e-12 {
-                        let facing = facing();
-                        place(&mut session.scene, id, agent.position, facing);
-                    }
+            let how = movers.get(&id).copied().unwrap_or(Mover::Placed);
+            if how == Mover::Placed {
+                if agent.position.distance_squared(was) > 1e-12 {
+                    let facing = facing();
+                    place(&mut session.scene, id, agent.position, facing);
                 }
-                how => {
-                    // Driven while on its way, and once more as it stops; else physics has it.
-                    if agent.status == Status::Moving || was_moving || agent.is_crossing() {
-                        let facing = if how == Mover::Character { facing() } else { None };
-                        drive(session, id, how, agent, flat, facing);
-                    }
-                }
+            } else if agent.status == Status::Moving || was_moving || agent.is_crossing() {
+                // Driven while on its way, and once more as it stops; else physics has it.
+                let facing = if how.walks() { facing() } else { None };
+                drive(session, id, how, agent, flat, facing);
             }
         }
         tell_scripts(session, &runtime, links);
@@ -379,8 +375,22 @@ mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Mover {
         Placed,
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         Character,
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
         Body,
+    }
+
+    impl Mover {
+        /// Whether a Character walks it (and so turns it to face its way).
+        fn walks(self) -> bool {
+            #[cfg(any(feature = "physics", feature = "physics2d"))]
+            if self == Mover::Character {
+                return true;
+            }
+            let _ = self;
+            false
+        }
     }
 
     fn mover(session: &Session, id: StableId) -> Mover {
