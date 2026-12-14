@@ -458,8 +458,8 @@ map, occlusion, cutting out by alpha, hidden back faces, unlit, the second textu
 the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
-version 3: `{format, version, image, normal?, tileSize, columns, rows, solid, clips?, pivot?, pixelsPerUnit?,
-sequence?}`) cuts its image, relative to
+version 4: `{format, version, image, normal?, tileSize, columns, rows, solid, clips?, pivot?, pixelsPerUnit?,
+sequence?, groups?, animated?}`; older versions read as before) cuts its image, relative to
 the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
 out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
 unless given; the path is the image's with `.btileset` unless given) writes one and does not write
@@ -468,6 +468,22 @@ over a file; an image of the same size beside it named like it with `_normal` (`
 `tileset.get` (`{path}`) reads one, `tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid
 or not, refusing a tile past the last, and `tileset.normal.set` (`{path, normal}`, `""` for none)
 gives it a normal map, refusing one of another size than its image.
+
+A tile set's joined groups (`groups`, each `{name, kind, tiles}`) choose a cell's tile by which of
+its neighbours are of the same group. `kind` is `sides` (16 patterns: which of the four sides meet
+a cell of the group) or `sidesAndCorners` (47 patterns: a corner counts only when both its sides
+do); `tiles` lists `[pattern, tile]` sorted by pattern, where a pattern adds 1 for the neighbour
+above, 2 above right, 4 right, 8 below right, 16 below, 32 below left, 64 left and 128 above left
+(up being +y). A pattern without a tile takes the tile of the nearest one the group has (fewest
+neighbours different, then the lowest pattern). `tileset.group.set` (`{path, name, kind, first?,
+tiles?}`) makes or replaces the group `name`: with `first` the kind's patterns take the tiles in
+order from it (the order `JoinKind::patterns` lists, rising), then each `[pattern, tile]` in `tiles`
+replaces or adds one; it returns `{group}`. `tileset.group.remove` (`{path, name}`) returns the
+names left (`{groups}`). Animated tiles (`animated`, each `{tile, frames}` with `frames` a list of
+`{tile, seconds}`, at most 256, each at most an hour) show their frames in turn wherever the tile is
+painted, by the play clock in play and by the editor's clock in the Scene view.
+`tileset.animation.set` (`{path, tile, frames}`; empty `frames` makes the tile still) returns the
+tiles animated (`{animated}`). The three check the path like the other file commands.
 
 A sprite sheet can be made from the numbered images an art tool renders (`walk_0001.png`,
 `walk_0002.png`, …; `walk_normal_0001.png` or `walk_0001_normal.png` are their normal images).
@@ -494,16 +510,37 @@ sprite's. Point and spot 2D lights stand a quarter of their radius out of the pl
 pixel by how much it faces them, measured against a flat pixel: a flat pixel takes what it would
 without a normal map, one turned toward the light up to twice that, one turned away none. The
 global 2D light is not changed by it. A mirrored sprite's normals turn with it.
-A Tile Map component (`tileMap`, scene format 33: `{tileSet, cellSize, color, layer, order, cells}`)
-draws each painted cell as a quad of `cellSize` scene units in the 2D path, ordered like a sprite by
-`layer` and `order`; cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object, and
-`cells` lists `[x, y, tile]` sorted by y, then x. Without a tile set cells draw in the plain colour.
-`tilemap.paint` (`{id, tile, cells?, from?, to?}`; `tile` null empties) paints the cells listed and
-every cell of the rectangle between the corners `from` and `to`, at most 65,536 a call, refusing a
-tile past the tile set's last; it is one undo step and returns how many cells changed. `tilemap.cells`
-(`{id, from?, to?}`) lists the painted cells, inside the rectangle when given. With 2D Physics on,
-each map's solid tiles are fixed colliders in play, one box per run of solid cells in a row, so
-bodies stand on them and pass through the other tiles; a map changed during play is built again.
+A Tile Map component (`tileMap`, scene format 56: `{tileSet, cellSize, color, layer, order, grid,
+tileLayers}`) draws each painted cell as a quad in the 2D path, ordered like a sprite by `layer` and
+`order`, then by tile layer (the first draws first), then, where tiles overlap, rows farther up
+before nearer ones. `tileLayers` (1 to 32) are each `{name, visible, color, collides, cells}`:
+`cells` lists `[x, y, tile]` sorted by y, then x, `color` multiplies the map's, a hidden layer draws
+nothing, and only layers that collide make colliders; at most 262,144 cells in all. A map of an
+older scene (formats 33 to 55, `cells` in place of `tileLayers`) opens with one layer, "Layer 1".
+`grid` is `square` (cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object),
+`isometric` (diamonds `cellSize` wide and tall; x goes up and right, y up and left, cell (0, 0)'s
+bottom corner on the object), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
+cell apart) or `hexFlatTop` (odd columns shifted up by half a cell; columns ¾ of a cell apart). On
+grids other than square a tile is as wide as the cell and stands on the bottom of the cell's box, so
+a tile taller than the cell reaches over the ones behind it. Without a tile set cells draw in the
+plain colour. `tilemap.paint` (`{id, tile, cells?, from?, to?, tileLayer?}`; `tile` null empties;
+the layer's index, 0 unless given) paints the cells listed and every cell of the rectangle between
+the corners `from` and `to`, at most 65,536 a call, refusing a tile past the tile set's last; it is
+one undo step and returns how many cells it painted. `tilemap.joined.paint` (`{id, group, cells?,
+from?, to?, tileLayer?}`) paints the cells with the joined group `group` of the map's tile set, or
+empties them when `group` is null, and turns their neighbours: painted cells and the neighbours of
+the group take the tile their pattern picks, and erasing turns the neighbours of any group. It
+returns how many cells changed (`{changed}`) and refuses hexagonal grids. `tilemap.cells` (`{id,
+from?, to?, tileLayer?}`) lists one layer's painted cells, inside the rectangle when given, with the
+map's `grid` and its layers' names. `tilemap.locate` (`{id, at?, cell?}`) gives the cell under the
+world point `at` (`{cell}`) and the world centre of `cell` (`{centre}`). `tilemap.layer.add` (`{id,
+name?, index?}`; "Layer N" and the top unless given), `tilemap.layer.remove` (`{id, tileLayer}`;
+never the last), `tilemap.layer.move` (`{id, tileLayer, to}`) and `tilemap.layer.set` (`{id,
+tileLayer, name?, visible?, color?, collides?}`) change the layers, each one undo step. With 2D
+Physics on, the solid tiles of each layer that collides are fixed colliders in play: one box per run
+of solid cells in a row on a square grid, one diamond or hexagon per cell on the others, so bodies
+stand on them and pass through the other tiles; a map changed during play is built again. Script
+raycasts and sweeps meet the same shapes.
 
 Sprite animation (the `animation2d` module) plays frames of a sheet on a sprite. A Sprite Animation
 component (`spriteAnimation`, scene format 34: `{sheet, clips, clip, playing, looping, speed,
