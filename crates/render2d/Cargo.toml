@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 bayleaf-core = { workspace = true }
 bayleaf-render = { workspace = true }
+bayleaf-scene = { workspace = true }
 wgpu = { workspace = true }
 
 [dev-dependencies]

@@ -495,6 +495,14 @@ What a larger 3D scene needs to stay fast and look finished.
   Characters.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
+  (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain
+  above), and one-way 2D colliders (scene format 57): a Collider 2D's One Way makes it solid from one
+  side only, the side One Way Angle turns its up to (degrees counter-clockwise; 0 is its top, and a
+  mirrored object mirrors it). Bodies coming from the other side pass through and land on the solid
+  side, and one halfway through goes on through, by a contact hook in the 2D world; a Character 2D
+  passes a one-way collider while it moves out through the solid side or stands inside it, and
+  stands on it otherwise. Rays and shape casts still meet them from every side. Still to come:
+  one-way tiles in Tile Maps, and dropping down through a one-way collider on purpose.)
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
   (Done: a Tile Map holds Tile Layers (scene format 56): each with a name, Visible, a Tint whose
@@ -520,6 +528,33 @@ What a larger 3D scene needs to stay fast and look finished.
   the map's.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
+  (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels
+  (left, right, top and bottom, of the part a sheet's frame shows), and how many of its pixels make a
+  scene unit there; the corners keep that size however the sprite is sized or scaled, and the edges
+  and middle stretch between them, or with Tile repeat at their own size. Borders wider than the
+  sprite shrink alike. The 2D path cuts the image in the sprite shader, so a cut sprite is still one
+  quad and draws in the same call as other sprites of its image. Still to come: game interfaces'
+  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.
+  Shadows from 2D shapes: a Shadow Caster 2D (part of 2D Lights) makes its object's Collider 2D
+  shape, else its Sprite's rectangle, stop the light of point and spot Lights 2D whose Shadows are
+  Hard or Soft (scene format 57). The outlines' edges go to the sprite shader with the frame (at
+  most 128, those nearest the camera; circles and capsule ends as many-sided outlines), and a pixel
+  is in shadow where an edge facing away from the light stands between them, so a caster's own
+  sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
+  a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
+  caster. Still to come: Tile Maps' solid tiles casting shadows, shadows that let some light through,
+  and lights that cast from a shape of their own rather than a point.
+  Images packed into sheets at export: an exported game's sprites' images go side by side into a few
+  larger images (`sheets/`, at most 2048 pixels a side, each image ringed by copies of its edge
+  pixels), images with the same import settings together, and each sprite in the game's scenes and
+  prefabs shows its sheet and the part of it that holds its image, by the Sprite's new Region (the
+  part of its image a sprite shows, in pixels; scene format 57). A test exports a project and draws
+  its scene before and after. Left as they are: sprites with a normal map or a Sprite Animation,
+  images over 512 pixels a side, and an image alone in its group; the images themselves still go
+  along. Still to come: a script that switches a packed sprite to another image sets its Region too
+  (the export does not change scripts), normal maps packed into matching sheets, Sprite Animations'
+  and Tile Sets' images packed with the rest, game interfaces' images, and 2D materials (a sprite
+  naming a `.bmaterial` whose graph runs in the 2D path).)
 
 ## M16 Gameplay systems
 

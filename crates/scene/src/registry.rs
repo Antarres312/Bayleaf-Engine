@@ -129,6 +129,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<PointLight>(),
                 ComponentKind::of::<SpotLight>(),
                 ComponentKind::of::<Light2d>(),
+                ComponentKind::of::<crate::components::ShadowCaster2d>(),
                 ComponentKind::of::<Environment>(),
                 ComponentKind::of::<EffectsArea>(),
                 ComponentKind::of::<BakedLightArea>(),

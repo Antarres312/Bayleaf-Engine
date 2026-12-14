@@ -6,8 +6,8 @@ use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    BakedLightArea, Camera, Decal, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight,
-    Sprite, SpriteAnimation, TileMap, Transform,
+    BakedLightArea, Camera, Collider2d, Decal, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading,
+    ShadowCaster2d, Shadows2d, Shape, SpotLight, Sprite, SpriteAnimation, TileMap, Transform,
 };
 
 use bayleaf_assets::shading::Normals;
@@ -170,6 +170,8 @@ impl AssetSource for NoAssets {
 pub const MAX_LIGHTS: usize = 8;
 /// Most point and spot 2D lights a frame lights sprites with: those nearest the camera.
 pub const MAX_LIGHTS_2D: usize = 32;
+/// Most edges of Shadow Casters 2D a frame's 2D lights are stopped by: those nearest the camera.
+pub const MAX_SHADOW_EDGES_2D: usize = 128;
 
 /// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
 /// (then a camera with pixels per unit shows its `size` as if it had none).
@@ -402,8 +404,8 @@ impl Look {
     pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0 };
 }
 
-/// Where a sprite draws among the others (see the Sprite component).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where a sprite draws among the others (see the Sprite component), and how its image is cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpriteOrder {
     pub layer: i32,
     pub order: i32,
@@ -412,6 +414,8 @@ pub struct SpriteOrder {
     /// A Tile Map's tile among the others of its layer and order: its tile layer, then its row
     /// (see [`bayleaf_scene::tile_grid::draw_rank`]), lowest first; 0 and 0 for other sprites.
     pub tile_order: [i32; 2],
+    /// Its image cut in nine; `None` stretches the whole image.
+    pub slices: Option<bayleaf_scene::components::Slices>,
 }
 
 /// Where a skinned model's vertices go: the matrix each of its bindings moves them by (see
@@ -479,10 +483,29 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
             let centre = Vec3::new(cx, cy - h * 0.5 + tall * 0.5, 0.0);
             let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, tall, 1.0));
             let tile_order = [index as i32, bayleaf_scene::tile_grid::draw_rank(map.grid, x, y)];
-            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order });
+            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order, slices: None });
             items.push(DrawItem { model, uv_rect, color, sprite, ..base.clone() });
         }
     }
+}
+
+/// The edges of a Shadow Caster 2D's outline on the plane (its Collider 2D's, else its Sprite's
+/// rectangle), counter-clockwise round it, measured from the frame's origin like `world`.
+fn shadow_edges(scene: &Scene, id: StableId, world: Mat4, edges: &mut Vec<[Vec2; 2]>) {
+    let outline: Vec<[f64; 2]> = match (scene.get::<Collider2d>(id), scene.get::<Sprite>(id)) {
+        (Some(collider), _) => collider.outline(),
+        (None, Some(sprite)) => {
+            let [w, h] = sprite.size.map(|s| f64::from(s) / 2.0);
+            vec![[-w, -h], [w, -h], [w, h], [-w, h]]
+        }
+        (None, None) => return,
+    };
+    let mut points: Vec<Vec2> = outline.iter().map(|[x, y]| world.transform_point3(Vec3::new(*x as f32, *y as f32, 0.0)).truncate()).collect();
+    // A mirrored object turns its outline the other way round.
+    if world.x_axis.truncate().truncate().perp_dot(world.y_axis.truncate().truncate()) < 0.0 {
+        points.reverse();
+    }
+    edges.extend((0..points.len()).map(|i| [points[i], points[(i + 1) % points.len()]]).filter(|[a, b]| a.distance_squared(*b) > 1e-12));
 }
 
 /// A sprite's images by slot: its image, then its normal map in slot 2, where the sprite shader
@@ -580,6 +603,8 @@ pub struct Light2dItem {
     /// Cosines of a spot's outer edge and of where its fade starts; -1 for a point light.
     pub cos_outer: f32,
     pub cos_inner: f32,
+    /// Whether the frame's 2D shadow edges stop its light.
+    pub shadows: bayleaf_scene::components::Shadows2d,
 }
 
 /// A sky: colours straight up, at the horizon and below it, in linear RGB.
@@ -630,6 +655,10 @@ pub struct Frame {
     pub ambient2d: Option<Vec3>,
     /// Point and spot 2D lights, nearest the camera first, at most [`MAX_LIGHTS_2D`].
     pub lights2d: Vec<Light2dItem>,
+    /// The edges of Shadow Casters 2D's outlines on the plane, measured from the frame's origin,
+    /// each going counter-clockwise round its shape (from, to): those nearest the camera, at most
+    /// [`MAX_SHADOW_EDGES_2D`], and none when no 2D light casts shadows.
+    pub shadow_edges2d: Vec<[Vec2; 2]>,
     /// Light from above (the sky) that every shape gets.
     pub ambient: Vec3,
     /// Light from below (the ground).
@@ -1025,6 +1054,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut items = Vec::new();
     let mut lights = Vec::new();
     let (mut ambient2d, mut lights2d): (Option<Vec3>, Vec<Light2dItem>) = (None, Vec::new());
+    let mut edges2d: Vec<[Vec2; 2]> = Vec::new();
     // The scene's lighting asset (or what the game made of it while it plays), else (in scenes not
     // yet moved to one) its first Environment.
     let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
@@ -1107,7 +1137,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 Some((image, normal, uv, pivot)) => (sprite_textures(Some(image), normal.or_else(|| own_normal(assets))), uv, pivot),
                 None => {
                     let image = if sprite.image.is_empty() { None } else { assets.image(&sprite.image) };
-                    (sprite_textures(image, own_normal(assets)), WHOLE_IMAGE, [0.5, 0.5])
+                    let uv = image.as_ref().map_or(WHOLE_IMAGE, |i| sprite.region.uv_rect(i.width, i.height));
+                    (sprite_textures(image, own_normal(assets)), uv, [0.5, 0.5])
                 }
             };
             // A sheet's pivot stands on the object: the quad moves so that point of it is there.
@@ -1129,7 +1160,13 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 look: Look::PLAIN,
                 uv_rect,
                 skin: None,
-                sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay, tile_order: [0, 0] }),
+                sprite: Some(SpriteOrder {
+                    layer: sprite.layer,
+                    order: sprite.order,
+                    overlay: sprite.overlay,
+                    tile_order: [0, 0],
+                    slices: sprite.slices.cut().then_some(sprite.slices),
+                }),
                 fade: None,
             });
         }
@@ -1183,8 +1220,12 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     falloff: light.falloff,
                     cos_outer,
                     cos_inner,
+                    shadows: light.shadows,
                 });
             }
+        }
+        if scene.get::<ShadowCaster2d>(id).is_some() {
+            shadow_edges(scene, id, world, &mut edges2d);
         }
         if let Some(light) = scene.get::<SpotLight>(id) {
             let radiance = Vec3::from(light.color) * light.intensity;
@@ -1211,6 +1252,13 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let on_plane = |l: &Light2dItem| (l.position.truncate() - camera.position.truncate()).length_squared();
     lights2d.sort_by(|a, b| on_plane(a).total_cmp(&on_plane(b)));
     lights2d.truncate(MAX_LIGHTS_2D);
+    if lights2d.iter().all(|l| l.shadows == Shadows2d::None) {
+        edges2d.clear();
+    }
+    let eye = camera.position.truncate();
+    let middle = |e: &[Vec2; 2]| ((e[0] + e[1]) * 0.5 - eye).length_squared();
+    edges2d.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    edges2d.truncate(MAX_SHADOW_EDGES_2D);
     // A scene without lights gets a soft default light, so a new scene is not black.
     if lights.is_empty() {
         lights.push(FALLBACK_LIGHT);
@@ -1236,6 +1284,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         lights,
         ambient2d,
         lights2d,
+        shadow_edges2d: edges2d,
         ambient,
         ambient_ground,
         clear_color,
@@ -1315,6 +1364,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         lights: vec![sun],
         ambient2d: None,
         lights2d: Vec::new(),
+        shadow_edges2d: Vec::new(),
         ambient,
         ambient_ground,
         clear_color,
