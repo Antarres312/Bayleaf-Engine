@@ -59,6 +59,9 @@ pub(crate) struct Play {
     pub(crate) interface_roots: std::collections::HashMap<bayleaf_core::StableId, (String, Option<bayleaf_interface::Element>)>,
     /// The Keyframe Animations playing.
     pub(crate) timelines: crate::timeline_play::Players,
+    /// The scene's splines as curves, and how far each Follow Spline went.
+    #[cfg(feature = "splines")]
+    pub(crate) splines: crate::spline_play::PlaySplines,
     /// The objects running behaviour trees, and what their trees asked of the world.
     pub(crate) behaviours: crate::behaviour::Behaviours,
     /// The scene's lighting asset as play started.
@@ -397,6 +400,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         interfaces: std::collections::HashMap::new(),
         interface_roots: std::collections::HashMap::new(),
         timelines: crate::timeline_play::Players::default(),
+        #[cfg(feature = "splines")]
+        splines: crate::spline_play::PlaySplines::default(),
         behaviours: crate::behaviour::Behaviours::default(),
         paused: false,
         since_reload_check: 0.0,
@@ -965,6 +970,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         let lighting = crate::play_lighting::flat(&crate::play_lighting::current(session));
         let Some(play) = session.play.as_mut() else { return };
         play.host.set_lighting(lighting);
+        crate::spline_play::before_scripts(session);
+        let Some(play) = session.play.as_mut() else { return };
         let scripts = bayleaf_core::time::Instant::now();
         play.host.update(&mut session.scene, dt, play.time, &input);
         session.profiler.add(Part::Scripts, scripts.elapsed());
@@ -972,6 +979,7 @@ fn step_parts(session: &mut Session, dt: f32) {
         // Behaviour trees decide after the scripts, and steer their objects before physics moves them.
         timed(session, Part::Scripts, |session| crate::behaviour::step(session, dt));
         crate::navigation::step(session, dt);
+        crate::spline_play::follow(session, dt);
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.
         crate::timeline_play::step(session, dt);
         crate::animation::step(session, dt);

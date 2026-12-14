@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 53
+      "version": 55
     },
     {
       "ids": [
@@ -410,6 +410,21 @@
         "removable": true
       },
       {
+        "label": "Spline",
+        "name": "spline",
+        "removable": true
+      },
+      {
+        "label": "Follow Spline",
+        "name": "followSpline",
+        "removable": true
+      },
+      {
+        "label": "Spread Along Spline",
+        "name": "spreadAlongSpline",
+        "removable": true
+      },
+      {
         "label": "Player Control",
         "name": "playerControl",
         "removable": true
@@ -541,7 +556,7 @@
             "parent": null
           }
         ],
-        "version": 53
+        "version": 55
       }
     }
   ]

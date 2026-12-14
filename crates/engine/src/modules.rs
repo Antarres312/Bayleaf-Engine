@@ -207,6 +207,16 @@ pub const MODULES: &[Module] = &[
         commands: crate::terrain_cmds::IDS,
         built: cfg!(feature = "terrain"),
     },
+    Module {
+        id: "splines",
+        name: "Splines",
+        description: "Curves of points with handles, edited in the Scene view: objects that follow them in play, copies of a model or prefab spread along them, and scripts that read places on them",
+        needs: &[],
+        components: &["spline", "followSpline", "spreadAlongSpline"],
+        nodes: &["splineAt", "splineLength"],
+        commands: crate::spline_cmds::IDS,
+        built: cfg!(feature = "splines"),
+    },
 ];
 
 /// The scene a new project starts with.

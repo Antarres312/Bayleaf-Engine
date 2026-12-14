@@ -48,7 +48,7 @@ fn equal_distances_are_equal_lengths_of_curve_even_where_the_handles_crowd_the_p
     .unwrap();
     let marks: Vec<f64> = (0..=10).map(|i| curve.sample(f64::from(i)).unwrap().position.x).collect();
     for pair in marks.windows(2) {
-        assert!((pair[1] - pair[0] - 1.0).abs() < 0.01, "a unit along is a unit of curve: {marks:?}");
+        assert!((pair[1] - pair[0] - 1.0).abs() < 1e-6, "a unit along is a unit of curve: {marks:?}");
     }
 }
 

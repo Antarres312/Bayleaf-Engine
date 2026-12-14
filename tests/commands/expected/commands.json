@@ -2196,5 +2196,77 @@
     "params": "{id}: how many of each of the object's Scatter layers there are: {layers: [{name, scattered, painted}]}",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "spline.get",
+    "label": "Read Spline",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: the object's Spline: {points: [{position, in, out}], closed, length, segments}; points and handles (offsets from their point) in the object's own space, length in world units",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.add",
+    "label": "Add Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, after?: index, position?: [x, y, z], world?: bool}: adds a point after the point at index (at the end unless given). Without a position it goes halfway along the segment that follows (keeping the curve's shape), or past the end on the way the spline runs; with one (the object's own space, world space with world) its handles are made smooth toward its neighbours. One undo step. Returns {index, count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.remove",
+    "label": "Remove Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index}: takes the point at index away; a Spline keeps at least two. One undo step. Returns {count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.move",
+    "label": "Move Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index, position: [x, y, z], world?: bool}: puts the point at position (the object's own space, world space with world); its handles go with it. One undo step. Returns {position} in the object's own space",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.handle.set",
+    "label": "Set Spline Handle",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index, handle: \"in\"|\"out\", offset?: [x, y, z], end?: [x, y, z], free?: bool}: sets one handle of the point at index, as an offset from the point (the object's own space) or by where its end goes (end, world space); give one of them. Unless free, the other handle turns to point the opposite way, keeping its length. One undo step. Returns {in, out}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.closed",
+    "label": "Close Spline",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, closed: bool}: whether the Spline goes back from its last point to its first. One undo step. Returns {closed}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.sample",
+    "label": "Sample Spline",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, distance?: d, fraction?: f}: the place distance world units along the Spline from its first point, or fraction (0 to 1) of the way; give one. A closed spline goes round again, an open one holds at its ends. Returns {position, direction, up, distance, length} in world space",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.nearest",
+    "label": "Nearest Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, point: [x, y, z]}: the place on the Spline nearest to point (world space): {position, direction, up, distance, length, gap}, gap the distance from point to it",
+    "prompt": "none",
+    "enabled": true
   }
 ]

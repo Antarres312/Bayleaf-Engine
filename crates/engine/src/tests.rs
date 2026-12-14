@@ -24,6 +24,9 @@ fn hostile_params_are_refused_for_every_command() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     let real = create(&registry, &mut session, json!({"name": "Target"}));
+    // A spline, so the spline commands reach their checks of points, handles and numbers.
+    let curve = json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [1, 0, 0]}, {"position": [5, 0, 0], "in": [-1, 0, 0], "out": [0, 0, 0]}]});
+    let road = create(&registry, &mut session, json!({"name": "Road", "components": {"spline": curve}}));
     let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).collect();
     for id in &ids {
         for bad in [json!(1), json!("x"), json!([1, 2]), json!(true)] {
@@ -57,6 +60,15 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "layer": -1, "points": [], "radius": 0, "count": 1_000_000_000_u64, "erase": "yes"}),
         json!({"id": real, "layer": "No Such Layer", "points": [[0, 0, 0]], "radius": 1, "strength": 0.5}),
         json!({"resolution": u32::MAX, "size": [-1, 0], "height": f64::NAN, "path": "../../outside.bterrain"}),
+        json!({"id": road, "index": usize::MAX, "position": [f64::MAX, f64::MIN, 0], "world": true}),
+        json!({"id": road, "index": 0, "position": [1e300, 0, 0]}),
+        json!({"id": road, "after": 1, "position": [9e6, 0, 0]}),
+        json!({"id": road, "index": 1, "handle": "sideways", "offset": [0, 0, 1]}),
+        json!({"id": road, "index": 1, "handle": "out", "offset": [1e300, 0, 0], "end": [0, 0, 0]}),
+        json!({"id": road, "index": 0, "handle": "in", "end": [f64::MAX, 0, 0]}),
+        json!({"id": road, "distance": f64::MAX, "fraction": f64::NAN, "point": [f64::MAX, 0, 0], "closed": "yes"}),
+        json!({"id": road, "fraction": 1e308}),
+        json!({"id": road, "point": [1e308, -1e308, 1e308]}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

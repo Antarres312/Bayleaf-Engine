@@ -113,6 +113,33 @@ fn bezier_tangent(c: &[DVec3; 4], t: f64) -> DVec3 {
     (c[1] - c[0]) * (3.0 * u * u) + (c[2] - c[1]) * (6.0 * u * t) + (c[3] - c[2]) * (3.0 * t * t)
 }
 
+/// The length of the cubic Bezier through `c` from `t0` to `t1` (Gauss-Legendre, five points).
+fn arc(c: &[DVec3; 4], t0: f64, t1: f64) -> f64 {
+    const NODES: [(f64, f64); 5] = [
+        (0.0, 0.568_888_888_888_888_9),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_08),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_08),
+    ];
+    let (half, middle) = ((t1 - t0) / 2.0, (t1 + t0) / 2.0);
+    NODES.iter().map(|(x, w)| w * bezier_tangent(c, middle + half * x).length()).sum::<f64>() * half
+}
+
+/// The `t` between `from` and `to` that lies `along` the curve past `from`, starting at `guess`:
+/// the table step is short, so a few Newton steps on the arc length settle it.
+fn settle(c: &[DVec3; 4], from: f64, to: f64, along: f64, guess: f64) -> f64 {
+    let mut t = guess;
+    for _ in 0..3 {
+        let speed = bezier_tangent(c, t).length();
+        if speed <= 1e-12 {
+            break;
+        }
+        t = (t - (arc(c, from, t) - along) / speed).clamp(from, to);
+    }
+    t
+}
+
 /// `v` made square to `direction` and unit length, if anything is left of it.
 fn square_to(v: DVec3, direction: DVec3) -> Option<DVec3> {
     let left = v - direction * direction.dot(v);
@@ -257,8 +284,9 @@ impl Curve {
         let f = if span > 0.0 { ((d - a.distance) / span).clamp(0.0, 1.0) } else { 0.0 };
         // An entry that ends a segment starts the next one at 0.
         let (segment, from) = if a.segment == b.segment { (a.segment, a.t) } else { (b.segment, 0.0) };
-        let t = from + (b.t - from) * f;
-        let position = bezier(&self.controls(segment), t);
+        let controls = self.controls(segment);
+        let t = settle(&controls, from, b.t, d - a.distance, from + (b.t - from) * f);
+        let position = bezier(&controls, t);
         let direction = self.direction(segment, t);
         let up = square_to(a.up.lerp(b.up, f), direction).unwrap_or_else(|| up_at(direction, Some(a.up)));
         Some(Sample { position, direction, up, distance: d })
