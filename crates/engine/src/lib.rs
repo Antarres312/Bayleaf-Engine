@@ -39,6 +39,7 @@ pub mod project_cmds;
 pub mod saved;
 mod scene_cmds;
 pub mod sequence_cmds;
+pub mod sheets;
 mod sound;
 pub mod spline_cmds;
 mod spline_play;

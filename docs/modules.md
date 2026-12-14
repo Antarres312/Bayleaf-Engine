@@ -83,8 +83,8 @@ skeletons):
 | `render2d` 2D Drawing | Sprites and sprite sheets, layers and order in a layer, a 2D camera (orthographic, pixel snapping), 2D materials. The Scene view's 2D mode: a flat view of the XY plane, 2D move, rotate and scale handles. |
 | `tilemap` Tile Maps | Tile sets from images, painting tiles in the Scene view, tile collision shapes for `physics2d` |
 | `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one; sheets packed from rendered frames (`asset.sequence.import`) |
-| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts |
-| `lights2d` 2D Lights | Point, spot and global lights for sprites in the world; 2D shadows later |
+| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon; solid from one side or all) and joints in the XY plane, 2D ray and shape casts |
+| `lights2d` 2D Lights | Point, spot and global lights for sprites in the world; hard or soft shadows from Shadow Casters 2D |
 
 The 3D set splits the same way: `render3d` (meshes, lit materials, shadows, sky, lighting assets),
 `physics` (3D), `animation` (skeletons), `particles`, `streaming`.

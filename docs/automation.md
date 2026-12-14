@@ -141,7 +141,8 @@ Rust script, which `script.build` refuses for agents because it runs the crate's
 
 `project.export` (`{folder, platform?, mode?, player?}`) writes the open project as a game into a new
 folder inside `folder`, named after the game: the player program under the game's name, and `game.pack`,
-its scenes, assets and scripts in one file (visual scripts compiled), which the player reads into
+its scenes, assets and scripts in one file (visual scripts compiled, and sprites' images packed into
+sheets in `sheets/`, each sprite showing its part of a sheet by `sprite.region`), which the player reads into
 memory; in native mode the pack is built into the program, with no module of the scripts built in,
 so the folder holds the program alone. Saved values are written in a `game` folder beside it. The folder must be inside the
 write roots; `player` (default: the smallest of `bayleaf-player`, `bayleaf-player-2d` and `bayleaf-player-3d`

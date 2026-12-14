@@ -591,6 +591,96 @@ pub struct Sprite {
     /// Drawn over the 3D scene instead of in it: no 3D object hides it.
     #[serde(default)]
     pub overlay: bool,
+    /// Cut in nine (version 57): its image's corners keep their size, its edges and middle
+    /// stretch or repeat to fill it, as for frames and panels.
+    #[serde(default)]
+    pub slices: Slices,
+    /// The part of the image it shows (version 57), in the image's pixels from its top left; a
+    /// width or height of 0 shows all of it. An exported game's sheets of packed images set it.
+    #[serde(default)]
+    pub region: Region,
+}
+
+/// A rectangle of an image, in its pixels from its top left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Farthest a sprite's region reaches, in image pixels.
+pub const MAX_REGION: f32 = 65_536.0;
+
+impl Region {
+    /// Whether it is a part of the image rather than all of it.
+    pub fn is_part(&self) -> bool {
+        self.width > 0.0 && self.height > 0.0
+    }
+
+    /// The part of an image `width` by `height` pixels it shows, in texture coordinates: offset x
+    /// and y, then width and height. All of it when it is not a part.
+    pub fn uv_rect(&self, width: u32, height: u32) -> [f32; 4] {
+        if !self.is_part() || width == 0 || height == 0 {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let (w, h) = (width as f32, height as f32);
+        [self.x / w, self.y / h, self.width / w, self.height / h]
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite() && (0.0..=MAX_REGION).contains(v)) {
+            Ok(())
+        } else {
+            Err(format!("region values must be between 0 and {MAX_REGION} pixels"))
+        }
+    }
+}
+
+/// How a sprite's image is cut in nine: borders of the image that keep their size at each side,
+/// and between them edges and a middle that stretch or repeat. Borders that would not fit shrink
+/// alike.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Slices {
+    /// The borders, in pixels of the image (of the part a sheet's frame shows); all 0: not cut.
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    /// How many of the image's pixels make one scene unit in the borders.
+    pub pixels_per_unit: f32,
+    /// The edges and middle repeat at their own size instead of stretching.
+    pub tile: bool,
+}
+
+/// Widest border of a sprite's cut, in image pixels.
+pub const MAX_SLICE: f32 = 16_384.0;
+
+impl Default for Slices {
+    fn default() -> Self {
+        Self { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, pixels_per_unit: 100.0, tile: false }
+    }
+}
+
+impl Slices {
+    /// Whether the image is cut: some border is wider than 0.
+    pub fn cut(&self) -> bool {
+        [self.left, self.right, self.top, self.bottom].iter().any(|b| *b > 0.0)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if ![self.left, self.right, self.top, self.bottom].iter().all(|b| b.is_finite() && (0.0..=MAX_SLICE).contains(b)) {
+            return Err(format!("slices must be between 0 and {MAX_SLICE} pixels"));
+        }
+        if self.pixels_per_unit.is_finite() && self.pixels_per_unit > 0.0 && self.pixels_per_unit <= 100_000.0 {
+            Ok(())
+        } else {
+            Err("slices' pixelsPerUnit must be more than 0 and at most 100000".to_owned())
+        }
+    }
 }
 
 /// Most a sprite's layer and order go from 0, either way.
@@ -598,7 +688,17 @@ pub const MAX_SPRITE_ORDER: i32 = 32_767;
 
 impl Default for Sprite {
     fn default() -> Self {
-        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new(), normal: String::new(), layer: 0, order: 0, overlay: false }
+        Self {
+            color: [1.0, 1.0, 1.0, 1.0],
+            size: [1.0, 1.0],
+            image: String::new(),
+            normal: String::new(),
+            layer: 0,
+            order: 0,
+            overlay: false,
+            slices: Slices::default(),
+            region: Region::default(),
+        }
     }
 }
 
@@ -615,6 +715,8 @@ impl SceneComponent for Sprite {
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
+        self.slices.validate()?;
+        self.region.validate()?;
         if self.size.iter().all(|s| s.is_finite() && *s > 0.0) { Ok(()) } else { Err("size must be greater than 0".to_owned()) }
     }
 }
@@ -651,11 +753,37 @@ pub struct Light2d {
     pub angle: f32,
     /// How much of a spot's edge fades: 0 for a hard edge, 1 for a fade from its middle.
     pub softness: f32,
+    /// Whether Shadow Casters 2D stop a point or spot light's light (version 57).
+    #[serde(default)]
+    pub shadows: Shadows2d,
+}
+
+/// How a point or spot Light 2D's light is stopped by Shadow Casters 2D.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shadows2d {
+    /// It shines through them.
+    #[default]
+    None,
+    /// Shadows with sharp edges, as from a light that is a point.
+    Hard,
+    /// Shadows whose edges blur wider away from the caster, as from a light a tenth of its radius
+    /// across.
+    Soft,
 }
 
 impl Default for Light2d {
     fn default() -> Self {
-        Self { kind: LightKind2d::Point, color: [1.0, 1.0, 1.0], intensity: 1.0, radius: 5.0, falloff: 1.0, angle: 60.0, softness: 0.3 }
+        Self {
+            kind: LightKind2d::Point,
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            radius: 5.0,
+            falloff: 1.0,
+            angle: 60.0,
+            softness: 0.3,
+            shadows: Shadows2d::None,
+        }
     }
 }
 
@@ -673,8 +801,26 @@ impl SceneComponent for Light2d {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "kind" { &["point", "spot", "global"] } else { &[] }
+        match field {
+            "kind" => &["point", "spot", "global"],
+            "shadows" => &["none", "hard", "soft"],
+            _ => &[],
+        }
     }
+}
+
+/// Makes the object's 2D shape stop the light of point and spot 2D lights that cast shadows: its
+/// Collider 2D's shape, else its Sprite's rectangle. Its own sprite stays lit; what lies behind it,
+/// seen from the light, is in shadow.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowCaster2d {}
+
+impl SceneComponent for ShadowCaster2d {
+    const NAME: &'static str = "shadowCaster2d";
+    const LABEL: &'static str = "Shadow Caster 2D";
+    const MENU: &'static str = "Light/Shadow Caster 2D";
+    const REMOVABLE: bool = true;
 }
 
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
@@ -1888,6 +2034,14 @@ pub struct Collider2d {
     pub restitution: f32,
     /// Notices other colliders passing through instead of blocking them.
     pub trigger: bool,
+    /// Solid from one side only (version 57): bodies and characters coming from the other side pass
+    /// through it, and land on it from the solid side, as on a ledge jumped onto from below.
+    #[serde(default)]
+    pub one_way: bool,
+    /// With One Way, which way the solid side faces: degrees turned counter-clockwise from the
+    /// object's own up (its Y); 0 is its top.
+    #[serde(default)]
+    pub one_way_angle: f32,
 }
 
 impl Default for Collider2d {
@@ -1900,7 +2054,54 @@ impl Default for Collider2d {
             friction: 0.5,
             restitution: 0.0,
             trigger: false,
+            one_way: false,
+            one_way_angle: 0.0,
         }
+    }
+}
+
+/// Corners a circle's outline has, and each round end of a capsule's.
+const ROUND_CORNERS: usize = 16;
+
+impl Collider2d {
+    /// The shape's outline in the object's own X and Y before its scale (its offset included),
+    /// counter-clockwise: a circle and a capsule's ends are many-sided.
+    pub fn outline(&self) -> Vec<[f64; 2]> {
+        let [w, h] = self.size.map(f64::from);
+        let [ox, oy] = self.offset.map(f64::from);
+        let arc = |cx: f64, cy: f64, radius: f64, from: f64, corners: usize| -> Vec<[f64; 2]> {
+            (0..=corners)
+                .map(|i| {
+                    let angle = from + std::f64::consts::PI * i as f64 / corners as f64;
+                    [cx + radius * angle.cos(), cy + radius * angle.sin()]
+                })
+                .collect()
+        };
+        let local = match self.shape {
+            ColliderShape2d::Box => vec![[-w / 2.0, -h / 2.0], [w / 2.0, -h / 2.0], [w / 2.0, h / 2.0], [-w / 2.0, h / 2.0]],
+            ColliderShape2d::Circle => {
+                let mut round = arc(0.0, 0.0, w / 2.0, 0.0, ROUND_CORNERS / 2);
+                round.pop();
+                round.extend(arc(0.0, 0.0, w / 2.0, std::f64::consts::PI, ROUND_CORNERS / 2));
+                round.pop();
+                round
+            }
+            ColliderShape2d::Capsule => {
+                let radius = w / 2.0;
+                let half = (h / 2.0 - radius).max(0.0);
+                let mut round = arc(0.0, half, radius, 0.0, ROUND_CORNERS / 2);
+                round.extend(arc(0.0, -half, radius, std::f64::consts::PI, ROUND_CORNERS / 2));
+                round
+            }
+            ColliderShape2d::Polygon => convex_outline(&self.points).unwrap_or_default(),
+        };
+        local.into_iter().map(|[x, y]| [x + ox, y + oy]).collect()
+    }
+
+    /// The way a one-way collider's solid side faces, in the object's own X and Y, at unit length.
+    pub fn solid_side(&self) -> [f64; 2] {
+        let (sin, cos) = f64::from(self.one_way_angle).to_radians().sin_cos();
+        [-sin, cos]
     }
 }
 
@@ -1917,6 +2118,9 @@ impl SceneComponent for Collider2d {
         }
         if self.shape == ColliderShape2d::Polygon && convex_outline(&self.points).is_none() {
             return Err("a polygon's points must be at least 3 corners in order around an outline that does not bend inward".to_owned());
+        }
+        if !(self.one_way_angle.is_finite() && self.one_way_angle.abs() <= 360.0) {
+            return Err("oneWayAngle must be between -360 and 360 degrees".to_owned());
         }
         Ok(())
     }

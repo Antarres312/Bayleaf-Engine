@@ -7,7 +7,7 @@ use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D};
+use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
@@ -72,7 +72,7 @@ pub struct Light2dRaw {
     /// x, y: a spot's direction; z, w: cosines of its outer edge and of where its fade starts (-1
     /// for a point light).
     pub aim: [f32; 4],
-    /// rgb: colour times intensity.
+    /// rgb: colour times intensity; w: its shadows, 0 none, 1 hard, 2 soft.
     pub radiance: [f32; 4],
 }
 
@@ -130,6 +130,8 @@ pub struct Globals {
     pub baked_box: [[f32; 4]; 4],
     // x: 1 when there is baked light; y, z, w: its points along each side.
     pub baked_view: [f32; 4],
+    // The edges of Shadow Casters 2D: from x, y to z, w, counter-clockwise round each shape.
+    pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -167,10 +169,16 @@ impl InstanceRaw {
         };
         let mirrored = bayleaf_core::math::Mat3::from_mat4(item.model).determinant() < 0.0;
         let sides = f32::from(u8::from(!look.double_sided)) + if mirrored { 2.0 } else { 0.0 };
+        // A sprite cut in nine has no material of its own: its glow and look carry the cut (its
+        // borders, then its pixels per unit and whether it repeats).
+        let (glow, look) = match item.sprite.and_then(|s| s.slices) {
+            Some(s) => ([s.left, s.right, s.top, s.bottom], [s.pixels_per_unit, f32::from(u8::from(s.tile)), 0.0, 0.0]),
+            None => (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides]),
+        };
         Self {
             model: item.model.to_cols_array_2d(),
-            glow: look.emissive.extend(look.occlusion).to_array(),
-            look: [f32::from(look.second_uvs), look.uv_rotation, alpha, sides],
+            glow,
+            look,
             color: item.color.to_array(),
             params: [item.metallic, item.roughness, f32::from(u8::from(selected)), f32::from(u8::from(item.unlit))],
             uv_rect: item.uv_rect,

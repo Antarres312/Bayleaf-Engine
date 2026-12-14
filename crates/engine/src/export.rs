@@ -432,7 +432,8 @@ fn pack_report(name: &str, file: &str, bytes: usize, files: &[(String, Vec<u8>)]
 
 /// The game's files for its pack: visual scripts compiled, the project file saying how scripts run
 /// on the platform and which scene the game starts with (`how`: the platform, the mode and the
-/// start scene), and the modules in `left_out` (scripts built into a native player) left out.
+/// start scene), the modules in `left_out` (scripts built into a native player) left out, and
+/// sprites' images packed into sheets (`crate::sheets`).
 fn packed_files(
     project: &Path,
     files: &[PathBuf],
@@ -455,6 +456,8 @@ fn packed_files(
         }
         packed.push((relative.to_string_lossy().replace('\\', "/"), bytes));
     }
+    // Sprites' images into sheets, so the game draws many sprites from one image.
+    crate::sheets::pack_sprite_images(&mut packed);
     Ok(packed)
 }
 
