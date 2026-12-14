@@ -42,6 +42,8 @@ pub(crate) enum Tool {
     PaintTerrain,
     /// Dragging over the selected Scatter's ground places its things.
     PaintScatter,
+    /// Grips on the selected Spline's points and handles move them; clicks choose, add and remove points.
+    Spline,
 }
 
 impl Tool {
@@ -58,6 +60,7 @@ impl Tool {
             Tool::SculptTerrain => "Sculpt Terrain",
             Tool::PaintTerrain => "Paint Terrain",
             Tool::PaintScatter => "Paint Scatter",
+            Tool::Spline => "Edit Spline",
         }
     }
 
@@ -76,6 +79,9 @@ impl Tool {
             Tool::SculptTerrain => "Drag over the terrain to shape its ground as the Terrain card says; the right button the other way",
             Tool::PaintTerrain => "Drag over the terrain to paint the layer the Terrain card picks",
             Tool::PaintScatter => "Drag over the ground to place the Scatter card's layer; the right button takes them away",
+            Tool::Spline => {
+                "Drag a point or a handle to move it (Alt: a handle alone); click a point to choose it, Ctrl+click to add one after it, Alt+click a point to remove it. Keys: [ and ] choose, Insert adds, Backspace removes"
+            }
         }
     }
 
@@ -91,6 +97,7 @@ impl Tool {
             Tool::SculptTerrain => egui::Key::H,
             Tool::PaintTerrain => egui::Key::P,
             Tool::PaintScatter => egui::Key::K,
+            Tool::Spline => egui::Key::N,
         }
     }
 }
@@ -257,6 +264,9 @@ pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
         if ground && editor.session.scene().get::<Scatter>(id).is_some() {
             tools.push(Tool::PaintScatter);
         }
+        if crate::spline_tool::selected(editor).is_some() {
+            tools.push(Tool::Spline);
+        }
     }
     tools
 }
@@ -268,6 +278,8 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
     let brush = &editor.tiles.brush;
     let chosen = if view.collider_edit {
         Tool::Collider
+    } else if view.spline_edit {
+        Tool::Spline
     } else if view.bounds_tool {
         Tool::Bounds
     } else if let Some(kind) = view.terrain_tool {
@@ -293,6 +305,7 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
 pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
     let brush = &mut editor.tiles.brush;
     view.collider_edit = tool == Tool::Collider;
+    view.spline_edit = tool == Tool::Spline;
     view.bounds_tool = tool == Tool::Bounds;
     view.picking_tile = tool == Tool::PickTile;
     view.terrain_tool = match tool {
@@ -309,7 +322,7 @@ pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
         Tool::Handles(t) => view.tool = t,
         Tool::Paint => brush.erase = false,
         Tool::Erase => brush.erase = true,
-        Tool::Bounds | Tool::Collider | Tool::PickTile | Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter => {}
+        Tool::Bounds | Tool::Collider | Tool::PickTile | Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter | Tool::Spline => {}
     }
     if brush.painting {
         view.orbit.flat = true;
@@ -417,6 +430,7 @@ fn group(tool: Tool) -> u8 {
         Tool::Collider => 1,
         Tool::Paint | Tool::Erase | Tool::PickTile => 2,
         Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter => 3,
+        Tool::Spline => 4,
     }
 }
 
@@ -626,6 +640,23 @@ fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
             painter.rect_filled(Rect::from_min_max(ground.min, pos2(c.x, ground.bottom())), 1.0, stroke.color);
             painter.rect_stroke(ground, 1.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
             painter.circle_stroke(pos2(c.x + w * 0.35, r.top() + h * 0.5), w * 0.45, stroke);
+        }
+        Tool::Spline => {
+            // A curve through three points.
+            let (a, b, d) = (pos2(r.left(), r.bottom()), pos2(c.x, r.top() + h * 0.4), pos2(r.right(), r.top()));
+            let curve: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let u = 1.0 - t;
+                    let p = a.to_vec2() * (u * u) + b.to_vec2() * (2.0 * u * t) + d.to_vec2() * (t * t);
+                    p.to_pos2()
+                })
+                .collect();
+            painter.add(egui::Shape::line(curve, stroke));
+            for at in [a, d] {
+                painter.rect_filled(Rect::from_center_size(at, vec2(4.5, 4.5)), 0.0, stroke.color);
+            }
+            painter.circle_stroke(b, 2.2, stroke);
         }
         Tool::PaintScatter => {
             // Three little trees.
