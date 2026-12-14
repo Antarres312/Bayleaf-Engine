@@ -4812,6 +4812,96 @@
         "unique": false
       },
       {
+        "category": "Splines",
+        "description": "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "float": 0.0
+            },
+            "label": "Distance",
+            "name": "distance",
+            "type": "float"
+          }
+        ],
+        "kind": "splineAt",
+        "label": "Point on Spline",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Found",
+            "name": "found",
+            "type": "bool"
+          },
+          {
+            "default": null,
+            "label": "Point",
+            "name": "point",
+            "type": "vec3"
+          },
+          {
+            "default": null,
+            "label": "Direction",
+            "name": "direction",
+            "type": "vec3"
+          },
+          {
+            "default": null,
+            "label": "Up",
+            "name": "up",
+            "type": "vec3"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Splines",
+        "description": "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          }
+        ],
+        "kind": "splineLength",
+        "label": "Spline Length",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Length",
+            "name": "length",
+            "type": "float"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
         "category": "Object",
         "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's collider (or character, or Tile Map's solid tiles), how far, and where. Triggers, and meshes or sprites without a collider, are left out; a Mesh or Convex collider is met as its model's shape. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle, model colliders as their box): Hit Distance is how far its centre went, and Hit Point where it touched. Layers names the layers it looks on (separated by commas; every layer when empty).",
         "inputs": [

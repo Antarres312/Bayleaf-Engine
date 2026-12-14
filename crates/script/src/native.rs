@@ -104,6 +104,7 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("nav_status", "i32", "i32"),
     ("set_velocity", "i32 f32 f32 f32", "i32"),
     ("velocity_of", "i32 i32", "i32"),
+    ("spline_sample", "i32 f32 i32", "i32"),
     ("raycast", "f32 f32 f32 f32 f32 f32 f32 i32", "i32"),
     ("sweep", "i32 i32", "i32"),
     ("overlap", "i32 i32 i32 i32 i32", "i32"),
