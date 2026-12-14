@@ -8,6 +8,7 @@ use std::collections::{BinaryHeap, HashMap};
 use bayleaf_core::math::DVec3;
 
 use crate::grid::NavGrid;
+use crate::obstacle::{Obstacle, blocked};
 
 /// How agents cross a link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,14 +71,22 @@ fn link_reach(grid: &NavGrid) -> f64 {
 /// walkable ground nearest it (an agent closer to a wall than its radius starts at the edge of
 /// the ground). Flat, every corner keeps the Z of `from`. `None` when there is none.
 pub fn find_path(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link]) -> Option<Vec<Waypoint>> {
+    find_path_avoiding(grids, from, to, links, &[])
+}
+
+/// As [`find_path`], round the obstacles that cut paths, where they are now: it leaves out the
+/// cells under them grown by the agent's radius (except where it starts and ends).
+pub fn find_path_avoiding(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link], obstacles: &[Obstacle]) -> Option<Vec<Waypoint>> {
     let (index, start) = grid_at(grids, from)?;
     let grid = grids.get(index)?;
     let goal = grid.nearest(to, REACH)?;
     let jumps = link_edges(grid, links);
-    let cells = search(grid, start, goal, &jumps)?;
+    let shut = blocked(grid, obstacles);
+    let open = |c: usize| c == start || c == goal || !shut.contains(&c);
+    let cells = search(grid, start, goal, &jumps, &open)?;
     let start_point = grid.onto(start, from);
     let end_point = grid.onto(goal, to);
-    let mut out = pull(grid, &cells, start_point, end_point);
+    let mut out = pull(grid, &cells, start_point, end_point, &open);
     if grid.flat {
         for w in &mut out {
             w.position.z = from.z;
@@ -133,7 +142,7 @@ impl PartialOrd for Open {
 }
 
 /// A* from `start` to `goal`: the steps, the first being `start`.
-fn search(grid: &NavGrid, start: usize, goal: usize, jumps: &Jumps) -> Option<Vec<Step>> {
+fn search(grid: &NavGrid, start: usize, goal: usize, jumps: &Jumps, open_cell: &dyn Fn(usize) -> bool) -> Option<Vec<Step>> {
     let target = grid.position(goal);
     let h = |cell: usize| grid.position(cell).distance(target);
     let mut cost: HashMap<usize, f64> = HashMap::new();
@@ -160,6 +169,9 @@ fn search(grid: &NavGrid, start: usize, goal: usize, jumps: &Jumps) -> Option<Ve
             next.push((*to, *c, Some((*link, *a, *b))));
         }
         for (n, step, link) in next {
+            if !open_cell(n) {
+                continue;
+            }
             let total = here + step;
             if total < cost.get(&n).copied().unwrap_or(f64::INFINITY) {
                 cost.insert(n, total);
@@ -189,28 +201,28 @@ fn walk_back(start: usize, goal: usize, came: &HashMap<usize, Step>) -> Vec<Step
 }
 
 /// The corners of the way the steps go, pulled straight between links.
-fn pull(grid: &NavGrid, steps: &[Step], from: DVec3, to: DVec3) -> Vec<Waypoint> {
+fn pull(grid: &NavGrid, steps: &[Step], from: DVec3, to: DVec3, open: &dyn Fn(usize) -> bool) -> Vec<Waypoint> {
     let mut out = vec![Waypoint::on_ground(from)];
     // Each stretch on the ground: its cells; a link ends one and starts the next.
     let mut stretch: Vec<usize> = Vec::new();
     let mut start_point = from;
     for step in steps {
         if let Some((link, a, b)) = step.link {
-            straighten(grid, &stretch, start_point, a, &mut out);
+            straighten(grid, &stretch, start_point, a, open, &mut out);
             out.push(Waypoint { position: b, link: Some(link.kind), via: Some(link) });
             stretch.clear();
             start_point = b;
         }
         stretch.push(step.cell);
     }
-    straighten(grid, &stretch, start_point, to, &mut out);
+    straighten(grid, &stretch, start_point, to, open, &mut out);
     out.dedup_by(|b, a| b.link.is_none() && a.position.distance_squared(b.position) < 1e-12);
     out
 }
 
 /// Adds the corners of a stretch of cells from `from` to `to`, leaving out every corner the agent
 /// can go straight past.
-fn straighten(grid: &NavGrid, cells: &[usize], from: DVec3, to: DVec3, out: &mut Vec<Waypoint>) {
+fn straighten(grid: &NavGrid, cells: &[usize], from: DVec3, to: DVec3, open: &dyn Fn(usize) -> bool, out: &mut Vec<Waypoint>) {
     if cells.is_empty() {
         return;
     }
@@ -219,7 +231,7 @@ fn straighten(grid: &NavGrid, cells: &[usize], from: DVec3, to: DVec3, out: &mut
     let mut anchor_point = from;
     while anchor + 1 < cells.len() {
         let mut far = cells.len() - 1;
-        while far > anchor + 1 && grid.straight(cells[anchor], anchor_point, point(far)) != Some(cells[far]) {
+        while far > anchor + 1 && grid.straight_by(cells[anchor], anchor_point, point(far), open) != Some(cells[far]) {
             far -= 1;
         }
         anchor_point = point(far);

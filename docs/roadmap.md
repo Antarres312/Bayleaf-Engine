@@ -486,8 +486,13 @@ What a larger 3D scene needs to stay fast and look finished.
   them (boxes on square grids, diamonds and hexagons on the others). An area's box turns with its
   object about the up axis (Y on the ground, Z flat; a tilt is left out, so the ground stays level),
   and its cells run along the turned box (`.bnav` version 2 keeps the turn; version 1 files read as
-  not turned). Still to come: paths across several areas joined at their edges; 2D navigation for platformers (jumps between ledges); agents moved by
-  physics bodies and Characters; obstacles that move.)
+  not turned). A Navigation Obstacle (scene format 59: Shape Box or Round, Size, Cut Paths) need not
+  stand still: agents step aside as it comes, and while it cuts paths the cells under it, grown by
+  the agents' radius, are left out of the paths found and walked wherever it is now, without baking
+  again; an agent whose way ahead it closes finds a new one (at most four times a second). Baking
+  leaves its object's colliders out. Still to come: paths across several areas joined at their
+  edges; 2D navigation for platformers (jumps between ledges); agents moved by physics bodies and
+  Characters.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and

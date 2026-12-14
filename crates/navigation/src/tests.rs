@@ -492,3 +492,61 @@ fn a_turned_area_bakes_the_ground_inside_its_turned_box() {
     assert_eq!(read.turn, 0.0);
     assert_eq!(read.cells, grid.cells);
 }
+
+fn crate_at(centre: DVec3, velocity: DVec3, cuts: bool) -> crate::Obstacle {
+    crate::Obstacle { centre, half: DVec3::new(3.0, 1.0, 0.5), rotation: bayleaf_core::math::DQuat::IDENTITY, round: false, velocity, cuts }
+}
+
+#[test]
+fn an_obstacle_that_cuts_paths_is_gone_round_where_it_is_now_without_baking_again() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let (from, to) = (DVec3::new(0.0, 0.0, -6.0), DVec3::new(0.0, 0.0, 6.0));
+    let (lo, hi) = (DVec2::new(-3.0, -0.5), DVec2::new(3.0, 0.5));
+    let ground = |path: &[crate::Waypoint]| path.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect::<Vec<_>>();
+    let cutting = [crate_at(DVec3::new(0.0, 1.0, 0.0), DVec3::ZERO, true)];
+    let round = crate::find_path_avoiding(grids, from, to, &[], &cutting).expect("a way round");
+    assert!(!crosses(&ground(&round), lo, hi, 0.3), "round the obstacle: {round:?}");
+    let through = crate::find_path_avoiding(grids, from, to, &[], &[crate_at(DVec3::new(0.0, 1.0, 0.0), DVec3::ZERO, false)]).unwrap();
+    assert!(crosses(&ground(&through), lo, hi, 0.0), "one that does not cut paths is not gone round");
+    let overhead = [crate_at(DVec3::new(0.0, 4.0, 0.0), DVec3::ZERO, true)];
+    assert!(crosses(&ground(&crate::find_path_avoiding(grids, from, to, &[], &overhead).unwrap()), lo, hi, 0.0), "one high above is not in the way");
+
+    // Put in its way after an agent set off: it finds a new way and never walks into it.
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, from);
+    assert!(crowd.move_to(1, to, grids, &[]));
+    for i in 0..(10 * 60) {
+        if i == 20 {
+            crowd.set_obstacles(grids, cutting.to_vec());
+        }
+        crowd.reroute(grids, &[]);
+        crowd.step(grids, 1.0 / 60.0);
+        let p = crowd.agents[&1].position;
+        assert!(inside(DVec2::new(p.x, p.z), lo, hi) < 0.0, "it walked into the obstacle at {p}");
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+}
+
+#[test]
+fn agents_step_aside_for_an_obstacle_coming_at_them() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let params = AgentParams { speed: 3.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, DVec3::new(0.0, 0.0, -6.0));
+    assert!(crowd.move_to(1, DVec3::new(0.0, 0.0, 6.0), grids, &[]));
+    let speed = DVec3::new(0.0, 0.0, -3.0);
+    let mut cart = crate::Obstacle { half: DVec3::splat(0.5), round: true, ..crate_at(DVec3::new(0.0, 0.5, 6.0), speed, false) };
+    let mut nearest = f64::INFINITY;
+    for _ in 0..(6 * 60) {
+        crowd.set_obstacles(grids, vec![cart]);
+        crowd.step(grids, 1.0 / 60.0);
+        cart.centre += speed / 60.0;
+        let p = crowd.agents[&1].position;
+        nearest = nearest.min(DVec2::new(p.x - cart.centre.x, p.z - cart.centre.z).length());
+    }
+    assert!(nearest > 0.7, "it kept clear of the cart (nearest {nearest})");
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+}

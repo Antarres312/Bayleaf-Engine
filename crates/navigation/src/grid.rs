@@ -256,6 +256,11 @@ impl NavGrid {
     /// Whether an agent at `from` (on cell `start`) can go straight to the plane point of `to`
     /// across the grid's cells, and the cell it ends on.
     pub fn straight(&self, start: usize, from: DVec3, to: DVec3) -> Option<usize> {
+        self.straight_by(start, from, to, &|_| true)
+    }
+
+    /// As [`NavGrid::straight`], crossing only cells `open` lets through (the start always).
+    pub fn straight_by(&self, start: usize, from: DVec3, to: DVec3, open: &dyn Fn(usize) -> bool) -> Option<usize> {
         let (q0, q1) = (self.plane(from), self.plane(to));
         let (a0, b0) = self.coords_at(q0);
         let (a1, b1) = self.coords_at(q1);
@@ -290,6 +295,9 @@ impl NavGrid {
                 cell = self.neighbour(cell, dir(0, step_b))?;
                 b += step_b;
                 t_b += dt_b;
+            }
+            if !open(cell) {
+                return None;
             }
         }
         ((a, b) == (a1, b1)).then_some(cell)

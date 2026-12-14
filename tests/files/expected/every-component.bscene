@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 56,
+  "version": 59,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -560,6 +560,15 @@
           ],
           "kind": "door",
           "open": true
+        },
+        "navigationObstacle": {
+          "cutPaths": false,
+          "shape": "round",
+          "size": [
+            1.5,
+            2.0,
+            1.5
+          ]
         },
         "particleEmitter": {
           "angle": 25.0,

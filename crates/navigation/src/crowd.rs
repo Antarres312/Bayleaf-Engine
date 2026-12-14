@@ -2,13 +2,17 @@
 //! short time ahead: for each agent near, it works out when the two would come closest at their
 //! present velocities, and if they would touch before then, turns away from where the other will
 //! be, the more the sooner (head on, both keep to their right). Agents that overlap are pushed
-//! apart. Every move stays on the walkable cells: one that would leave them slides along the edge.
+//! apart. Obstacles that move are stepped round the same way; those that cut paths also close the
+//! cells under them, which paths and moves keep off, and an agent whose way ahead they close finds
+//! a new one. Every move stays on the walkable cells: one that would leave them slides along the
+//! edge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use bayleaf_core::math::{DVec2, DVec3};
 
 use crate::grid::NavGrid;
+use crate::obstacle::{Obstacle, blocked};
 use crate::path::{self, Link, LinkKind, Waypoint};
 
 /// How an agent moves.
@@ -83,11 +87,28 @@ pub struct Agent {
     /// The grid and cell it stands on.
     grid: Option<(usize, usize)>,
     crossing: Option<Crossing>,
+    /// Seconds since it last found its way, so obstacles moving about do not make it find a new
+    /// one every step.
+    since_found: f64,
 }
+
+/// How long an agent goes on before an obstacle in its way makes it find a new way again.
+const REFIND_SECONDS: f64 = 0.25;
 
 impl Agent {
     pub fn new(params: AgentParams, position: DVec3) -> Self {
-        Self { params, position, velocity: DVec3::ZERO, status: Status::Idle, target: None, path: Vec::new(), next: 0, grid: None, crossing: None }
+        Self {
+            params,
+            position,
+            velocity: DVec3::ZERO,
+            status: Status::Idle,
+            target: None,
+            path: Vec::new(),
+            next: 0,
+            grid: None,
+            crossing: None,
+            since_found: 0.0,
+        }
     }
 
     /// The corners left to go, from where it is.
@@ -101,12 +122,41 @@ impl Agent {
         let ahead = if self.crossing.is_some() { self.next + 1 } else { self.next };
         self.path.iter().skip(ahead).any(|w| w.via.is_some_and(|link| !links.contains(&link)))
     }
+
+    /// Whether cells `shut` close the way ahead on the ground (where open ground would let it
+    /// through); the cell it stands on and the one it ends on do not count.
+    fn way_shut(&self, grids: &[NavGrid], shut: &[HashSet<usize>]) -> bool {
+        let Some((g, here)) = self.grid else { return false };
+        let (Some(grid), Some(shut)) = (grids.get(g), shut.get(g)) else { return false };
+        if shut.is_empty() || self.crossing.is_some() || self.next == 0 || self.status != Status::Moving {
+            return false;
+        }
+        let end = self.path.last().and_then(|w| grid.nearest(w.position, grid.cell * 2.0));
+        let open = |c: usize| c == here || Some(c) == end || !shut.contains(&c);
+        let mut at = (here, self.position);
+        for w in self.path.iter().skip(self.next) {
+            if w.link.is_some() {
+                // Past a link the way goes on from its far end.
+                let Some(c) = grid.nearest(w.position, grid.cell * 2.0 + grid.agent.radius) else { return false };
+                at = (c, w.position);
+                continue;
+            }
+            match grid.straight_by(at.0, at.1, w.position, &open) {
+                Some(reached) => at = (reached, w.position),
+                None => return grid.straight(at.0, at.1, w.position).is_some(),
+            }
+        }
+        false
+    }
 }
 
-/// Every agent, by the key of its object.
+/// Every agent, by the key of its object, and the obstacles in their way.
 #[derive(Clone, Debug, Default)]
 pub struct Crowd<K: Ord + Copy> {
     pub agents: BTreeMap<K, Agent>,
+    obstacles: Vec<Obstacle>,
+    /// For each grid, the cells the obstacles that cut paths close.
+    shut: Vec<HashSet<usize>>,
 }
 
 /// How far ahead avoidance looks, in seconds.
@@ -114,7 +164,19 @@ const HORIZON: f64 = 1.5;
 
 impl<K: Ord + Copy> Crowd<K> {
     pub fn new() -> Self {
-        Self { agents: BTreeMap::new() }
+        Self { agents: BTreeMap::new(), obstacles: Vec::new(), shut: Vec::new() }
+    }
+
+    /// Tells the crowd where the obstacles are now: agents step round them, and those that cut
+    /// paths close the cells under them to the paths found and the moves made from now on.
+    pub fn set_obstacles(&mut self, grids: &[NavGrid], obstacles: Vec<Obstacle>) {
+        self.shut = grids.iter().map(|g| blocked(g, &obstacles)).collect();
+        self.obstacles = obstacles;
+    }
+
+    /// The obstacles as last told.
+    pub fn obstacles(&self) -> &[Obstacle] {
+        &self.obstacles
     }
 
     /// Adds an agent, or updates how it moves and where it is when it is not on its way (nor in
@@ -133,12 +195,14 @@ impl<K: Ord + Copy> Crowd<K> {
     /// instead of jumping there. One crossing a link finishes the crossing and goes on from where it
     /// lands.
     pub fn move_to(&mut self, key: K, to: DVec3, grids: &[NavGrid], links: &[Link]) -> bool {
+        let obstacles = &self.obstacles;
         let Some(agent) = self.agents.get_mut(&key) else { return false };
         agent.target = Some(to);
         agent.next = 1;
+        agent.since_found = 0.0;
         if let Some(c) = agent.crossing {
             // Mid-leap: the new way starts where it lands.
-            return match path::find_path(grids, c.to, to, links) {
+            return match path::find_path_avoiding(grids, c.to, to, links, obstacles) {
                 Some(found) => {
                     agent.path = vec![Waypoint::on_ground(c.from), Waypoint { position: c.to, link: Some(c.kind), via: c.via }];
                     agent.path.extend(found.into_iter().skip(1));
@@ -152,7 +216,7 @@ impl<K: Ord + Copy> Crowd<K> {
                 }
             };
         }
-        match path::find_path(grids, agent.position, to, links) {
+        match path::find_path_avoiding(grids, agent.position, to, links, obstacles) {
             Some(found) => {
                 agent.grid = path::grid_at(grids, agent.position);
                 let grid = agent.grid.and_then(|(g, _)| grids.get(g));
@@ -179,10 +243,16 @@ impl<K: Ord + Copy> Crowd<K> {
     }
 
     /// The agents on their way whose path crosses a link no longer among the open `links` (a door
-    /// that shut, a link turned off or moved) find a new way from where they are, as [`Crowd::move_to`]
-    /// does; one that finds none stops with [`Status::NoPath`]. Returns the agents sent again.
+    /// that shut, a link turned off or moved), or whose way ahead an obstacle now closes, find a new
+    /// way from where they are, as [`Crowd::move_to`] does; one that finds none stops with
+    /// [`Status::NoPath`]. Returns the agents sent again.
     pub fn reroute(&mut self, grids: &[NavGrid], links: &[Link]) -> Vec<K> {
-        let shut: Vec<K> = self.agents.iter().filter(|(_, a)| a.status == Status::Moving && a.crosses_missing(links)).map(|(k, _)| *k).collect();
+        let shut: Vec<K> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.status == Status::Moving && (a.crosses_missing(links) || (a.since_found >= REFIND_SECONDS && a.way_shut(grids, &self.shut))))
+            .map(|(k, _)| *k)
+            .collect();
         for key in &shut {
             if let Some(target) = self.agents.get(key).and_then(|a| a.target) {
                 self.move_to(*key, target, grids, links);
@@ -208,7 +278,19 @@ impl<K: Ord + Copy> Crowd<K> {
         }
         let snapshot: Vec<(K, DVec3, DVec3, f64, bool)> =
             self.agents.iter().map(|(k, a)| (*k, a.position, a.velocity, a.params.radius, a.crossing.is_none())).collect();
+        // Obstacles are stepped round as agents are: those that move, and those that do not cut
+        // paths (a still one that cuts is kept off by the cells it closes).
+        let flat = grids.first().is_some_and(|g| g.flat);
+        let obstacles: Vec<(DVec3, DVec3, f64)> = self
+            .obstacles
+            .iter()
+            .filter(|o| !o.cuts || o.velocity.length() > 0.05)
+            .map(|o| (o.centre, o.velocity, o.reach(flat)))
+            .filter(|(c, v, r)| c.is_finite() && v.is_finite() && r.is_finite())
+            .collect();
+        let shut = &self.shut;
         for (key, agent) in &mut self.agents {
+            agent.since_found += dt;
             // A crossing is finished even when the agent was stopped or sent elsewhere on the way.
             if agent.crossing.is_some() {
                 cross(agent, grids, dt);
@@ -223,12 +305,13 @@ impl<K: Ord + Copy> Crowd<K> {
                 continue;
             };
             let desired = desired(agent, grid);
-            let others = snapshot.iter().filter(|(k, _, _, _, ground)| k != key && *ground).map(|(_, p, v, r, _)| (*p, *v, *r));
+            let others =
+                snapshot.iter().filter(|(k, _, _, _, ground)| k != key && *ground).map(|(_, p, v, r, _)| (*p, *v, *r)).chain(obstacles.iter().copied());
             let steer = if agent.params.avoid_others { avoid(agent, grid, desired, others) } else { desired };
             let change = steer - agent.velocity;
             let most = agent.params.acceleration * dt;
             agent.velocity += if change.length() > most { change.normalize() * most } else { change };
-            advance(agent, grids, dt);
+            advance(agent, grids, dt, shut);
         }
     }
 }
@@ -324,7 +407,7 @@ fn snap_reach(radius: f64, grid: &NavGrid) -> f64 {
 /// Moves the agent by its velocity, keeping it on the walkable cells (sliding along an edge).
 /// Before its path's first corner it is off the ground, walking onto it: it goes straight, its
 /// height following the corner's as it nears it.
-fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
+fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64, shut: &[HashSet<usize>]) {
     let Some((g, tracked)) = agent.grid else { return };
     let Some(grid) = grids.get(g) else { return };
     if agent.next == 0 {
@@ -357,6 +440,9 @@ fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
         tracked
     };
     agent.grid = Some((g, cell));
+    // It keeps off cells obstacles close, unless it stands in one (then it may walk out).
+    let closed = shut.get(g).filter(|s| !s.contains(&cell));
+    let open = |c: usize| closed.is_none_or(|s| !s.contains(&c));
     let moved = grid.plane(agent.velocity) * dt;
     let from = agent.position;
     let tries = [moved, DVec2::new(moved.x, 0.0), DVec2::new(0.0, moved.y)];
@@ -365,7 +451,7 @@ fn advance(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
             continue;
         }
         let to = from + grid.along(step);
-        if let Some(reached) = grid.straight(cell, from, to) {
+        if let Some(reached) = grid.straight_by(cell, from, to, &open) {
             agent.position = grid.on_floor(reached, to);
             agent.grid = Some((g, reached));
             if i > 0 {

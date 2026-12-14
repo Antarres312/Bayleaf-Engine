@@ -182,7 +182,7 @@ pub const MODULES: &[Module] = &[
         name: "Navigation",
         description: "Walkable ground baked from colliders, paths found on it, and agents that follow them around each other, in 3D and 2D",
         needs: &[],
-        components: &["navigationArea", "navigationAgent", "navigationLink"],
+        components: &["navigationArea", "navigationAgent", "navigationLink", "navigationObstacle"],
         nodes: &["findPath", "moveTo", "stopMoving", "arrived"],
         commands: &["navigation.bake", "navigation.path", "navigation.agent.moveTo", "navigation.agent.stop", "navigation.agent.get"],
         built: cfg!(feature = "navigation"),

@@ -10,13 +10,14 @@ use bayleaf_core::math::{DMat4, DVec2, DVec3};
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{
     BodyKind, CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, NavigationAgent, NavigationArea, NavigationLink,
-    RigidBody, RigidBody2d, TileMap,
+    NavigationObstacle, ObstacleShape, RigidBody, RigidBody2d, TileMap,
 };
 use bayleaf_scene::tile_grid::{SolidPiece, solid_pieces};
 use bayleaf_scene::tiles::TileSet;
 
 use crate::bake::{BakeSettings, Geometry, Shape2};
 use crate::crowd::AgentParams;
+use crate::obstacle::Obstacle;
 use crate::path::{Link, LinkKind};
 
 /// An area as the scene places it: its box's corners in its own frame (world space turned back by
@@ -56,11 +57,37 @@ fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
 }
 
 /// Whether the object's collider is part of what stays still: not a trigger, not on a body that
-/// moves, not an agent or a character.
+/// moves, not an agent, a character or a Navigation Obstacle.
 fn still(scene: &Scene, id: StableId) -> bool {
     let moving =
         scene.get::<RigidBody>(id).is_some_and(|b| b.kind == BodyKind::Dynamic) || scene.get::<RigidBody2d>(id).is_some_and(|b| b.kind == BodyKind::Dynamic);
-    !moving && scene.get::<NavigationAgent>(id).is_none() && scene.get::<CharacterBody>(id).is_none() && scene.get::<CharacterBody2d>(id).is_none()
+    !moving
+        && scene.get::<NavigationAgent>(id).is_none()
+        && scene.get::<CharacterBody>(id).is_none()
+        && scene.get::<CharacterBody2d>(id).is_none()
+        && scene.get::<NavigationObstacle>(id).is_none()
+}
+
+/// The scene's Navigation Obstacles where they are now, standing still (the caller works out how
+/// fast they go from where they were).
+pub fn obstacles(scene: &Scene) -> Vec<(StableId, Obstacle)> {
+    scene
+        .world_matrices()
+        .into_iter()
+        .filter_map(|(id, world)| {
+            let o = scene.get::<NavigationObstacle>(id)?;
+            let (scale, rotation, _) = world.to_scale_rotation_translation();
+            let obstacle = Obstacle {
+                centre: world.transform_point3(DVec3::ZERO),
+                half: DVec3::from(o.size.map(f64::from)) * scale.abs() * 0.5,
+                rotation: rotation.normalize(),
+                round: o.shape == ObstacleShape::Round,
+                velocity: DVec3::ZERO,
+                cuts: o.cut_paths,
+            };
+            Some((id, obstacle))
+        })
+        .collect()
 }
 
 /// What colliders' shapes are read from besides the scene: the models Mesh and Convex Colliders
