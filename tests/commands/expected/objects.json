@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 56
+      "version": 57
     },
     {
       "ids": [
@@ -287,6 +287,11 @@
       {
         "label": "Light 2D",
         "name": "light2d",
+        "removable": true
+      },
+      {
+        "label": "Shadow Caster 2D",
+        "name": "shadowCaster2d",
         "removable": true
       },
       {
@@ -556,7 +561,7 @@
             "parent": null
           }
         ],
-        "version": 56
+        "version": 57
       }
     }
   ]

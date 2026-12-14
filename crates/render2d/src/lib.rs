@@ -15,7 +15,17 @@ use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, Light2dRaw, Shared, Stage, VERTEX_ATTRIBUTES, Vertex,
     indices, mesh_key, texture_key, with_common,
 };
-use bayleaf_render::{DrawItem, Frame, MAX_LIGHTS_2D};
+use bayleaf_render::{DrawItem, Frame, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
+use bayleaf_scene::components::Shadows2d;
+
+/// A light's shadows as the sprite shader reads them.
+fn shadow_mode(shadows: Shadows2d) -> f32 {
+    match shadows {
+        Shadows2d::None => 0.0,
+        Shadows2d::Hard => 1.0,
+        Shadows2d::Soft => 2.0,
+    }
+}
 
 /// Makes the 2D path for a renderer: a [`bayleaf_render::path::PathMaker`].
 pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
@@ -84,10 +94,14 @@ impl DrawPath for Path2d {
             *slot = Light2dRaw {
                 place: [light.position.x, light.position.y, light.radius, light.falloff],
                 aim: [light.direction.x, light.direction.y, light.cos_outer, light.cos_inner],
-                radiance: light.radiance.extend(0.0).to_array(),
+                radiance: light.radiance.extend(shadow_mode(light.shadows)).to_array(),
             };
         }
-        globals.lights2d_count = [frame.lights2d.len().min(MAX_LIGHTS_2D) as f32, 0.0, 0.0, 0.0];
+        for (slot, [from, to]) in globals.shadow_edges2d.iter_mut().zip(&frame.shadow_edges2d) {
+            *slot = [from.x, from.y, to.x, to.y];
+        }
+        let edges = frame.shadow_edges2d.len().min(MAX_SHADOW_EDGES_2D);
+        globals.lights2d_count = [frame.lights2d.len().min(MAX_LIGHTS_2D) as f32, edges as f32, 0.0, 0.0];
     }
 
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {

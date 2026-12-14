@@ -807,6 +807,55 @@ fn meshes_pick_a_model_and_sprites_pick_an_image_from_the_project() {
     assert!(harness.query_all_by_label_contains("Warning: cannot read").next().is_some(), "a missing image says so");
 }
 
+#[test]
+fn the_inspector_cuts_a_sprite_in_nine_and_makes_a_collider_2d_one_way() {
+    use bayleaf_engine::scene::components::{Collider2d, Sprite};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Panel", "components": { "sprite": null, "collider2d": null } }), None);
+    harness.run();
+    let id = harness.state().selected.unwrap();
+    for label in ["Slices", "Left", "Right", "Top", "Bottom", "Pixels Per Unit", "Region", "One Way Angle"] {
+        assert!(harness.query_by_label(label).is_some(), "the Inspector shows {label}");
+    }
+    let toggled = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();
+    assert_eq!(toggled(&harness, "Tile"), Some(Toggled::False), "the edges stretch at first");
+    assert_eq!(toggled(&harness, "One Way"), Some(Toggled::False), "solid from every side at first");
+    // By keyboard, as the panel is long: focus each box and press Space.
+    for label in ["Tile", "One Way"] {
+        harness.get_by_role_and_label(Role::CheckBox, label).focus();
+        harness.run();
+        harness.key_press(egui::Key::Space);
+        harness.run();
+    }
+    let scene = harness.state().session.scene();
+    assert!(scene.get::<Sprite>(id).unwrap().slices.tile, "the sprite's edges and middle repeat now");
+    assert!(scene.get::<Collider2d>(id).unwrap().one_way, "the collider is solid from one side now");
+    assert!(harness.state().session.can_undo(), "each change is an undo step, made by a command");
+}
+
+#[test]
+fn a_light_2d_chooses_its_shadows_and_a_shadow_caster_2d_shows_its_card() {
+    use bayleaf_engine::scene::components::{Light2d, Shadows2d};
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "light2d": null } }), None);
+    harness.run();
+    let id = harness.state().selected.unwrap();
+    let shows = |harness: &Harness<'static, Editor>, value: &str| harness.query_all_by_label("Shadows").any(|n| n.value().as_deref() == Some(value));
+    assert!(shows(&harness, "None"), "a choice, none at first");
+    let id_value = json!(id);
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id_value, "component": "shadowCaster2d" }), None);
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Shadow Caster 2D").next().is_some(), "the caster has its card");
+    let mut light = serde_json::to_value(harness.state().session.scene().get::<Light2d>(id).unwrap()).unwrap();
+    light["shadows"] = json!("soft");
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": id_value, "component": "light2d", "value": light }), None);
+    harness.run();
+    assert_eq!(harness.state().session.scene().get::<Light2d>(id).unwrap().shadows, Shadows2d::Soft);
+    assert!(shows(&harness, "Soft"), "the choice shows it");
+}
+
 /// An editor whose project folder is a fresh temporary folder.
 fn project_harness(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-new-{name}-{}", std::process::id()));

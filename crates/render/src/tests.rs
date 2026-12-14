@@ -486,6 +486,39 @@ impl crate::AssetSource for Rocks {
 }
 
 #[test]
+fn shadow_casters_2d_give_their_outline_s_edges_counter_clockwise_once_a_light_casts_shadows() {
+    let mut scene = Scene::new();
+    let caster = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [2, 4]}), [3.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(caster, "shadowCaster2d").unwrap();
+    let round = object(
+        &mut scene,
+        "collider2d",
+        json!({"shape": "circle", "size": [2, 2], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false}),
+        [-3.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    scene.add_component(round, "shadowCaster2d").unwrap();
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let light = |shadows: &str| json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3, "shadows": shadows});
+    let lamp = object(&mut scene, "light2d", light("none"), [0.0; 3], [0.0; 3]);
+    assert!(extract(&scene, camera, OPTIONS).shadow_edges2d.is_empty(), "no light casts shadows, so no edges are sent");
+
+    scene.set_component(lamp, "light2d", light("hard")).unwrap();
+    let edges = extract(&scene, camera, OPTIONS).shadow_edges2d;
+    let area = |edges: &[[Vec2; 2]]| edges.iter().map(|[a, b]| a.perp_dot(*b)).sum::<f32>() * 0.5;
+    let (boxed, circle): (Vec<[Vec2; 2]>, Vec<[Vec2; 2]>) = edges.iter().partition(|[a, _]| a.x > 0.0);
+    assert_eq!(boxed.len(), 4, "the sprite's rectangle, without a collider: {boxed:?}");
+    assert!((area(&boxed) - 8.0).abs() < 1e-3, "counter-clockwise round 2 by 4: {}", area(&boxed));
+    assert!(circle.len() > 8 && area(&circle) > 3.0 && area(&circle) < std::f32::consts::PI, "the collider's circle, many-sided: {}", area(&circle));
+
+    // Mirrored, the outline still goes counter-clockwise.
+    scene.set_component(caster, "transform", json!({"position": [3, 0, 0], "rotation": [0, 0, 0], "scale": [-1, 1, 1]})).unwrap();
+    let edges = extract(&scene, camera, OPTIONS).shadow_edges2d;
+    let boxed: Vec<[Vec2; 2]> = edges.into_iter().filter(|[a, _]| a.x > 0.0).collect();
+    assert!(area(&boxed) > 0.0, "{boxed:?}");
+}
+
+#[test]
 fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     let mut rocks = Rocks::new();
     let mut scene = Scene::new();
@@ -512,4 +545,16 @@ fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     // Seen straight on, distance does not shrink it.
     let flat = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut rocks);
     assert_eq!(level_of(&flat, near), level_of(&flat, far), "in 2D only its size on screen counts");
+}
+
+#[test]
+fn a_sprite_with_a_region_shows_only_that_part_of_its_image() {
+    let mut scene = Scene::new();
+    let whole = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png"}), [0.0; 3], [0.0; 3]);
+    let part = json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png", "region": {"x": 1, "y": 0, "width": 1, "height": 2}});
+    let right = object(&mut scene, "sprite", part, [2.0, 0.0, 0.0], [0.0; 3]);
+    let frame = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut Sheets);
+    let shown = |id: StableId| frame.items.iter().find(|i| i.object == id).unwrap().uv_rect;
+    assert_eq!(shown(whole), crate::WHOLE_IMAGE);
+    assert_eq!(shown(right), [0.5, 0.0, 0.5, 1.0], "the right half of the 2 by 2 image");
 }

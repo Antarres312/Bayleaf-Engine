@@ -661,6 +661,73 @@ fn a_character_2d_stands_walks_along_x_stops_at_a_wall_and_jumps_keeping_its_dep
     }
 }
 
+/// A static 2D ledge 4 wide and 0.2 thick, its top at y = 2, solid from the side `angle` turns
+/// its up to when `one_way`.
+fn ledge_2d(scene: &mut Scene, one_way: bool, angle: f32) -> StableId {
+    let collider = collider_2d(json!({"oneWay": one_way, "oneWayAngle": angle}));
+    object(scene, "Ledge", json!({"collider2d": collider}), [0.0, 1.9, 0.0], [4.0, 0.2, 1.0])
+}
+
+#[test]
+fn bodies_pass_up_through_a_one_way_ledge_and_land_on_its_top() {
+    for precision in [Precision::Single, Precision::Double] {
+        // Thrown up from under it: through a one-way ledge, it falls back onto its top; a plain one
+        // stops it below.
+        for one_way in [true, false] {
+            let mut scene = Scene::new();
+            floor_2d(&mut scene, 0.0);
+            ledge_2d(&mut scene, one_way, 0.0);
+            let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle", "size": [0.5, 0.5]}), 0.25, 0.0);
+            let mut physics = Physics::build(&scene, GRAVITY, precision);
+            physics.step(&mut scene, STEP);
+            assert!(physics.set_velocity(ball, [0.0, 10.0, 0.0]));
+            for _ in 0..180 {
+                physics.step(&mut scene, STEP);
+            }
+            if one_way {
+                assert!((y(&scene, ball) - 2.25).abs() < 0.05, "it went through and rests on the ledge: y = {}", y(&scene, ball));
+            } else {
+                assert!(y(&scene, ball) < 1.0, "a plain ledge stops it from below: y = {}", y(&scene, ball));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_one_way_ledge_is_solid_only_on_the_side_its_angle_turns_to() {
+    // Turned half round, its solid side faces down: a ball dropped on it from above falls through.
+    let mut scene = Scene::new();
+    floor_2d(&mut scene, 0.0);
+    ledge_2d(&mut scene, true, 180.0);
+    let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle", "size": [0.5, 0.5]}), 4.0, 0.0);
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..180 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, ball) - 0.25).abs() < 0.05, "it fell through onto the floor: y = {}", y(&scene, ball));
+}
+
+#[test]
+fn a_character_2d_jumps_up_through_a_one_way_ledge_and_stands_on_it() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        floor_2d(&mut scene, 0.0);
+        ledge_2d(&mut scene, true, 0.0);
+        let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+        let walker = object(&mut scene, "Walker 2D", body, [0.0, 0.6, 0.0], [1.0; 3]);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..30 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!(physics.jump(walker, 9.0), "it stands on the floor first");
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, walker) - 2.5).abs() < 0.1, "it went up through the ledge and stands on it: y = {}", y(&scene, walker));
+        assert!(physics.grounded().contains(&walker));
+    }
+}
+
 #[test]
 fn polygons_and_offset_shapes_rest_where_their_outlines_touch_the_floor() {
     let mut scene = Scene::new();
