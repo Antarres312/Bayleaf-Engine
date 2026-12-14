@@ -271,3 +271,111 @@ fn a_scene_uses_its_terrains_height_map() {
     assert!(uses["uses"].as_array().unwrap().contains(&json!("level-terrain.bterrain")), "{uses}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A grey PNG of `width` by `height` 8-bit pixels, each `value(x, y)`.
+fn grey_png(width: u32, height: u32, value: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    let data: Vec<u8> = (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| value(x, y)).collect();
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+#[test]
+fn importing_a_picture_sets_the_heights_in_one_undo_step_and_a_picture_outside_the_roots_is_refused() {
+    let (registry, mut session, dir, id) = terrain_session("import");
+    // Brighter toward more X.
+    std::fs::write(dir.join("hill.png"), grey_png(16, 4, |x, _| (x * 17) as u8)).unwrap();
+    let done = registry.execute(&mut session, "terrain.import", &json!({"id": id, "path": "hill.png"})).unwrap();
+    assert_eq!(done["resolution"], 65, "the map keeps its samples");
+    assert_eq!(done["picture"], json!([16, 4]));
+    let (low, high) = (height_at(&registry, &mut session, &id, -31.0, 0.0), height_at(&registry, &mut session, &id, 31.0, 0.0));
+    assert!(low < 1.0 && high > 15.0, "from {low} to {high}");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(height_at(&registry, &mut session, &id, 31.0, 0.0), 0.0, "one undo step puts the heights back");
+    assert!(registry.execute(&mut session, "terrain.import", &json!({"id": id, "path": "hill.jpg"})).is_err(), "only PNG pictures");
+
+    let outside = std::env::temp_dir().join(format!("bayleaf-terrain-import-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("hill.png"), grey_png(4, 4, |_, _| 255)).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    let refused = registry.execute(&mut session, "terrain.import", &json!({"id": id, "path": outside.join("hill.png")})).unwrap_err();
+    assert!(refused.to_string().contains("outside the allowed folders"), "{refused}");
+    assert!(registry.execute(&mut session, "terrain.import", &json!({"id": id, "path": "../hill.png"})).is_err());
+    assert_eq!(height_at(&registry, &mut session, &id, 0.0, 0.0), 0.0, "a refused picture changes nothing");
+    std::fs::remove_dir_all(&outside).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_hole_is_cut_and_filled_by_commands_and_kept_in_the_saved_map() {
+    let (registry, mut session, dir, id) = terrain_session("holes");
+    let cut = registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "cutHole", "points": [[0, 0]], "radius": 4, "strength": 1})).unwrap();
+    assert!(cut["changed"].as_u64().unwrap() > 0);
+    let sample =
+        |session: &mut Session, x: f64| registry.execute(session, "terrain.sample", &json!({"id": id, "points": [[x, 0]]})).unwrap()["samples"][0].clone();
+    assert_eq!(sample(&mut session, 0.0)["hole"], json!(true));
+    assert!(sample(&mut session, 0.0)["y"].is_null(), "no ground in the hole");
+    assert_eq!(sample(&mut session, 20.0)["hole"], json!(false));
+    registry.execute(&mut session, "scene.save", &Value::Null).unwrap();
+    registry.execute(&mut session, "scene.open", &json!({"path": dir.join("level.bscene")})).unwrap();
+    assert!(registry.execute(&mut session, "terrain.get", &json!({"id": id})).unwrap()["holes"].as_u64().unwrap() > 0, "the saved map keeps it");
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "fillHole", "points": [[0, 0]], "radius": 6, "strength": 1})).unwrap();
+    assert_eq!(registry.execute(&mut session, "terrain.get", &json!({"id": id})).unwrap()["holes"], 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "physics")]
+#[test]
+fn physics_falls_through_a_terrains_hole_and_stops_at_scattered_things_that_collide() {
+    let (registry, mut session, dir, id) = terrain_session("hole-physics");
+    let ray = |session: &mut Session, origin: [f64; 3], direction: [f64; 3]| {
+        registry.execute(session, "physics.raycast", &json!({"origin": origin, "direction": direction, "distance": 100})).unwrap()
+    };
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": id, "tool": "cutHole", "points": [[0, 0]], "radius": 4, "strength": 1})).unwrap();
+    assert_eq!(ray(&mut session, [0.0, 20.0, 0.0], [0.0, -1.0, 0.0])["hit"], json!(false), "the ray goes through the hole");
+    assert_eq!(ray(&mut session, [20.0, 20.0, 0.0], [0.0, -1.0, 0.0])["hit"], json!(true), "and meets the ground beside it");
+
+    // A Scatter whose painted tree stands at x = 10; its layer collides once it has a radius.
+    let layer = json!({"name": "Trees", "color": [1, 1, 1, 1], "density": 0, "scale": [1, 1], "fade": [100, 200], "maxSlope": 30});
+    let mut scatter = json!({"layers": [layer], "area": [4, 4], "seed": 1, "painted": [[0, 10, 0, 0, 0, 2]]});
+    let made = registry.execute(&mut session, "scene.object.create", &json!({"name": "Trees", "components": {"scatter": scatter}})).unwrap();
+    let trees = made["id"].as_str().unwrap().to_owned();
+    let across = |session: &mut Session| ray(session, [-20.0, 0.5, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(across(&mut session)["hit"], json!(false), "a layer without a collision radius does not collide");
+    scatter["layers"][0]["collisionRadius"] = json!(0.5);
+    registry.execute(&mut session, "scene.component.set", &json!({"id": trees, "component": "scatter", "value": scatter})).unwrap();
+    let hit = across(&mut session);
+    assert_eq!(hit["object"], json!(trees));
+    // Its radius times its size of 2, in front of where it stands.
+    assert!((hit["point"][0].as_f64().unwrap() - 9.0).abs() < 0.05, "{hit}");
+    assert_eq!(ray(&mut session, [-20.0, 2.5, 0.0], [1.0, 0.0, 0.0])["hit"], json!(false), "as tall as the shape at its size, no taller");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn painting_scatter_onto_surfaces_puts_things_on_whatever_is_under_them() {
+    let (registry, mut session, dir, _) = terrain_session("onto");
+    // A slab whose top is at y = 5, and a Scatter elsewhere.
+    let slab = json!({"position": [0, 4.5, 0], "rotation": [0, 0, 0], "scale": [10, 1, 10]});
+    registry
+        .execute(&mut session, "scene.object.create", &json!({"name": "Slab", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}, "transform": slab}}))
+        .unwrap();
+    let made = registry.execute(&mut session, "scene.object.create", &json!({"name": "Rocks", "components": {"scatter": {}}})).unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    let stroke = json!({"id": id, "layer": 0, "points": [[1, 5, 1]], "radius": 2, "count": 10, "onto": "surfaces"});
+    assert_eq!(registry.execute(&mut session, "scatter.paint", &stroke).unwrap()["placed"], 10);
+    let object = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let painted = session.scene().get::<bayleaf_scene::terrain::Scatter>(object).unwrap().painted.clone();
+    assert!(painted.iter().all(|p| (p[2] - 5.0).abs() < 1e-3), "on the slab's top: {painted:?}");
+    // Where nothing is under the brush nothing is placed; onto the ground they stay at the point.
+    let nowhere = json!({"id": id, "layer": 0, "points": [[40, 5, 40]], "radius": 2, "count": 10, "onto": "surfaces"});
+    assert_eq!(registry.execute(&mut session, "scatter.paint", &nowhere).unwrap()["placed"], 0);
+    let ground = json!({"id": id, "layer": 0, "points": [[40, 3, 40]], "radius": 2, "count": 4});
+    assert_eq!(registry.execute(&mut session, "scatter.paint", &ground).unwrap()["placed"], 4);
+    std::fs::remove_dir_all(&dir).ok();
+}

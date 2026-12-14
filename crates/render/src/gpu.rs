@@ -154,8 +154,9 @@ pub struct InstanceRaw {
     color: [f32; 4],
     params: [f32; 4],
     uv_rect: [f32; 4],
-    // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there; z and w:
-    // the distance from the eye where it starts to fade and where it is gone (w 0: it never fades).
+    // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there, or minus
+    // how much the wind sways it when not; z and w: the distance from the eye where it starts to
+    // fade and where it is gone (w 0: it never fades).
     skin: [f32; 4],
 }
 
@@ -169,6 +170,7 @@ impl InstanceRaw {
         };
         let mirrored = bayleaf_core::math::Mat3::from_mat4(item.model).determinant() < 0.0;
         let sides = f32::from(u8::from(!look.double_sided)) + if mirrored { 2.0 } else { 0.0 };
+        let wind = look.wind.max(0.0);
         // A sprite cut in nine has no material of its own: its glow and look carry the cut (its
         // borders, then its pixels per unit and whether it repeats).
         let (glow, look) = match item.sprite.and_then(|s| s.slices) {
@@ -183,7 +185,7 @@ impl InstanceRaw {
             params: [item.metallic, item.roughness, f32::from(u8::from(selected)), f32::from(u8::from(item.unlit))],
             uv_rect: item.uv_rect,
             skin: {
-                let [x, y] = skin.map_or([0.0; 2], |first| [first as f32, 1.0]);
+                let [x, y] = skin.map_or([0.0, -wind], |first| [first as f32, 1.0]);
                 let [start, end] = item.fade.unwrap_or([0.0; 2]);
                 [x, y, start, end]
             },

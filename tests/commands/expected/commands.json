@@ -633,7 +633,7 @@
     "label": "Find Navigation Path",
     "menu": "",
     "shortcut": "",
-    "params": "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
+    "params": "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way (and Navigation Obstacles that cut paths, where they are now) and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
     "prompt": "none",
     "enabled": true
   },
@@ -2229,7 +2229,7 @@
     "label": "Sculpt Terrain",
     "menu": "",
     "shortcut": "",
-    "params": "{id, tool: \"raise\"|\"lower\"|\"smooth\"|\"flatten\", points: [[x, z]] or [[x, y, z]], radius, strength, falloff?: 0 to 1 (0.5 unless given), height?}: applies the brush at each point in turn (world coordinates, at most 4096 points), one undo step for them all. Raise and lower move the middle of the brush by strength world units a point; smooth and flatten pull toward the neighbours' average or toward height (world Y; the ground at the first point unless given) by strength, 0 to 1. Falloff is how much of the radius fades. Returns {changed} (samples changed)",
+    "params": "{id, tool: \"raise\"|\"lower\"|\"smooth\"|\"flatten\"|\"cutHole\"|\"fillHole\", points: [[x, z]] or [[x, y, z]], radius, strength, falloff?: 0 to 1 (0.5 unless given), height?}: applies the brush at each point in turn (world coordinates, at most 4096 points), one undo step for them all. Raise and lower move the middle of the brush by strength world units a point; smooth and flatten pull toward the neighbours' average or toward height (world Y; the ground at the first point unless given) by strength, 0 to 1. cutHole cuts the ground away where the brush reaches at least half way (a hole is not drawn, collided with or scattered on) and fillHole puts it back; strength 0 to 1, unused. Falloff is how much of the radius fades. Returns {changed} (samples changed)",
     "prompt": "none",
     "enabled": true
   },
@@ -2243,11 +2243,20 @@
     "enabled": true
   },
   {
+    "id": "terrain.import",
+    "label": "Import Terrain Heights",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, path}: sets the Terrain's heights from a PNG picture (relative to the project folder), its brightness the height: black at the bottom, white at the top (the Terrain's height). Grey pictures of 8 or 16 bits a sample, or a colour picture's red; the picture's top edge is the terrain's far edge (least Z) and its left edge its least X, stretched to the map's samples. The map keeps its resolution, painted layers and holes; one undo step. Returns {resolution, picture: [width, height]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "terrain.get",
     "label": "Read Terrain",
     "menu": "",
     "shortcut": "",
-    "params": "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest} (lowest and highest in world Y)",
+    "params": "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest, holes} (lowest and highest in world Y; holes the samples cut out)",
     "prompt": "none",
     "enabled": true
   },
@@ -2256,7 +2265,7 @@
     "label": "Read Terrain Heights",
     "menu": "",
     "shortcut": "",
-    "params": "{id, points: [[x, z]]}: the ground under each point (world X and Z), at most 4096: {samples: [{y, weights}]}, y the world height (null past the terrain's edge) and weights each layer's share there by name",
+    "params": "{id, points: [[x, z]]}: the ground under each point (world X and Z), at most 4096: {samples: [{y, weights, hole}]}, y the world height (null past the terrain's edge or over a hole), weights each layer's share there by name, and hole whether the ground is cut away there",
     "prompt": "none",
     "enabled": true
   },
@@ -2265,7 +2274,7 @@
     "label": "Paint Scatter",
     "menu": "",
     "shortcut": "",
-    "params": "{id, layer: n | name, points: [[x, y, z]], radius, count?: n, erase?: bool}: places count (5 unless given, at most 1000) of the Scatter's layer at random within radius of each point (world coordinates), on the object's Terrain when it has one, else at the point's height; with erase, takes away that layer's painted ones within radius instead (layer null: every layer's). Returns {placed} or {erased}",
+    "params": "{id, layer: n | name, points: [[x, y, z]], radius, count?: n, erase?: bool, onto?: \"ground\"|\"surfaces\"}: places count (5 unless given, at most 1000) of the Scatter's layer at random within radius of each point (world coordinates). Onto the ground (unless given): on the object's Terrain when it has one, else at the point's height. Onto surfaces: each dropped along the object's down axis onto whatever is under it within radius above and below the point, a Terrain or any object's Mesh (its model's triangles), and left out where nothing is. With erase, takes away that layer's painted ones within radius instead (layer null: every layer's). Returns {placed} or {erased}",
     "prompt": "none",
     "enabled": true
   },

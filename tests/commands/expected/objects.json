@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 57
+      "version": 59
     },
     {
       "ids": [
@@ -405,6 +405,11 @@
         "removable": true
       },
       {
+        "label": "Navigation Obstacle",
+        "name": "navigationObstacle",
+        "removable": true
+      },
+      {
         "label": "Terrain",
         "name": "terrain",
         "removable": true
@@ -561,7 +566,7 @@
             "parent": null
           }
         ],
-        "version": 57
+        "version": 59
       }
     }
   ]

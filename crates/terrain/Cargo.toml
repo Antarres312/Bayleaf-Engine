@@ -12,6 +12,8 @@ bayleaf-core = { workspace = true }
 bayleaf-scene = { workspace = true }
 bayleaf-assets = { workspace = true }
 bayleaf-render = { workspace = true }
+# Heights imported from PNG pictures, 16 bits a sample kept.
+png = { workspace = true }
 
 [lints]
 workspace = true

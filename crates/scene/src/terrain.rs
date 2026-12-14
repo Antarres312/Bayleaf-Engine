@@ -33,6 +33,10 @@ pub struct TerrainLayer {
     /// 0 for a mirror finish, 1 for fully rough.
     #[serde(default = "rough")]
     pub roughness: f32,
+    /// A normal map (PNG or JPEG, relative to the project folder) giving the layer's surface its
+    /// small bumps, repeated as the image is; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub normal: String,
 }
 
 fn rough() -> f32 {
@@ -41,7 +45,7 @@ fn rough() -> f32 {
 
 impl TerrainLayer {
     pub fn new(name: &str, color: [f32; 4]) -> Self {
-        Self { name: name.to_owned(), image: String::new(), color, tiling: 4.0, roughness: rough() }
+        Self { name: name.to_owned(), image: String::new(), color, tiling: 4.0, roughness: rough(), normal: String::new() }
     }
 }
 
@@ -112,6 +116,7 @@ impl SceneComponent for Terrain {
                 return Err("a layer's name is at most 128 bytes".to_owned());
             }
             file_field("image", &layer.image, &["png", "jpg", "jpeg"])?;
+            file_field("normal", &layer.normal, &["png", "jpg", "jpeg"])?;
             if !layer.color.iter().all(|c| (0.0..=1.0).contains(c)) {
                 return Err("a layer's colour values must be between 0 and 1".to_owned());
             }
@@ -155,6 +160,26 @@ pub struct ScatterLayer {
     /// empty for anywhere.
     #[serde(default)]
     pub on_layer: String,
+    /// How far the wind sways them: their tops move about this share of their height (0 to 1);
+    /// 0 keeps them still. Still pictures (time 0) show them at rest.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wind: f32,
+    /// From how far away (world units) each is drawn as a flat card standing upright and turned
+    /// to the camera, cheaper than its model; 0 never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub card_distance: f32,
+    /// A picture (PNG or JPEG, relative to the project folder) the card shows, its see-through
+    /// parts left out; empty for a card of the layer's colour.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub card_image: String,
+    /// With 3D physics, each stands as a fixed upright cylinder of this radius at size 1 (world
+    /// units), as tall as its model; 0 for none. Built when physics starts, like a Terrain's ground.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub collision_radius: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl ScatterLayer {
@@ -170,6 +195,10 @@ impl ScatterLayer {
             max_slope: 35.0,
             follow_slope: false,
             on_layer: String::new(),
+            wind: 0.0,
+            card_distance: 0.0,
+            card_image: String::new(),
+            collision_radius: 0.0,
         }
     }
 }
@@ -232,6 +261,16 @@ impl SceneComponent for Scatter {
             }
             if !(layer.max_slope.is_finite() && (0.0..=90.0).contains(&layer.max_slope)) {
                 return Err("a layer's steepest slope must be between 0 and 90 degrees".to_owned());
+            }
+            if !(0.0..=1.0).contains(&layer.wind) {
+                return Err("a layer's wind must be between 0 and 1".to_owned());
+            }
+            if !(0.0..=100_000.0).contains(&layer.card_distance) {
+                return Err("a layer's card distance must be between 0 and 100000".to_owned());
+            }
+            file_field("cardImage", &layer.card_image, &["png", "jpg", "jpeg"])?;
+            if !(0.0..=1000.0).contains(&layer.collision_radius) {
+                return Err("a layer's collision radius must be between 0 and 1000".to_owned());
             }
         }
         if self.painted.len() > MAX_PAINTED {

@@ -91,7 +91,7 @@ fn a_map_reads_back_as_written_and_broken_files_are_refused() {
     longer.push(0);
     assert!(HeightMap::from_bytes(&longer).is_err());
     let mut newer = bytes.clone();
-    newer[4] = 2;
+    newer[4] = crate::VERSION as u8 + 1;
     assert!(HeightMap::from_bytes(&newer).unwrap_err().contains("version"));
     let mut tall = bytes;
     tall[16..20].copy_from_slice(&2.0f32.to_le_bytes());
