@@ -550,3 +550,33 @@ fn agents_step_aside_for_an_obstacle_coming_at_them() {
     assert!(nearest > 0.7, "it kept clear of the cart (nearest {nearest})");
     assert_eq!(crowd.agents[&1].status, Status::Arrived);
 }
+
+#[test]
+fn an_agent_whose_body_something_else_moves_goes_on_from_where_the_body_is() {
+    let grid = baked(floor_20(), &settings());
+    let grids = std::slice::from_ref(&grid);
+    let params = AgentParams { speed: 3.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let (from, to) = (DVec3::new(0.0, 0.0, -6.0), DVec3::new(0.0, 0.0, 6.0));
+    // A body that follows the velocity the agent wants, slowly, while a wind pushes it sideways.
+    let run = |told: bool| {
+        let mut crowd = Crowd::new();
+        crowd.place(1u32, params, from);
+        assert!(crowd.move_to(1, to, grids, &[]));
+        let mut body = from;
+        for _ in 0..(12 * 60) {
+            if told {
+                crowd.moved_to(1, body);
+            }
+            crowd.step(grids, 1.0 / 60.0);
+            if crowd.agents[&1].status == Status::Arrived {
+                break;
+            }
+            body += (crowd.agents[&1].velocity * 0.8 + DVec3::new(0.6, 0.0, 0.0)) / 60.0;
+        }
+        (body, crowd.agents[&1].status)
+    };
+    let (body, status) = run(true);
+    assert!(DVec2::new(body.x - to.x, body.z - to.z).length() < 0.5, "the body was brought to the point: {body} ({status:?})");
+    let (adrift, _) = run(false);
+    assert!(adrift.distance(to) > body.distance(to) + 1.0, "untold, the agent goes on as if the body were where it put it: {adrift}");
+}

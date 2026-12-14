@@ -321,17 +321,38 @@ mod imp {
         let Some(mut runtime) = session.play.as_mut().and_then(|p| p.navigation.take()) else { return };
         sync_agents(&session.scene, &mut runtime);
         sync_obstacles(&session.scene, &mut runtime, f64::from(dt));
+        // Agents whose objects physics moves go on from where physics left them.
+        let movers: std::collections::HashMap<StableId, Mover> = runtime.crowd.agents.keys().map(|id| (*id, mover(session, *id))).collect();
+        for (id, how) in &movers {
+            if *how != Mover::Placed
+                && let Some(world) = session.scene.world_matrix(*id)
+            {
+                runtime.crowd.moved_to(*id, world.transform_point3(DVec3::ZERO));
+            }
+        }
         // A door that shut (or a link turned off or moved) under an agent on its way: a new way.
         let links = gather::links(&session.scene);
         runtime.crowd.reroute(&runtime.grids, &links);
-        let before: Vec<(StableId, DVec3)> = runtime.crowd.agents.iter().map(|(id, a)| (*id, a.position)).collect();
+        let before: Vec<(StableId, DVec3, bool)> = runtime.crowd.agents.iter().map(|(id, a)| (*id, a.position, a.status == Status::Moving)).collect();
         runtime.crowd.step(&runtime.grids, f64::from(dt));
         let flat = runtime.grids.first().is_some_and(|g| g.flat);
-        for (id, was) in before {
+        for (id, was, was_moving) in before {
             let Some(agent) = runtime.crowd.agents.get(&id) else { continue };
-            if agent.position.distance_squared(was) > 1e-12 {
-                let facing = session.scene.get::<NavigationAgent>(id).filter(|a| a.face_movement && !flat).and_then(|_| gather::facing(agent.velocity));
-                place(&mut session.scene, id, agent.position, facing);
+            let facing = || session.scene.get::<NavigationAgent>(id).filter(|a| a.face_movement && !flat).and_then(|_| gather::facing(agent.velocity));
+            match movers.get(&id).copied().unwrap_or(Mover::Placed) {
+                Mover::Placed => {
+                    if agent.position.distance_squared(was) > 1e-12 {
+                        let facing = facing();
+                        place(&mut session.scene, id, agent.position, facing);
+                    }
+                }
+                how => {
+                    // Driven while on its way, and once more as it stops; else physics has it.
+                    if agent.status == Status::Moving || was_moving || agent.is_crossing() {
+                        let facing = if how == Mover::Character { facing() } else { None };
+                        drive(session, id, how, agent, flat, facing);
+                    }
+                }
             }
         }
         tell_scripts(session, &runtime, links);
@@ -351,6 +372,69 @@ mod imp {
         }
         runtime.crowd.agents.retain(|id, _| seen.binary_search(id).is_ok() || seen.contains(id));
         runtime.speeds.retain(|id, _| runtime.crowd.agents.contains_key(id));
+    }
+
+    /// What moves an agent's object: the agent itself (it is put where the agent goes), or physics
+    /// following the velocity the agent wants (a Character walks at it, a dynamic body is given it).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mover {
+        Placed,
+        Character,
+        Body,
+    }
+
+    fn mover(session: &Session, id: StableId) -> Mover {
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
+        if let Some(physics) = session.play.as_ref().and_then(|p| p.physics.as_ref()) {
+            use bayleaf_scene::components::{BodyKind, RigidBody, RigidBody2d};
+            if physics.is_character(id) {
+                return Mover::Character;
+            }
+            let dynamic = session.scene.get::<RigidBody>(id).is_some_and(|b| b.kind == BodyKind::Dynamic)
+                || session.scene.get::<RigidBody2d>(id).is_some_and(|b| b.kind == BodyKind::Dynamic);
+            if dynamic && physics.velocity(id).is_some() {
+                return Mover::Body;
+            }
+        }
+        let _ = (session, id);
+        Mover::Placed
+    }
+
+    /// Hands the velocity the agent wants to physics: a Character walks at it, a dynamic body takes
+    /// it across the ground (keeping its own speed up and down; flat, along Z). Crossing a link, the
+    /// body is put where the crossing has it.
+    fn drive(session: &mut Session, id: StableId, how: Mover, agent: &bayleaf_navigation::crowd::Agent, flat: bool, facing: Option<f64>) {
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
+        {
+            let world = session.scene.world_matrix(id);
+            let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut()) else { return };
+            if agent.is_crossing() {
+                if let Some(world) = world {
+                    let (scale, rotation, _) = world.to_scale_rotation_translation();
+                    physics.teleport(id, bayleaf_core::math::DMat4::from_scale_rotation_translation(scale, rotation, agent.position));
+                }
+                return;
+            }
+            // Arrived or stopped, it comes to a halt: the agent's own slowing ends with the move.
+            let v = if agent.status == Status::Moving { agent.velocity.as_vec3() } else { bayleaf_core::math::Vec3::ZERO };
+            match how {
+                Mover::Character => {
+                    physics.walk(id, v.to_array());
+                }
+                Mover::Body => {
+                    let now = physics.velocity(id).unwrap_or([0.0; 3]);
+                    physics.set_velocity(id, if flat { [v.x, v.y, now[2]] } else { [v.x, now[1], v.z] });
+                }
+                Mover::Placed => {}
+            }
+            if let Some(yaw) = facing
+                && let Some(mut t) = session.scene.get::<Transform>(id).cloned()
+            {
+                t.rotation[1] = yaw as f32;
+                let _ = session.scene.set(id, t);
+            }
+        }
+        let _ = (session, id, how, agent, flat, facing);
     }
 
     /// Tells the crowd where the Navigation Obstacles are now and how fast they go.

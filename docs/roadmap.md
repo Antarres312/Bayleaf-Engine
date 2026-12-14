@@ -490,9 +490,11 @@ What a larger 3D scene needs to stay fast and look finished.
   stand still: agents step aside as it comes, and while it cuts paths the cells under it, grown by
   the agents' radius, are left out of the paths found and walked wherever it is now, without baking
   again; an agent whose way ahead it closes finds a new one (at most four times a second). Baking
-  leaves its object's colliders out. Still to come: paths across several areas joined at their
-  edges; 2D navigation for platformers (jumps between ledges); agents moved by physics bodies and
-  Characters.)
+  leaves its object's colliders out. An agent on a Character, a Character 2D or a dynamic body is
+  moved by physics: the agent gives the velocity it wants, the Character walks at it (a body takes
+  it across the ground, keeping its own speed up and down), the agent goes on each step from where
+  physics left the object, and it is carried across links. Still to come: paths across several
+  areas joined at their edges; 2D navigation for platformers (jumps between ledges).)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain

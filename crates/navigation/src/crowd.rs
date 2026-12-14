@@ -111,6 +111,11 @@ impl Agent {
         }
     }
 
+    /// Whether it is crossing a link now.
+    pub fn is_crossing(&self) -> bool {
+        self.crossing.is_some()
+    }
+
     /// The corners left to go, from where it is.
     pub fn remaining(&self) -> Vec<DVec3> {
         std::iter::once(self.position).chain(self.path.iter().skip(self.next).map(|w| w.position)).collect()
@@ -185,6 +190,18 @@ impl<K: Ord + Copy> Crowd<K> {
         let agent = self.agents.entry(key).or_insert_with(|| Agent::new(params, position));
         agent.params = params;
         if agent.status != Status::Moving && agent.crossing.is_none() {
+            agent.position = position;
+        }
+    }
+
+    /// Where an agent whose object something else moves (physics, following the velocity the agent
+    /// wants) is now: it goes on from there. One crossing a link is carried across by the crowd and
+    /// keeps its place on the crossing.
+    pub fn moved_to(&mut self, key: K, position: DVec3) {
+        if let Some(agent) = self.agents.get_mut(&key)
+            && agent.crossing.is_none()
+            && position.is_finite()
+        {
             agent.position = position;
         }
     }
