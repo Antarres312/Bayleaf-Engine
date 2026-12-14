@@ -402,13 +402,15 @@ impl Look {
     pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0 };
 }
 
-/// Where a sprite draws among the others (see the Sprite component).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where a sprite draws among the others (see the Sprite component), and how its image is cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpriteOrder {
     pub layer: i32,
     pub order: i32,
     /// Over the 3D scene instead of in it.
     pub overlay: bool,
+    /// Its image cut in nine; `None` stretches the whole image.
+    pub slices: Option<bayleaf_scene::components::Slices>,
 }
 
 /// Where a skinned model's vertices go: the matrix each of its bindings moves them by (see
@@ -447,7 +449,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         look: Look::PLAIN,
         uv_rect: WHOLE_IMAGE,
         skin: None,
-        sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
+        sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, slices: None }),
         fade: None,
     };
     for &[x, y, tile] in &map.cells {
@@ -1111,7 +1113,12 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 look: Look::PLAIN,
                 uv_rect,
                 skin: None,
-                sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
+                sprite: Some(SpriteOrder {
+                    layer: sprite.layer,
+                    order: sprite.order,
+                    overlay: sprite.overlay,
+                    slices: sprite.slices.cut().then_some(sprite.slices),
+                }),
                 fade: None,
             });
         }

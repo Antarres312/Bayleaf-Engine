@@ -591,6 +591,54 @@ pub struct Sprite {
     /// Drawn over the 3D scene instead of in it: no 3D object hides it.
     #[serde(default)]
     pub overlay: bool,
+    /// Cut in nine (version 57): its image's corners keep their size, its edges and middle
+    /// stretch or repeat to fill it, as for frames and panels.
+    #[serde(default)]
+    pub slices: Slices,
+}
+
+/// How a sprite's image is cut in nine: borders of the image that keep their size at each side,
+/// and between them edges and a middle that stretch or repeat. Borders that would not fit shrink
+/// alike.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Slices {
+    /// The borders, in pixels of the image (of the part a sheet's frame shows); all 0: not cut.
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    /// How many of the image's pixels make one scene unit in the borders.
+    pub pixels_per_unit: f32,
+    /// The edges and middle repeat at their own size instead of stretching.
+    pub tile: bool,
+}
+
+/// Widest border of a sprite's cut, in image pixels.
+pub const MAX_SLICE: f32 = 16_384.0;
+
+impl Default for Slices {
+    fn default() -> Self {
+        Self { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, pixels_per_unit: 100.0, tile: false }
+    }
+}
+
+impl Slices {
+    /// Whether the image is cut: some border is wider than 0.
+    pub fn cut(&self) -> bool {
+        [self.left, self.right, self.top, self.bottom].iter().any(|b| *b > 0.0)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if ![self.left, self.right, self.top, self.bottom].iter().all(|b| b.is_finite() && (0.0..=MAX_SLICE).contains(b)) {
+            return Err(format!("slices must be between 0 and {MAX_SLICE} pixels"));
+        }
+        if self.pixels_per_unit.is_finite() && self.pixels_per_unit > 0.0 && self.pixels_per_unit <= 100_000.0 {
+            Ok(())
+        } else {
+            Err("slices' pixelsPerUnit must be more than 0 and at most 100000".to_owned())
+        }
+    }
 }
 
 /// Most a sprite's layer and order go from 0, either way.
@@ -598,7 +646,16 @@ pub const MAX_SPRITE_ORDER: i32 = 32_767;
 
 impl Default for Sprite {
     fn default() -> Self {
-        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new(), normal: String::new(), layer: 0, order: 0, overlay: false }
+        Self {
+            color: [1.0, 1.0, 1.0, 1.0],
+            size: [1.0, 1.0],
+            image: String::new(),
+            normal: String::new(),
+            layer: 0,
+            order: 0,
+            overlay: false,
+            slices: Slices::default(),
+        }
     }
 }
 
@@ -615,6 +672,7 @@ impl SceneComponent for Sprite {
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
+        self.slices.validate()?;
         if self.size.iter().all(|s| s.is_finite() && *s > 0.0) { Ok(()) } else { Err("size must be greater than 0".to_owned()) }
     }
 }

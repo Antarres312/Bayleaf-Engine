@@ -167,10 +167,16 @@ impl InstanceRaw {
         };
         let mirrored = bayleaf_core::math::Mat3::from_mat4(item.model).determinant() < 0.0;
         let sides = f32::from(u8::from(!look.double_sided)) + if mirrored { 2.0 } else { 0.0 };
+        // A sprite cut in nine has no material of its own: its glow and look carry the cut (its
+        // borders, then its pixels per unit and whether it repeats).
+        let (glow, look) = match item.sprite.and_then(|s| s.slices) {
+            Some(s) => ([s.left, s.right, s.top, s.bottom], [s.pixels_per_unit, f32::from(u8::from(s.tile)), 0.0, 0.0]),
+            None => (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides]),
+        };
         Self {
             model: item.model.to_cols_array_2d(),
-            glow: look.emissive.extend(look.occlusion).to_array(),
-            look: [f32::from(look.second_uvs), look.uv_rotation, alpha, sides],
+            glow,
+            look,
             color: item.color.to_array(),
             params: [item.metallic, item.roughness, f32::from(u8::from(selected)), f32::from(u8::from(item.unlit))],
             uv_rect: item.uv_rect,

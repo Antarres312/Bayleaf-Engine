@@ -231,11 +231,13 @@ fn older_meshes_and_scatter_layers_get_their_shape_s_file_as_their_model() {
 fn version_55_2d_objects_load_with_the_settings_57_added_left_off() {
     let v55 = json!({"format": "bayleaf.scene", "version": 55, "objects": [{"id": "00000000000000000000000000000001", "parent": null, "components": {
         "collider2d": {"shape": "box", "size": [1, 1], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false},
+        "sprite": {"color": [1, 1, 1, 1], "size": [2, 1], "image": "panel.png"},
     }}]});
     let scene = Scene::from_doc(&serde_json::from_value(v55).unwrap()).unwrap();
     let id = scene.children(None)[0];
     let collider = scene.get::<crate::components::Collider2d>(id).unwrap();
     assert!(!collider.one_way, "solid from every side, as before");
+    assert!(!scene.get::<crate::components::Sprite>(id).unwrap().slices.cut(), "the whole image stretched, as before");
 }
 
 #[test]

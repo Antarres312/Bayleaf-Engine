@@ -498,6 +498,13 @@ What a larger 3D scene needs to stay fast and look finished.
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
+  (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels
+  (left, right, top and bottom, of the part a sheet's frame shows), and how many of its pixels make a
+  scene unit there; the corners keep that size however the sprite is sized or scaled, and the edges
+  and middle stretch between them, or with Tile repeat at their own size. Borders wider than the
+  sprite shrink alike. The 2D path cuts the image in the sprite shader, so a cut sprite is still one
+  quad and draws in the same call as other sprites of its image. Still to come: game interfaces'
+  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.)
 
 ## M16 Gameplay systems
 

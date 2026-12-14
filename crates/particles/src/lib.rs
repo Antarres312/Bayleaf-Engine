@@ -493,7 +493,7 @@ impl Particles {
             let image = if e.image.is_empty() { Some(soft_dot()) } else { assets.image(&e.image) };
             let material = Some(e.material.as_str()).filter(|m| !m.is_empty()).and_then(|m| assets.material(m));
             let frames = (e.flipbook_columns.max(1), e.flipbook_rows.max(1));
-            let sprite = as_sprites.then_some(SpriteOrder { layer: e.layer, order: e.order, overlay: false });
+            let sprite = as_sprites.then_some(SpriteOrder { layer: e.layer, order: e.order, overlay: false, slices: None });
             // On the GPU, drawn there; only a game drawing them as sprites draws them from here.
             let moved;
             let particles = match emitter.ring.as_ref().filter(|_| e.runs_on_gpu()) {

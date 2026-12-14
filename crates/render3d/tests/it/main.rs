@@ -1311,6 +1311,65 @@ fn sprites_draw_by_layer_and_order_and_an_overlay_shows_over_3d_shapes() {
     }
 }
 
+/// A folder with `frame.png`, 4 by 3 pixels read sharp: red corners, green edges between them,
+/// and a middle row of blue then yellow.
+fn frame_image(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-frame-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (r, g, b, y) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]);
+    let rows: [[[u8; 4]; 4]; 3] = [[r, g, g, r], [g, b, y, g], [r, g, g, r]];
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 4, 3);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(rows.as_flattened().as_flattened()).unwrap();
+    }
+    std::fs::write(dir.join("frame.png"), bytes).unwrap();
+    let sharp = json!({"format": "bayleaf.import", "version": 3, "image": {"mipmaps": false, "sharp": true}});
+    std::fs::write(dir.join("frame.png.bimport"), sharp.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn a_sprite_cut_in_nine_keeps_its_corners_and_stretches_or_repeats_the_rest() {
+    let Some(gpu) = gpu() else { return };
+    let dir = frame_image("slices");
+    // A sprite 10 by 6 units over the flat view of a 12 unit square, its borders 1 pixel a unit.
+    let camera = CameraView::flat(DVec3::ZERO, 6.0, 1.0);
+    let colour = |slices: serde_json::Value, x: f64, y: f64| {
+        let mut scene = Scene::new();
+        let sprite = json!({"color": [1, 1, 1, 1], "size": [10, 6], "image": "frame.png", "slices": slices});
+        object(&mut scene, "sprite", sprite, [0.0; 3], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let (px, py) = camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+        image.pixel(px, py).unwrap()
+    };
+    let cut = |tile: bool| json!({"left": 1, "right": 1, "top": 1, "bottom": 1, "pixelsPerUnit": 1, "tile": tile});
+    let whole = json!({"left": 0, "right": 0, "top": 0, "bottom": 0, "pixelsPerUnit": 1, "tile": false});
+    let is = |p: [u8; 4], want: [bool; 3]| (0..3).all(|c| (p[c] > 150) == want[c]);
+    let (red, green, blue, yellow) = ([true, false, false], [false, true, false], [false, false, true], [true, true, false]);
+
+    // A unit in from the sprite's left: the cut keeps the 1 pixel border a unit wide, so its left
+    // edge is passed; the whole image stretched still shows its first column there (2.5 units wide).
+    let stretched = colour(cut(false), -3.5, 0.0);
+    assert!(is(stretched, blue), "past the left edge, the middle: {stretched:?}");
+    let uncut = colour(whole, -3.5, 0.0);
+    assert!(is(uncut, green), "the whole image stretched: still the left column: {uncut:?}");
+    let corner = colour(cut(false), 4.6, 2.6);
+    assert!(is(corner, red), "the top right corner keeps its unit: {corner:?}");
+    let edge = colour(cut(false), 0.5, -2.6);
+    assert!(is(edge, green), "the bottom edge between the corners: {edge:?}");
+
+    // The middle's two columns stretch over its 8 units, or repeat every 2.
+    let (stretched, repeated) = (colour(cut(false), -2.5, 0.0), colour(cut(true), -2.5, 0.0));
+    assert!(is(stretched, blue), "stretched, still the middle's first column: {stretched:?}");
+    assert!(is(repeated, yellow), "repeated, its second column: {repeated:?}");
+    let again = colour(cut(true), -1.5, 0.0);
+    assert!(is(again, blue), "and then its first again: {again:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     let dir = asset_folder("follow");
