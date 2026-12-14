@@ -6565,6 +6565,33 @@ fn press_by_keyboard(harness: &mut Harness<'static, Editor>, label: &str) {
     harness.run_steps(2);
 }
 
+/// A whole-number field changes from the keyboard and from a screen reader, by whole steps, though
+/// it drags slower than one unit a point.
+#[test]
+fn a_whole_number_field_steps_by_one_on_the_arrow_keys_and_a_screen_readers_increment() {
+    let (mut harness, dir) = project_harness("whole-number");
+    let editor = harness.state_mut();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 33, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.dispatch("scene.component.add", &json!({ "id": id, "component": "scatter" }), None).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    let start = harness.state().terrain_brush.count;
+    harness.get_by_label("A Dab Places").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    assert_eq!(harness.state().terrain_brush.count, start + 1, "Up adds one");
+    harness.key_press(egui::Key::ArrowDown);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(2);
+    assert_eq!(harness.state().terrain_brush.count, start - 1, "Down takes one away each time");
+    harness.get_by_label("A Dab Places").increment_accesskit();
+    harness.run_steps(2);
+    assert_eq!(harness.state().terrain_brush.count, start, "a screen reader's Increment adds one");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn the_terrain_and_scatter_cards_work_at_the_objects_middle_and_say_what_really_happened() {
     let (mut harness, dir) = project_harness("terrain-middle");

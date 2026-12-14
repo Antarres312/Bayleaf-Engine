@@ -402,7 +402,7 @@ pub(crate) fn scatter_card(ui: &mut egui::Ui, card: &mut ScatterCard) -> Option<
     });
     ui.horizontal(|ui| {
         let text = ui.label(tl("A Dab Places"));
-        ui.add(egui::DragValue::new(&mut brush.count).range(1..=50)).labelled_by(text.id).on_hover_text(tl("How many one dab of the brush places"));
+        ui.add(crate::number::whole(&mut brush.count, |d| d.range(1..=50))).labelled_by(text.id).on_hover_text(tl("How many one dab of the brush places"));
     });
     shape_rows(ui, brush, false);
     ui.horizontal_wrapped(|ui| {

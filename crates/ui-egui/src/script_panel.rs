@@ -189,7 +189,7 @@ pub(crate) fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, n
         }
         VariableType::WholeNumber => {
             let mut v = start.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
-            let field = ui.add_sized(field_size(ui, 1), egui::DragValue::new(&mut v).speed(0.1)).wrap_drag();
+            let field = ui.add_sized(field_size(ui, 1), crate::number::whole(&mut v, |d| d.speed(0.1))).wrap_drag();
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(v))
         }
@@ -1056,7 +1056,9 @@ fn show_when(ui: &mut egui::Ui, t: &Tokens, graph: &Graph, property: &bayleaf_en
                 let mut number = value.as_f64().unwrap_or(0.0);
                 let whole = other.ty == VariableType::WholeNumber;
                 if ui
-                    .add(egui::DragValue::new(&mut number).speed(if whole { 0.1 } else { 0.05 }).max_decimals(if whole { 0 } else { 3 }))
+                    .add(crate::number::stepped(&mut number, if whole { 1.0 } else { 0.05 }, |d| {
+                        d.speed(if whole { 0.1 } else { 0.05 }).max_decimals(if whole { 0 } else { 3 })
+                    }))
                     .wrap_drag()
                     .labelled_by(label)
                     .changed()
