@@ -49,7 +49,7 @@
         "effectsArea": {"postProcessing": "post/cave.bpost", "size": [4, 3, 8], "fadeDistance": 1.5, "strength": 0.75, "priority": -2},
         "bakedLightArea": {"size": [6, 3, 6], "spacing": 1.5, "bounces": 3, "rays": 64, "baked": "scenes/cave light.bbake"},
         "decal": {"image": "ui/marker.png", "color": [0.4, 0.3, 0.2, 0.9], "size": [2, 1, 0.5], "roughness": 0.6},
-        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true, "slices": {"left": 4, "right": 4, "top": 6, "bottom": 2, "pixelsPerUnit": 16, "tile": true}, "region": {"x": 1, "y": 2, "width": 30, "height": 20}},
+        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true, "slices": {"left": 4, "right": 4, "top": 6, "bottom": 2, "pixelsPerUnit": 16, "tile": true}, "region": {"x": 1, "y": 2, "width": 30, "height": 20}, "material": "materials/glow.bmaterial"},
         "shadowCaster2d": {},
         "tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [0.5, 0.5], "color": [1, 1, 1, 1], "layer": -1, "order": 3, "cells": [[-2, -1, 4], [0, -1, 5], [1, 0, 0]]},
         "spriteAnimation": {"sheet": "tiles/hero.btileset", "clips": [{"name": "Walk", "frames": [0, 1, 2, 1], "rate": 8, "events": [{"frame": 1, "event": "step"}]}, {"name": "Idle", "frames": [3], "rate": 1}], "clip": "Walk", "playing": true, "looping": false, "speed": 1.5, "states": "hero.banim"}
@@ -91,9 +91,10 @@
         "navigationArea": {"size": [30, 8, 30], "flat": false, "agentRadius": 0.5, "agentHeight": 2, "maxSlope": 35, "stepHeight": 0.3, "cellSize": 0.25, "baked": "scenes/main navigation.bnav"},
         "navigationAgent": {"speed": 4, "acceleration": 10, "radius": 0.5, "stoppingDistance": 0.2, "avoidOthers": false, "faceMovement": true},
         "navigationLink": {"kind": "door", "end": [0, 0.5, -3], "bothWays": false, "open": true},
-        "spline": {"points": [{"position": [0, 0, 0], "in": [-1, 0, 0], "out": [1, 0.5, 0]}, {"position": [4, 1e-7, -2.5], "in": [0, 0, 1], "out": [0, 0, -1]}], "closed": true},
+        "spline": {"points": [{"position": [0, 0, 0], "in": [-1, 0, 0], "out": [1, 0.5, 0], "mode": "free", "roll": 15}, {"position": [4, 1e-7, -2.5], "in": [0, 0, 1], "out": [0, 0, -1], "mode": "corner"}], "closed": true},
         "followSpline": {"spline": "Effects", "speed": -3.5, "start": 2, "repeat": "backAndForth", "facing": "flat"},
         "spreadAlongSpline": {"spline": "", "model": "models/post.glb", "prefab": "prefabs/door.bprefab", "color": [1, 0.5, 0, 1], "spacing": 0.5, "start": 1, "align": false, "scale": 2},
+        "bendAlongSpline": {"spline": "Effects", "model": "models/rail.glb", "material": "materials/steel.bmaterial", "color": [0.5, 0.5, 0.6, 1], "fit": "stretch", "scale": [0.5, 2], "collides": true},
         "particleEmitter": {
           "playing": true, "looping": true, "duration": 5, "rate": 10, "burst": 3, "maxParticles": 500, "shape": "surface", "radius": 0.2, "angle": 25,
           "boxSize": [1, 1, 1], "lifetime": [1.5, 2.5], "speed": [1, 2], "gravity": 0.000001, "drag": 0, "startSize": 0.2, "middleSize": 0.25, "endSize": 0.1,

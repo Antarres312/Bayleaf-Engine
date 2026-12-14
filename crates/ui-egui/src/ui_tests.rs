@@ -6990,6 +6990,52 @@ fn the_spline_card_chooses_adds_and_removes_points_by_keyboard_and_reads_out_wha
 }
 
 #[test]
+fn the_spline_card_sets_a_points_handles_and_roll_by_keyboard_and_reads_out_a_refused_snap() {
+    use bayleaf_engine::scene::spline::{HandleMode, Spline};
+    let mut harness = harness();
+    let id = spline_object(&mut harness);
+    let point = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Spline>(id).unwrap().points[1];
+    // Without a chosen point the last one's rows show; Corner points its handles at its neighbour.
+    press_by_keyboard(&mut harness, "Corner");
+    let corner = point(&harness);
+    assert_eq!(corner.mode, HandleMode::Corner, "({})", harness.state().status);
+    assert!(corner.in_handle[0] < -1.0 && corner.out_handle == [0.0; 3], "toward the point before it, none past the end: {corner:?}");
+    assert!(harness.query_by_label_contains("Point 2: Corner").is_some(), "what happened is read out");
+
+    harness.get_by_label("Roll").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    assert!(point(&harness).roll > 0.0, "the arrow keys roll the point: {:?}", point(&harness));
+
+    // Nothing below the spline: the refusal is read out on the card and nothing moves.
+    let before = harness.state().session.scene().get::<Spline>(id).cloned();
+    press_by_keyboard(&mut harness, "Snap to Ground");
+    assert_eq!(harness.state().session.scene().get::<Spline>(id).cloned(), before);
+    let said = harness.state().spline.said.clone();
+    assert!(!said.is_empty() && !said.contains("dropped"), "why it could not is read out: {said}");
+}
+
+#[test]
+fn a_spreads_copies_turn_into_child_objects_from_its_card_by_keyboard() {
+    let mut harness = harness();
+    let path = spline_object(&mut harness);
+    let editor = harness.state_mut();
+    let spread = json!({ "spline": "Path", "spacing": 1, "scale": 0.5 });
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Posts", "components": { "spreadAlongSpline": spread } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    press_by_keyboard(&mut harness, "Turn Copies into Objects");
+    let scene = harness.state().session.scene();
+    assert_eq!(scene.children(Some(id)).len(), 5, "one object for each copy along the 4 long spline ({})", harness.state().status);
+    assert!(scene.get::<bayleaf_engine::scene::spline::SpreadAlongSpline>(id).is_none());
+    assert!(scene.get::<bayleaf_engine::scene::spline::Spline>(path).is_some(), "the spline stays");
+}
+
+#[test]
 fn with_a_gpu_edit_spline_drags_a_point_in_one_step_and_keys_choose_add_and_remove_points() {
     let Some((_turn, mut harness)) = gpu_harness() else { return };
     let id = spline_object(&mut harness);

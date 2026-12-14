@@ -252,6 +252,8 @@ impl bayleaf_render::AssetSource for Posed<'_> {
         crate::terrain_cmds::draw(self.session, scene, object, &mut bayleaf_terrain::draw::Out { world, camera, assets: &mut *self.assets, items });
         #[cfg(feature = "splines")]
         crate::spline_play::draw(self.session, scene, object, world, camera, &mut *self.assets, items);
+        #[cfg(feature = "splines")]
+        crate::spline_bend::draw(self.session, scene, object, world, camera, &mut *self.assets, items);
         #[cfg(not(any(feature = "terrain", feature = "splines")))]
         let _ = (scene, object, world, camera, items);
     }

@@ -75,8 +75,9 @@ pub trait AssetSource {
     fn sprite_frame(&mut self, _object: StableId) -> Option<u32> {
         None
     }
-    /// What a module draws for `object`, which has a Terrain, a Scatter or a Spread Along Spline:
-    /// the terrain's chunks, the things scattered over it and the copies spread along a spline,
+    /// What a module draws for `object`, which has a Terrain, a Scatter, a Spread Along Spline or
+    /// a Bend Along Spline: the terrain's chunks, the things scattered over it, the copies spread
+    /// along a spline and the model bent along one,
     /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
     /// terrain or splines module (the engine's features of those names), nothing.
     fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
@@ -1176,6 +1177,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some()
             || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some()
             || scene.get::<bayleaf_scene::spline::SpreadAlongSpline>(id).is_some()
+            || scene.get::<bayleaf_scene::spline::BendAlongSpline>(id).is_some()
         {
             assets.module_items(scene, id, world, &camera, &mut items);
         }

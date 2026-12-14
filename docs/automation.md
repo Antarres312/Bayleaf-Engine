@@ -368,7 +368,8 @@ go up to 1,000,000 and `rate` to 1,000,000 a second; an emitter drawn as `mesh`,
 or in a game without 3D Drawing (as sprites) stays on the CPU. `play.status` counts the particles
 alive; scripts start, stop and burst emitters.
 
-A Spline component (`spline`, scene format 55: `{points: [{position, in, out}], closed}`) is a curve
+A Spline component (`spline`, scene format 55: `{points: [{position, in, out, mode?, roll?}], closed}`;
+`mode` and `roll` since format 60) is a curve
 through its points in the object's own space, each handle an offset from its point; the Splines
 module (`docs/modules.md`) measures and draws it. `spline.get` (`{id}`) reads it with its world
 length. The edits are one undo step each and take the same values the Scene view's Edit Spline tool
@@ -377,16 +378,30 @@ world?}`; with no position, halfway along the segment after `after` keeping the 
 past the end), `spline.point.remove` (`{id, index}`, two points are the fewest),
 `spline.point.move` (`{id, index, position, world?}`), `spline.handle.set` (`{id, index, handle:
 "in"|"out", offset? | end?, free?}`: an offset in the object's space or where the handle's end goes
-in the world; the other handle turns opposite, keeping its length, unless free) and `spline.closed`
-(`{id, closed}`). A drag merges its moves into one step (the merge key of
+in the world; on a smooth point the other handle turns opposite, keeping its length, unless free;
+a corner point becomes free), `spline.point.set` (`{id, index, mode?: "corner"|"smooth"|"free",
+roll?}`: corner handles point a third of the way to the neighbours and follow them, smooth ones are
+put on one line; the roll, in degrees, turns the up about the curve, eased to the next point's) and
+`spline.closed` (`{id, closed}`). `spline.snap` (`{id, indices?, offset?, distance?}`) drops points
+straight down onto the colliders and Terrains below them (physics rays, passing through the
+spline's own object and those inside it), raised by `offset`, in one undo step, returning `{moved,
+missed}`; it needs a physics module. A drag merges its moves into one step (the merge key of
 `execute_merging`). `spline.sample` (`{id, distance? | fraction?}`) and `spline.nearest` (`{id,
 point}`) answer in world space: `{position, direction, up, distance, length}`, and `gap` for the
 nearest. Follow Spline (`followSpline`: `{spline, speed, start, repeat: "loop"|"once"|"backAndForth",
 facing: "none"|"forward"|"flat"}`) moves its object along a spline in play mode, its parent's when
 `spline` is empty, else the first object of that name; Spread Along Spline (`spreadAlongSpline`:
 `{spline, model, prefab, color, spacing, start, align, scale}`) draws copies along one, its own
-object's when `spline` is empty. Without the module the commands refuse and the components do
-nothing.
+object's when `spline` is empty; `spline.spread.makeObjects` (`{id, collider?: "none"|"box"|"mesh"|
+"convex"}`) turns them into child objects where they were drawn (a Mesh with a Collider, or a
+linked copy of the prefab), removing the component, in one undo step, at most 2000. Bend Along
+Spline (`bendAlongSpline`: `{spline, model, material, color, fit: "repeat"|"stretch", scale: [across,
+up], collides}`) bends a model along a spline, the model's length along its Z (its -Z front going
+the way the spline runs), repeated at its own length or stretched once; `spline.bend.get` (`{id}`)
+reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, message, bounds}`. Past
+250,000 vertices it lays fewer copies and says so. With `collides`, physics meets it as a fixed
+triangle surface built when physics starts. Without the module the commands refuse and the
+components do nothing.
 
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
 `profile.frames` (`{last?}`) returning each play step's milliseconds by part (`scripts` with

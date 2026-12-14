@@ -75,6 +75,12 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": road, "distance": f64::MAX, "fraction": f64::NAN, "point": [f64::MAX, 0, 0], "closed": "yes"}),
         json!({"id": road, "fraction": 1e308}),
         json!({"id": road, "point": [1e308, -1e308, 1e308]}),
+        json!({"id": road, "index": 0, "mode": "sideways", "roll": f64::MAX}),
+        json!({"id": road, "index": 1, "roll": 1e9}),
+        json!({"id": road, "index": usize::MAX, "mode": "corner"}),
+        json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
+        json!({"id": road, "indices": "all", "offset": 1e300}),
+        json!({"id": road, "collider": "sideways"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

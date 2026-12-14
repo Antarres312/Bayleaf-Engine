@@ -393,7 +393,7 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields)) -> Option<Self> {
+    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields, Surfaces)) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
             Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, shapes))),
@@ -436,6 +436,9 @@ pub struct Extras {
     pub models: ColliderModels,
     /// Terrains' height fields, by their object: each a fixed body shaped like its ground.
     pub heightfields: HeightFields,
+    /// Triangles made for an object elsewhere (a model bent along a spline), in its own space:
+    /// each a fixed body of those triangles, standing in for the object's own Collider.
+    pub surfaces: Surfaces,
 }
 
 /// A Terrain's ground for physics: a grid of `samples` by `samples` heights (0 to 1, rows along Z
@@ -450,6 +453,9 @@ pub struct HeightField {
 
 /// Height fields by the object whose Terrain they are.
 pub type HeightFields = HashMap<StableId, std::sync::Arc<HeightField>>;
+
+/// Surfaces of triangles by the object they are made for (see [`Extras::surfaces`]).
+pub type Surfaces = HashMap<StableId, std::sync::Arc<bayleaf_assets::collision::ColliderMesh>>;
 
 pub use bayleaf_assets::collision::ColliderModels;
 
@@ -489,7 +495,11 @@ impl Physics {
     /// name, so their solid tiles collide in the 2D world, and which layers meet.
     pub fn build_with(scene: &Scene, gravity: [f64; 3], precision: Precision, worlds: Worlds, extras: Extras) -> Self {
         Self {
-            three: if worlds.three { Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields)) } else { None },
+            three: if worlds.three {
+                Backend::three(scene, gravity, precision, extras.layers, (extras.models, extras.heightfields, extras.surfaces))
+            } else {
+                None
+            },
             two: if worlds.two { Backend::two(scene, gravity, precision, extras.tile_sets, extras.layers) } else { None },
             precision,
         }

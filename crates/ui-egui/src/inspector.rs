@@ -45,6 +45,8 @@ enum Pending {
     Command(&'static str, Value),
     /// A command run as given, a step of a drag: the steps of one drag undo together.
     Drag(&'static str, Value),
+    /// A command of the Spline card, read out on the card once it has run.
+    Spline(crate::spline_tool::CardAsk),
     /// A Terrain or Scatter card's button: its command, and what to read out when it has run.
     Brush(crate::terrain_brush::Ask),
 }
@@ -115,6 +117,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
     let player_problems = player_problems(ui, editor, id);
+    // A Bend Along Spline cut short at its vertex limit says so on its card.
+    let bend_note = bayleaf_engine::spline_cmds::bend_note(&editor.session, id);
     // A mesh drawing a model by its own material may turn that material into a graph to edit.
     let model_material = editor.session.scene().get::<bayleaf_engine::scene::components::Mesh>(id).cloned().is_some_and(|mesh| {
         mesh.material.is_empty()
@@ -167,7 +171,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // A Spline's chosen point, shared with the Scene view's Edit Spline tool.
     let mut spline_card = scene.get::<bayleaf_engine::scene::spline::Spline>(id).filter(|_| crate::spline_tool::module_on(editor)).map(|spline| {
         let count = spline.points.len();
-        crate::spline_tool::SplineCard { id, count, chosen: editor.spline.chosen(id, count), said: editor.spline.said.clone() }
+        let chosen = editor.spline.chosen(id, count);
+        let point = chosen.or(count.checked_sub(1)).and_then(|i| spline.points.get(i)).copied();
+        crate::spline_tool::SplineCard { id, count, chosen, said: editor.spline.said.clone(), point, ended: false }
     });
     // While a keyframe animation records and this object is one of its prefab's parts, each field
     // it can key offers to add its track.
@@ -289,6 +295,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         ui.add(egui::Label::new(egui::RichText::new(problem).small().color(t.warning)).wrap());
                     }
                 }
+                if *name == "bendAlongSpline"
+                    && let Some(note) = &bend_note
+                {
+                    let text = crate::i18n::tf("Warning: {message}", &[("message", note)]);
+                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                }
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
@@ -377,9 +389,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 }
                 if *name == "spline"
                     && let Some(card) = spline_card.as_mut()
-                    && let Some((command, params)) = crate::spline_tool::card(ui, card)
+                    && let Some(ask) = crate::spline_tool::card(ui, card)
                 {
-                    pending = Some(Pending::Command(command, params));
+                    pending = Some(Pending::Spline(ask));
                 }
                 if *name == "modelAnimation"
                     && let Some(preview) = &preview
@@ -510,6 +522,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(card) = spline_card {
         editor.spline.point = card.chosen.map(|i| (id, i));
         editor.spline.said = card.said;
+        gesture_ended |= card.ended;
     }
     // Both cards share one brush: the one changed this frame is kept.
     let before = editor.terrain_brush.clone();
@@ -1087,6 +1100,18 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
             let key = format!("drag:{id}:{command}:{}", editor.gesture);
             editor.dispatch(command, &params, Some(&key));
         }
+        Some(Pending::Spline(ask)) => {
+            let key = ask.drag.then(|| format!("drag:{id}:{}:{}", ask.command, editor.gesture));
+            // Read out once the command has run: what it did, or why it could not.
+            match editor.dispatch(ask.command, &ask.params, key.as_deref()) {
+                Some(result) => {
+                    if let Some(said) = ask.said {
+                        editor.spline.said = said(&result);
+                    }
+                }
+                None => editor.spline.said = editor.status.clone(),
+            }
+        }
         Some(Pending::Brush(ask)) => {
             // Read out once the command has run: what it did, or why it could not.
             let done = editor.dispatch(ask.command, &ask.params, None).is_some();
@@ -1489,6 +1514,38 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             editable: false,
         });
     }
+    if let Some(bend) = scene.get::<bayleaf_engine::scene::spline::BendAlongSpline>(id).cloned() {
+        let model = (!bend.model.is_empty()).then(|| editor.scene_view.assets.model(&base.join(&bend.model)).err()).flatten();
+        // A basic shape's file the project lacks: the engine's own copy is bent instead.
+        let model = match bayleaf_engine::scene::components::Shape::of_model(&bend.model) {
+            Some(shape) if model.is_some() && !base.join(&bend.model).exists() => Some(crate::i18n::tf(
+                "{file} is not there: the engine's own {shape} is bent",
+                &[("file", &bend.model), ("shape", crate::i18n::tl(shape.label()))],
+            )),
+            _ => model,
+        };
+        fields.push(FileField {
+            component: "bendAlongSpline",
+            field: "model",
+            label: "Model",
+            none: "None (draws nothing)",
+            no_files: "No models (.glb, .gltf, .obj, .fbx) in the project folder",
+            files: editor.project.model_files(),
+            problem: model,
+            editable: false,
+        });
+        let material = (!bend.material.is_empty()).then(|| editor.scene_view.materials.get(&base.join(&bend.material)).err()).flatten();
+        fields.push(FileField {
+            component: "bendAlongSpline",
+            field: "material",
+            label: "Material",
+            none: "None (the model's own, tinted by the colour)",
+            no_files: "No .bmaterial files in the project folder",
+            files: editor.project.material_files(),
+            problem: material,
+            editable: true,
+        });
+    }
     if let Some(component) = input_map {
         let missing = !component.asset.is_empty() && !base.join(&component.asset).is_file();
         fields.push(FileField {
@@ -1610,8 +1667,8 @@ fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, Stri
     });
 }
 
-/// The button on a card whose component bakes something from the scene (light, walkable ground):
-/// the bake command to run when it is pressed.
+/// The button on a card whose component bakes something from the scene (light, walkable ground)
+/// or makes objects from what it draws (a spread's copies): the command to run when it is pressed.
 fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pending> {
     let (label, hover, command) = match component {
         "bakedLightArea" => {
@@ -1621,6 +1678,13 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
             tl("Bake Navigation"),
             tl("Works out where agents can walk inside the box from the scene's colliders and writes it to the baked file"),
             "navigation.bake",
+        ),
+        "spreadAlongSpline" => (
+            tl("Turn Copies into Objects"),
+            tl(
+                "Makes each copy a child object, with a Mesh and a Collider or as a copy of the prefab, so it collides and can run scripts; the Spread Along Spline goes. One undo step",
+            ),
+            "spline.spread.makeObjects",
         ),
         _ => return None,
     };

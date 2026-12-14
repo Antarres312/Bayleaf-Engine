@@ -10,7 +10,7 @@
 
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec3, Vec3};
-use bayleaf_engine::scene::spline::Spline;
+use bayleaf_engine::scene::spline::{HandleMode, Spline, SplinePoint};
 use egui::{Pos2, Rect, Stroke, vec2};
 use serde_json::{Value, json};
 
@@ -336,10 +336,25 @@ pub(crate) fn paint(ui: &egui::Ui, view: &SceneView, editor: &Editor, projector:
         } else {
             7.0
         };
-        if part == Part::Point {
-            painter.rect(Rect::from_center_size(at, vec2(size, size)), 1.0, fill, Stroke::new(1.0, t.backdrop), egui::StrokeKind::Outside);
-        } else {
-            painter.circle(at, size / 2.0, fill, Stroke::new(1.0, t.backdrop));
+        let edge = Stroke::new(1.0, t.backdrop);
+        match (part, spline.points.get(index).map(|p| p.mode)) {
+            // A handle: a ring, so it is not taken for a point.
+            (Part::In | Part::Out, _) => {
+                painter.circle_stroke(at, size / 2.0, Stroke::new(3.0, t.backdrop));
+                painter.circle_stroke(at, size / 2.0, Stroke::new(1.5, fill));
+            }
+            // Each handle mode has its own shape, so colour is not the only sign of it.
+            (_, Some(HandleMode::Corner)) => {
+                let r = size * 0.65;
+                let corners = vec![at + vec2(0.0, -r), at + vec2(r, 0.0), at + vec2(0.0, r), at + vec2(-r, 0.0)];
+                painter.add(egui::Shape::convex_polygon(corners, fill, edge));
+            }
+            (_, Some(HandleMode::Free)) => {
+                painter.rect(Rect::from_center_size(at, vec2(size, size)), 0.0, fill, edge, egui::StrokeKind::Outside);
+            }
+            _ => {
+                painter.circle(at, size * 0.55, fill, edge);
+            }
         }
     }
 }
@@ -350,11 +365,75 @@ pub(crate) struct SplineCard {
     pub count: usize,
     pub chosen: Option<usize>,
     pub said: String,
+    /// The chosen point (the last without one), as it is.
+    pub point: Option<SplinePoint>,
+    /// A drag of a field ended this frame.
+    pub ended: bool,
 }
 
-/// The Spline card's rows: the chosen point, Add Point and Remove Point. Returns a command to
-/// send; the chosen point follows what it does.
-pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<(&'static str, Value)> {
+/// A command the Spline card asks for: merged into the gesture's undo step when `drag`; once it
+/// has run, `said` words what it did from its result (else what the card said stays), and a
+/// refusal is read out instead.
+pub(crate) struct CardAsk {
+    pub command: &'static str,
+    pub params: Value,
+    pub drag: bool,
+    pub said: Option<fn(&Value) -> String>,
+}
+
+impl CardAsk {
+    fn new(command: &'static str, params: Value) -> Self {
+        Self { command, params, drag: false, said: None }
+    }
+}
+
+/// What Snap to Ground did, from `spline.snap`'s result.
+fn snapped(result: &Value) -> String {
+    let count = |key: &str| result[key].as_array().map_or(0, Vec::len) as u64;
+    let moved = crate::i18n::tn(count("moved"), "{n} point dropped onto the ground", "{n} points dropped onto the ground");
+    match count("missed") {
+        0 => moved,
+        missed => format!("{moved}; {}", crate::i18n::tn(missed, "{n} with nothing below stayed", "{n} with nothing below stayed")),
+    }
+}
+
+/// The handle mode and roll rows of the chosen point.
+fn point_rows(ui: &mut egui::Ui, card: &mut SplineCard, index: usize, asked: &mut Option<CardAsk>) {
+    let Some(point) = card.point else { return };
+    ui.horizontal(|ui| {
+        ui.label(tl("Handles"));
+        let mut mode = point.mode;
+        // Each choice is named by its own word, as a screen reader reads a radio button.
+        for choice in HandleMode::ALL {
+            ui.radio_value(&mut mode, choice, tl(choice.label()));
+        }
+        if mode != point.mode {
+            card.said = tf("Point {n}: {mode}", &[("n", &(index + 1).to_string()), ("mode", tl(mode.label()))]);
+            *asked = Some(CardAsk::new("spline.point.set", json!({ "id": card.id, "index": index, "mode": mode.name() })));
+        }
+    })
+    .response
+    .on_hover_text(tl(
+        "Corner: straight into a sharp corner, following the points beside it. Smooth: the handles stay opposite. Free: each handle moves alone",
+    ));
+    ui.horizontal(|ui| {
+        let label = ui.label(tl("Roll"));
+        let mut roll = point.roll;
+        let limit = bayleaf_engine::scene::spline::MAX_ROLL;
+        let field = ui
+            .add(crate::number::stepped(&mut roll, 5.0, |d| d.speed(0.5).range(-limit..=limit).suffix("°").max_decimals(1)))
+            .labelled_by(label.id)
+            .on_hover_text(tl("Turns the spline's up about the way it runs at this point, in degrees; above 0 it leans to the right"));
+        if field.changed() && roll != point.roll {
+            *asked = Some(CardAsk { drag: true, ..CardAsk::new("spline.point.set", json!({ "id": card.id, "index": index, "roll": roll })) });
+        }
+        card.ended |= field.drag_stopped() || field.lost_focus();
+    });
+}
+
+/// The Spline card's rows: the chosen point, its handle mode and roll, Add Point, Remove Point
+/// and Snap to Ground. Returns a command to send; the chosen point follows what it does.
+pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<CardAsk> {
     let mut asked = None;
     ui.horizontal(|ui| {
         let label = ui.label(tl("Selected Point"));
@@ -373,6 +452,9 @@ pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<(&'static
             card.said = tf("Point {n} of {count} chosen", &[("n", &shown.to_string()), ("count", &card.count.to_string())]);
         }
     });
+    if let Some(index) = card.chosen.or(card.count.checked_sub(1)) {
+        point_rows(ui, card, index, &mut asked);
+    }
     ui.horizontal(|ui| {
         let after = card.chosen.or(card.count.checked_sub(1));
         let add = ui.button(tl("Add Point")).on_hover_text(tl("Adds a point after the selected one, halfway to the next, or past the end"));
@@ -384,7 +466,7 @@ pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<(&'static
             let index = after.map_or(0, |a| a + 1);
             card.chosen = Some(index);
             card.said = tf("Point {n} added", &[("n", &(index + 1).to_string())]);
-            asked = Some(("spline.point.add", params));
+            asked = Some(CardAsk::new("spline.point.add", params));
         }
         let can_remove = card.count > 2;
         let remove =
@@ -394,9 +476,13 @@ pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<(&'static
         {
             card.chosen = Some(index.saturating_sub(1));
             card.said = tf("Point {n} removed", &[("n", &(index + 1).to_string())]);
-            asked = Some(("spline.point.remove", json!({ "id": card.id, "index": index })));
+            asked = Some(CardAsk::new("spline.point.remove", json!({ "id": card.id, "index": index })));
         }
     });
+    let snap = ui.button(tl("Snap to Ground")).on_hover_text(tl("Drops every point straight down onto the colliders or Terrain below it, in one undo step"));
+    if snap.clicked() {
+        asked = Some(CardAsk { said: Some(snapped), ..CardAsk::new("spline.snap", json!({ "id": card.id })) });
+    }
     if !card.said.is_empty() {
         let t = theme::tokens(ui);
         let said = ui.add(egui::Label::new(egui::RichText::new(card.said.as_str()).small().color(t.text_muted)));
@@ -408,7 +494,6 @@ pub(crate) fn card(ui: &mut egui::Ui, card: &mut SplineCard) -> Option<(&'static
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bayleaf_engine::scene::spline::SplinePoint;
 
     #[test]
     fn a_closed_spline_is_drawn_back_to_its_first_point_and_an_open_one_ends_at_its_last() {

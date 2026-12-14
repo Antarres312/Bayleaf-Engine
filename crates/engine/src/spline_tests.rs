@@ -261,15 +261,239 @@ fn spline_commands_say_so_on_an_object_without_a_spline() {
         ("spline.point.remove", json!({"id": id, "index": 0})),
         ("spline.point.move", json!({"id": id, "index": 0, "position": [0, 0, 0]})),
         ("spline.handle.set", json!({"id": id, "index": 0, "handle": "in", "offset": [0, 0, 1]})),
+        ("spline.point.set", json!({"id": id, "index": 0, "mode": "corner"})),
         ("spline.closed", json!({"id": id, "closed": true})),
+        ("spline.snap", json!({"id": id})),
         ("spline.sample", json!({"id": id, "distance": 0})),
         ("spline.nearest", json!({"id": id, "point": [0, 0, 0]})),
+        ("spline.bend.get", json!({"id": id})),
+        ("spline.spread.makeObjects", json!({"id": id})),
     ];
     assert_eq!(asks.len(), crate::spline_cmds::IDS.len());
     for (command, params) in asks {
         match registry.execute(&mut session, command, &params) {
-            Err(crate::CommandError::Said(said)) => assert!(said.to_string().contains("has no Spline"), "{command}: {said}"),
+            Err(crate::CommandError::Said(said)) => {
+                let said = said.to_string();
+                let lacks = ["has no Spline", "has no Bend Along Spline", "has no Spread Along Spline"];
+                assert!(lacks.iter().any(|l| said.contains(l)), "{command}: {said}");
+            }
             other => panic!("{command} worked without a Spline or failed otherwise: {other:?}"),
         }
     }
+}
+
+fn points(registry: &CommandRegistry, session: &mut Session, id: &str) -> Vec<Value> {
+    registry.execute(session, "spline.get", &json!({"id": id})).unwrap()["points"].as_array().unwrap().clone()
+}
+
+fn vector(v: &Value) -> DVec3 {
+    DVec3::from(serde_json::from_value::<[f64; 3]>(v.clone()).unwrap())
+}
+
+#[test]
+fn corner_points_follow_their_neighbours_smooth_ones_mirror_and_free_ones_do_not() {
+    let (registry, mut session, id) = path_session();
+    registry.execute(&mut session, "spline.point.add", &json!({"id": id, "position": [20, 0, 0]})).unwrap();
+    let before = session.scene().to_doc();
+
+    // A corner's handles point a third of the way to its neighbours, and follow them.
+    let set = registry.execute(&mut session, "spline.point.set", &json!({"id": id, "index": 1, "mode": "corner"})).unwrap();
+    assert!(close(&set["in"], [-10.0 / 3.0, 0.0, 0.0]) && close(&set["out"], [10.0 / 3.0, 0.0, 0.0]), "{set}");
+    registry.execute(&mut session, "spline.point.move", &json!({"id": id, "index": 2, "position": [10, 0, 6]})).unwrap();
+    let after = points(&registry, &mut session, &id);
+    assert!(close(&after[1]["out"], [0.0, 0.0, 2.0]), "the corner's handle turned to the moved neighbour: {}", after[1]);
+    assert_eq!(after[1]["mode"], "corner");
+
+    // Setting a corner's handle by hand frees it; a free point's other handle stays.
+    let freed = registry.execute(&mut session, "spline.handle.set", &json!({"id": id, "index": 1, "handle": "out", "offset": [1, 0, 1]})).unwrap();
+    assert_eq!(freed["mode"], "free");
+    assert!(close(&freed["in"], [-10.0 / 3.0, 0.0, 0.0]), "the other handle stayed: {freed}");
+    // Smooth puts them on one line, each keeping its length; then one turns the other.
+    let smooth = registry.execute(&mut session, "spline.point.set", &json!({"id": id, "index": 1, "mode": "smooth"})).unwrap();
+    let (i, o) = (vector(&smooth["in"]), vector(&smooth["out"]));
+    assert!(i.cross(o).length() < 1e-9 && i.dot(o) < 0.0, "opposite on one line: {smooth}");
+    assert!((i.length() - 10.0 / 3.0).abs() < 1e-9 && (o.length() - 2f64.sqrt()).abs() < 1e-9, "each kept its length: {smooth}");
+    let turned = registry.execute(&mut session, "spline.handle.set", &json!({"id": id, "index": 1, "handle": "out", "offset": [0, 0, 1]})).unwrap();
+    assert!(vector(&turned["in"]).dot(DVec3::Z) < -1.0, "a smooth point's other handle turns: {turned}");
+
+    // Five edits, five undo steps; a refused one changes nothing.
+    for _ in 0..5 {
+        registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    }
+    assert_eq!(session.scene().to_doc(), before, "each edit was one undo step");
+    for bad in [json!({"id": id, "index": 0}), json!({"id": id, "index": 0, "mode": "bent"}), json!({"id": id, "index": 0, "roll": 1e6})] {
+        assert!(registry.execute(&mut session, "spline.point.set", &bad).is_err(), "{bad}");
+        assert_eq!(session.scene().to_doc(), before);
+    }
+}
+
+#[test]
+fn a_roll_turns_what_sampling_and_followers_take_for_up() {
+    let (registry, mut session, path) = path_session();
+    for index in [0, 1] {
+        registry.execute(&mut session, "spline.point.set", &json!({"id": path, "index": index, "roll": 90})).unwrap();
+    }
+    let at = registry.execute(&mut session, "spline.sample", &json!({"id": path, "fraction": 0.5})).unwrap();
+    // Running along +X, rolled a quarter turn to the right: up is +Z.
+    assert!(close(&at["up"], [0.0, 0.0, 1.0]), "{at}");
+    let rider = create(&registry, &mut session, json!({"name": "Rider", "components": {"followSpline": {"spline": "Path", "speed": 4, "facing": "forward"}}}));
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 1.0})).unwrap();
+    let up = world(&session, &rider).transform_vector3(DVec3::Y).normalize();
+    assert!(up.distance(DVec3::Z) < 1e-3, "the follower leans with the roll: {up}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+}
+
+#[test]
+fn a_spread_turns_into_child_objects_where_its_copies_were_in_one_step() {
+    let (registry, mut session, _) = path_session();
+    let spread = json!({"spline": "Path", "spacing": 5, "scale": 1});
+    let fence = create(&registry, &mut session, json!({"name": "Fence", "components": {"spreadAlongSpline": spread}}));
+    let before = session.scene().to_doc();
+    let made = registry.execute(&mut session, "spline.spread.makeObjects", &json!({"id": fence, "collider": "box"})).unwrap();
+    assert_eq!(made["count"], 5, "{made}");
+    let fence_id = StableId::parse_hex(&fence).unwrap();
+    let children = session.scene().children(Some(fence_id)).to_vec();
+    assert_eq!(children.len(), 5, "each copy is a child of the spread's object");
+    let places: Vec<DVec3> = children.iter().map(|c| session.scene().world_matrix(*c).unwrap().transform_point3(DVec3::ZERO)).collect();
+    for (i, at) in places.iter().enumerate() {
+        assert!(at.distance(DVec3::new(5.0 * i as f64, 0.0, 5.0)) < 1e-3, "where copy {i} was drawn: {places:?}");
+    }
+    let first = children[0];
+    assert!(session.scene().get::<bayleaf_scene::components::Mesh>(first).is_some_and(|m| m.model == bayleaf_scene::spline::DEFAULT_MODEL));
+    assert!(session.scene().get::<bayleaf_scene::components::Collider>(first).is_some(), "with the collider asked for");
+    assert!(session.scene().get::<bayleaf_scene::spline::SpreadAlongSpline>(fence_id).is_none(), "the spread is gone, so nothing is drawn twice");
+    #[cfg(feature = "physics")]
+    {
+        let hit = registry.execute(&mut session, "physics.raycast", &json!({"origin": [10, 10, 5], "direction": [0, -1, 0]})).unwrap();
+        assert_eq!(hit["name"], "Fence 3", "the copies collide now: {hit}");
+    }
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(session.scene().to_doc(), before, "one undo step");
+
+    // Without a spline to spread along, nothing is made and nothing changes.
+    registry.execute(&mut session, "scene.component.set", &json!({"id": fence, "component": "spreadAlongSpline", "value": {"spline": "Nowhere"}})).unwrap();
+    let before = session.scene().to_doc();
+    assert!(registry.execute(&mut session, "spline.spread.makeObjects", &json!({"id": fence})).is_err());
+    assert_eq!(session.scene().to_doc(), before);
+}
+
+/// A box model 1 long along Z, 2 wide and 0.2 high, in `dir`.
+fn plank(dir: &std::path::Path) {
+    let mut obj = String::new();
+    for (x, y, z) in
+        [(-1.0, 0.0, -0.5), (1.0, 0.0, -0.5), (1.0, 0.2, -0.5), (-1.0, 0.2, -0.5), (-1.0, 0.0, 0.5), (1.0, 0.0, 0.5), (1.0, 0.2, 0.5), (-1.0, 0.2, 0.5)]
+    {
+        obj.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    obj.push_str("f 1 2 3\nf 1 3 4\nf 5 7 6\nf 5 8 7\nf 4 3 7\nf 4 7 8\nf 1 6 2\nf 1 5 6\nf 1 4 8\nf 1 8 5\nf 2 6 7\nf 2 7 3\n");
+    std::fs::write(dir.join("plank.obj"), obj).unwrap();
+}
+
+#[test]
+fn a_model_bent_along_a_spline_follows_it_and_its_edits_and_is_drawn() {
+    let dir = temp_dir("bend");
+    plank(&dir);
+    let (registry, mut session, path) = path_session();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("road.bscene")})).unwrap();
+    let bend = json!({"spline": "Path", "model": "plank.obj", "fit": "repeat"});
+    let road = create(&registry, &mut session, json!({"name": "Road", "components": {"bendAlongSpline": bend}}));
+    let read = registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap();
+    // 20 long in the world, a model 1 long: 20 copies of 8 vertices.
+    assert_eq!((read["copies"].as_u64(), read["vertices"].as_u64(), read["capped"].as_bool()), (Some(20), Some(160), Some(false)), "{read}");
+    let (min, max) = (vector(&read["bounds"]["min"]), vector(&read["bounds"]["max"]));
+    assert!(min.x > -1e-3 && max.x < 20.001 && (min.z - 4.0).abs() < 1e-3 && (max.z - 6.0).abs() < 1e-3, "along the spline, 2 wide: {read}");
+
+    // Drawn as one mesh of the bent copies, in the world where the spline is.
+    let drawn = drawn(&session, &road);
+    assert_eq!(drawn.len(), 1, "one item: {drawn:?}");
+
+    // A bend in the spline bends the model: it reaches up to the moved point.
+    registry.execute(&mut session, "spline.point.move", &json!({"id": path, "index": 1, "position": [10, 5, 0]})).unwrap();
+    let bent = registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap();
+    assert!(vector(&bent["bounds"]["max"]).y > 9.0, "the model climbs with the spline: {bent}");
+    // Stretch lays one copy over all of it.
+    registry
+        .execute(
+            &mut session,
+            "scene.component.set",
+            &json!({"id": road, "component": "bendAlongSpline", "value": {"spline": "Path", "model": "plank.obj", "fit": "stretch"}}),
+        )
+        .unwrap();
+    assert_eq!(registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap()["copies"], 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_bent_model_over_the_vertex_limit_lays_fewer_copies_and_says_so() {
+    let dir = temp_dir("bend-limit");
+    // A model of many vertices along a long spline.
+    let mut obj = String::new();
+    for i in 0..2000 {
+        let z = f64::from(i) / 2000.0 - 0.5;
+        obj.push_str(&format!("v -1 0 {z}\nv 1 0 {z}\nv 0 1 {z}\n"));
+    }
+    for i in 0..2000 {
+        obj.push_str(&format!("f {} {} {}\n", i * 3 + 1, i * 3 + 2, i * 3 + 3));
+    }
+    std::fs::write(dir.join("dense.obj"), obj).unwrap();
+    let (registry, mut session, path) = path_session();
+    registry.execute(&mut session, "spline.point.move", &json!({"id": path, "index": 1, "position": [100, 0, 0]})).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("long.bscene")})).unwrap();
+    let road = create(&registry, &mut session, json!({"name": "Road", "components": {"bendAlongSpline": {"spline": "Path", "model": "dense.obj"}}}));
+    let read = registry.execute(&mut session, "spline.bend.get", &json!({"id": road})).unwrap();
+    assert_eq!(read["capped"], true, "{read}");
+    assert!(read["copies"].as_u64() < read["wanted"].as_u64(), "{read}");
+    assert!(read["vertices"].as_u64().unwrap() <= read["limit"].as_u64().unwrap(), "within the limit: {read}");
+    assert!(read["message"].as_str().is_some_and(|m| m.contains("first")), "and says what was drawn: {read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "physics")]
+#[test]
+fn a_bent_model_that_collides_is_met_by_physics_and_one_that_does_not_is_not() {
+    let dir = temp_dir("bend-collide");
+    plank(&dir);
+    let (registry, mut session, _) = path_session();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("rail.bscene")})).unwrap();
+    let rail = create(&registry, &mut session, json!({"name": "Rail", "components": {"bendAlongSpline": {"spline": "Path", "model": "plank.obj"}}}));
+    let down = |session: &mut Session| registry.execute(session, "physics.raycast", &json!({"origin": [7, 10, 5], "direction": [0, -1, 0]})).unwrap();
+    assert_eq!(down(&mut session)["hit"], false, "drawn only, unless it collides");
+    let value = json!({"spline": "Path", "model": "plank.obj", "collides": true});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": rail, "component": "bendAlongSpline", "value": value})).unwrap();
+    let hit = down(&mut session);
+    assert_eq!(hit["name"], "Rail", "{hit}");
+    assert!((hit["distance"].as_f64().unwrap() - 9.8).abs() < 1e-3, "its top, 0.2 above the spline: {hit}");
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert_eq!(down(&mut session)["name"], "Rail", "and so does play's world");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "physics")]
+#[test]
+fn snapping_drops_points_onto_the_ground_below_in_one_step() {
+    let (registry, mut session, path) = path_session();
+    let ground = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    // The ground's top is at y -1, under x 0 to 15 only.
+    let place = json!({"position": [7.5, -1.5, 5], "rotation": [0, 0, 0], "scale": [15, 1, 20]});
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"collider": ground, "transform": place}}));
+    // The spline's own collider, round its first point, is passed through.
+    registry.execute(&mut session, "scene.component.add", &json!({"id": path, "component": "collider"})).unwrap();
+    registry.execute(&mut session, "spline.point.move", &json!({"id": path, "index": 1, "position": [5, 3, 0]})).unwrap();
+    registry.execute(&mut session, "spline.point.add", &json!({"id": path, "position": [20, 4, 5], "world": true})).unwrap();
+    let before = session.scene().to_doc();
+
+    let snapped = registry.execute(&mut session, "spline.snap", &json!({"id": path, "offset": 0.5})).unwrap();
+    assert_eq!(snapped["moved"], json!([0, 1]), "{snapped}");
+    assert_eq!(snapped["missed"], json!([2]), "nothing below the last point: {snapped}");
+    let after = points(&registry, &mut session, &path);
+    let height = |p: &Value| world(&session, &path).transform_point3(vector(&p["position"])).y;
+    assert!((height(&after[0]) + 0.5).abs() < 1e-3 && (height(&after[1]) + 0.5).abs() < 1e-3, "on the ground, raised by the offset: {after:?}");
+    assert!((height(&after[2]) - 4.0).abs() < 1e-3, "the point with nothing below stays");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(session.scene().to_doc(), before, "one undo step for every point");
+    let nothing = registry.execute(&mut session, "spline.snap", &json!({"id": path, "indices": [2]}));
+    assert!(nothing.is_err(), "nothing to drop onto is said");
+    assert_eq!(session.scene().to_doc(), before);
 }

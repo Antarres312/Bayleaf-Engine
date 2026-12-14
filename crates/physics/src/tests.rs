@@ -414,6 +414,31 @@ fn rays_meet_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
     }
 }
 
+#[test]
+fn a_surface_made_for_an_object_is_fixed_ground_in_its_place_and_scale() {
+    use bayleaf_assets::collision::ColliderMesh;
+    // A square 2 across on the object's XZ plane, at its height 1.
+    let positions = [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]];
+    let surface = ColliderMesh::surface(&positions, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let worlds = super::Worlds { three: true, two: false };
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let road = object(&mut scene, "Road", json!({}), [5.0, 0.0, 0.0], [1.0, 2.0, 1.0]);
+        let down = |physics: &Physics, x: f64| {
+            physics.raycast(bayleaf_core::math::DVec3::new(x, 10.0, 0.0), bayleaf_core::math::DVec3::NEG_Y, 100.0, super::Filter::ALL)
+        };
+        let without = Physics::build_with(&scene, GRAVITY, precision, worlds, super::Extras::default());
+        assert!(down(&without, 5.0).is_none(), "an object without a collider or a surface is not met");
+        let mut extras = super::Extras::default();
+        extras.surfaces.insert(road, surface.clone());
+        let physics = Physics::build_with(&scene, GRAVITY, precision, worlds, extras);
+        let hit = down(&physics, 5.5).unwrap();
+        assert_eq!(hit.object, road);
+        assert!((hit.point.y - 2.0).abs() < 1e-3, "at its height, scaled by the object: {hit:?}");
+        assert!(down(&physics, 7.0).is_none(), "only as wide as its triangles");
+    }
+}
+
 fn joint(kind: &str, connected: &str, anchor: [f32; 3], axis: [f32; 3]) -> serde_json::Value {
     json!({"kind": kind, "connected": connected, "anchor": anchor, "axis": axis, "limited": false, "lower": -45, "upper": 45, "motorSpeed": 0, "motorForce": 0})
 }
