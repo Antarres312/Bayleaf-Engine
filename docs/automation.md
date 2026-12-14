@@ -656,3 +656,17 @@ one back, its non-empty cells only; both stay inside the read and write roots. A
 4 MiB; a change that would make it larger is refused. While the game plays, `play.language.get` gives the language it
 plays in and `play.language.set` (`{language}`) changes it as a script would: the choice is kept in
 the project's `saves/language.json` for the next plays. None of these records an undo step.
+
+The Project panel draws each folder in a colour and may put a small badge in its lower-right corner.
+`project.folder.style` (`{path, color?, badge?}`) sets them for a folder of the project (relative to the
+project folder or absolute; the folder must be inside the read roots and the project file inside the write
+roots; a folder outside the project, or the project folder itself, is refused): `color` is `default`,
+`red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `grey`, each drawn in the editor
+theme's own shade; `badge` is `none`, `star`, `heart`, `flag`, `lock`, `tools`, `image`, `sound`, `code`,
+`scene`, `warning`, `check` or `package`. What is left out stays as it was, and `default` with `none`
+forgets the folder's style. It returns `{path, color, badge}`. `project.folder.styles` lists them all
+(`{folders: {path: {color, badge}}}`). They are kept in the project file (`folders`, by path relative to
+the project folder; project format 21), so everyone on the project sees them; `asset.rename` takes a
+folder's style, and those of the folders in it, to its new name, and `asset.delete` drops them. A screen
+reader hears a folder's colour and badge after its name. Neither records an undo step, as project
+settings do not.

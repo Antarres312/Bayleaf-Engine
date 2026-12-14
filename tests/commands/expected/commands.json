@@ -1481,6 +1481,26 @@
     "disabledReason": "open a project first"
   },
   {
+    "id": "project.folder.style",
+    "label": "Set Folder Style",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, color?, badge?}: how the Project panel draws a folder of the project (relative to the project folder or absolute; not the project folder itself): color is default, red, orange, yellow, green, teal, blue, purple, pink or grey; badge, a small symbol in its lower-right corner, is none, star, heart, flag, lock, tools, image, sound, code, scene, warning, check or package. What is left out stays as it was; default and none together forget the folder's style. Kept in the project file (`folders`), so everyone on the project sees it; renaming the folder with asset.rename takes it along and asset.delete drops it. Records no undo step. Returns {path, color, badge}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "project.folder.styles",
+    "label": "Folder Styles",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the open project's styled folders: {folders: {path: {color, badge}}}, paths relative to the project folder (see project.folder.style)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
     "id": "asset.create",
     "label": "Create Asset",
     "menu": "",

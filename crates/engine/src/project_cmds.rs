@@ -29,9 +29,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// version 18 the content packs and the files tagged with them (`packs`, see `crate::packs`);
 /// version 19 the game's languages for its text tables (`settings.text`); version 20 the basic
 /// shapes as model files the project holds (`shapes/Cube.glb`, `Sphere.glb`, `Plane.glb`,
-/// `Quad.glb`), which meshes name as their models.
+/// `Quad.glb`), which meshes name as their models; version 21 the Project panel's folder colours
+/// and badges (`folders`, see `crate::folder_styles`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 20;
+pub(crate) const PROJECT_VERSION: u32 = 21;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -56,6 +57,10 @@ pub struct ProjectFile {
     /// The project's content packs and the files tagged with them (`crate::packs`).
     #[serde(default, skip_serializing_if = "crate::packs::Packs::is_empty")]
     pub packs: crate::packs::Packs,
+    /// How the Project panel draws the project's folders: a colour and a corner badge, by folder
+    /// path relative to the project folder (`crate::folder_styles`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub folders: crate::folder_styles::FolderStyles,
 }
 
 /// Settings for the whole project. Play mode reads them when it starts.
@@ -499,6 +504,7 @@ impl ProjectFile {
         }
         file.packs.check().map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
         let mut file = file;
+        file.folders = crate::folder_styles::kept(std::mem::take(&mut file.folders));
         if let Some(modules) = file.modules.as_mut() {
             for (since, added) in MODULES_SINCE {
                 if file.version < *since {
@@ -682,6 +688,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         settings: ProjectSettings { input: InputSettings { map: STARTER_INPUT_MAP.to_owned(), actions: None }, ..ProjectSettings::default() },
         modules: Some(modules),
         packs: crate::packs::Packs::default(),
+        folders: Default::default(),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {
