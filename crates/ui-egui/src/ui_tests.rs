@@ -7519,3 +7519,32 @@ fn the_modules_window_search_narrows_the_list_and_says_how_many_match() {
     assert!(harness.query_by_label("No modules match").is_some(), "the window says nothing matches");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_solid_tile_is_made_one_way_in_the_inspector_and_its_angle_is_set_there() {
+    let (mut harness, dir) = project_harness("one-way-tile");
+    bayleaf_render::Image { width: 32, height: 16, pixels: vec![180; 32 * 16 * 4] }.write_png(&dir.join("ledges.png")).unwrap();
+    let path = dir.join("ledges.btileset");
+    let set = bayleaf_engine::scene::tiles::TileSet::cut("ledges.png", 32, 16, [16, 16]).unwrap();
+    set.save(&path).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("ledges, Tile Set").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("One Way").is_none(), "only a solid tile can be one-way");
+    harness.get_by_label("Solid").click();
+    harness.run_steps(2);
+    harness.get_by_label("One Way").click();
+    harness.run_steps(2);
+    let read = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert!(read.one_way(0).is_some(), "the chosen tile is one-way: {:?}", read.one_way);
+    let angle = harness.get_by_label("Angle");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&angle).numeric_value().is_some(), "its angle is a number to edit");
+    angle.focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    let turned = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert!(turned.one_way(0).is_some_and(|o| o.angle > 0.0), "the arrow keys turn it: {:?}", turned.one_way);
+    std::fs::remove_dir_all(&dir).ok();
+}

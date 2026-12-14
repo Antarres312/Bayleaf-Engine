@@ -94,6 +94,7 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("action", "i32 i32", "f32"),
     ("action_state", "i32 i32", "i32"),
     ("character_jump", "i32 f32", "i32"),
+    ("character_drop_through", "i32 f32", "i32"),
     ("character_velocity", "i32 i32", "i32"),
     ("character_set_velocity", "i32 f32 f32 f32", "i32"),
     ("character_push", "i32 f32 f32 f32", "i32"),

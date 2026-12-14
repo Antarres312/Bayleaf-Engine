@@ -1960,6 +1960,15 @@
     "enabled": true
   },
   {
+    "id": "tileset.oneWay.set",
+    "label": "Set One-Way Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, tiles: [n], oneWay: bool, angle?: degrees}: makes the tiles solid from one side only (and solid), as a one-way Collider 2D: bodies land on the side angle turns their top to (counter-clockwise; 0 is the top) and pass through from the others, and a Character 2D drops through on asking; oneWay false makes them solid from every side again. Writes the tile set; returns {oneWay, solid}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "tileset.normal.set",
     "label": "Set Tile Set Normal Map",
     "menu": "",

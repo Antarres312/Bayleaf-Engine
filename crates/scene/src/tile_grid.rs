@@ -14,7 +14,7 @@
 //! behind it.
 
 use crate::components::{TileGrid, TileMap};
-use crate::tiles::{TileGroup, TileSet};
+use crate::tiles::{OneWayTile, TileGroup, TileSet};
 
 /// √3.
 const ROOT_3: f32 = 1.732_050_8;
@@ -119,30 +119,46 @@ pub enum SolidPiece {
 
 /// The cells of the layers that collide whose painted tile `set` makes solid (an animated tile's
 /// own, whatever frame shows): on a square grid a box for each row's run of such cells side by
-/// side, on the others each cell's outline.
+/// side, on the others each cell's outline. One-way tiles are solid here from every side, as
+/// rays meet them.
 pub fn solid_pieces(map: &TileMap, set: &TileSet) -> Vec<SolidPiece> {
-    let mut cells: Vec<(i32, i32)> = map
+    solid_parts(map, set).into_iter().map(|(piece, _)| piece).collect()
+}
+
+/// As [`solid_pieces`], each piece with the one-way tile its cells are, if they are: a run joins
+/// only cells solid alike, and a cell solid on two layers is solid from every side if either
+/// layer's tile is.
+pub fn solid_parts(map: &TileMap, set: &TileSet) -> Vec<(SolidPiece, Option<OneWayTile>)> {
+    let mut cells: Vec<(i32, i32, Option<OneWayTile>)> = map
         .tile_layers
         .iter()
         .filter(|l| l.collides)
         .flat_map(|l| l.cells.iter())
-        .filter(|[_, _, tile]| u32::try_from(*tile).is_ok_and(|t| set.is_solid(t)))
-        .map(|[x, y, _]| (*y, *x))
+        .filter_map(|[x, y, tile]| {
+            let tile = u32::try_from(*tile).ok().filter(|t| set.is_solid(*t))?;
+            Some((*y, *x, set.one_way(tile).copied()))
+        })
         .collect();
-    cells.sort_unstable();
-    cells.dedup();
+    // Solid from every side first, so it is the one kept.
+    cells.sort_unstable_by_key(|(y, x, one_way)| (*y, *x, one_way.is_some()));
+    cells.dedup_by_key(|(y, x, _)| (*y, *x));
     let [w, h] = map.cell_size.map(f64::from);
     if map.grid != TileGrid::Square {
-        return cells.into_iter().map(|(y, x)| SolidPiece::Outline(map.cell_outline(x, y).into_iter().map(|c| c.map(f64::from)).collect())).collect();
+        return cells
+            .into_iter()
+            .map(|(y, x, one_way)| (SolidPiece::Outline(map.cell_outline(x, y).into_iter().map(|c| c.map(f64::from)).collect()), one_way))
+            .collect();
     }
-    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
-    for (y, x) in cells {
+    let mut runs: Vec<(i32, i32, i32, Option<OneWayTile>)> = Vec::new();
+    for (y, x, one_way) in cells {
         match runs.last_mut() {
-            Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
-            _ => runs.push((y, x, x)),
+            Some((row, _, last, kind)) if *row == y && *last + 1 == x && kind.map(|k| k.angle) == one_way.map(|k| k.angle) => *last = x,
+            _ => runs.push((y, x, x, one_way)),
         }
     }
-    runs.into_iter().map(|(y, from, to)| SolidPiece::Box([f64::from(from) * w, f64::from(y) * h], [f64::from(to + 1) * w, f64::from(y + 1) * h])).collect()
+    runs.into_iter()
+        .map(|(y, from, to, one_way)| (SolidPiece::Box([f64::from(from) * w, f64::from(y) * h], [f64::from(to + 1) * w, f64::from(y + 1) * h]), one_way))
+        .collect()
 }
 
 /// The eight cells around a cell, as (dx, dy), in the order of a joined group's pattern bits:
@@ -265,6 +281,30 @@ mod tests {
         let pieces = solid_pieces(&map, &set);
         assert_eq!(pieces.len(), 3, "each solid cell on its own");
         assert!(pieces.iter().all(|p| matches!(p, SolidPiece::Outline(c) if c.len() == 4)), "diamonds: {pieces:?}");
+    }
+
+    #[test]
+    fn one_way_tiles_make_runs_of_their_own_and_a_cell_solid_from_every_side_on_another_layer_stays_so() {
+        use crate::components::TileLayer;
+        let up = OneWayTile { tile: 2, angle: 0.0 };
+        let set = TileSet { solid: vec![1, 2], one_way: vec![up], ..TileSet::cut("tiles.png", 48, 16, [16, 16]).unwrap() };
+        assert!(set.validate().is_ok());
+        let mut map = TileMap::default();
+        map.tile_layers[0].cells = vec![[0, 0, 1], [1, 0, 1], [2, 0, 2], [3, 0, 2], [5, 0, 2]];
+        map.tile_layers.push(TileLayer::new("Over", vec![[5, 0, 1]]));
+        let parts = solid_parts(&map, &set);
+        assert_eq!(
+            parts,
+            [
+                (SolidPiece::Box([0.0, 0.0], [2.0, 1.0]), None),
+                (SolidPiece::Box([2.0, 0.0], [4.0, 1.0]), Some(up)),
+                (SolidPiece::Box([5.0, 0.0], [6.0, 1.0]), None),
+            ],
+            "solid and one-way cells side by side are separate runs"
+        );
+        assert_eq!(solid_pieces(&map, &set).len(), parts.len(), "rays meet one-way tiles too");
+        let not_solid = TileSet { solid: vec![1], ..set.clone() };
+        assert!(not_solid.validate().is_err(), "a one-way tile is a solid one");
     }
 
     #[test]

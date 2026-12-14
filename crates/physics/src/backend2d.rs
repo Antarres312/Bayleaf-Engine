@@ -37,7 +37,12 @@ struct Walker {
     /// Fastest it falls along gravity; 0 for no limit.
     max_fall: f64,
     grounded: bool,
+    /// Seconds left in which it drops through one-way colliders whatever side it meets them from.
+    dropping: f64,
 }
+
+/// Longest a character drops through one-way colliders when asked to, in seconds.
+const MAX_DROP_SECONDS: f64 = 5.0;
 
 pub(crate) struct World {
     world: rp::PhysicsWorld,
@@ -221,20 +226,21 @@ impl World {
             }
         }
         self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
+        self.one_way.retain(|handle, _| self.world.colliders.get(*handle).is_some());
         for (id, world) in scene.world_matrices() {
             if self.maps.contains_key(&id) {
                 continue;
             }
             let Some(map) = scene.get::<TileMap>(id) else { continue };
             let Some(tiles) = self.tile_sets.get(&map.tile_set).cloned() else { continue };
-            let pieces = bayleaf_scene::tile_grid::solid_pieces(map, &tiles);
+            let pieces = bayleaf_scene::tile_grid::solid_parts(map, &tiles);
             if pieces.is_empty() {
                 continue;
             }
             let (pose, scale, _) = pose_of(world);
             let handle = self.world.bodies.insert(rp::RigidBodyBuilder::fixed().pose(pose));
             let (sx, sy) = (scale.x.abs(), scale.y.abs());
-            for piece in pieces {
+            for (piece, one_way) in pieces {
                 let collider = match piece {
                     bayleaf_scene::tile_grid::SolidPiece::Box(lo, hi) => {
                         let centre = DVec3::new((lo[0] + hi[0]) * 0.5 * sx, (lo[1] + hi[1]) * 0.5 * sy, 0.0);
@@ -247,8 +253,14 @@ impl World {
                     }
                 }
                 .active_events(rp::ActiveEvents::COLLISION_EVENTS);
+                let collider = if one_way.is_some() { collider.active_hooks(rp::ActiveHooks::MODIFY_SOLVER_CONTACTS) } else { collider };
                 let collider_handle = self.world.insert_collider(collider, Some(handle));
                 self.owners.insert(collider_handle, id);
+                if let Some(one_way) = one_way {
+                    // A mirrored map mirrors its tiles' solid sides too.
+                    let [x, y] = one_way.solid_side();
+                    self.one_way.insert(collider_handle, (y * scale.y.signum()).atan2(x * scale.x.signum()));
+                }
             }
             self.maps.insert(id, (handle, map.clone()));
         }
@@ -414,6 +426,7 @@ impl World {
             gravity_scale: f64::from(character.gravity_scale),
             max_fall: f64::from(character.max_fall_speed),
             grounded: false,
+            dropping: 0.0,
         };
         self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, depth, placed: None, before: None, character: Some(walker) });
     }
@@ -432,11 +445,17 @@ impl World {
             // The character meets only what its layer meets.
             let groups = rb.colliders().first().and_then(|c| self.world.colliders.get(*c)).map(|c| c.collision_groups());
             let pose = *rb.position();
-            // One-way colliders it is moving out of through their solid side, or is inside, let it by.
+            // One-way colliders it is moving out of through their solid side, or is inside, let it
+            // by; all of them while it drops through.
+            let dropping = walker.dropping > 0.0;
+            walker.dropping = (walker.dropping - dt).max(0.0);
             let passing: Vec<rp::ColliderHandle> = self
                 .one_way
                 .iter()
                 .filter(|(handle, side)| {
+                    if dropping {
+                        return true;
+                    }
                     let Some(collider) = self.world.colliders.get(**handle) else { return false };
                     let (sin, cos) = (wide(collider.position().rotation.angle()) + **side).sin_cos();
                     desired.x * cos + desired.y * sin > 0.0
@@ -478,6 +497,17 @@ impl World {
         }
         walker.carried.y = f64::from(speed);
         walker.grounded = false;
+        true
+    }
+
+    /// Lets a character drop through the one-way colliders it stands on, or meets, for `seconds`
+    /// (once inside one, it goes on through as usual). False when the object is not a character.
+    pub(crate) fn drop_through(&mut self, id: StableId, seconds: f32) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        walker.dropping = f64::from(seconds).clamp(0.0, MAX_DROP_SECONDS);
+        if walker.dropping > 0.0 {
+            walker.grounded = false;
+        }
         true
     }
 

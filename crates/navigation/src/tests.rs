@@ -727,3 +727,23 @@ fn a_side_view_area_takes_its_settings_from_the_scene_and_one_way_colliders_faci
     // The ledge is stood on and passed through; one solid only from its side is in the way.
     assert_eq!((geometry.shapes.len(), geometry.one_way.len()), (2, 1));
 }
+
+#[test]
+fn a_tile_map_s_one_way_tiles_facing_up_are_stood_on_and_its_other_solid_tiles_are_in_the_way() {
+    use bayleaf_scene::components::{NavigationArea, TileMap};
+    use bayleaf_scene::tiles::{OneWayTile, TileSet};
+    let mut scene = bayleaf_scene::Scene::new();
+    let area_id = scene.create_object(None, "Area").unwrap();
+    scene.set(area_id, NavigationArea { flat: true, side_view: true, size: [20.0, 8.0, 2.0], ..NavigationArea::default() }).unwrap();
+    let mut map = TileMap { tile_set: "tiles.btileset".to_owned(), ..TileMap::default() };
+    // A solid run, a run facing up and one facing sideways.
+    map.tile_layers[0].cells = vec![[0, -3, 0], [1, -3, 0], [0, 0, 1], [1, 0, 1], [4, 0, 2]];
+    let map_id = scene.create_object(None, "Map").unwrap();
+    scene.set(map_id, map).unwrap();
+    let ways = vec![OneWayTile { tile: 1, angle: 0.0 }, OneWayTile { tile: 2, angle: 90.0 }];
+    let set = TileSet { solid: vec![0, 1, 2], one_way: ways, ..TileSet::cut("tiles.png", 48, 16, [16, 16]).unwrap() };
+    let sources = crate::gather::Sources { tile_sets: [("tiles.btileset".to_owned(), std::sync::Arc::new(set))].into(), ..Default::default() };
+    let area = crate::gather::areas(&scene).remove(0);
+    let geometry = crate::gather::geometry(&scene, &area, &sources);
+    assert_eq!((geometry.shapes.len(), geometry.one_way.len()), (2, 1));
+}

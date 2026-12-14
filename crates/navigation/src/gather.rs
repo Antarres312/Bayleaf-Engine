@@ -12,7 +12,7 @@ use bayleaf_scene::components::{
     BodyKind, CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, NavigationAgent, NavigationArea, NavigationLink,
     NavigationObstacle, ObstacleShape, RigidBody, RigidBody2d, TileMap,
 };
-use bayleaf_scene::tile_grid::{SolidPiece, solid_pieces};
+use bayleaf_scene::tile_grid::{SolidPiece, solid_parts};
 use bayleaf_scene::tiles::TileSet;
 
 use crate::bake::{BakeSettings, Geometry, Shape2};
@@ -119,7 +119,11 @@ pub fn geometry(scene: &Scene, area: &PlacedArea, sources: &Sources) -> Geometry
             if let Some(map) = scene.get::<TileMap>(id)
                 && let Some(set) = sources.tile_sets.get(&map.tile_set)
             {
-                out.shapes.extend(solid_pieces(map, set).into_iter().map(|piece| tile_shape(piece, world)));
+                for (piece, one_way) in solid_parts(map, set) {
+                    // One-way tiles facing up are stood on and passed through, as one-way colliders.
+                    let up = one_way.map(|o| o.solid_side()).map(|[x, y]| world.transform_vector3(DVec3::new(x, y, 0.0)).normalize_or_zero());
+                    if up.is_some_and(|up| up.y > 0.7) { out.one_way.push(tile_shape(piece, world)) } else { out.shapes.push(tile_shape(piece, world)) }
+                }
             }
         } else if let Some(c) = scene.get::<Collider>(id).filter(|c| !c.trigger) {
             collider_triangles(c, scene.get::<Mesh>(id), world, &sources.models, &mut out.triangles);

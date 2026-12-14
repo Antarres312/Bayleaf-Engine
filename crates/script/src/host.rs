@@ -2435,6 +2435,13 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         linker.func_wrap("bayleaf", "character_jump", |mut caller: Caller<'_, HostState>, handle: i32, speed: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_jump", handle, [speed, 0.0, 0.0], |by, object, v| Request::Jump { by, object, speed: v[0] })
         })?;
+        linker.func_wrap("bayleaf", "character_drop_through", |mut caller: Caller<'_, HostState>, handle: i32, seconds: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "character_drop_through", handle, [seconds, 0.0, 0.0], |by, object, v| Request::DropThrough {
+                by,
+                object,
+                seconds: v[0],
+            })
+        })?;
         linker.func_wrap("bayleaf", "character_velocity", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
             let Some((object, _)) = caller.data().world.object(handle) else {
                 return Err(fault(&mut caller, format!("character_velocity: there is no object with handle {handle}")));

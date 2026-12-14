@@ -1,0 +1,27 @@
+{
+  "format": "bayleaf.tileset",
+  "version": 5,
+  "image": "assets/png-rgb8.png",
+  "tileSize": [
+    1,
+    1
+  ],
+  "columns": 16,
+  "rows": 8,
+  "solid": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "oneWay": [
+    {
+      "tile": 1,
+      "angle": 0.0
+    },
+    {
+      "tile": 3,
+      "angle": -90.0
+    }
+  ]
+}

@@ -516,7 +516,7 @@ map, occlusion, cutting out by alpha, hidden back faces, unlit, the second textu
 the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
-version 4: `{format, version, image, normal?, tileSize, columns, rows, solid, clips?, pivot?, pixelsPerUnit?,
+version 5: `{format, version, image, normal?, tileSize, columns, rows, solid, oneWay?, clips?, pivot?, pixelsPerUnit?,
 sequence?, groups?, animated?}`; older versions read as before) cuts its image, relative to
 the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
 out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
@@ -525,7 +525,13 @@ over a file; an image of the same size beside it named like it with `_normal` (`
 `walk.png`) becomes its normal map. It returns `{path, relative, columns, rows, normal}`.
 `tileset.get` (`{path}`) reads one, `tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid
 or not, refusing a tile past the last, and `tileset.normal.set` (`{path, normal}`, `""` for none)
-gives it a normal map, refusing one of another size than its image.
+gives it a normal map, refusing one of another size than its image. `tileset.oneWay.set` (`{path,
+tiles, oneWay, angle?}`) makes solid tiles solid from one side only (`oneWay`, each `{tile, angle}`
+by tile, tile set version 5), as a one-way Collider 2D: bodies land on the side `angle` turns the
+tile's top to (degrees counter-clockwise) and pass through from the others, and a Character 2D
+drops down through them when a script asks (`character_drop_through`, the Drop Through node). It
+makes the tiles solid too; `oneWay: false` leaves them solid from every side, and a tile made not
+solid by `tileset.solid.set` stops being one-way. It returns `{oneWay, solid}`.
 
 A tile set's joined groups (`groups`, each `{name, kind, tiles}`) choose a cell's tile by which of
 its neighbours are of the same group. `kind` is `sides` (16 patterns: which of the four sides meet

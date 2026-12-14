@@ -42,6 +42,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             tileset_solid_set,
         ),
         spec(
+            "tileset.oneWay.set",
+            "Set One-Way Tiles",
+            "{path, tiles: [n], oneWay: bool, angle?: degrees}: makes the tiles solid from one side only (and solid), as a one-way Collider 2D: bodies land on the side angle turns their top to (counter-clockwise; 0 is the top) and pass through from the others, and a Character 2D drops through on asking; oneWay false makes them solid from every side again. Writes the tile set; returns {oneWay, solid}",
+            Mutates::No,
+            tileset_one_way_set,
+        ),
+        spec(
             "tileset.normal.set",
             "Set Tile Set Normal Map",
             "{path, normal}: gives the tile set a normal map (a PNG or JPEG the size of its image, relative to the project folder; \"\" for none), which turns its tiles and frames toward point and spot 2D lights, and writes the tile set; returns {normal}",
@@ -215,8 +222,42 @@ fn tileset_solid_set(session: &mut Session, params: &Value) -> Result<Value, Com
     }
     set.solid.sort_unstable();
     set.solid.dedup();
+    // A tile no longer solid is no longer one-way either.
+    let solid = set.solid.clone();
+    set.one_way.retain(|o| solid.binary_search(&o.tile).is_ok());
     set.save(&path)?;
     Ok(json!({ "solid": set.solid }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct OneWayParams {
+    path: PathBuf,
+    tiles: Vec<u32>,
+    one_way: bool,
+    #[serde(default)]
+    angle: f32,
+}
+
+fn tileset_one_way_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: OneWayParams = parse(params)?;
+    let path = tileset_path(session, &p.path, Access::Write)?;
+    let mut set = TileSet::load(&path)?;
+    if let Some(past) = p.tiles.iter().find(|t| **t >= set.count()) {
+        return Err(CommandError::BadParams(format!("tile {past} is past the tile set's last ({})", set.count().saturating_sub(1))));
+    }
+    set.one_way.retain(|o| !p.tiles.contains(&o.tile));
+    if p.one_way {
+        set.solid.extend(&p.tiles);
+        set.solid.sort_unstable();
+        set.solid.dedup();
+        set.one_way.extend(p.tiles.iter().map(|tile| tiles::OneWayTile { tile: *tile, angle: p.angle }));
+        set.one_way.sort_unstable_by_key(|o| o.tile);
+        set.one_way.dedup_by_key(|o| o.tile);
+    }
+    set.validate().map_err(CommandError::BadParams)?;
+    set.save(&path)?;
+    Ok(json!({ "oneWay": set.one_way, "solid": set.solid }))
 }
 
 #[derive(Deserialize)]

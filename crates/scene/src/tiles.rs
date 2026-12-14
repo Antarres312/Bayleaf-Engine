@@ -18,8 +18,9 @@ use crate::components::SpriteClip;
 pub const EXTENSION: &str = "btileset";
 /// `format` of tile set files.
 pub const FORMAT: &str = "bayleaf.tileset";
-/// Current tile set file version: 4 added joined groups (`groups`) and animated tiles (`animated`).
-pub const VERSION: u32 = 4;
+/// Current tile set file version: 4 added joined groups (`groups`) and animated tiles (`animated`);
+/// 5 one-way tiles (`oneWay`).
+pub const VERSION: u32 = 5;
 /// Most tiles across or down a tile set.
 pub const MAX_TILES_ACROSS: u32 = 1024;
 
@@ -39,6 +40,9 @@ pub struct TileSet {
     /// The tiles 2D Physics gives a collider, by number, in increasing order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solid: Vec<u32>,
+    /// Solid tiles that are solid from one side only, by tile in increasing order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_way: Vec<OneWayTile>,
     /// A sprite sheet's clips of its tiles, which a Sprite Animation without clips of its own plays.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<SpriteClip>,
@@ -59,6 +63,25 @@ pub struct TileSet {
     /// Tiles that show other tiles in turn, by the tile painted, in increasing order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub animated: Vec<TileAnimation>,
+}
+
+/// A solid tile that bodies pass from every side but one, as a one-way Collider 2D: they land on
+/// its solid side and pass through it from the others.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OneWayTile {
+    pub tile: u32,
+    /// Degrees counter-clockwise its solid side is turned from the tile's top.
+    #[serde(default)]
+    pub angle: f32,
+}
+
+impl OneWayTile {
+    /// The way its solid side faces, in the map's own X and Y, at unit length.
+    pub fn solid_side(&self) -> [f64; 2] {
+        let (sin, cos) = f64::from(self.angle).to_radians().sin_cos();
+        [-sin, cos]
+    }
 }
 
 /// Which neighbours a joined group's tiles tell apart.
@@ -247,6 +270,7 @@ impl TileSet {
             columns: columns.min(MAX_TILES_ACROSS),
             rows: rows.min(MAX_TILES_ACROSS),
             solid: Vec::new(),
+            one_way: Vec::new(),
         };
         tiles.validate()?;
         Ok(tiles)
@@ -260,6 +284,12 @@ impl TileSet {
     /// Whether tile `tile` is solid.
     pub fn is_solid(&self, tile: u32) -> bool {
         self.solid.binary_search(&tile).is_ok()
+    }
+
+    /// How tile `tile` is solid from one side only; `None` when it is solid from every side, or
+    /// not solid.
+    pub fn one_way(&self, tile: u32) -> Option<&OneWayTile> {
+        self.one_way.binary_search_by_key(&tile, |o| o.tile).ok().map(|i| &self.one_way[i])
     }
 
     /// The joined group named `name`.
@@ -327,6 +357,15 @@ impl TileSet {
         }
         if !self.solid.windows(2).all(|w| w[0] < w[1]) {
             return Err("solid must list each tile once, in increasing order".to_owned());
+        }
+        if !self.one_way.windows(2).all(|w| w[0].tile < w[1].tile) {
+            return Err("oneWay must list each tile once, in increasing order".to_owned());
+        }
+        if let Some(o) = self.one_way.iter().find(|o| !self.is_solid(o.tile)) {
+            return Err(format!("the one-way tile {} must be solid too", o.tile));
+        }
+        if !self.one_way.iter().all(|o| o.angle.is_finite() && o.angle.abs() <= 360.0) {
+            return Err("a one-way tile's angle must be -360 to 360 degrees".to_owned());
         }
         // Its clips follow a Sprite Animation's rules, and name its own tiles.
         let as_animation = crate::components::SpriteAnimation { clips: self.clips.clone(), ..Default::default() };
@@ -559,7 +598,7 @@ mod tests {
         }
         let twice = TileSet { animated: vec![set.animated[0].clone(), set.animated[0].clone()], ..set.clone() };
         assert!(twice.validate().is_err(), "one tile animated twice");
-        let older = set.to_text().replace("\"version\": 4", "\"version\": 3");
+        let older = set.to_text().replace(&format!("\"version\": {VERSION}"), "\"version\": 3");
         assert!(TileSet::from_text(&older).is_ok(), "an older file reads");
     }
 }

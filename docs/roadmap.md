@@ -552,8 +552,13 @@ What a larger 3D scene needs to stay fast and look finished.
   mirrored object mirrors it). Bodies coming from the other side pass through and land on the solid
   side, and one halfway through goes on through, by a contact hook in the 2D world; a Character 2D
   passes a one-way collider while it moves out through the solid side or stands inside it, and
-  stands on it otherwise. Rays and shape casts still meet them from every side. Still to come:
-  one-way tiles in Tile Maps, and dropping down through a one-way collider on purpose.)
+  stands on it otherwise. Rays and shape casts still meet them from every side. One-way tiles too
+  (tile set format 5): a solid tile of a tile set may be One Way, with an Angle as a collider's
+  (`tileset.oneWay.set`, the tile set's Inspector); a Tile Map's one-way cells are their own runs
+  or outlines, held by the same contact rule, and side-view navigation stands on those facing up.
+  A Character 2D drops down through the one-way colliders and tiles it stands on when a script asks
+  (`character_drop_through`, the Rust SDK's `Object::drop_through`, the Drop Through node), for a
+  short time it gives (at most 5 seconds; once inside one it goes on through).)
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
   (Done: a Tile Map holds Tile Layers (scene format 56): each with a name, Visible, a Tint whose
@@ -573,7 +578,8 @@ What a larger 3D scene needs to stay fast and look finished.
   back, one undo step a stroke; a pattern a group lacks takes the nearest it has. Animated tiles
   list frames (a tile and its seconds each), shown in turn by the play clock and in the editor's
   view. The commands `tilemap.layer.add`/`remove`/`move`/`set`, `tilemap.locate`,
-  `tileset.group.set`/`remove` and `tileset.animation.set`. Still to come: joined painting on
+  `tileset.group.set`/`remove` and `tileset.animation.set`. One-way tiles: see More collider
+  shapes above. Still to come: joined painting on
   hexagonal grids (six neighbours); groups that join other groups (grass meeting water); random
   variations among a pattern's tiles; staggered isometric maps; a layer's own draw depth apart from
   the map's.)
