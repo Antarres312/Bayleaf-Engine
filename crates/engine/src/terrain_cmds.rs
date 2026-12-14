@@ -16,7 +16,8 @@ use crate::{CommandError, CommandSpec, Mutates, Prompt, Session};
 pub const MAX_POINTS: usize = 4096;
 
 /// The Terrain module's commands.
-pub const IDS: &[&str] = &["terrain.create", "terrain.sculpt", "terrain.paint", "terrain.get", "terrain.sample", "scatter.paint", "scatter.get"];
+pub const IDS: &[&str] =
+    &["terrain.create", "terrain.sculpt", "terrain.paint", "terrain.import", "terrain.get", "terrain.sample", "scatter.paint", "scatter.get"];
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let spec = |id, label, params, mutates, run| CommandSpec {
@@ -41,7 +42,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "terrain.sculpt",
             "Sculpt Terrain",
-            "{id, tool: \"raise\"|\"lower\"|\"smooth\"|\"flatten\", points: [[x, z]] or [[x, y, z]], radius, strength, falloff?: 0 to 1 (0.5 unless given), height?}: applies the brush at each point in turn (world coordinates, at most 4096 points), one undo step for them all. Raise and lower move the middle of the brush by strength world units a point; smooth and flatten pull toward the neighbours' average or toward height (world Y; the ground at the first point unless given) by strength, 0 to 1. Falloff is how much of the radius fades. Returns {changed} (samples changed)",
+            "{id, tool: \"raise\"|\"lower\"|\"smooth\"|\"flatten\"|\"cutHole\"|\"fillHole\", points: [[x, z]] or [[x, y, z]], radius, strength, falloff?: 0 to 1 (0.5 unless given), height?}: applies the brush at each point in turn (world coordinates, at most 4096 points), one undo step for them all. Raise and lower move the middle of the brush by strength world units a point; smooth and flatten pull toward the neighbours' average or toward height (world Y; the ground at the first point unless given) by strength, 0 to 1. cutHole cuts the ground away where the brush reaches at least half way (a hole is not drawn, collided with or scattered on) and fillHole puts it back; strength 0 to 1, unused. Falloff is how much of the radius fades. Returns {changed} (samples changed)",
             Mutates::Terrain,
             imp::sculpt,
         ),
@@ -53,23 +54,30 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             imp::paint,
         ),
         spec(
+            "terrain.import",
+            "Import Terrain Heights",
+            "{id, path}: sets the Terrain's heights from a PNG picture (relative to the project folder), its brightness the height: black at the bottom, white at the top (the Terrain's height). Grey pictures of 8 or 16 bits a sample, or a colour picture's red; the picture's top edge is the terrain's far edge (least Z) and its left edge its least X, stretched to the map's samples. The map keeps its resolution, painted layers and holes; one undo step. Returns {resolution, picture: [width, height]}",
+            Mutates::Terrain,
+            imp::import,
+        ),
+        spec(
             "terrain.get",
             "Read Terrain",
-            "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest} (lowest and highest in world Y)",
+            "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest, holes} (lowest and highest in world Y; holes the samples cut out)",
             Mutates::No,
             imp::get,
         ),
         spec(
             "terrain.sample",
             "Read Terrain Heights",
-            "{id, points: [[x, z]]}: the ground under each point (world X and Z), at most 4096: {samples: [{y, weights}]}, y the world height (null past the terrain's edge) and weights each layer's share there by name",
+            "{id, points: [[x, z]]}: the ground under each point (world X and Z), at most 4096: {samples: [{y, weights, hole}]}, y the world height (null past the terrain's edge or over a hole), weights each layer's share there by name, and hole whether the ground is cut away there",
             Mutates::No,
             imp::sample,
         ),
         spec(
             "scatter.paint",
             "Paint Scatter",
-            "{id, layer: n | name, points: [[x, y, z]], radius, count?: n, erase?: bool}: places count (5 unless given, at most 1000) of the Scatter's layer at random within radius of each point (world coordinates), on the object's Terrain when it has one, else at the point's height; with erase, takes away that layer's painted ones within radius instead (layer null: every layer's). Returns {placed} or {erased}",
+            "{id, layer: n | name, points: [[x, y, z]], radius, count?: n, erase?: bool, onto?: \"ground\"|\"surfaces\"}: places count (5 unless given, at most 1000) of the Scatter's layer at random within radius of each point (world coordinates). Onto the ground (unless given): on the object's Terrain when it has one, else at the point's height. Onto surfaces: each dropped along the object's down axis onto whatever is under it within radius above and below the point, a Terrain or any object's Mesh (its model's triangles), and left out where nothing is. With erase, takes away that layer's painted ones within radius instead (layer null: every layer's). Returns {placed} or {erased}",
             Mutates::Scene,
             imp::scatter_paint,
         ),
@@ -142,6 +150,13 @@ pub(crate) fn save_all(session: &mut Session) -> Result<usize, CommandError> {
 
 pub(crate) use imp::Terrains;
 
+/// Where a ray from `origin` along `direction` (world space) first meets a surface of the scene: a
+/// Terrain (through its holes) or an object's Mesh, by its model's triangles; for the Scene view's
+/// Paint Scatter onto any surface. `None` if it misses or the build has no terrain module.
+pub fn surface_hit(session: &Session, origin: [f64; 3], direction: [f64; 3]) -> Option<[f64; 3]> {
+    imp::surface_hit(session, origin, direction)
+}
+
 /// Where a ray from `origin` along `direction` (world space) meets object `id`'s ground: its
 /// Terrain's surface, or for a Scatter without one, its XZ plane within its area. For the Scene
 /// view's brushes; `None` if it misses or the build has no terrain module.
@@ -157,13 +172,15 @@ pub fn ground_under(session: &Session, id: bayleaf_core::StableId, at: [f64; 3])
 #[cfg(feature = "terrain")]
 pub(crate) use imp::draw;
 #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
-pub(crate) use imp::heightfields_of;
+pub(crate) use imp::{heightfields_of, scatter_colliders_of};
 
 #[cfg(feature = "terrain")]
 mod imp {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    use bayleaf_render::assets::collision::ColliderMesh;
 
     use bayleaf_core::StableId;
     use bayleaf_core::math::{DMat4, DVec3};
@@ -194,7 +211,14 @@ mod imp {
         maps: Mutex<HashMap<PathBuf, Result<Held, String>>>,
         next_generation: Mutex<u64>,
         draw: Mutex<DrawCache>,
+        /// Models' triangles for painting onto surfaces, by their full path and when the file
+        /// last changed; `None` for one that cannot be read.
+        surfaces: Mutex<HashMap<PathBuf, ReadTriangles>>,
     }
+
+    /// A model's triangles as last read, with when its file changed; `None` for one that cannot
+    /// be read.
+    type ReadTriangles = (Option<std::time::SystemTime>, Option<Arc<ColliderMesh>>);
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -211,6 +235,7 @@ mod imp {
         pub(crate) fn clear(&self) {
             lock(&self.maps).clear();
             *lock(&self.draw) = DrawCache::default();
+            lock(&self.surfaces).clear();
         }
     }
 
@@ -497,7 +522,9 @@ mod imp {
                 };
                 Tool::Flatten(target)
             }
-            other => return Err(CommandError::BadParams(format!("unknown tool \"{other}\": raise, lower, smooth or flatten"))),
+            "cutHole" => Tool::Hole(true),
+            "fillHole" => Tool::Hole(false),
+            other => return Err(CommandError::BadParams(format!("unknown tool \"{other}\": raise, lower, smooth, flatten, cutHole or fillHole"))),
         };
         // A raise or lower in world units, through the object's scale along Y.
         let strength = match tool {
@@ -553,6 +580,42 @@ mod imp {
         brush_on(session, p.id, Tool::Paint(layer), &flat, radius, p.strength, p.falloff)
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ImportParams {
+        id: StableId,
+        path: String,
+    }
+
+    /// Largest picture file `terrain.import` reads.
+    const MAX_PICTURE_BYTES: u64 = 256 << 20;
+
+    pub(crate) fn import(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+        let p: ImportParams = parse(params)?;
+        let terrain = terrain_of(session, p.id)?;
+        if terrain.heights.is_empty() {
+            return Err(no_file(p.id));
+        }
+        if !p.path.to_ascii_lowercase().ends_with(".png") {
+            return Err(CommandError::BadParams("give a .png picture".to_owned()));
+        }
+        let picture_path = session.allowed(&session.script_dir().join(&p.path), Access::Read)?;
+        let len = bayleaf_core::files::len(&picture_path).map_err(|e| CommandError::Failed(format!("{}: {e}", p.path)))?;
+        if len > MAX_PICTURE_BYTES {
+            return Err(CommandError::Failed(format!("{}: the picture is too large ({len} bytes, at most {MAX_PICTURE_BYTES})", p.path)));
+        }
+        let bytes = bayleaf_core::files::read(&picture_path).map_err(|e| CommandError::Failed(format!("{}: {e}", p.path)))?;
+        let picture = bayleaf_terrain::import::decode_png(&bytes).map_err(|e| CommandError::Failed(format!("{}: {e}", p.path)))?;
+        let path = map_path(session, &terrain, Access::Write)?;
+        keep_for_prefab(session, &path);
+        let resolution = with_map(session, &path, |held| {
+            bayleaf_terrain::import::apply(&mut held.map, &picture).map_err(CommandError::Failed)?;
+            held.dirty = true;
+            Ok::<_, CommandError>(held.map.resolution())
+        })??;
+        Ok(json!({ "resolution": resolution, "picture": [picture.width, picture.height] }))
+    }
+
     pub(crate) fn get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         let p: IdParams = parse(params)?;
         let terrain = terrain_of(session, p.id)?;
@@ -576,6 +639,7 @@ mod imp {
                 "modified": held.dirty,
                 "lowest": lift(lo),
                 "highest": lift(hi),
+                "holes": held.map.holes().iter().filter(|h| **h).count(),
             })
         })
     }
@@ -601,12 +665,13 @@ mod imp {
                     let at = inverse.transform_point3(DVec3::from(*q));
                     let (x, z) = (at.x as f32, at.z as f32);
                     if !ground.covers(x, z) {
-                        return json!({ "y": Value::Null, "weights": {} });
+                        return json!({ "y": Value::Null, "weights": {}, "hole": false });
                     }
+                    let hole = ground.hole_at(x, z);
                     let y = world.transform_point3(DVec3::new(at.x, f64::from(ground.height_at(x, z)), at.z)).y;
                     let w = ground.weights_at(x, z);
                     let weights: serde_json::Map<String, Value> = terrain.layers.iter().enumerate().map(|(i, l)| (l.name.clone(), json!(w[i]))).collect();
-                    json!({ "y": y, "weights": weights })
+                    json!({ "y": if hole { Value::Null } else { json!(y) }, "weights": weights, "hole": hole })
                 })
                 .collect()
         };
@@ -630,6 +695,8 @@ mod imp {
         count: usize,
         #[serde(default)]
         erase: bool,
+        #[serde(default)]
+        onto: Option<String>,
     }
 
     fn five() -> usize {
@@ -648,9 +715,30 @@ mod imp {
         }
         let names: Vec<&str> = scatter.layers.iter().map(|l| l.name.as_str()).collect();
         let layer = if p.erase && p.layer.is_null() { None } else { Some(layer_of(&p.layer, &names)?) };
+        let surfaces = match p.onto.as_deref() {
+            None | Some("ground") => false,
+            Some("surfaces") => true,
+            Some(other) => return Err(CommandError::BadParams(format!("onto is \"ground\" or \"surfaces\", not \"{other}\""))),
+        };
         let world = super::points(&p.points)?;
         let (local, radius) = local(&session.scene, p.id, &world, p.radius)?;
-        let result = if p.erase {
+        let result = if surfaces && !p.erase {
+            let layer = layer.unwrap_or(0);
+            let seed = placing::mix(&[local.len() as u64, scatter.painted.len() as u64, u64::from(local[0][0].to_bits()), u64::from(local[0][2].to_bits())]);
+            let (world_matrix, inverse) = placement(&session.scene, p.id);
+            let down = world_matrix.transform_vector3(DVec3::NEG_Y);
+            // Each spot is looked for from a radius above the stroke point to a radius below it
+            // (the object's own up and down, in world units).
+            let reach = f64::from(p.radius);
+            let length = down.length().max(1e-12);
+            let drop = |spot: [f32; 3]| -> Option<[f32; 3]> {
+                let from = world_matrix.transform_point3(DVec3::from(spot.map(f64::from))) - down / length * reach;
+                let hit = surface_hit(session, from.to_array(), (down / length).to_array())?;
+                let hit = DVec3::from(hit);
+                (hit.distance(from) <= reach * 2.0).then(|| inverse.transform_point3(hit).as_vec3().to_array())
+            };
+            json!({ "placed": placing::paint_onto(&mut scatter, layer, &local, radius, p.count, seed, drop) })
+        } else if p.erase {
             json!({ "erased": placing::erase(&mut scatter, layer, &local, radius) })
         } else {
             let layer = layer.unwrap_or(0);
@@ -727,6 +815,78 @@ mod imp {
         }
     }
 
+    /// The triangles of the model `path` names (relative to the project folder; `node` its node, or
+    /// empty for all), read once while its file stays the same; a basic shape's file the project
+    /// lacks is the engine's own shape. `None` for one that cannot be read.
+    fn surface_of(session: &Session, path: &str, node: &str) -> Option<Arc<ColliderMesh>> {
+        use bayleaf_render::assets::shapes;
+        let full = session.allowed(&session.script_dir().join(path), Access::Read).ok()?;
+        let changed = bayleaf_core::files::modified(&full);
+        let key = if node.is_empty() { full.clone() } else { PathBuf::from(format!("{}#{node}", full.display())) };
+        if let Some((when, mesh)) = lock(&session.terrain.surfaces).get(&key)
+            && *when == changed
+        {
+            return mesh.clone();
+        }
+        let model = if bayleaf_core::files::is_file(&full) {
+            match node {
+                "" => bayleaf_render::assets::load_model(&full).ok(),
+                node => bayleaf_render::assets::load_model_node(&full, node).ok(),
+            }
+        } else {
+            None
+        };
+        let model = model.or_else(|| shapes::name_of(path).and_then(shapes::mesh).map(|m| (*m).clone()));
+        let mesh = model.and_then(|m| ColliderMesh::surface(&m.positions, &m.indices).ok());
+        lock(&session.terrain.surfaces).insert(key, (changed, mesh.clone()));
+        mesh
+    }
+
+    pub(crate) fn surface_hit(session: &Session, origin: [f64; 3], direction: [f64; 3]) -> Option<[f64; 3]> {
+        use bayleaf_scene::components::Mesh;
+        if !crate::modules::is_on(session, "terrain") {
+            return None;
+        }
+        let (origin, direction) = (DVec3::from(origin), DVec3::from(direction));
+        if !(origin.is_finite() && direction.is_finite() && direction.length_squared() > 0.0) {
+            return None;
+        }
+        // The nearest hit, as a multiple of `direction`.
+        let mut best: Option<f64> = None;
+        let mut take = |t: f64| {
+            if t.is_finite() && t >= 0.0 && best.is_none_or(|b| t < b) {
+                best = Some(t);
+            }
+        };
+        for (id, world) in session.scene.world_matrices() {
+            let inverse = world.inverse();
+            if !inverse.is_finite() {
+                continue;
+            }
+            let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
+            if session.scene.get::<Terrain>(id).is_some() {
+                let found = on_surface(session, id, |surface| match surface {
+                    Surface::Terrain(ground, _) => ground.raycast(o.as_vec3().to_array(), d.as_vec3().to_array(), 1e6),
+                    Surface::Flat(_) => None,
+                });
+                if let Some(Some(local)) = found {
+                    // Back to a multiple of the world direction: the transform is affine.
+                    let hit = world.transform_point3(DVec3::from(local.map(f64::from)));
+                    take((hit - origin).dot(direction) / direction.length_squared());
+                }
+            }
+            if let Some(mesh) = session.scene.get::<Mesh>(id) {
+                let model = if mesh.model.is_empty() { mesh.stand_in().model() } else { mesh.model.clone() };
+                if let Some(shape) = surface_of(session, &model, &mesh.node)
+                    && let Some(t) = shape.ray(o.to_array(), d.to_array())
+                {
+                    take(t);
+                }
+            }
+        }
+        best.map(|t| (origin + direction * t).to_array())
+    }
+
     /// Runs `f` on object `id`'s ground: its Terrain (flat without a map) or a Scatter's area.
     fn on_surface<R>(session: &Session, id: StableId, f: impl FnOnce(&Surface) -> R) -> Option<R> {
         match session.scene.get::<Terrain>(id) {
@@ -774,21 +934,83 @@ mod imp {
     }
 
     /// The height fields physics gives the scene's Terrains that collide: for each, its samples'
-    /// heights in world units (rows along Z of samples along X), the samples along a side, and
-    /// its size. A map that does not read is left out.
+    /// heights (rows along Z of samples along X, 0 to 1), the samples along a side, its size (width,
+    /// height and depth) and the cells its holes leave out (column along X, row along Z). A map
+    /// that does not read is left out.
     #[cfg(any(feature = "physics", feature = "physics2d"))]
-    pub(crate) fn heightfields_of(session: &Session) -> Vec<(StableId, Vec<f32>, u32, [f32; 3])> {
+    pub(crate) fn heightfields_of(session: &Session) -> Vec<(StableId, bayleaf_physics::HeightField)> {
         let mut out = Vec::new();
         for (id, _) in session.scene.world_matrices() {
             let Some(terrain) = session.scene.get::<Terrain>(id).filter(|t| t.collision) else { continue };
             let size = [terrain.size[0], terrain.height, terrain.size[1]];
             if terrain.heights.is_empty() {
-                out.push((id, vec![0.0; 4], 2, size));
+                out.push((id, bayleaf_physics::HeightField { heights: vec![0.0; 4], samples: 2, size, holes: Vec::new() }));
                 continue;
             }
             let Ok(path) = map_path(session, terrain, Access::Read) else { continue };
-            if let Ok(field) = with_map(session, &path, |held| (held.map.heights().to_vec(), held.map.resolution())) {
-                out.push((id, field.0, field.1, size));
+            let field = with_map(session, &path, |held| {
+                let map = &held.map;
+                let cells = map.resolution() - 1;
+                let holes: Vec<[u32; 2]> = if map.has_holes() {
+                    (0..cells).flat_map(|z| (0..cells).map(move |x| [x, z])).filter(|[x, z]| map.cell_is_hole(*x, *z)).collect()
+                } else {
+                    Vec::new()
+                };
+                (map.heights().to_vec(), map.resolution(), holes)
+            });
+            if let Ok((heights, samples, holes)) = field {
+                out.push((id, bayleaf_physics::HeightField { heights, samples, size, holes }));
+            }
+        }
+        out
+    }
+
+    /// Most upright colliders scattered things give physics in one scene, all Scatters together.
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
+    pub(crate) const MAX_SCATTER_COLLIDERS: usize = 50_000;
+
+    /// The upright colliders of the scene's scattered things whose layer has a collision radius:
+    /// for each Scatter, each thing's foot in the object's own space, its radius and its height (at
+    /// its size; as tall as its model's box, or 1 for a basic shape or a model that cannot be
+    /// read). At most [`MAX_SCATTER_COLLIDERS`] in all, the painted ones first.
+    #[cfg(any(feature = "physics", feature = "physics2d"))]
+    pub(crate) fn scatter_colliders_of(session: &Session) -> Vec<(StableId, Vec<bayleaf_physics::Upright>)> {
+        let mut out = Vec::new();
+        let mut left = MAX_SCATTER_COLLIDERS;
+        for (id, _) in session.scene.world_matrices() {
+            let Some(scatter) = session.scene.get::<Scatter>(id) else { continue };
+            if left == 0 || scatter.layers.iter().all(|l| l.collision_radius <= 0.0) {
+                continue;
+            }
+            // Each layer's height at size 1: its model's box, or a unit for a basic shape.
+            let tall: Vec<f32> = scatter
+                .layers
+                .iter()
+                .map(|l| {
+                    if l.collision_radius <= 0.0 || bayleaf_scene::components::Shape::of_model(&l.model).is_some() || l.model.is_empty() {
+                        return 1.0;
+                    }
+                    let full = session.allowed(&session.script_dir().join(&l.model), Access::Read).ok();
+                    full.and_then(|f| bayleaf_render::assets::load_model(&f).ok()).map_or(1.0, |m| (m.max[1] - m.min[1].min(0.0)).max(0.01))
+                })
+                .collect();
+            let mut placed: Vec<placing::Placed> = scatter.painted.iter().filter_map(|p| placing::painted(p, scatter, None)).collect();
+            placed.extend(on_surface(session, id, |surface| placing::scattered(scatter, surface)).unwrap_or_default());
+            let mut uprights = Vec::new();
+            for thing in placed {
+                let Some(layer) = scatter.layers.get(thing.layer).filter(|l| l.collision_radius > 0.0) else { continue };
+                if uprights.len() >= left {
+                    break;
+                }
+                uprights.push(bayleaf_physics::Upright {
+                    foot: thing.position,
+                    radius: layer.collision_radius * thing.scale,
+                    height: tall[thing.layer] * thing.scale,
+                });
+            }
+            left -= uprights.len();
+            if !uprights.is_empty() {
+                out.push((id, uprights));
             }
         }
         out
@@ -835,6 +1057,10 @@ mod imp {
         None
     }
 
+    pub(crate) fn surface_hit(_: &Session, _: [f64; 3], _: [f64; 3]) -> Option<[f64; 3]> {
+        None
+    }
+
     macro_rules! refuse {
         ($($name:ident),*) => {$(
             pub(crate) fn $name(_: &mut Session, _: &Value) -> Result<Value, CommandError> {
@@ -842,5 +1068,5 @@ mod imp {
             }
         )*};
     }
-    refuse!(create, sculpt, paint, get, sample, scatter_paint, scatter_get);
+    refuse!(create, sculpt, paint, import, get, sample, scatter_paint, scatter_get);
 }

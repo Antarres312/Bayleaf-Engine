@@ -1,15 +1,17 @@
 //! What a frame draws of Terrains and Scatters. A terrain's chunks are made once and again only
 //! where brushes changed them; each frame draws those the camera sees, each at the level of detail
-//! its size on screen calls for, with the splat material blending its layers. Scattered things are
-//! kept in cells, and only cells within their fade distance and in view are drawn, each thing an
-//! item sharing its layer's mesh, so the renderer draws them instanced.
+//! its size on screen calls for, with the splat material blending its layers (and their normal
+//! maps, put together into one image). Scattered things are kept in cells, and only cells within
+//! their fade distance and in view are drawn, each thing an item sharing its layer's mesh, so the
+//! renderer draws them instanced; they sway as their layer's wind says, and past its card distance
+//! each is a flat card turned to the camera instead of its model.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bayleaf_core::StableId;
 use bayleaf_core::math::{Mat4, Quat, Vec3, Vec4};
-use bayleaf_render::assets::MeshData;
+use bayleaf_render::assets::{Image, MeshData};
 use bayleaf_render::{AssetSource, CameraView, CompiledMaterial, DrawItem, Look, WHOLE_IMAGE};
 use bayleaf_scene::components::Shape;
 use bayleaf_scene::terrain::{Scatter, Terrain};
@@ -63,6 +65,8 @@ struct TerrainEntry {
     chunks: Vec<ChunkEntry>,
     material_key: String,
     material: Arc<CompiledMaterial>,
+    /// The layers' normal maps as one image, and the ids of the maps it was made from.
+    normals: Option<(Vec<u64>, Arc<Image>)>,
 }
 
 struct ChunkEntry {
@@ -157,6 +161,7 @@ impl DrawCache {
             chunks: Vec::new(),
             material_key: String::new(),
             material: Arc::new(bayleaf_render::splat::splat_material(&terrain.layers)),
+            normals: None,
         });
         if entry.key != key || entry.chunks.is_empty() {
             entry.key = key;
@@ -183,7 +188,21 @@ impl DrawCache {
             entry.material = Arc::new(bayleaf_render::splat::splat_material(&terrain.layers));
             entry.material_key = material_key;
         }
-        let textures: Vec<_> = terrain.layers.iter().map(|l| if l.image.is_empty() { None } else { out.assets.image(&l.image) }).collect();
+        let mut textures: Vec<_> = terrain.layers.iter().map(|l| if l.image.is_empty() { None } else { out.assets.image(&l.image) }).collect();
+        // The layers' normal maps, in slot 4 as one image of four quarters.
+        if terrain.layers.iter().any(|l| !l.normal.is_empty()) {
+            let maps: Vec<Option<Arc<Image>>> = terrain.layers.iter().map(|l| if l.normal.is_empty() { None } else { out.assets.image(&l.normal) }).collect();
+            let ids: Vec<u64> = maps.iter().map(|m| m.as_ref().map_or(0, |m| m.id)).collect();
+            if entry.normals.as_ref().is_none_or(|(made_from, _)| *made_from != ids) {
+                let borrowed: Vec<Option<&Image>> = maps.iter().map(|m| m.as_deref()).collect();
+                let atlas = bayleaf_render::splat::normal_atlas(&borrowed, mix(&ids) ^ object_key(id));
+                entry.normals = Some((ids, Arc::new(atlas)));
+            }
+            textures.resize(bayleaf_scene::terrain::MAX_LAYERS, None);
+            textures.push(entry.normals.as_ref().map(|(_, atlas)| atlas.clone()));
+        } else {
+            entry.normals = None;
+        }
         let view_proj = camera.view_proj();
         for chunk in &entry.chunks {
             if outside(view_proj, world, Vec3::from(chunk.mesh.min), Vec3::from(chunk.mesh.max)) {
@@ -231,11 +250,14 @@ impl DrawCache {
             entry.cells = into_cells(scattered(scatter, &surface));
         }
         let models: Vec<Option<Arc<MeshData>>> = scatter.layers.iter().map(|l| if l.model.is_empty() { None } else { out.assets.model(&l.model) }).collect();
+        let cards: Vec<Option<Arc<Image>>> =
+            scatter.layers.iter().map(|l| if l.card_distance > 0.0 && !l.card_image.is_empty() { out.assets.image(&l.card_image) } else { None }).collect();
         // A basic shape (its file, or the engine's own where the project lacks it), centred on its
         // origin, stands on the ground rather than half in it; so does what stands in for a model
         // that cannot be read.
         let standing: Vec<bool> = scatter.layers.iter().zip(&models).map(|(l, m)| m.is_none() || Shape::of_model(&l.model).is_some()).collect();
         let reaches: Vec<f32> = models.iter().zip(&standing).map(|(m, s)| reach(m.as_deref(), *s)).collect();
+        let boxes: Vec<(Vec3, Vec3)> = models.iter().zip(&standing).map(|(m, s)| model_box(m.as_deref(), *s)).collect();
         let farthest_reach = reaches.iter().copied().fold(0.0f32, f32::max);
         let view_proj = camera.view_proj();
         let sides = side_scales(view_proj);
@@ -257,6 +279,13 @@ impl DrawCache {
                 return true;
             }
             let up = Vec3::from(placed.up).normalize_or(Vec3::Y);
+            if settings.card_distance > 0.0 && at.distance(eye) >= settings.card_distance {
+                if items.len() >= limit {
+                    return false;
+                }
+                items.push(card(id, settings, placed, world, eye, boxes[placed.layer], cards[placed.layer].clone()));
+                return true;
+            }
             let rotation = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(placed.turn);
             let lift = if standing[placed.layer] { Vec3::Y * 0.5 } else { Vec3::ZERO };
             let local = Mat4::from_scale_rotation_translation(Vec3::splat(placed.scale), rotation, Vec3::from(placed.position)) * Mat4::from_translation(lift);
@@ -280,7 +309,7 @@ impl DrawCache {
                 textures: Vec::new(),
                 part: None,
                 additive: false,
-                look: Look::PLAIN,
+                look: Look { wind: settings.wind, ..Look::PLAIN },
                 uv_rect: WHOLE_IMAGE,
                 skin: None,
                 sprite: None,
@@ -313,6 +342,57 @@ impl DrawCache {
                 return;
             }
         }
+    }
+}
+
+/// The box round a scattered thing of size 1, where it stands: the model's, or for a basic shape
+/// (`standing`) or a model that cannot be read, a unit cube standing on the ground.
+fn model_box(model: Option<&MeshData>, standing: bool) -> (Vec3, Vec3) {
+    match model.filter(|_| !standing) {
+        Some(m) => (Vec3::from(m.min), Vec3::from(m.max)),
+        None => (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)),
+    }
+}
+
+/// A far scattered thing as a flat card: a quad as wide and tall as its box (`model_box`, at its
+/// size), standing upright on the object's up axis over where the box's middle is, turned about
+/// that axis to face `eye`; showing `image` (its see-through parts left out) or the layer's colour.
+fn card(
+    id: StableId,
+    settings: &bayleaf_scene::terrain::ScatterLayer,
+    placed: &Placed,
+    world: Mat4,
+    eye: Vec3,
+    (lo, hi): (Vec3, Vec3),
+    image: Option<Arc<Image>>,
+) -> DrawItem {
+    let size = (hi - lo) * placed.scale;
+    let width = size.x.max(size.z).max(1e-3);
+    let middle = Vec3::from(placed.position) + Vec3::Y * ((lo.y + hi.y) * 0.5 * placed.scale);
+    // Facing the eye as seen in the object's own space, turned only about its up axis.
+    let to_eye = world.inverse().transform_point3(eye) - middle;
+    let turn = to_eye.x.atan2(to_eye.z);
+    let turn = if turn.is_finite() { turn } else { 0.0 };
+    let local = Mat4::from_scale_rotation_translation(Vec3::new(width, size.y.max(1e-3), 1.0), Quat::from_rotation_y(turn), middle);
+    let alpha = image.as_ref().map(|_| bayleaf_render::assets::AlphaMode::Mask(0.5));
+    DrawItem {
+        object: id,
+        shape: Shape::Quad,
+        model: world * local,
+        color: Vec4::from(settings.color),
+        metallic: 0.0,
+        roughness: 0.9,
+        unlit: false,
+        material: None,
+        mesh: None,
+        textures: vec![image],
+        part: None,
+        additive: false,
+        look: Look { alpha, ..Look::PLAIN },
+        uv_rect: WHOLE_IMAGE,
+        skin: None,
+        sprite: None,
+        fade: Some(settings.fade),
     }
 }
 

@@ -1,5 +1,5 @@
-//! Brushes that sculpt and paint a [`HeightMap`]: raise, lower, smooth, flatten and paint a layer,
-//! each round a point with a radius, a strength and a falloff.
+//! Brushes that sculpt and paint a [`HeightMap`]: raise, lower, smooth, flatten, paint a layer and
+//! cut or fill holes, each round a point with a radius, a strength and a falloff.
 
 use bayleaf_scene::terrain::MAX_LAYERS;
 
@@ -18,6 +18,9 @@ pub enum Tool {
     Flatten(f32),
     /// More of this layer, by `strength` (0 to 1), the others less, so the weights still add up to 1.
     Paint(usize),
+    /// Cuts holes (`true`) or fills them again (`false`) where the brush reaches at least half way
+    /// (its falloff softens the edge's place, not the hole).
+    Hole(bool),
 }
 
 /// A brush: what it does, how far it reaches (world units), how much it does and how softly its
@@ -156,6 +159,12 @@ pub fn apply(map: &mut HeightMap, size: [f32; 2], height: f32, brush: &Brush, po
                         let mut w = map.weights[k].map(|v| v * (1.0 - amount));
                         w[layer] += amount;
                         map.weights[k] = normalised(w);
+                    }
+                    Tool::Hole(cut) => {
+                        if reach < 0.5 || map.holes[k] == cut {
+                            continue;
+                        }
+                        map.holes[k] = cut;
                     }
                 }
                 touched = true;

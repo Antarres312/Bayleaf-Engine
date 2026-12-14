@@ -416,10 +416,19 @@ What a larger 3D scene needs to stay fast and look finished.
   radius, strength and falloff, and dabs at the middle by keyboard. `terrain.get` and
   `terrain.sample` read it back. Decisions: four layers at most, so weights fit in a vertex colour;
   terrain edits are refused in play, like other edits; the map is not part of the `.bscene`, so a
-  scene stays small and diffable. Still to come: holes, a map larger than one file (tiles that
-  stream with Streamed Areas), terrain on the GPU's own tessellation, normal maps per layer, picking
-  the map in the Inspector from the project's files, importing a height map from an image, and the
-  brush's outline in the 2D view.)
+  scene stays small and diffable. Later: the Inspector picks the map among the project's height maps
+  (`.bterrain`, a Project panel kind of its own). `terrain.import` sets the heights from a PNG (8 or
+  16 bits a sample, its brightness the height, stretched to the map's samples, one undo step; the
+  Terrain card's Height Picture and Import Heights). Holes: Sculpt Terrain's Cut Hole way
+  (`cutHole`, the right button `fillHole`) cuts the ground away; a cell with a hole at a corner is
+  not drawn (simpler copies leave out their larger cells round it, and the skirt beside it), the
+  height field collider leaves its cells out, rays and scattering pass it by; the map file is
+  version 2, keeping a byte a sample for holes, and version 1 files still read. Each layer may have
+  a normal map (`normal`, scene format 58): the layers' maps are put together into one picture of
+  four quarters for the splat shader's fifth image, each repeated as its layer's image is. The
+  brush's outline in the 2D view, which sees the ground from its side: the ground's line across the
+  brush's width, with its ends marked, instead of a ring seen edge on. Still to come: a map larger
+  than one file (tiles that stream with Streamed Areas) and terrain on the GPU's own tessellation.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
   (Done: a Scatter component with up to 16 layers, each a model (a basic shape is one of the
@@ -432,8 +441,17 @@ What a larger 3D scene needs to stay fast and look finished.
   and fade out by a dithered discard in the mesh shader. `scatter.paint` places (or with `erase`
   takes away) a layer's things round stroke points, dropped onto the Terrain; the Scene view's Paint
   Scatter tool does the same by dragging, one undo step a stroke. `scatter.get` lists where they
-  stand. Still to come: painting onto any object's surface (now onto the Terrain, or the object's
-  flat area), wind, cheaper far versions (flat cards), and collision for scattered trees.)
+  stand. Later (scene format 58): `scatter.paint`'s `onto: "surfaces"` and the card's Onto Any
+  Surface drop each thing onto whatever is under the brush, a Terrain or any object's Mesh (by its
+  model's triangles, read once while the file stays the same). A layer's `wind` sways its things in
+  the mesh shader (and their shadows), more the higher a point stands, each at its own pace, and
+  not at all at time 0, so a single picture stays still. Past a layer's `cardDistance` each is drawn
+  as an upright card turned to the camera, as wide and tall as its model's box, showing
+  `cardImage` (its see-through parts left out) or the layer's colour. A layer's `collisionRadius`
+  gives each thing an upright cylinder in 3D physics, as tall as its model, built when physics
+  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Still to
+  come: cards made from the model itself (pictures taken round it) rather than a picture the
+  project gives; painted things on a surface lean with a Terrain only.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
   (Done: the `splines` module (`crates/spline`, the engine's `splines` feature, on in the apps and

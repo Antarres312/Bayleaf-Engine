@@ -1,8 +1,8 @@
 //! L4: optional terrain and scattering (`docs/roadmap.md`, M15). Enabled in the engine with the
 //! `terrain` feature; the Terrain and Scatter components themselves are in `bayleaf-scene`.
 //!
-//! - [`HeightMap`]: a Terrain's heights and layer weights, kept in a `.bterrain` file next to the
-//!   scene.
+//! - [`HeightMap`]: a Terrain's heights, layer weights and holes, kept in a `.bterrain` file next
+//!   to the scene; [`import`] reads heights from a grey image.
 //! - [`brush`]: raise, lower, smooth, flatten and paint, with radius, strength and falloff.
 //! - [`mesh`]: the map cut into chunks, each with simpler copies for far away.
 //! - [`scatter`]: things placed by density or painted, over a terrain or a flat area.
@@ -13,6 +13,7 @@
 
 pub mod brush;
 pub mod draw;
+pub mod import;
 pub mod mesh;
 pub mod scatter;
 
@@ -28,19 +29,22 @@ pub const DEFAULT_RESOLUTION: u32 = 129;
 pub const TILE: u32 = 16;
 
 const MAGIC: &[u8; 4] = b"BTRN";
-/// The size of a `.bterrain` file of the largest map: its header, then a height and the layer
-/// weights for each sample.
-const MAX_FILE_BYTES: u64 = 16 + (RESOLUTION.1 as u64).pow(2) * 4 * (1 + MAX_LAYERS as u64);
-/// The file format's version; a change bumps it.
-pub const VERSION: u32 = 1;
+/// The size of a `.bterrain` file of the largest map: its header, then a height, the layer weights
+/// and a hole byte for each sample.
+const MAX_FILE_BYTES: u64 = 16 + (RESOLUTION.1 as u64).pow(2) * (4 * (1 + MAX_LAYERS as u64) + 1);
+/// The file format's version; a change bumps it. Version 1 had no holes; it still reads, without any.
+pub const VERSION: u32 = 2;
 
-/// A Terrain's heights (0 to 1 of its height) and the weight of each material layer, one of each
-/// per sample, in rows along Z of samples along X. The weights of a sample add up to 1.
+/// A Terrain's heights (0 to 1 of its height), the weight of each material layer and whether it is
+/// cut out (a hole), one of each per sample, in rows along Z of samples along X. The weights of a
+/// sample add up to 1. A cell (the square between four samples) with a hole at any corner is left
+/// out: not drawn, not collided with.
 #[derive(Clone, Debug)]
 pub struct HeightMap {
     resolution: u32,
     heights: Vec<f32>,
     weights: Vec<[f32; MAX_LAYERS]>,
+    holes: Vec<bool>,
     /// For each [`TILE`]-cell block, the edit that last changed it (0 for none), so drawing makes
     /// again only the chunks that changed.
     stamps: Vec<u64>,
@@ -49,7 +53,7 @@ pub struct HeightMap {
 
 impl PartialEq for HeightMap {
     fn eq(&self, other: &Self) -> bool {
-        self.resolution == other.resolution && self.heights == other.heights && self.weights == other.weights
+        self.resolution == other.resolution && self.heights == other.heights && self.weights == other.weights && self.holes == other.holes
     }
 }
 
@@ -69,7 +73,8 @@ impl HeightMap {
 
     fn from_parts(resolution: u32, heights: Vec<f32>, weights: Vec<[f32; MAX_LAYERS]>) -> Self {
         let tiles = resolution.div_ceil(TILE) as usize;
-        Self { resolution, heights, weights, stamps: vec![0; tiles * tiles], edits: 0 }
+        let holes = vec![false; heights.len()];
+        Self { resolution, heights, weights, holes, stamps: vec![0; tiles * tiles], edits: 0 }
     }
 
     pub fn resolution(&self) -> u32 {
@@ -89,6 +94,45 @@ impl HeightMap {
     /// The layer weights, as the heights.
     pub fn weights(&self) -> &[[f32; MAX_LAYERS]] {
         &self.weights
+    }
+
+    /// Whether each sample is cut out, as the heights.
+    pub fn holes(&self) -> &[bool] {
+        &self.holes
+    }
+
+    /// Whether any sample is cut out.
+    pub fn has_holes(&self) -> bool {
+        self.holes.contains(&true)
+    }
+
+    /// Whether the cell from sample (`x`, `z`) to (`x + 1`, `z + 1`) is left out: a hole at any of
+    /// its corners. Samples past the map's edge are not holes.
+    pub fn cell_is_hole(&self, x: u32, z: u32) -> bool {
+        let last = self.resolution - 1;
+        [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].iter().any(|&(a, b)| a <= last && b <= last && self.holes[self.index(a, b)])
+    }
+
+    /// Whether any cell from sample `from` to `to` (corners included) is left out.
+    pub fn hole_in(&self, from: [u32; 2], to: [u32; 2]) -> bool {
+        let last = self.resolution - 1;
+        (from[1]..=to[1].min(last)).any(|z| (from[0]..=to[0].min(last)).any(|x| self.holes[self.index(x, z)]))
+    }
+
+    /// Puts in `heights` (0 to 1, as [`Self::heights`]) as a whole, keeping the weights and holes:
+    /// an imported height map. Refused when there are not as many as the map has samples or one
+    /// is outside 0 to 1.
+    pub fn set_heights(&mut self, heights: Vec<f32>) -> Result<(), String> {
+        if heights.len() != self.heights.len() {
+            return Err(format!("{} heights for a map of {} samples", heights.len(), self.heights.len()));
+        }
+        if !heights.iter().all(|h| (0.0..=1.0).contains(h)) {
+            return Err("heights must be between 0 and 1".to_owned());
+        }
+        self.heights = heights;
+        let last = self.resolution - 1;
+        self.touch([0, 0], [last, last]);
+        Ok(())
     }
 
     pub fn index(&self, x: u32, z: u32) -> usize {
@@ -147,7 +191,7 @@ impl HeightMap {
         }
         let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         let version = word(take(4)?);
-        if version != VERSION {
+        if !(1..=VERSION).contains(&version) {
             return Err(format!("height map version {version} is not supported (this engine reads version {VERSION})"));
         }
         let resolution = word(take(4)?);
@@ -160,6 +204,8 @@ impl HeightMap {
         let floats = |b: &[u8]| -> Vec<f32> { b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect() };
         let heights = floats(take(count * 4)?);
         let flat = floats(take(count * 4 * MAX_LAYERS)?);
+        // Version 1 had no holes.
+        let holes = if version >= 2 { take(count)?.to_vec() } else { vec![0; count] };
         if at != bytes.len() {
             return Err("the file has more bytes than its samples".to_owned());
         }
@@ -169,15 +215,21 @@ impl HeightMap {
         if !flat.iter().all(|w| (0.0..=1.0).contains(w)) {
             return Err("layer weights must be between 0 and 1".to_owned());
         }
+        if !holes.iter().all(|h| *h <= 1) {
+            return Err("a hole is 0 or 1".to_owned());
+        }
         let weights = flat.as_chunks::<MAX_LAYERS>().0.iter().map(|w| normalised(*w)).collect();
-        Ok(Self::from_parts(resolution, heights, weights))
+        let mut map = Self::from_parts(resolution, heights, weights);
+        map.holes = holes.iter().map(|h| *h == 1).collect();
+        Ok(map)
     }
 
     /// The `.bterrain` file's bytes: `BTRN`, the version, the resolution and the number of layer
     /// weights a sample (4), as little-endian 32-bit numbers; then every height and every
-    /// sample's weights, as little-endian 32-bit floats, rows along Z of samples along X.
+    /// sample's weights, as little-endian 32-bit floats, and a byte for each sample, 1 where it
+    /// is a hole and 0 elsewhere; all in rows along Z of samples along X.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(16 + self.heights.len() * 4 * (1 + MAX_LAYERS));
+        let mut out = Vec::with_capacity(16 + self.heights.len() * (4 * (1 + MAX_LAYERS) + 1));
         out.extend_from_slice(MAGIC);
         for word in [VERSION, self.resolution, MAX_LAYERS as u32] {
             out.extend_from_slice(&word.to_le_bytes());
@@ -188,6 +240,7 @@ impl HeightMap {
         for w in self.weights.iter().flatten() {
             out.extend_from_slice(&w.to_le_bytes());
         }
+        out.extend(self.holes.iter().map(|h| u8::from(*h)));
         out
     }
 
@@ -258,6 +311,17 @@ impl<'a> Ground<'a> {
         x.abs() <= self.size[0] * 0.5 && z.abs() <= self.size[1] * 0.5
     }
 
+    /// Whether the point (`x`, `z`) is over a hole (a cell left out); past the edge it is not.
+    pub fn hole_at(&self, x: f32, z: f32) -> bool {
+        if !self.covers(x, z) {
+            return false;
+        }
+        let last = (self.map.resolution - 1) as f32;
+        let [gx, gz] = self.grid(x, z);
+        let cell = |g: f32| g.floor().clamp(0.0, (last - 1.0).max(0.0)) as u32;
+        self.map.cell_is_hole(cell(gx), cell(gz))
+    }
+
     /// The height at the point (`x`, `z`), between the samples round it; the edge's past it.
     pub fn height_at(&self, x: f32, z: f32) -> f32 {
         self.blend(x, z, |s, i, j| s.map.at(i, j)) * self.height
@@ -306,7 +370,7 @@ impl<'a> Ground<'a> {
     }
 
     /// Where a ray from `origin` along `direction` (the object's space) first meets the surface,
-    /// within `max` lengths of `direction`; `None` if it misses.
+    /// within `max` lengths of `direction`; `None` if it misses. It passes through holes.
     pub fn raycast(&self, origin: [f32; 3], direction: [f32; 3], max: f32) -> Option<[f32; 3]> {
         let along = |t: f32| [origin[0] + direction[0] * t, origin[1] + direction[1] * t, origin[2] + direction[2] * t];
         let length = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt();
@@ -334,8 +398,13 @@ impl<'a> Ground<'a> {
         // March in steps of half a cell, then halve the step that crosses the surface.
         let [dx, dz] = self.spacing();
         let step = (dx.min(dz) * 0.5 / length).max((leave - enter) / 100_000.0);
+        // Over a hole the ground is not there: the ray counts as above it.
+        let holes = self.map.has_holes();
         let above = |t: f32| {
             let p = along(t);
+            if holes && self.hole_at(p[0], p[2]) {
+                return f32::MAX;
+            }
             p[1] - self.height_at(p[0], p[2])
         };
         let mut t = enter;
@@ -360,5 +429,7 @@ impl<'a> Ground<'a> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_holes;
 #[cfg(test)]
 mod tests_limits;

@@ -21,5 +21,7 @@ struct InstanceIn {
 @vertex
 fn vs_main(v: VertexIn, i: InstanceIn) -> @builtin(position) vec4<f32> {
     let model = mat4x4<f32>(i.model_0, i.model_1, i.model_2, i.model_3);
-    return face * model * bl_skin(v.joints, v.weights, i.skin) * vec4<f32>(v.position, 1.0);
+    let placed = model * bl_skin(v.joints, v.weights, i.skin) * vec4<f32>(v.position, 1.0);
+    // Swaying in the wind as it is drawn.
+    return face * vec4<f32>(placed.xyz + bl_sway(model, placed.xyz, i.skin, globals.camera_pos.w), 1.0);
 }
