@@ -8,14 +8,18 @@
 //! - [`scatter`]: things placed by density or painted, over a terrain or a flat area.
 //! - [`draw`]: what a frame draws of them: chunks culled to the view at their level of detail,
 //!   blended by the splat material, and scattered things instanced and faded with distance.
+//! - [`card`]: far cards' pictures taken round a scattered thing's model.
+//! - [`tiles`]: a ground of several maps side by side, split from one and kept seamless.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod brush;
+pub mod card;
 pub mod draw;
 pub mod import;
 pub mod mesh;
 pub mod scatter;
+pub mod tiles;
 
 use std::path::Path;
 

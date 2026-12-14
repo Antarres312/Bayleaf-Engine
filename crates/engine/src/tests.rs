@@ -61,6 +61,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
+        json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
+        json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
         json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
         json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
         json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),
@@ -69,6 +71,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"resolution": u32::MAX, "size": [-1, 0], "height": f64::NAN, "path": "../../outside.bterrain"}),
         json!({"id": real, "path": "../../outside.png"}),
         json!({"id": real, "path": "C:/Windows/heights.png"}),
+        json!({"id": real, "tiles": u32::MAX}),
+        json!({"id": real, "tiles": 0, "folder": "../../outside"}),
         json!({"id": real, "tool": "cutHole", "points": [[f64::MAX, f64::MIN]], "radius": -1, "strength": 2}),
         json!({"id": real, "layer": 0, "points": [[0, 0, 0]], "radius": 1e9, "count": 1000, "onto": "everything"}),
         json!({"id": real, "layer": 0, "points": [[f64::MAX, 0, f64::MIN]], "radius": 1, "onto": "surfaces"}),
@@ -5832,6 +5836,43 @@ fn move_to_walks_round_a_wall_on_baked_ground_and_finds_a_new_way_when_the_targe
     assert!(from_goal(&session, guard, -6.0) < 1.0, "the Guard followed its target round the wall again: {:?}", at(&session, guard));
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Seen from the side, an agent on a Character 2D jumps up onto a block by physics (it leaves the
+/// ground going up), instead of being carried across.
+#[cfg(all(feature = "navigation", feature = "physics2d"))]
+#[test]
+fn an_agent_on_a_character_2d_jumps_by_physics() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let placed = |p: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    let solid = |size: [f64; 2]| json!({"shape": "box", "size": size, "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"collider2d": solid([20.0, 1.0]), "transform": placed([0.0, -0.5, 0.0])}}));
+    create(&registry, &mut session, json!({"name": "Block", "components": {"collider2d": solid([4.0, 1.5]), "transform": placed([4.0, 0.75, 0.0])}}));
+    let area = json!({"flat": true, "sideView": true, "size": [20, 8, 2], "agentRadius": 0.3, "agentHeight": 1, "stepHeight": 0.2, "cellSize": 0.2, "jumpHeight": 2, "jumpDistance": 3});
+    create(&registry, &mut session, json!({"name": "Level", "components": {"navigationArea": area, "transform": placed([0.0, 3.0, 0.0])}}));
+    let body = json!({"height": 1, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2});
+    let walker = create(
+        &registry,
+        &mut session,
+        json!({"name": "Walker", "components": {"navigationAgent": {"speed": 4}, "characterBody2d": body, "transform": placed([-4.0, 0.5, 0.0])}}),
+    );
+    let id = bayleaf_core::StableId::parse_hex(&walker).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.02, "steps": 10})).unwrap();
+    let sent = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [4, 1.5, 0]})).unwrap();
+    assert_eq!(sent["status"], "moving", "{sent}");
+    let mut rose = 0.0f32;
+    for _ in 0..300 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.02})).unwrap();
+        let carried = session.play.as_ref().and_then(|p| p.physics.as_ref()).and_then(|p| p.character_velocity(id)).unwrap_or([0.0; 3]);
+        rose = rose.max(carried[1]);
+    }
+    assert!(rose > 2.0, "physics made the jump: the character carried a speed up of {rose}");
+    let at = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    assert!(at[1] > 1.5 && (at[0] - 4.0).abs() < 0.5, "on top of the block: {at:?}");
+    assert_eq!(crate::navigation::status(&session, id), Some("arrived"));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
 }
 
 #[cfg(not(feature = "navigation"))]

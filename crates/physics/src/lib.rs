@@ -546,6 +546,15 @@ impl Physics {
         self.three.iter_mut().chain(self.two.iter_mut())
     }
 
+    /// Adds the height fields of Terrains that joined the scene after the world was built (a
+    /// streamed area's), as [`Extras::heightfields`] gives them at the start: each becomes fixed
+    /// ground at the next step. A Terrain the world has a height field for keeps it.
+    pub fn add_grounds(&mut self, heightfields: HeightFields) {
+        if let Some(backend) = self.three.as_mut() {
+            on!(backend, w => w.add_grounds(heightfields));
+        }
+    }
+
     /// Steps this world on its own pool of `threads` workers (1 to [`THREADS_LIMIT`]) instead of
     /// the shared one, and returns how many it now has. The results stay the same; only the time
     /// changes. On the web there is one thread and this does nothing.

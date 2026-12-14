@@ -221,6 +221,7 @@ fn agent_get(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 
 #[cfg(feature = "navigation")]
 mod imp {
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -250,6 +251,8 @@ mod imp {
         obstacles_were: std::collections::HashMap<StableId, DVec3>,
         /// Counts the plays, so the Scene view knows when the ground changed.
         play: u64,
+        /// The project's gravity, which characters' own jumps fall by.
+        gravity: [f32; 3],
     }
 
     static PLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -260,7 +263,8 @@ mod imp {
         let scene = session.scene();
         let mut sources = None;
         let (mut grids, mut problems, mut unbaked) = (Vec::new(), Vec::new(), Vec::new());
-        for area in gather::areas(scene) {
+        let gravity = gravity_of(session);
+        for area in areas_to_bake(scene, gravity) {
             let name = scene.name(area.id).unwrap_or("Object").to_owned();
             if !area.area.baked.is_empty() {
                 match read_baked(session, &area.area.baked) {
@@ -287,11 +291,45 @@ mod imp {
         (grids, problems, unbaked)
     }
 
-    /// What baking reads besides the scene: collider models, and the Tile Maps' tile sets when the
-    /// project uses tile maps.
+    /// What baking reads besides the scene: collider models, the Tile Maps' tile sets when the
+    /// project uses tile maps, and what physics builds for the optional modules: Terrains' ground,
+    /// scattered things that collide and bent models that collide.
     fn sources_of(session: &Session) -> gather::Sources {
         let tile_sets = if crate::modules::is_on(session, "tilemap") { crate::tile_cmds::tile_sets(session) } else { Default::default() };
-        gather::Sources { models: crate::play::collider_models(session).0, tile_sets }
+        let (grounds, uprights) = grounds_of(session);
+        gather::Sources { models: crate::play::collider_models(session).0, tile_sets, grounds, uprights, surfaces: bent_of(session) }
+    }
+
+    type Grounds = (HashMap<StableId, Arc<gather::Ground>>, HashMap<StableId, Arc<Vec<gather::Upright>>>);
+
+    /// The Terrains' ground and the scattered things that collide, as physics takes them; none
+    /// without the terrain module.
+    fn grounds_of(session: &Session) -> Grounds {
+        #[cfg(feature = "terrain")]
+        if crate::modules::is_on(session, "terrain") {
+            let grounds = crate::terrain_cmds::heightfields_of(session)
+                .into_iter()
+                .map(|(id, f)| (id, Arc::new(gather::Ground { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+                .collect();
+            let uprights = crate::terrain_cmds::scatter_colliders_of(session)
+                .into_iter()
+                .map(|(id, things)| (id, Arc::new(things.into_iter().map(|t| gather::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect())))
+                .collect();
+            return (grounds, uprights);
+        }
+        let _ = session;
+        Grounds::default()
+    }
+
+    /// The bent models that collide, as physics takes them; none without the splines module.
+    fn bent_of(session: &Session) -> HashMap<StableId, Arc<bayleaf_render::assets::collision::ColliderMesh>> {
+        #[cfg(feature = "splines")]
+        return crate::spline_bend::surfaces(session).0;
+        #[cfg(not(feature = "splines"))]
+        {
+            let _ = session;
+            HashMap::new()
+        }
     }
 
     fn read_baked(session: &Session, relative: &str) -> Result<NavGrid, String> {
@@ -313,7 +351,15 @@ mod imp {
             ));
         }
         let play = PLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        (Some(Runtime { grids: Arc::new(grids), crowd: Crowd::new(), speeds: Default::default(), obstacles_were: Default::default(), play }), problems)
+        let runtime = Runtime {
+            grids: Arc::new(grids),
+            crowd: Crowd::new(),
+            speeds: Default::default(),
+            obstacles_were: Default::default(),
+            play,
+            gravity: gravity_of(session),
+        };
+        (Some(runtime), problems)
     }
 
     /// Moves the agents on by `dt` seconds and tells the scripts where they are.
@@ -328,6 +374,13 @@ mod imp {
                 && let Some(world) = session.scene.world_matrix(*id)
             {
                 runtime.crowd.moved_to(*id, world.transform_point3(DVec3::ZERO));
+            }
+            runtime.crowd.set_jumps_by_body(*id, how.walks() && jump_pull(&session.scene, *id, runtime.gravity).is_some());
+        }
+        let standing = grounded(session);
+        for (id, how) in &movers {
+            if how.walks() {
+                runtime.crowd.set_on_ground(*id, standing.contains(id));
             }
         }
         // A door that shut (or a link turned off or moved) under an agent on its way: a new way.
@@ -348,7 +401,7 @@ mod imp {
             } else if agent.status == Status::Moving || was_moving || agent.is_crossing() {
                 // Driven while on its way, and once more as it stops; else physics has it.
                 let facing = if how.walks() { facing() } else { None };
-                drive(session, id, how, agent, flat, facing);
+                drive(session, id, how, agent, flat, facing, runtime.gravity);
             }
         }
         tell_scripts(session, &runtime, links);
@@ -413,11 +466,20 @@ mod imp {
     /// Hands the velocity the agent wants to physics: a Character walks at it, a dynamic body takes
     /// it across the ground (keeping its own speed up and down; flat, along Z). Crossing a link, the
     /// body is put where the crossing has it.
-    fn drive(session: &mut Session, id: StableId, how: Mover, agent: &bayleaf_navigation::crowd::Agent, flat: bool, facing: Option<f64>) {
+    fn drive(session: &mut Session, id: StableId, how: Mover, agent: &bayleaf_navigation::crowd::Agent, flat: bool, facing: Option<f64>, gravity: [f32; 3]) {
         #[cfg(any(feature = "physics", feature = "physics2d"))]
         {
             let world = session.scene.world_matrix(id);
+            let pull = jump_pull(&session.scene, id, gravity);
             let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut()) else { return };
+            if let Some((from, to)) = agent.body_jump() {
+                // The character leaps itself: across at the speed that lands it, up when on the ground.
+                if let Some((across, up)) = pull.and_then(|g| bayleaf_navigation::crowd::leap(from, to, g)) {
+                    physics.walk(id, across.as_vec3().to_array());
+                    physics.jump(id, up as f32);
+                }
+                return;
+            }
             if agent.is_crossing() {
                 if let Some(world) = world {
                     let (scale, rotation, _) = world.to_scale_rotation_translation();
@@ -444,7 +506,25 @@ mod imp {
                 let _ = session.scene.set(id, t);
             }
         }
-        let _ = (session, id, how, agent, flat, facing);
+        let _ = (session, id, how, agent, flat, facing, gravity);
+    }
+
+    /// The characters standing on something now.
+    fn grounded(session: &Session) -> Vec<StableId> {
+        #[cfg(any(feature = "physics", feature = "physics2d"))]
+        if let Some(physics) = session.play.as_ref().and_then(|p| p.physics.as_ref()) {
+            return physics.grounded();
+        }
+        let _ = session;
+        Vec::new()
+    }
+
+    /// How hard a Character 2D falls (the project's gravity in the plane times its own scale),
+    /// when it falls at all: such a character makes its own jumps. `None` for any other object.
+    fn jump_pull(scene: &Scene, id: StableId, gravity: [f32; 3]) -> Option<f64> {
+        let body = scene.get::<bayleaf_scene::components::CharacterBody2d>(id)?;
+        let pull = f64::from(bayleaf_core::math::Vec2::new(gravity[0], gravity[1]).length() * body.gravity_scale);
+        (pull.is_finite() && pull > 0.0).then_some(pull)
     }
 
     /// Tells the crowd where the Navigation Obstacles are now and how fast they go.
@@ -632,8 +712,27 @@ mod imp {
         Ok(bayleaf_navigation::find_path_avoiding(&grids, from, to, &links, &obstacles).map(|p| p.iter().map(|w| (w.position, w.link.is_some())).collect()))
     }
 
+    /// The scene's areas, baked with the project's gravity (how long jumps are in the air, and so
+    /// the running speed they need).
+    fn areas_to_bake(scene: &Scene, gravity: [f32; 3]) -> Vec<gather::PlacedArea> {
+        let pull = f64::from(Vec3::from(gravity).length());
+        let mut areas = gather::areas(scene);
+        if pull.is_finite() && pull > 0.0 {
+            for area in &mut areas {
+                area.settings.gravity = pull;
+            }
+        }
+        areas
+    }
+
+    /// The gravity the project's physics uses.
+    fn gravity_of(session: &Session) -> [f32; 3] {
+        crate::project_cmds::settings_of(session).physics.gravity
+    }
+
     pub(super) fn bake(session: &mut Session, only: Option<StableId>) -> Result<Value, CommandError> {
-        let areas: Vec<_> = gather::areas(session.scene()).into_iter().filter(|a| only.is_none_or(|id| id == a.id)).collect();
+        let gravity = gravity_of(session);
+        let areas: Vec<_> = areas_to_bake(session.scene(), gravity).into_iter().filter(|a| only.is_none_or(|id| id == a.id)).collect();
         if areas.is_empty() {
             return Err(CommandError::Said(match only {
                 Some(id) => crate::msg!("object {id} has no Navigation Area", id = id),

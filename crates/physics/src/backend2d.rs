@@ -123,6 +123,9 @@ fn pose_of(world: DMat4) -> (rp::Pose, DVec3, f64) {
 }
 
 impl World {
+    /// Height fields are ground for the 3D world only: the 2D one takes none.
+    pub(crate) fn add_grounds(&mut self, _: crate::HeightFields) {}
+
     /// A world with the X and Y of `gravity`, where the layers meet as `layers` says; Tile Maps'
     /// solid tiles come from `tile_sets`.
     pub(crate) fn build(scene: &Scene, gravity: [f64; 3], tile_sets: TileSets, layers: crate::LayerTable) -> Self {

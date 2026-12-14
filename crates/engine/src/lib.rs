@@ -16,6 +16,7 @@ pub mod confine;
 mod data_cmds;
 mod enum_cmds;
 pub mod export;
+pub mod folder_styles;
 pub mod game_text;
 mod graph_cmds;
 pub mod import;
@@ -163,9 +164,10 @@ enum Snapshot {
     Graph(u64, Vec<u8>),
     /// The open timeline.
     Timeline(Vec<u8>),
-    /// A Terrain's height map, by its full path (see [`terrain_cmds`]).
+    /// Terrains' height maps, each by its full path, as they were (see [`terrain_cmds`]): one, or a
+    /// tile and those beside it that a brush reached.
     #[cfg(feature = "terrain")]
-    Terrain(PathBuf, Vec<u8>),
+    Terrain(Vec<(PathBuf, Vec<u8>)>),
 }
 
 /// Undo and redo together keep at most this many bytes of snapshots; the oldest steps go first.
@@ -189,7 +191,7 @@ impl Snapshot {
             (Self::Scene(a), Self::Scene(b)) | (Self::Timeline(a), Self::Timeline(b)) => a == b,
             (Self::Graph(x, a), Self::Graph(y, b)) => x == y && a == b,
             #[cfg(feature = "terrain")]
-            (Self::Terrain(x, a), Self::Terrain(y, b)) => x == y && a == b,
+            (Self::Terrain(a), Self::Terrain(b)) => a == b,
             _ => false,
         }
     }
@@ -198,7 +200,7 @@ impl Snapshot {
         match self {
             Self::Scene(bytes) | Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
             #[cfg(feature = "terrain")]
-            Self::Terrain(_, bytes) => bytes.len(),
+            Self::Terrain(maps) => maps.iter().map(|(_, bytes)| bytes.len()).sum(),
         }
     }
 
@@ -251,7 +253,8 @@ pub enum Mutates {
     Graph,
     /// Changes the open timeline; one undo step, and the timeline file is marked modified.
     Timeline,
-    /// Changes the height map of the Terrain on the object `id` names; one undo step, and the
+    /// Changes the height map of the Terrain on the object `id` names (and of the tiles beside it
+    /// that a brush reaches); one undo step, and the
     /// scene is marked modified (saving it writes the map).
     Terrain,
 }
@@ -862,6 +865,7 @@ impl CommandRegistry {
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
         commands.extend(packs::commands());
+        commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
         commands.extend(interface::commands());
@@ -928,14 +932,30 @@ impl CommandRegistry {
                 Snapshot::graph(doc.id, &doc.graph)
             }
             Mutates::Timeline => Snapshot::timeline(session.timeline.as_ref().ok_or_else(|| CommandError::Failed(timeline_cmds::NO_TIMELINE.to_owned()))?),
-            // A stroke's later calls merge into its first undo step, which already holds the map as
-            // it was: they need no copy of the whole map.
+            // A stroke's later calls merge into its first undo step, which already holds the maps as
+            // they were: they need no copy of them, only of a tile beside it the stroke reaches
+            // for the first time, which joins that step.
             #[cfg(feature = "terrain")]
             Mutates::Terrain => {
-                let path = terrain_cmds::target(session, params)?;
-                let joins = merge_key.is_some()
-                    && session.undo.last().is_some_and(|s| s.merge_key.as_deref() == merge_key && matches!(&s.before, Snapshot::Terrain(p, _) if *p == path));
-                if joins { Snapshot::Terrain(path, Vec::new()) } else { terrain_cmds::snapshot(session, path)? }
+                let paths = terrain_cmds::targets(session, params)?;
+                let held = |s: &HistoryStep| match &s.before {
+                    Snapshot::Terrain(maps) if s.merge_key.as_deref() == merge_key => Some(maps.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()),
+                    _ => None,
+                };
+                let joined =
+                    if merge_key.is_some() { session.undo.last().and_then(held).filter(|held| paths.first().is_some_and(|p| held.contains(p))) } else { None };
+                match joined {
+                    Some(held) => {
+                        let new: Vec<PathBuf> = paths.into_iter().filter(|p| !held.contains(p)).collect();
+                        if let Snapshot::Terrain(more) = terrain_cmds::snapshot(session, new)?
+                            && let Some(HistoryStep { before: Snapshot::Terrain(maps), .. }) = session.undo.last_mut()
+                        {
+                            maps.extend(more);
+                        }
+                        Snapshot::Terrain(Vec::new())
+                    }
+                    None => terrain_cmds::snapshot(session, paths)?,
+                }
             }
             // Every terrain command refuses without the module.
             #[cfg(not(feature = "terrain"))]
@@ -982,11 +1002,11 @@ impl CommandRegistry {
                     open.timeline = timeline;
                 } else {
                     #[cfg(feature = "terrain")]
-                    // A stroke's later call kept no copy; it fails before changing the map.
-                    if let Snapshot::Terrain(path, bytes) = &before
-                        && !bytes.is_empty()
-                    {
-                        terrain_cmds::revert_failed(session, path, bytes);
+                    // A stroke's later call kept no copy; it fails before changing a map.
+                    if let Snapshot::Terrain(maps) = &before {
+                        for (path, bytes) in maps.iter().filter(|(_, bytes)| !bytes.is_empty()) {
+                            terrain_cmds::revert_failed(session, path, bytes);
+                        }
                     }
                 }
                 Err(error)

@@ -405,7 +405,8 @@ linked copy of the prefab), removing the component, in one undo step, at most 20
 Spline (`bendAlongSpline`: `{spline, model, material, color, fit: "repeat"|"stretch", scale: [across,
 up], collides}`) bends a model along a spline, the model's length along its Z (its -Z front going
 the way the spline runs), repeated at its own length or stretched once; `spline.bend.get` (`{id}`)
-reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, message, bounds}`. Past
+reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, pieces, message, bounds}`. It is
+drawn in pieces of at least 32 units along the spline (at most 256), each left out when out of view. Past
 250,000 vertices it lays fewer copies and says so. With `collides`, physics meets it as a fixed
 triangle surface built when physics starts. Without the module the commands refuse and the
 components do nothing.
@@ -415,14 +416,22 @@ among the project's height maps). `terrain.sculpt` (`{id, tool, points, radius, 
 falloff?, height?}`) shapes it with `raise`, `lower`, `smooth` and `flatten`, and cuts holes with
 `cutHole` (filled again with `fillHole`): a cell with a hole at a corner is not drawn, has no
 collision and grows no scattered things, and `terrain.sample` gives `hole: true` and no `y` there.
+`terrain.split` (`{id, tiles}`) cuts a Terrain into tiles by tiles a side (2 to 16), each a Terrain
+with its own `.bterrain` next to the map (`<map>-tile-<x>-<z>.bterrain`, refused if one is there),
+placed side by side under the same parent where its part of the ground was; the object keeps the
+rest of its components. `terrain.sculpt` and `terrain.paint` on a tile also work on the tiles beside
+it that the brush reaches (same parent, turn, scale, level and height), in the same undo step, and
+make the edges they share agree. `stream.split` with the tiles' size as `cellSize` streams them; a
+Terrain that arrives during play is ground for physics from the next step.
 `terrain.import` (`{id, path}`) sets the heights from a PNG inside the readable folders, its
 brightness the height (8 or 16 bits a sample; a colour picture's red), stretched to the map's
 samples; it keeps the painting and the holes, and is one undo step. The map file is version 2 (it
 keeps the holes); version 1 files still read. `scatter.paint` takes `onto: "surfaces"` to drop each
 thing onto whatever is under it (a Terrain or any object's Mesh, by its model's triangles) instead
-of the Scatter's own ground. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
+of the Scatter's own ground, keeping the way the surface faces under each (`paintedUp`) for a
+layer that follows the slope to lean with. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
 `scene.render` pictures stay still), `cardDistance` and `cardImage` draw far ones as upright cards
-turned to the camera, and `collisionRadius` gives each an upright cylinder in 3D physics, built
+turned to the camera (without an image, pictures taken round the model), and `collisionRadius` gives each an upright cylinder in 3D physics, built
 when physics starts (also for `physics.raycast` outside play), at most 50 000 in a scene.
 
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
@@ -599,7 +608,7 @@ older scene (formats 33 to 55, `cells` in place of `tileLayers`) opens with one 
 `isometric` (diamonds `cellSize` wide and tall; x goes up and right, y up and left, cell (0, 0)'s
 bottom corner on the object), `isometricStaggered` (the same diamonds in rows half a cell apart,
 odd rows shifted right by half a cell, so a rectangle of cells fills a rectangle; neighbours lie as
-on `isometric`, north up and left; scene format 61), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
+on `isometric`, north up and left; scene format 63), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
 cell apart) or `hexFlatTop` (odd columns shifted up by half a cell; columns ¾ of a cell apart). On
 grids other than square a tile is as wide as the cell and stands on the bottom of the cell's box, so
 a tile taller than the cell reaches over the ones behind it. Without a tile set cells draw in the
@@ -675,3 +684,17 @@ one back, its non-empty cells only; both stay inside the read and write roots. A
 4 MiB; a change that would make it larger is refused. While the game plays, `play.language.get` gives the language it
 plays in and `play.language.set` (`{language}`) changes it as a script would: the choice is kept in
 the project's `saves/language.json` for the next plays. None of these records an undo step.
+
+The Project panel draws each folder in a colour and may put a small badge in its lower-right corner.
+`project.folder.style` (`{path, color?, badge?}`) sets them for a folder of the project (relative to the
+project folder or absolute; the folder must be inside the read roots and the project file inside the write
+roots; a folder outside the project, or the project folder itself, is refused): `color` is `default`,
+`red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `grey`, each drawn in the editor
+theme's own shade; `badge` is `none`, `star`, `heart`, `flag`, `lock`, `tools`, `image`, `sound`, `code`,
+`scene`, `warning`, `check` or `package`. What is left out stays as it was, and `default` with `none`
+forgets the folder's style. It returns `{path, color, badge}`. `project.folder.styles` lists them all
+(`{folders: {path: {color, badge}}}`). They are kept in the project file (`folders`, by path relative to
+the project folder; project format 21), so everyone on the project sees them; `asset.rename` takes a
+folder's style, and those of the folders in it, to its new name, and `asset.delete` drops them. A screen
+reader hears a folder's colour and badge after its name. Neither records an undo step, as project
+settings do not.

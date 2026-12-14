@@ -763,7 +763,7 @@ pub struct Light2d {
     #[serde(default)]
     pub shadows: Shadows2d,
     /// How wide the light itself is, in world units, for soft shadows: they blur as from a disc
-    /// this wide; 0 for a tenth of its radius (version 61).
+    /// this wide; 0 for a tenth of its radius (version 63).
     #[serde(default)]
     pub size: f32,
 }
@@ -833,7 +833,7 @@ impl SceneComponent for Light2d {
 #[serde(deny_unknown_fields)]
 pub struct ShadowCaster2d {
     /// How much of the light it stops, 0 to 1: below 1 some light comes through, as through
-    /// coloured glass or leaves (version 61).
+    /// coloured glass or leaves (version 63).
     #[serde(default = "one")]
     pub opacity: f32,
 }
@@ -890,7 +890,7 @@ pub enum TileGrid {
     /// Diamonds: the square grid turned an eighth of a turn and squashed to the cell's height.
     Isometric,
     /// Diamonds in rows half a cell apart, each odd row half a cell to the right, so the map
-    /// fills a rectangle (scene format 61).
+    /// fills a rectangle (scene format 63).
     IsometricStaggered,
     /// Hexagons with a corner up, in rows, each odd row half a cell to the right.
     HexPointyTop,

@@ -431,8 +431,17 @@ What a larger 3D scene needs to stay fast and look finished.
   a normal map (`normal`, scene format 58): the layers' maps are put together into one picture of
   four quarters for the splat shader's fifth image, each repeated as its layer's image is. The
   brush's outline in the 2D view, which sees the ground from its side: the ground's line across the
-  brush's width, with its ends marked, instead of a ring seen edge on. Still to come: a map larger
-  than one file (tiles that stream with Streamed Areas) and terrain on the GPU's own tessellation.)
+  brush's width, with its ends marked, instead of a ring seen edge on. A ground larger than one map:
+  `terrain.split` cuts a Terrain into tiles (2 to 16 a side), each a Terrain with a `.bterrain` of
+  its own placed where its part of the ground was, neighbours sharing their edge samples. A brush on
+  one tile also works on the tiles beside it that it reaches, as one undo step, and then makes the
+  edges they share agree, so smoothing across a seam opens no gap. `stream.split` at the tiles' size
+  puts each in a Streamed Area of its own; a tile that streams in during play (or comes with an
+  added scene) becomes ground for physics like one there from the start. Not done: terrain on the
+  GPU's own tessellation, as wgpu follows WebGPU, which has no tessellation stages; the ground's
+  levels of detail stay the chunks the terrain module makes simpler with distance. Still to come:
+  scattered things that collide on a tile streamed in during play (their cylinders are built when
+  physics starts) and a Scene view action for splitting.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
   (Done: a Scatter component with up to 16 layers, each a model (a basic shape is one of the
@@ -453,9 +462,11 @@ What a larger 3D scene needs to stay fast and look finished.
   as an upright card turned to the camera, as wide and tall as its model's box, showing
   `cardImage` (its see-through parts left out) or the layer's colour. A layer's `collisionRadius`
   gives each thing an upright cylinder in 3D physics, as tall as its model, built when physics
-  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Still to
-  come: cards made from the model itself (pictures taken round it) rather than a picture the
-  project gives; painted things on a surface lean with a Terrain only.)
+  starts like the Terrain's height field (at most 50 000 in a scene, painted ones first). Without
+  a `cardImage` the card shows pictures taken round the model itself, eight views drawn once a
+  model (and again when its file changes) and kept, the one nearest the way the camera looks
+  shown. Things painted onto a surface keep the way it faced under them (`paintedUp`, scene
+  format 62), and a layer that follows the slope leans them with it.)
 - **Splines** (planned in `docs/modules.md`): curves edited in the Scene view; objects follow or
   spread along them; meshes bent along them (roads, fences, rails).
   (Done: the `splines` module (`crates/spline`, the engine's `splines` feature, on in the apps and
@@ -495,9 +506,9 @@ What a larger 3D scene needs to stay fast and look finished.
   Objects on the card) turns a Spread Along Spline into child objects where its copies were, each
   a Mesh with a Collider (box, triangles or convex) or a linked copy of its prefab, in one undo
   step, at most 2000.
-  Still to come: Navigation does not bake bent surfaces (it reads the scene's colliders, not the
-  surfaces physics builds), and a bent model is one mesh, so it is not split for culling far
-  along a long road.)
+  Navigation bakes a bent model that collides as physics meets it (see Navigation).
+  A bent model is drawn in pieces of at least 32 units along its spline (at most 256), each with its
+  own bounds, so a view takes only the pieces it sees of a long road (`spline.bend.get` says how many).)
 - **Navigation** (a module): walkable areas baked from the scene's colliders, paths found on them,
   agents that follow paths and avoid each other, links for jumps and doors; 2D as well as 3D.
   (Done: the `navigation` module (`crates/navigation`, the engine's `navigation` feature, on in the
@@ -542,8 +553,18 @@ What a larger 3D scene needs to stay fast and look finished.
   high as Jump Height, across as far as Jump Distance, down from any height) where the agent's body
   clears what is solid on the way, and up through and down through one-way colliders that face up,
   which it stands on (`.bnav` version 3 keeps the side view and the jumps; older files still read).
-  Agents arc across those jumps. Still to come: jumps by physics for agents on a Character 2D (now
-  carried across, as across links), and jumps that depend on running speed.)
+  Agents arc across those jumps. Baking also takes the surfaces physics builds for the other
+  modules, gathered as physics gathers them: a Terrain's ground that collides (only its cells
+  under the area, its holes left out), the surface of a Bend Along Spline that collides (in place
+  of its object's Collider) and the upright cylinders of scattered things that collide, which
+  paths go round. An agent on a Character 2D (that gravity pulls) makes its jumps by physics:
+  at a jump link or a ledge jump it is not carried but its character leaps, at the speed up and
+  across that brings it down on the far end (the project's gravity times its own scale), and it
+  goes on once the character has left the ground and landed there; one that comes down elsewhere,
+  or not in time, finds a new way from where it is. Baked jumps keep the running speed they need
+  (`.bnav` version 4; older files' jumps need none): the time in the air of a leap as high as Jump
+  Height, falling by the project's gravity, against the distance across; an agent slower than
+  that does not take the jump, and finds another way or none.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain
@@ -584,7 +605,7 @@ What a larger 3D scene needs to stay fast and look finished.
   isometric ones; a group's Variants show now and then in place of a pattern's tile, by weight, the
   same at a cell each time it is painted (picked by a hash of its place); and a group Joins others
   whose tiles count as its own around it (grass running on into water, the water keeping its edge).
-  Staggered isometric maps (scene format 61): diamonds in rows half a cell apart, odd rows half a
+  Staggered isometric maps (scene format 63): diamonds in rows half a cell apart, odd rows half a
   cell right, so a map fills a rectangle; painting, joined groups (the isometric neighbours),
   colliders, shadows and draw order work as on the isometric grid. Still to come: a layer's own
   draw depth apart from the map's.)
@@ -604,7 +625,7 @@ What a larger 3D scene needs to stay fast and look finished.
   is in shadow where an edge facing away from the light stands between them, so a caster's own
   sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
   a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
-  caster. Further (scene format 61): a Shadow Caster 2D on a Tile Map casts from the outline of its
+  caster. Further (scene format 63): a Shadow Caster 2D on a Tile Map casts from the outline of its
   solid tiles on the layers that collide (sides two solid cells share left out, straight runs
   joined, on every grid); a caster's Opacity (0 to 1) lets the rest of the light through, each
   edge between a pixel and the light taking its share; and a Light 2D's Size makes its soft shadows

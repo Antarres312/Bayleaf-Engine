@@ -80,6 +80,8 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
     {
         return Err(CommandError::BadParams("the project folder itself, or a folder holding it, is not renamed here".to_owned()));
     }
+    // A styled folder's colour and badge go along to its new name.
+    let styled = crate::folder_styles::before_change(session, &path);
     let name = p.name.trim();
     let renamed = if path.join("Cargo.toml").is_file() {
         // A Rust script: its crate, module and workspace entry follow the folder.
@@ -122,6 +124,9 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
         }
         renamed
     };
+    if let Some(from) = styled {
+        crate::folder_styles::carry(session, &from, &renamed);
+    }
     // The open scene and graph follow their files.
     let follow = |open: &Path| open.strip_prefix(&path).ok().map(|rest| if rest.as_os_str().is_empty() { renamed.clone() } else { renamed.join(rest) });
     if let Some(scene) = session.scene_path.clone().and_then(|s| follow(&s)) {
@@ -235,6 +240,8 @@ fn asset_delete(session: &mut Session, params: &Value) -> Result<Value, CommandE
     {
         return Err(CommandError::BadParams("the project folder itself, or a folder holding it, is never deleted".to_owned()));
     }
+    // A deleted folder's colour and badge go with it.
+    let styled = crate::folder_styles::before_change(session, &path);
     // Scripts in the deleted path leave the workspace first, so the others still build.
     let workspace = session.project_dir().map(|p| p.join(crate::code_scripts::WORKSPACE_MANIFEST)).filter(|m| m.is_file());
     if let Some(manifest) = &workspace {
@@ -247,6 +254,9 @@ fn asset_delete(session: &mut Session, params: &Value) -> Result<Value, CommandE
         to_bin(&path).map_err(|e| format!("{e}; with no Recycle Bin, delete with permanent: true"))
     };
     removed.map_err(|e| CommandError::Said(crate::msg!("cannot delete {path}: {e}", path = path.display(), e = e)))?;
+    if let Some(folder) = styled {
+        crate::folder_styles::forget(session, &folder);
+    }
     // Its import settings go with it.
     let settings = bayleaf_render::assets::import::settings_path(&path);
     if settings.is_file() && session.allowed(&settings, Access::Write).is_ok() {

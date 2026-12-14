@@ -26,6 +26,7 @@ mod game_view;
 pub use game_view::picture_rect;
 mod area_select;
 mod bounds_tool;
+mod folder_icon;
 mod game_text_view;
 pub mod gamepad;
 mod gizmo;

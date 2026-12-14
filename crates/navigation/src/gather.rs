@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bayleaf_assets::collision::ColliderModels;
+use bayleaf_assets::collision::{ColliderMesh, ColliderModels};
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec2, DVec3};
 use bayleaf_scene::Scene;
@@ -55,6 +55,7 @@ fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
         side: area.flat && area.side_view,
         jump_height: f64::from(area.jump_height),
         jump_distance: f64::from(area.jump_distance),
+        gravity: crate::bake::STANDARD_GRAVITY,
     };
     PlacedArea { id, min: centre - half, max: centre + half, settings, area: area.clone() }
 }
@@ -94,11 +95,40 @@ pub fn obstacles(scene: &Scene) -> Vec<(StableId, Obstacle)> {
 }
 
 /// What colliders' shapes are read from besides the scene: the models Mesh and Convex Colliders
-/// take their shapes from, and Tile Maps' tile sets by the path the maps give them.
+/// take their shapes from, and Tile Maps' tile sets by the path the maps give them; and what
+/// physics builds for objects of the optional modules, as it builds them.
 #[derive(Clone, Default)]
 pub struct Sources {
     pub models: ColliderModels,
     pub tile_sets: HashMap<String, Arc<TileSet>>,
+    /// Terrains' ground, by their object.
+    pub grounds: HashMap<StableId, Arc<Ground>>,
+    /// Triangles made for an object (a model bent along a spline), in its own space, standing in
+    /// for its own Collider.
+    pub surfaces: HashMap<StableId, Arc<ColliderMesh>>,
+    /// Scattered things that collide, by the object whose Scatter placed them.
+    pub uprights: HashMap<StableId, Arc<Vec<Upright>>>,
+}
+
+/// A Terrain's ground: `samples` by `samples` heights (0 to 1, rows along Z of samples along X),
+/// centred on its object, `size[0]` wide along X, `size[2]` deep along Z, a height of 1 standing
+/// `size[1]` high; as physics' height field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ground {
+    pub heights: Vec<f32>,
+    pub samples: u32,
+    pub size: [f32; 3],
+    /// The cells left out (holes), each its column along X and row along Z.
+    pub holes: Vec<[u32; 2]>,
+}
+
+/// A scattered thing that collides: an upright cylinder standing on `foot` (its object's own
+/// space), `radius` wide and `height` tall, before the object's scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Upright {
+    pub foot: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
 }
 
 /// The shapes baking takes for an area: 3D colliders' triangles on the ground; flat, 2D colliders
@@ -125,9 +155,101 @@ pub fn geometry(scene: &Scene, area: &PlacedArea, sources: &Sources) -> Geometry
                     if up.is_some_and(|up| up.y > 0.7) { out.one_way.push(tile_shape(piece, world)) } else { out.shapes.push(tile_shape(piece, world)) }
                 }
             }
-        } else if let Some(c) = scene.get::<Collider>(id).filter(|c| !c.trigger) {
-            collider_triangles(c, scene.get::<Mesh>(id), world, &sources.models, &mut out.triangles);
+        } else {
+            if let Some(surface) = sources.surfaces.get(&id) {
+                // Physics takes the made surface in place of the object's own Collider.
+                surface_triangles(surface, world, &mut out.triangles);
+            } else if let Some(c) = scene.get::<Collider>(id).filter(|c| !c.trigger) {
+                collider_triangles(c, scene.get::<Mesh>(id), world, &sources.models, &mut out.triangles);
+            }
+            if let Some(ground) = sources.grounds.get(&id) {
+                ground_triangles(ground, world, area, &mut out.triangles);
+            }
+            if let Some(things) = sources.uprights.get(&id) {
+                out.triangles.extend(things.iter().flat_map(|u| upright_triangles(u, world)));
+            }
         }
+    }
+    out
+}
+
+/// A made surface's triangles in world space.
+fn surface_triangles(surface: &ColliderMesh, world: DMat4, out: &mut Vec<[DVec3; 3]>) {
+    let point = |i: u32| surface.positions.get(i as usize).map(|p| world.transform_point3(DVec3::from(p.map(f64::from))));
+    out.extend(surface.triangles.iter().filter_map(|t| Some([point(t[0])?, point(t[1])?, point(t[2])?])));
+}
+
+/// The corners of an area's box in world space.
+fn area_corners(area: &PlacedArea) -> [DVec3; 8] {
+    let (lo, hi) = (area.min, area.max);
+    std::array::from_fn(|i| {
+        let p = DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        crate::grid::turned(area.settings.flat, area.settings.turn, p)
+    })
+}
+
+/// A Terrain's ground as triangles in world space, two a cell, leaving out its holes; only the
+/// cells under the area's box, so a large map does not all become triangles.
+fn ground_triangles(ground: &Ground, world: DMat4, area: &PlacedArea, out: &mut Vec<[DVec3; 3]>) {
+    let n = ground.samples as usize;
+    if n < 2 || ground.heights.len() != n * n || world.determinant().abs() < 1e-12 {
+        return;
+    }
+    let cells = n - 1;
+    let size = ground.size.map(f64::from);
+    let local = |x: usize, z: usize| {
+        DVec3::new((x as f64 / cells as f64 - 0.5) * size[0], f64::from(ground.heights[z * n + x]) * size[1], (z as f64 / cells as f64 - 0.5) * size[2])
+    };
+    // The cells under the area: its box's corners in the Terrain's own space, along X and Z.
+    let inverse = world.inverse();
+    let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for corner in area_corners(area) {
+        let p = inverse.transform_point3(corner);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let range = |lo: f64, hi: f64, side: f64| -> Option<(usize, usize)> {
+        if side <= 0.0 || !lo.is_finite() || !hi.is_finite() {
+            return None;
+        }
+        let a = ((lo / side + 0.5) * cells as f64).floor().max(0.0);
+        let b = ((hi / side + 0.5) * cells as f64).ceil().min(cells as f64);
+        (a < b).then_some((a as usize, b as usize))
+    };
+    let (Some((x0, x1)), Some((z0, z1))) = (range(lo.x, hi.x, size[0]), range(lo.z, hi.z, size[2])) else { return };
+    let holes: std::collections::HashSet<(usize, usize)> = ground.holes.iter().map(|[x, z]| (*x as usize, *z as usize)).collect();
+    for z in z0..z1 {
+        for x in x0..x1 {
+            if holes.contains(&(x, z)) {
+                continue;
+            }
+            let [a, b, c, d] = [local(x, z), local(x + 1, z), local(x + 1, z + 1), local(x, z + 1)].map(|p| world.transform_point3(p));
+            out.push([a, c, b]);
+            out.push([a, d, c]);
+        }
+    }
+}
+
+/// A scattered thing's upright cylinder in world space, as a prism of twelve sides.
+fn upright_triangles(u: &Upright, world: DMat4) -> Vec<[DVec3; 3]> {
+    const AROUND: usize = 12;
+    let (r, h) = (f64::from(u.radius), f64::from(u.height));
+    if !(r > 0.0 && h > 0.0 && r.is_finite() && h.is_finite()) {
+        return Vec::new();
+    }
+    let foot = DVec3::from(u.foot.map(f64::from));
+    let at = |k: usize, y: f64| {
+        let a = std::f64::consts::TAU * k as f64 / AROUND as f64;
+        world.transform_point3(foot + DVec3::new(r * a.cos(), y, r * a.sin()))
+    };
+    let (bottom, top) = (world.transform_point3(foot), world.transform_point3(foot + DVec3::Y * h));
+    let mut out = Vec::with_capacity(AROUND * 4);
+    for k in 0..AROUND {
+        let (a, b, c, d) = (at(k, 0.0), at(k + 1, 0.0), at(k + 1, h), at(k, h));
+        out.push([a, b, c]);
+        out.push([a, c, d]);
+        out.push([top, c, d]);
+        out.push([bottom, b, a]);
     }
     out
 }

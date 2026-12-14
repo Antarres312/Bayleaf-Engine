@@ -601,12 +601,45 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
 fn grounds(session: &Session, three: bool) -> (bayleaf_physics::HeightFields, bayleaf_physics::Uprights) {
     #[cfg(feature = "terrain")]
     if three && crate::modules::is_on(session, "terrain") {
-        let fields = crate::terrain_cmds::heightfields_of(session).into_iter().map(|(id, field)| (id, std::sync::Arc::new(field))).collect();
-        let uprights = crate::terrain_cmds::scatter_colliders_of(session).into_iter().map(|(id, things)| (id, std::sync::Arc::new(things))).collect();
+        let fields = crate::terrain_cmds::heightfields_of(session)
+            .into_iter()
+            .map(|(id, f)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+            .collect();
+        let uprights = crate::terrain_cmds::scatter_colliders_of(session)
+            .into_iter()
+            .map(|(id, things)| {
+                let things = things.into_iter().map(|t| bayleaf_physics::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect();
+                (id, std::sync::Arc::new(things))
+            })
+            .collect();
         return (fields, uprights);
     }
     let _ = (session, three);
     Default::default()
+}
+
+/// Gives physics the ground of the Terrains under `roots`, which joined the playing scene after
+/// its world was built (a streamed area's tiles), so they collide like those there at the start.
+pub(crate) fn add_grounds(session: &mut Session, roots: &[bayleaf_core::StableId]) {
+    #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
+    if crate::modules::is_on(session, "terrain") && session.play.as_ref().is_some_and(|p| p.physics.is_some()) {
+        let mut under = roots.to_vec();
+        let mut next = 0;
+        while let Some(&id) = under.get(next) {
+            under.extend_from_slice(session.scene.children(Some(id)));
+            next += 1;
+        }
+        let fields: bayleaf_physics::HeightFields = crate::terrain_cmds::heightfields_among(session, &under)
+            .into_iter()
+            .map(|(id, f)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
+            .collect();
+        if let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut())
+            && !fields.is_empty()
+        {
+            physics.add_grounds(fields);
+        }
+    }
+    let _ = (session, roots);
 }
 
 /// The bent models that collide, for the 3D world; none without the splines module.
@@ -640,6 +673,7 @@ pub(crate) fn add_scene(session: &mut Session, loaded: &Scene, parent: Option<ba
     }
     let objects = loaded.export(loaded.children(None)).map_err(|e| e.to_string())?;
     let roots = session.scene.import(&objects, parent, None).map_err(|e| e.to_string())?;
+    add_grounds(session, &roots);
     start_scripts_of(session, &roots)?;
     for problem in crate::sound::start_sources(session, Some(&roots)) {
         session.say(Level::Error, problem);

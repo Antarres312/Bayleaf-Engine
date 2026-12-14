@@ -51,11 +51,20 @@ pub struct DrawCache {
     flat: HeightMap,
     /// Most items one Scatter adds to a frame ([`MAX_DRAWN`]).
     max_drawn: usize,
+    /// Far cards' pictures made from models ([`crate::card`]), by the model's id and version.
+    cards: HashMap<(u64, u64), Arc<Image>>,
 }
 
 impl Default for DrawCache {
     fn default() -> Self {
-        Self { terrains: HashMap::new(), scatters: HashMap::new(), flat: HeightMap::flat_default(), max_drawn: MAX_DRAWN }
+        Self { terrains: HashMap::new(), scatters: HashMap::new(), flat: HeightMap::flat_default(), max_drawn: MAX_DRAWN, cards: HashMap::new() }
+    }
+}
+
+impl DrawCache {
+    /// How many far cards' pictures have been made from models and are kept.
+    pub fn card_pictures(&self) -> usize {
+        self.cards.len()
     }
 }
 
@@ -234,7 +243,7 @@ impl DrawCache {
     /// frame, at most [`MAX_DRAWN`] items (a model's parts each one). `ground` is the object's
     /// Terrain and its map, when it has one.
     pub fn scatter_items(&mut self, id: StableId, scatter: &Scatter, ground: Option<(&Terrain, Option<MapRef>)>, out: &mut Out) {
-        let Self { scatters, flat, max_drawn, .. } = self;
+        let Self { scatters, flat, max_drawn, cards: pictures, .. } = self;
         let limit = out.items.len().saturating_add(*max_drawn);
         let (world, camera) = (out.world, out.camera);
         let (surface, generation) = match ground {
@@ -250,14 +259,40 @@ impl DrawCache {
             entry.cells = into_cells(scattered(scatter, &surface));
         }
         let models: Vec<Option<Arc<MeshData>>> = scatter.layers.iter().map(|l| if l.model.is_empty() { None } else { out.assets.model(&l.model) }).collect();
-        let cards: Vec<Option<Arc<Image>>> =
-            scatter.layers.iter().map(|l| if l.card_distance > 0.0 && !l.card_image.is_empty() { out.assets.image(&l.card_image) } else { None }).collect();
         // A basic shape (its file, or the engine's own where the project lacks it), centred on its
         // origin, stands on the ground rather than half in it; so does what stands in for a model
         // that cannot be read.
         let standing: Vec<bool> = scatter.layers.iter().zip(&models).map(|(l, m)| m.is_none() || Shape::of_model(&l.model).is_some()).collect();
         let reaches: Vec<f32> = models.iter().zip(&standing).map(|(m, s)| reach(m.as_deref(), *s)).collect();
         let boxes: Vec<(Vec3, Vec3)> = models.iter().zip(&standing).map(|(m, s)| model_box(m.as_deref(), *s)).collect();
+        // A card shows the layer's picture, or else pictures taken round its model, made once.
+        let cards: Vec<Option<CardPicture>> = scatter
+            .layers
+            .iter()
+            .zip(&models)
+            .zip(standing.iter().zip(&boxes))
+            .map(|((l, model), (standing, (lo, hi)))| {
+                if l.card_distance <= 0.0 {
+                    return None;
+                }
+                if !l.card_image.is_empty() {
+                    return out.assets.image(&l.card_image).map(CardPicture::Given);
+                }
+                let model = model.as_ref()?;
+                let made = pictures.entry((model.id, model.version)).or_insert_with(|| {
+                    // A basic shape stands on the ground: its picture is of it lifted half a unit.
+                    let source = if *standing {
+                        let mut lifted = (**model).clone();
+                        lifted.positions.iter_mut().for_each(|p| p[1] += 0.5);
+                        std::borrow::Cow::Owned(lifted)
+                    } else {
+                        std::borrow::Cow::Borrowed(&**model)
+                    };
+                    Arc::new(crate::card::picture(mix(&[model.id, model.version, 0xca4d]), &source, *lo, *hi))
+                });
+                Some(CardPicture::Made(made.clone()))
+            })
+            .collect();
         let farthest_reach = reaches.iter().copied().fold(0.0f32, f32::max);
         let view_proj = camera.view_proj();
         let sides = side_scales(view_proj);
@@ -335,8 +370,8 @@ impl DrawCache {
                 }
             }
         }
-        for p in &scatter.painted {
-            if let Some(placed) = painted(p, scatter, Some(&surface))
+        for i in 0..scatter.painted.len() {
+            if let Some(placed) = painted(scatter, i, Some(&surface))
                 && !draw(&placed, out.items)
             {
                 return;
@@ -354,9 +389,19 @@ fn model_box(model: Option<&MeshData>, standing: bool) -> (Vec3, Vec3) {
     }
 }
 
+/// What a far card shows.
+#[derive(Clone)]
+enum CardPicture {
+    /// The picture the layer names, whole.
+    Given(Arc<Image>),
+    /// Pictures taken round the model ([`crate::card::picture`]): the one from nearest the way
+    /// the card is seen.
+    Made(Arc<Image>),
+}
+
 /// A far scattered thing as a flat card: a quad as wide and tall as its box (`model_box`, at its
 /// size), standing upright on the object's up axis over where the box's middle is, turned about
-/// that axis to face `eye`; showing `image` (its see-through parts left out) or the layer's colour.
+/// that axis to face `eye`; showing `picture` (its see-through parts left out) or the layer's colour.
 fn card(
     id: StableId,
     settings: &bayleaf_scene::terrain::ScatterLayer,
@@ -364,7 +409,7 @@ fn card(
     world: Mat4,
     eye: Vec3,
     (lo, hi): (Vec3, Vec3),
-    image: Option<Arc<Image>>,
+    picture: Option<CardPicture>,
 ) -> DrawItem {
     let size = (hi - lo) * placed.scale;
     let width = size.x.max(size.z).max(1e-3);
@@ -374,6 +419,11 @@ fn card(
     let turn = to_eye.x.atan2(to_eye.z);
     let turn = if turn.is_finite() { turn } else { 0.0 };
     let local = Mat4::from_scale_rotation_translation(Vec3::new(width, size.y.max(1e-3), 1.0), Quat::from_rotation_y(turn), middle);
+    let (image, uv_rect) = match picture {
+        Some(CardPicture::Given(image)) => (Some(image), WHOLE_IMAGE),
+        Some(CardPicture::Made(image)) => (Some(image), crate::card::view_rect(crate::card::view_for(turn, placed.turn))),
+        None => (None, WHOLE_IMAGE),
+    };
     let alpha = image.as_ref().map(|_| bayleaf_render::assets::AlphaMode::Mask(0.5));
     DrawItem {
         object: id,
@@ -389,7 +439,7 @@ fn card(
         part: None,
         additive: false,
         look: Look { alpha, ..Look::PLAIN },
-        uv_rect: WHOLE_IMAGE,
+        uv_rect,
         skin: None,
         sprite: None,
         fade: Some(settings.fade),

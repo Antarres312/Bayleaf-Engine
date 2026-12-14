@@ -115,6 +115,20 @@ impl ColliderMesh {
         }?;
         Some(f64::from(t))
     }
+
+    /// As [`ColliderMesh::ray`], with the way the surface faces where the ray meets it (unit
+    /// length, in the shape's space).
+    pub fn ray_facing(&self, origin: [f64; 3], direction: [f64; 3]) -> Option<(f64, [f64; 3])> {
+        use parry3d::query::RayCast;
+        let narrow = |v: [f64; 3]| vector(v.map(|x| x as f32));
+        let ray = parry3d::query::Ray::new(narrow(origin), narrow(direction));
+        let hit = match &self.shape {
+            Solid::Surface(mesh) => mesh.cast_local_ray_and_get_normal(&ray, f32::MAX, true),
+            Solid::Convex(hull) => hull.cast_local_ray_and_get_normal(&ray, f32::MAX, true),
+        }?;
+        let n = hit.normal;
+        Some((f64::from(hit.time_of_impact), [f64::from(n.x), f64::from(n.y), f64::from(n.z)]))
+    }
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
