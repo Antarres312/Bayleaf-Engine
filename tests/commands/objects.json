@@ -1,7 +1,7 @@
 [
   {"cmd": "app.version"},
   {"cmd": "scene.object.create", "params": {"name": "Root"}},
-  {"cmd": "scene.object.create", "params": {"name": "Lamp", "parent": "$1.id", "components": {"pointLight": null, "mesh": {"shape": "sphere", "color": [1, 0.5, 0.25, 1], "metallic": 0, "roughness": 0.3}}}},
+  {"cmd": "scene.object.create", "params": {"name": "Lamp", "parent": "$1.id", "components": {"pointLight": null, "mesh": {"model": "shapes/Sphere.glb", "color": [1, 0.5, 0.25, 1], "metallic": 0, "roughness": 0.3}}}},
   {"cmd": "scene.object.create", "params": {"name": "Crate", "index": 0}},
   {"cmd": "scene.object.inspect", "params": {"id": "$2.id"}},
   {"cmd": "scene.component.set", "params": {"id": "$2.id", "component": "transform", "value": {"position": [1.5, 2, -3], "rotation": [0, 90, 0], "scale": [2, 2, 2]}}},

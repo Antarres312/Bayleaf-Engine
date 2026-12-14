@@ -81,7 +81,7 @@
       ],
       "material": false,
       "mesh": {
-        "indices": 3072,
+        "indices": 36,
         "max": [
           0.5,
           0.5,
@@ -92,7 +92,7 @@
           -0.5,
           -0.5
         ],
-        "vertices": 3072
+        "vertices": 36
       },
       "metallic": 0.25,
       "model": [
@@ -116,7 +116,7 @@
       "object": "00000000000000000000000000000001",
       "part": null,
       "roughness": 0.5,
-      "shape": "sphere",
+      "shape": "cube",
       "skin": null,
       "sprite": null,
       "textures": [],

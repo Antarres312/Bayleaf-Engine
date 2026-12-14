@@ -227,7 +227,8 @@ mod tests {
     fn shape(scene: &mut Scene, shape: &str, color: [f32; 4], still: bool, position: [f64; 3]) -> StableId {
         let id = scene.create_object(None, shape).unwrap();
         scene.add_component(id, "mesh").unwrap();
-        scene.set_component(id, "mesh", json!({"shape": shape, "color": color, "metallic": 0, "roughness": 0.5, "still": still})).unwrap();
+        let model = bayleaf_scene::components::Shape::named(shape).unwrap().model();
+        scene.set_component(id, "mesh", json!({"model": model, "color": color, "metallic": 0, "roughness": 0.5, "still": still})).unwrap();
         scene.set_component(id, "transform", json!({"position": position, "rotation": [0, 30, 0], "scale": [1, 2, 1]})).unwrap();
         id
     }

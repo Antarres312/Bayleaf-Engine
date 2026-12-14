@@ -82,7 +82,7 @@ fn a_large_map_with_small_chunks_has_no_more_chunks_than_with_the_default_ones()
 
 #[test]
 fn the_layers_of_a_scatter_together_place_no_more_than_the_most() {
-    let layer = |name: &str| ScatterLayer { density: 10_000.0, ..ScatterLayer::new(name, Shape::Cube, [1.0; 4]) };
+    let layer = |name: &str| ScatterLayer { density: 10_000.0, ..ScatterLayer::new(name, &Shape::Cube.model(), [1.0; 4]) };
     let scatter = Scatter { layers: vec![layer("A"), layer("B"), layer("C")], area: [600.0, 600.0], seed: 3, painted: Vec::new() };
     let placed = scattered(&scatter, &Surface::Flat(scatter.area));
     assert!(placed.len() <= MAX_SCATTERED, "{} placed", placed.len());
@@ -118,7 +118,7 @@ fn is_drawn(drawn: &[Vec3], at: Vec3) -> bool {
 #[test]
 fn a_scattered_shape_partly_on_screen_is_drawn_with_a_narrow_lens() {
     let size = 4.0;
-    let layer = ScatterLayer { density: 0.0, scale: [size, size], fade: [1000.0, 1000.0], ..ScatterLayer::new("Boxes", Shape::Cube, [1.0; 4]) };
+    let layer = ScatterLayer { density: 0.0, scale: [size, size], fade: [1000.0, 1000.0], ..ScatterLayer::new("Boxes", &Shape::Cube.model(), [1.0; 4]) };
     let mut scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: Vec::new() };
     // Across the left and right edges at mid height, and across the bottom and top in the middle.
     for n in 0..=400 {
@@ -172,7 +172,7 @@ fn a_scatters_items_are_capped_counting_each_part_of_its_model() {
     let third = shape.indices.len() as u32 / 3;
     let parts = (0..PARTS as u32).map(|i| bayleaf_render::assets::MeshPart { first: 0, count: third.min(3 * (i + 1)), material: None }).collect();
     let model = MeshData { parts, ..shape };
-    let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], model: "rock.glb".to_owned(), ..ScatterLayer::new("Rocks", Shape::Cube, [1.0; 4]) };
+    let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], ..ScatterLayer::new("Rocks", "rock.glb", [1.0; 4]) };
     let mut scatter = Scatter { layers: vec![layer], area: [16.0, 16.0], seed: 2, painted: Vec::new() };
     for i in 0..60 {
         scatter.painted.push([0.0, (i % 8) as f32 - 4.0, 0.0, (i / 8) as f32 - 4.0, 0.0, 0.2]);
@@ -197,13 +197,7 @@ fn tall_scattered_models_whose_tops_show_are_drawn() {
     let map = HeightMap::flat(3).unwrap();
     let ground = Ground { map: &map, size: [1.0, 1.0], height: 1.0 };
     let tree = MeshData { min: [-0.5, 0.0, -0.5], max: [0.5, 8.0, 0.5], ..mesh::chunk_mesh(&ground, [0, 0], [2, 2], 1, 99, 0) };
-    let layer = ScatterLayer {
-        density: 5.0,
-        scale: [1.0, 1.0],
-        fade: [1000.0, 1000.0],
-        model: "tree.glb".to_owned(),
-        ..ScatterLayer::new("Trees", Shape::Cube, [1.0; 4])
-    };
+    let layer = ScatterLayer { density: 5.0, scale: [1.0, 1.0], fade: [1000.0, 1000.0], ..ScatterLayer::new("Trees", "tree.glb", [1.0; 4]) };
     let scatter = Scatter { layers: vec![layer], area: [32.0, 32.0], seed: 5, painted: Vec::new() };
     // Looking up, so the trees' feet are below the view and only their upper parts show.
     let eye = Vec3::new(0.0, 2.0, 40.0);
@@ -223,4 +217,22 @@ fn tall_scattered_models_whose_tops_show_are_drawn() {
         }
     }
     assert!(showing > 0, "no tree shows; the test sees nothing");
+}
+
+#[test]
+fn a_basic_shape_stands_on_the_ground_from_its_file_or_the_engine_s_own_copy() {
+    let layer = ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], ..ScatterLayer::new("Rocks", &Shape::Sphere.model(), [1.0; 4]) };
+    let scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: vec![[0.0, 2.0, 0.0, -1.0, 0.0, 2.0]] };
+    let camera = CameraView::look_at(Vec3::new(0.0, 5.0, 20.0), Vec3::ZERO, 40.0, 1.0);
+    // Lifted by half its size of 2.
+    let stands = Vec3::new(2.0, 1.0, -1.0);
+    // The project's file for the shape, then none (the engine's own sphere stands in).
+    let mut file = Trees(bayleaf_render::assets::shapes::mesh("Sphere").unwrap());
+    for assets in [&mut file as &mut dyn AssetSource, &mut NoAssets] {
+        let mut items = Vec::new();
+        DrawCache::default().scatter_items(ID, &scatter, None, &mut Out { world: Mat4::IDENTITY, camera: &camera, assets, items: &mut items });
+        assert_eq!(items.len(), 1);
+        assert!(items[0].model.w_axis.truncate().distance(stands) < 1e-4, "{:?}", items[0].model.w_axis);
+        assert_eq!(items[0].shape, Shape::Sphere);
+    }
 }

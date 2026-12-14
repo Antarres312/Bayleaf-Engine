@@ -27,9 +27,13 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// version 16 the layers and which meet which (`settings.layers`); version 17 the scene an exported
 /// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`);
 /// version 18 the content packs and the files tagged with them (`packs`, see `crate::packs`);
-/// version 19 the game's languages for its text tables (`settings.text`).
-/// Older files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 19;
+/// version 19 the game's languages for its text tables (`settings.text`); version 20 the basic
+/// shapes as model files the project holds (`shapes/Cube.glb`, `Sphere.glb`, `Plane.glb`,
+/// `Quad.glb`), which meshes name as their models.
+/// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
+pub(crate) const PROJECT_VERSION: u32 = 20;
+/// The first project version whose projects hold the basic shapes' files.
+const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -681,7 +685,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {
-        crate::modules::StartScene::Lit => MAIN_SCENE.to_owned(),
+        crate::modules::StartScene::Lit => MAIN_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
         crate::modules::StartScene::Flat => FLAT_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
         crate::modules::StartScene::Empty => EMPTY_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
     };
@@ -692,6 +696,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     write("materials/ground.bmaterial", GROUND_MATERIAL)?;
     write("scripts/spin.bscript", SPIN_SCRIPT)?;
     write(STARTER_INPUT_MAP, &crate::input_cmds::InputAsset::starter().to_text())?;
+    write_shapes(session, &dir)?;
     write("assets/README.md", "Images, sounds and other files the game uses go here.\n")?;
     write(".gitignore", "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n")?;
     write(
@@ -731,6 +736,9 @@ fn project_open(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let project = ProjectFile::read(&file)?;
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     move_inline_actions(session, &file, &dir, &project);
+    if project.version < SHAPES_SINCE {
+        add_shapes(session, &file, &dir);
+    }
     let scene = inside(&dir, &project.main_scene);
     open_scene_at(session, &scene)?;
     Ok(json!({ "path": dir, "name": project.name, "scene": scene }))
@@ -798,6 +806,60 @@ fn move_inline_actions(session: &mut Session, file: &Path, dir: &Path, project: 
     }
 }
 
+/// Writes the basic shapes' model files the project in `dir` lacks into its `shapes` folder (see
+/// `bayleaf_assets::shapes`); returns the names of those written. A file already there is left as
+/// it is, as the project may have changed it.
+pub(crate) fn write_shapes(session: &Session, dir: &Path) -> Result<Vec<&'static str>, CommandError> {
+    let mut written = Vec::new();
+    for name in bayleaf_render::assets::shapes::NAMES {
+        let path = inside(dir, &bayleaf_render::assets::shapes::path_of(name));
+        if path.exists() {
+            continue;
+        }
+        let path = session.allowed(&path, Access::Write)?;
+        let bytes = bayleaf_render::assets::shapes::glb(name).ok_or_else(|| CommandError::Failed(format!("there is no shape {name}")))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+        written.push(name);
+    }
+    Ok(written)
+}
+
+/// A project from before version 20 gains the basic shapes' files its meshes now name, and its
+/// file that version, so a shape deleted later stays deleted. When they cannot be written, the
+/// project opens all the same and its meshes draw the engine's own shapes.
+fn add_shapes(session: &mut Session, file: &Path, dir: &Path) {
+    let added = (|| -> Result<Vec<&'static str>, CommandError> {
+        let written = write_shapes(session, dir)?;
+        let path = session.allowed(file, Access::Write)?;
+        let mut updated = ProjectFile::read(&path)?;
+        updated.version = PROJECT_VERSION;
+        updated.write(&path)?;
+        Ok(written)
+    })();
+    match added {
+        Ok(written) if written.is_empty() => {}
+        Ok(written) => session.say(
+            crate::Level::Info,
+            crate::msg!(
+                "The project now holds the basic shapes as models in {folder}/: {files}. Meshes name them as their models.",
+                folder = bayleaf_render::assets::shapes::FOLDER,
+                files = written.iter().map(|n| format!("{n}.glb")).collect::<Vec<_>>().join(", ")
+            ),
+        ),
+        Err(error) => session.say(
+            crate::Level::Info,
+            crate::msg!(
+                "The basic shapes' files could not be added to {folder}/: {error}. Meshes that name them draw the engine's own shapes.",
+                folder = bayleaf_render::assets::shapes::FOLDER,
+                error = error
+            ),
+        ),
+    }
+}
+
 /// `scene` with each object's id, wherever the scene names it, made a new random one, so no two
 /// projects, and no two objects in the Inspector, share the template's ids.
 fn fresh_ids(scene: &str) -> Result<String, CommandError> {
@@ -836,7 +898,7 @@ fn project_info(session: &mut Session, params: &Value) -> Result<Value, CommandE
 /// `scenes/daylight.blight`.
 const MAIN_SCENE: &str = r#"{
   "format": "bayleaf.scene",
-  "version": 17,
+  "version": {version},
   "settings": { "lighting": "scenes/daylight.blight" },
   "objects": [
     {
@@ -862,7 +924,7 @@ const MAIN_SCENE: &str = r#"{
       "parent": null,
       "components": {
         "name": "Ground",
-        "mesh": { "shape": "plane", "color": [0.3, 0.36, 0.32, 1.0], "metallic": 0.0, "roughness": 0.9, "material": "materials/ground.bmaterial" },
+        "mesh": { "model": "shapes/Plane.glb", "color": [0.3, 0.36, 0.32, 1.0], "metallic": 0.0, "roughness": 0.9, "material": "materials/ground.bmaterial" },
         "transform": { "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [20.0, 1.0, 20.0] }
       }
     },
@@ -871,7 +933,7 @@ const MAIN_SCENE: &str = r#"{
       "parent": null,
       "components": {
         "name": "Cube",
-        "mesh": { "shape": "cube", "color": [0.85, 0.45, 0.25, 1.0], "metallic": 0.0, "roughness": 0.45 },
+        "mesh": { "model": "shapes/Cube.glb", "color": [0.85, 0.45, 0.25, 1.0], "metallic": 0.0, "roughness": 0.45 },
         "scripts": [ { "module": "scripts/spin.bscript" } ],
         "transform": { "position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
       }

@@ -1066,7 +1066,7 @@ mod tests {
         bayleaf_render::assets::fixtures::skinned_arm(&dir).unwrap();
         let registry = CommandRegistry::with_builtins();
         let mut session = Session::default();
-        let mesh = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
+        let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
         let animation = json!({"animation": "Stretch", "playing": true, "looping": false, "speed": 1});
         let created =
             registry.execute(&mut session, "scene.object.create", &json!({"name": "Arm", "components": {"mesh": mesh, "modelAnimation": animation}})).unwrap();
@@ -1269,7 +1269,7 @@ mod tests {
         let registry = CommandRegistry::with_builtins();
         let mut session = Session::default();
         let run = |session: &mut Session, command: &str, params: Value| registry.execute(session, command, &params);
-        let mesh = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
+        let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
         let animation = json!({"animation": "Stretch", "playing": true, "looping": true, "speed": 1, "rootMotion": true,
             "events": [{"clip": "Stretch", "time": 0.25, "event": "footstep"}]});
         let components = json!({"mesh": mesh, "modelAnimation": animation, "scripts": [{"module": "listen.wasm"}]});

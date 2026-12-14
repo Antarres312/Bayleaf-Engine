@@ -26,7 +26,7 @@
   {"cmd": "scene.objects"},
   {"cmd": "scene.prefab.create", "params": {"id": "$3.id", "path": "prefabs/cube.bprefab"}},
   {"cmd": "scene.prefab.place", "params": {"path": "prefabs/cube.bprefab"}},
-  {"cmd": "scene.component.set", "params": {"id": "$26.id", "component": "mesh", "value": {"shape": "sphere", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5}}},
+  {"cmd": "scene.component.set", "params": {"id": "$26.id", "component": "mesh", "value": {"model": "shapes/Sphere.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5}}},
   {"cmd": "scene.prefab.revert", "params": {"id": "$26.id"}},
   {"cmd": "scene.component.add", "params": {"id": "$3.id", "component": "tags"}},
   {"cmd": "scene.component.set", "params": {"id": "$3.id", "component": "tags", "value": ["prefab"]}},

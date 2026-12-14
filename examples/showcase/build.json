@@ -50,20 +50,20 @@
     "value": {"position": [0.2, 2.3, 6.0], "rotation": [-9.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}}},
   {"cmd": "scene.object.create", "params": {"name": "Windmill", "components": {
     "transform": {"position": [-3.2, 0.0, -1.2], "rotation": [0.0, 18.0, 0.0], "scale": [1.0, 1.0, 1.0]},
-    "mesh": {"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "models/windmill.gltf"},
+    "mesh": {"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "models/windmill.gltf"},
     "modelAnimation": {"animation": "Spin", "playing": true, "looping": true, "speed": 1.0}}}},
   {"cmd": "scene.object.create", "params": {"name": "Crate", "components": {
     "transform": {"position": [2.0, 0.0, 0.4], "rotation": [0.0, 20.0, 0.0], "scale": [1.0, 1.0, 1.0]},
-    "mesh": {"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.8, "model": "models/crate.obj"}}}},
+    "mesh": {"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.8, "model": "models/crate.obj"}}}},
   {"cmd": "scene.object.create", "params": {"name": "Crate 2", "components": {
     "transform": {"position": [3.1, 0.0, -0.5], "rotation": [0.0, -12.0, 0.0], "scale": [1.0, 1.0, 1.0]},
-    "mesh": {"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.8, "model": "models/crate.obj"}}}},
+    "mesh": {"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.8, "model": "models/crate.obj"}}}},
   {"cmd": "scene.object.create", "params": {"name": "Crate 3", "components": {
     "transform": {"position": [2.6, 1.0, -0.1], "rotation": [0.0, 40.0, 0.0], "scale": [0.8, 0.8, 0.8]},
-    "mesh": {"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.8, "model": "models/crate.obj"}}}},
+    "mesh": {"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.8, "model": "models/crate.obj"}}}},
   {"cmd": "scene.object.create", "params": {"name": "Spark Orb", "components": {
     "transform": {"position": [0.0, 1.1, 1.6], "rotation": [0.0, 0.0, 0.0], "scale": [0.7, 0.7, 0.7]},
-    "mesh": {"shape": "sphere", "color": [1.0, 0.78, 0.36, 1], "metallic": 0.1, "roughness": 0.4},
+    "mesh": {"model": "shapes/Sphere.glb", "color": [1.0, 0.78, 0.36, 1], "metallic": 0.1, "roughness": 0.4},
     "particleEmitter": {
       "angle": 25.0, "blend": "additive", "boxSize": [1.0, 1.0, 1.0], "burst": 0,
       "colorKeys": [

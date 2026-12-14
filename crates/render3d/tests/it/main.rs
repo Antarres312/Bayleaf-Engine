@@ -27,7 +27,8 @@ fn object(scene: &mut Scene, component: &str, value: serde_json::Value, position
 }
 
 fn mesh(scene: &mut Scene, shape: &str, position: [f32; 3]) -> StableId {
-    object(scene, "mesh", json!({"shape": shape, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
+    let model = bayleaf_scene::components::Shape::named(shape).unwrap().model();
+    object(scene, "mesh", json!({"model": model, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
 }
 
 const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
@@ -163,7 +164,11 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
     assert!(frame.items[0].material.is_none());
     let id = scene.world_matrices()[0].0;
     scene
-        .set_component(id, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "red.bmaterial"}))
+        .set_component(
+            id,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "red.bmaterial"}),
+        )
         .unwrap();
     let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("red.bmaterial"), Arc::clone(&red)));
     let image = gpu.render(&frame, 64, 64).unwrap();
@@ -187,7 +192,8 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
 /// A wide floor seen from above at an angle, with the given lights.
 fn floor_scene(lights: &[(&str, serde_json::Value, [f32; 3], [f32; 3])]) -> Scene {
     let mut scene = Scene::new();
-    let floor = object(&mut scene, "mesh", json!({"shape": "plane", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
     scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
     for (component, value, position, rotation) in lights {
         object(&mut scene, component, value.clone(), *position, *rotation);
@@ -268,7 +274,13 @@ fn a_shape_casts_a_shadow_from_the_sun_unless_shadows_are_off() {
     let sun = |shadows: bool| ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": shadows}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);
     let render = |shadows: bool| {
         let mut scene = floor_scene(&[sun(shadows)]);
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [3.0, 2.0, 0.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [3.0, 2.0, 0.0],
+            [0.0; 3],
+        );
         // From the side, so the floor under the cube is visible.
         let camera = CameraView::look_at(Vec3::new(3.0, 6.0, 9.0), Vec3::new(3.0, 0.0, 0.0), 50.0, 1.0);
         let frame = extract(&scene, camera, OPTIONS);
@@ -375,11 +387,14 @@ fn sprites_show_their_image_and_materials_read_images() {
     graph.set_value(&CATALOG, texture, "image", json!("stripes.png")).unwrap();
     link(&mut graph, texture, "color", out, "emissive");
     std::fs::write(dir.join("striped.bmaterial"), graph.to_json()).unwrap();
+    // The quad's file, as a project holds it.
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(dir.join("shapes/Quad.glb"), bayleaf_assets::shapes::glb("Quad").unwrap()).unwrap();
     let mut scene = Scene::new();
     object(
         &mut scene,
         "mesh",
-        json!({"shape": "quad", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "striped.bmaterial"}),
+        json!({"model": "shapes/Quad.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "striped.bmaterial"}),
         [0.0; 3],
         [0.0; 3],
     );
@@ -396,13 +411,7 @@ fn meshes_draw_their_model_and_are_picked_by_its_box() {
     let Some(gpu) = gpu() else { return };
     let dir = asset_folder("model");
     let mut scene = Scene::new();
-    let wall = object(
-        &mut scene,
-        "mesh",
-        json!({"shape": "cube", "color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 0.9, "model": "wall.gltf"}),
-        [0.0; 3],
-        [0.0; 3],
-    );
+    let wall = object(&mut scene, "mesh", json!({"color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 0.9, "model": "wall.gltf"}), [0.0; 3], [0.0; 3]);
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 50.0, 1.0);
     let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
@@ -458,7 +467,13 @@ fn a_spot_light_casts_a_shadow_when_asked() {
     let render = |shadows: bool| {
         let spot = json!({"color": [1, 1, 1], "intensity": 60, "range": 12, "angle": 80, "softness": 0.1, "shadows": shadows});
         let mut scene = floor_scene(&[("spotLight", spot, [0.0, 6.0, 0.0], [-90.0, 0.0, 0.0])]);
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 3.0, 0.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [0.0, 3.0, 0.0],
+            [0.0; 3],
+        );
         let camera = CameraView::look_at(Vec3::new(0.0, 7.0, 7.0), Vec3::ZERO, 60.0, 1.0);
         let frame = extract(&scene, camera, OPTIONS);
         // Straight under the cube, and beside its shadow but still in the cone.
@@ -480,7 +495,13 @@ fn a_sun_shadow_ends_at_the_shadow_distance() {
     // A cube far from the camera: about 16 units away.
     let render = |reach: f32| {
         let mut scene = floor_scene(std::slice::from_ref(&sun));
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 2.0, -5.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [0.0, 2.0, -5.0],
+            [0.0; 3],
+        );
         let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 9.0), Vec3::new(0.0, 0.0, -3.0), 50.0, 1.0);
         let options = FrameOptions { shadows: ShadowSettings { reach, ..ShadowSettings::DEFAULT }, ..OPTIONS };
         let frame = extract(&scene, camera, options);
@@ -501,7 +522,13 @@ fn as_many_lights_cast_shadows_as_the_settings_allow() {
         let mut scene =
             floor_scene(&[("spotLight", spot.clone(), [-5.0, 6.0, 0.0], [-90.0, 0.0, 0.0]), ("spotLight", spot, [5.0, 6.0, 0.0], [-90.0, 0.0, 0.0])]);
         for x in [-5.0, 5.0] {
-            object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [x, 3.0, 0.0], [0.0; 3]);
+            object(
+                &mut scene,
+                "mesh",
+                json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+                [x, 3.0, 0.0],
+                [0.0; 3],
+            );
         }
         let camera = CameraView::look_at(Vec3::new(0.0, 12.0, 12.0), Vec3::ZERO, 70.0, 1.0);
         let options = FrameOptions { shadows: ShadowSettings { lights, ..ShadowSettings::DEFAULT }, ..OPTIONS };
@@ -584,7 +611,7 @@ fn a_normal_map_bends_the_light_toward_its_right_and_up() {
     let lit = |name: &str, normal: [u8; 3], light_rotation: [f32; 3]| {
         let dir = normal_mapped_square(name, normal);
         let mut scene = Scene::new();
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "square.gltf"}), [0.0; 3], [0.0; 3]);
+        object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "square.gltf"}), [0.0; 3], [0.0; 3]);
         object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], light_rotation);
         let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 40.0, 1.0);
         let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
@@ -640,7 +667,7 @@ fn a_model_with_two_materials_draws_each_part_in_its_own() {
 
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new();
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": "two.gltf"}), [0.0; 3], [0.0; 3]);
+    object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": "two.gltf"}), [0.0; 3], [0.0; 3]);
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 50.0, 1.0);
     let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
@@ -657,8 +684,20 @@ fn a_point_light_casts_shadows_all_around_it() {
         let bulb = json!({"color": [1, 1, 1], "intensity": 80, "range": 14, "shadows": shadows});
         let mut scene = floor_scene(&[("pointLight", bulb, [0.0, 3.0, 0.0], [0.0; 3])]);
         // One cube below the light, one off to the side: their shadows fall on different faces.
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 1.5, 0.0], [0.0; 3]);
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [2.0, 1.0, 0.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [0.0, 1.5, 0.0],
+            [0.0; 3],
+        );
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [2.0, 1.0, 0.0],
+            [0.0; 3],
+        );
         let frame = extract(&scene, top_down(), OPTIONS);
         let image = gpu.render(&frame, 96, 96).unwrap();
         let at = |p: Vec3| {
@@ -681,7 +720,7 @@ fn smooth_surfaces_mirror_the_sky_and_rough_ones_blur_it() {
     let centre = |roughness: f32| {
         let mut scene = Scene::new();
         let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
-        scene.set_component(ball, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 1, "roughness": roughness})).unwrap();
+        scene.set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": roughness})).unwrap();
         // A red horizon between a blue top and a green ground, no lights.
         let env = json!({"skyColor": [0.0, 0.0, 1.0], "horizonColor": [1.0, 0.0, 0.0], "groundColor": [0.0, 1.0, 0.0], "ambient": 1, "showSky": true});
         object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
@@ -702,9 +741,21 @@ fn a_small_shape_near_the_camera_casts_a_sharp_shadow_in_a_large_world() {
     let floor = scene.world_matrices()[0].0;
     scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [400, 1, 400]})).unwrap();
     // A small box a little above the ground, close to the camera, and a far one that widens the scene.
-    let small = object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 0.6, 0.0], [0.0; 3]);
+    let small = object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+        [0.0, 0.6, 0.0],
+        [0.0; 3],
+    );
     scene.set_component(small, "transform", json!({"position": [0, 0.6, 0], "rotation": [0, 0, 0], "scale": [0.4, 0.4, 0.4]})).unwrap();
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [150.0, 0.5, -150.0], [0.0; 3]);
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+        [150.0, 0.5, -150.0],
+        [0.0; 3],
+    );
     let camera = CameraView::look_at(Vec3::new(0.0, 2.5, 3.0), Vec3::new(0.0, 0.0, 0.0), 50.0, 1.0);
     let frame = extract(&scene, camera, OPTIONS);
     let image = gpu.render(&frame, 128, 128).unwrap();
@@ -816,7 +867,11 @@ fn sphere_row(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>
     let mut scene = Scene::new();
     let id = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
     scene
-        .set_component(id, "mesh", json!({"shape": "sphere", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}))
+        .set_component(
+            id,
+            "mesh",
+            json!({"model": "shapes/Sphere.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}),
+        )
         .unwrap();
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [0.0, -60.0, 0.0]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
@@ -871,7 +926,7 @@ fn post_processing_effects_each_change_the_picture_as_they_say() {
     use bayleaf_render::PostSettings;
     // A bright orange cube in the middle on a grey floor, under a sun, against a grey background.
     let mut scene = floor_scene(&[("directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0, 5.0, 0.0], [-60.0, 20.0, 0.0])]);
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0, 0.5, 0.0], [0.0; 3]);
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0, 0.5, 0.0], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 2.5, 4.0), Vec3::new(0.0, 0.3, 0.0), 50.0, 1.0);
     let base = extract(&scene, camera, OPTIONS);
     let render = |post: PostSettings| {
@@ -945,7 +1000,13 @@ fn post_processing_effects_each_change_the_picture_as_they_say() {
 fn a_target_without_multisampling_draws_the_same_scene_with_harder_edges() {
     let Some(gpu) = gpu() else { return };
     let mut scene = floor_scene(&[("directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0, 5.0, 0.0], [-60.0, 20.0, 0.0])]);
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0, 0.5, 0.0], [0.0, 30.0, 0.0]);
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}),
+        [0.0, 0.5, 0.0],
+        [0.0, 30.0, 0.0],
+    );
     let camera = CameraView::look_at(Vec3::new(0.0, 2.5, 4.0), Vec3::new(0.0, 0.3, 0.0), 50.0, 1.0);
     let frame = extract(&scene, camera, OPTIONS);
     let four = gpu.render_with_samples(&frame, 96, 96, 4).unwrap();
@@ -1094,8 +1155,7 @@ fn a_model_animation_moves_the_model_from_frame_to_frame() {
     std::fs::write(dir.join("slide.gltf"), gltf.to_string()).unwrap();
 
     let mut scene = Scene::new();
-    let wall =
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "slide.gltf"}), [0.0; 3], [0.0; 3]);
+    let wall = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "slide.gltf"}), [0.0; 3], [0.0; 3]);
     scene.add_component(wall, "modelAnimation").unwrap();
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 60.0, 1.0);
@@ -1159,7 +1219,9 @@ fn a_material_shader_the_gpu_refuses_is_reported_without_waiting_on_the_gpu() {
     broken.key ^= 1;
     let mut scene = Scene::new();
     let id = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
-    scene.set_component(id, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"})).unwrap();
+    scene
+        .set_component(id, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}))
+        .unwrap();
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
     let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, Arc::new(broken)));
     let refused = gpu.render(&frame, 32, 32);
@@ -1171,8 +1233,7 @@ fn a_skinned_model_bends_on_the_gpu_as_on_the_cpu() {
     let dir = asset_folder("skinned");
     bayleaf_assets::fixtures::skinned_arm(&dir).unwrap();
     let mut scene = Scene::new();
-    let wall =
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
+    let wall = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
     scene.add_component(wall, "modelAnimation").unwrap();
     scene.set_component(wall, "modelAnimation", json!({"animation": "Stretch", "playing": true, "looping": false, "speed": 1})).unwrap();
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [0.0; 3]);
@@ -1255,8 +1316,7 @@ fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     let dir = asset_folder("follow");
     bayleaf_assets::fixtures::skinned_arm(&dir).unwrap();
     let mut scene = Scene::new();
-    let arm =
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
+    let arm = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
     scene.add_component(arm, "modelAnimation").unwrap();
     scene.set_component(arm, "modelAnimation", json!({"animation": "Stretch", "playing": true, "looping": false, "speed": 1})).unwrap();
     // A sword in the hand: half a unit above the Hand joint.
@@ -1369,13 +1429,7 @@ fn a_model_s_material_hides_its_back_cuts_by_alpha_glows_and_darkens_where_occlu
     let draw = |model: Option<&str>, camera: &CameraView, lit: bool| {
         let mut scene = Scene::new();
         if let Some(model) = model {
-            object(
-                &mut scene,
-                "mesh",
-                json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": format!("{model}.gltf")}),
-                [0.0; 3],
-                [0.0; 3],
-            );
+            object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": format!("{model}.gltf")}), [0.0; 3], [0.0; 3]);
         }
         if lit {
             object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2, "shadows": false}), [0.0; 3], [0.0; 3]);
@@ -1428,7 +1482,7 @@ fn a_texture_transform_turns_a_model_s_image_counter_clockwise() {
     gltf["extensionsUsed"] = json!(["KHR_materials_unlit", "KHR_texture_transform"]);
     std::fs::write(&path, gltf.to_string()).unwrap();
     let mut scene = Scene::new();
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "turned.gltf"}), [0.0; 3], [0.0; 3]);
+    object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "turned.gltf"}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
     let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
     let (top, bottom) = (image.pixel(24, 24).unwrap(), image.pixel(24, 40).unwrap());
@@ -1480,11 +1534,17 @@ fn a_shape_far_out_of_view_leaves_the_sun_s_shadows_in_view_as_sharp() {
     let Some(gpu) = gpu() else { return };
     let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-70.0, 20.0, 0.0]);
     let mut scene = floor_scene(&[sun]);
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 0.5, 0.0], [0.0; 3]);
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 0.5, 0.0], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 9.0), Vec3::ZERO, 50.0, 1.0);
     let before = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
     // A box fallen far below the level, nowhere near the view.
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [40.0, -3000.0, 0.0], [0.0; 3]);
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+        [40.0, -3000.0, 0.0],
+        [0.0; 3],
+    );
     let after = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
     let changed = (0..64)
         .flat_map(|y| (0..64).map(move |x| (x, y)))
@@ -1598,7 +1658,7 @@ fn an_image_of_the_surroundings_is_the_sky_lights_shapes_from_its_bright_side_an
     let render = |turn: f32, metallic: f32, roughness: f32| {
         let mut scene = Scene::new();
         let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
-        scene.set_component(ball, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": metallic, "roughness": roughness})).unwrap();
+        scene.set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": metallic, "roughness": roughness})).unwrap();
         let mut settings = scene.settings().clone();
         settings.lighting = "around.blight".to_owned();
         scene.set_settings(settings).unwrap();
@@ -1629,7 +1689,7 @@ fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new();
     let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
-    scene.set_component(ball, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1})).unwrap();
+    scene.set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1})).unwrap();
     // A wide roof just over the ball, facing both ways, under a bright sky and no lights.
     for (y, flip) in [(0.8, 1.0), (0.801, -1.0)] {
         let roof = mesh(&mut scene, "plane", [0.0, y, 0.0]);
@@ -1657,7 +1717,7 @@ fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_li
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new();
     let floor = mesh(&mut scene, "plane", [0.0; 3]);
-    scene.set_component(floor, "mesh", json!({"shape": "plane", "color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 1})).unwrap();
+    scene.set_component(floor, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 1})).unwrap();
     scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [10, 1, 10]})).unwrap();
     // A red decal 2 by 2, cast straight down from just above the floor.
     let decal = json!({"color": [1, 0, 0, 1], "size": [2, 2, 1], "roughness": 1});
@@ -1789,7 +1849,7 @@ fn still_shapes_draw_merged_in_fewer_calls_and_look_the_same() {
             let (x, z) = (10.0 + f32::from(i % 3) * 1.5, f32::from(i / 3) * 1.5 - 1.5);
             let shape = ["cube", "sphere", "plane"][usize::from(i % 3)];
             let id = mesh(&mut scene, shape, [x, 0.0, z]);
-            let value = json!({"shape": shape, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "still": still});
+            let value = json!({"model": bayleaf_scene::components::Shape::named(shape).unwrap().model(), "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "still": still});
             scene.set_component(id, "mesh", value).unwrap();
             scene.set_component(id, "transform", json!({"position": [x, 0.0, z], "rotation": [0, 20.0 * f32::from(i), 0], "scale": [1, 1, 1]})).unwrap();
         }

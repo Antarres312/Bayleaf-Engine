@@ -62,8 +62,7 @@ pub(crate) fn objects(session: &Session, source: &str, notes: &mut Vec<String>) 
         ]);
         if node.mesh {
             // White and plain: the model's own material colours and finishes it.
-            components
-                .insert("mesh".to_owned(), json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": source, "node": node.name}));
+            components.insert("mesh".to_owned(), json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": source, "node": node.name}));
         }
         if let Some(light) = &node.light {
             let (name, value) = light_component(light);

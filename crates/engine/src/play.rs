@@ -530,17 +530,26 @@ pub(crate) fn collider_models(session: &Session) -> (ColliderModels, Vec<crate::
         if !tried.insert(key.clone()) {
             continue;
         }
-        let shape = session
-            .allowed(&session.script_dir().join(path), crate::confine::Access::Read)
-            .map_err(|e| e.to_string())
-            .and_then(|full| match collider.model_node(mesh) {
+        let full = session.allowed(&session.script_dir().join(path), crate::confine::Access::Read).map_err(|e| e.to_string());
+        // A basic shape's file the project lacks: the engine's own copy of the shape.
+        let stand_in = bayleaf_render::assets::shapes::name_of(path)
+            .filter(|_| full.as_ref().is_ok_and(|full| !full.exists()))
+            .and_then(bayleaf_render::assets::shapes::mesh);
+        if stand_in.is_some() {
+            let name = scene.name(id).unwrap_or_default();
+            problems.push(crate::msg!("{name}: {path} is not there; its Collider takes the engine's own shape.", name = name, path = path));
+        }
+        let shape = match stand_in {
+            Some(made) => Ok((*made).clone()),
+            None => full.and_then(|full| match collider.model_node(mesh) {
                 "" => bayleaf_render::assets::load_model(&full),
                 node => bayleaf_render::assets::load_model_node(&full, node),
-            })
-            .and_then(|model| match collider.shape {
-                ColliderShape::Convex => ColliderMesh::convex(&model.positions),
-                _ => ColliderMesh::surface(&model.positions, &model.indices),
-            });
+            }),
+        }
+        .and_then(|model| match collider.shape {
+            ColliderShape::Convex => ColliderMesh::convex(&model.positions),
+            _ => ColliderMesh::surface(&model.positions, &model.indices),
+        });
         match shape {
             Ok(shape) => {
                 models.insert(key, shape);

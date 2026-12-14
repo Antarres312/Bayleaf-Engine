@@ -70,9 +70,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -122,9 +122,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -174,9 +174,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -225,9 +225,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {

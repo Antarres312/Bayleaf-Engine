@@ -105,10 +105,14 @@ fn chunk_version(key: (u64, u32, u32, [u32; 2], [u32; 2]), stamp: u64) -> u64 {
     mix(&[generation, u64::from(resolution), u64::from(cells), u64::from(w), u64::from(d), u64::from(height), stamp])
 }
 
-/// How far from where it stands a scattered thing of size 1 reaches: round the model's box, or
-/// the shape's unit cube standing on the ground.
-fn reach(model: Option<&MeshData>) -> f32 {
-    let (lo, hi) = model.map_or((Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)), |m| (Vec3::from(m.min), Vec3::from(m.max)));
+/// How far from where it stands a scattered thing of size 1 reaches: round the model's box, or,
+/// for a basic shape (`standing`) or a model that cannot be read, a unit cube standing on the
+/// ground.
+fn reach(model: Option<&MeshData>, standing: bool) -> f32 {
+    let (lo, hi) = match model.filter(|_| !standing) {
+        Some(m) => (Vec3::from(m.min), Vec3::from(m.max)),
+        None => (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)),
+    };
     lo.abs().max(hi.abs()).length()
 }
 
@@ -227,7 +231,11 @@ impl DrawCache {
             entry.cells = into_cells(scattered(scatter, &surface));
         }
         let models: Vec<Option<Arc<MeshData>>> = scatter.layers.iter().map(|l| if l.model.is_empty() { None } else { out.assets.model(&l.model) }).collect();
-        let reaches: Vec<f32> = models.iter().map(|m| reach(m.as_deref())).collect();
+        // A basic shape (its file, or the engine's own where the project lacks it), centred on its
+        // origin, stands on the ground rather than half in it; so does what stands in for a model
+        // that cannot be read.
+        let standing: Vec<bool> = scatter.layers.iter().zip(&models).map(|(l, m)| m.is_none() || Shape::of_model(&l.model).is_some()).collect();
+        let reaches: Vec<f32> = models.iter().zip(&standing).map(|(m, s)| reach(m.as_deref(), *s)).collect();
         let farthest_reach = reaches.iter().copied().fold(0.0f32, f32::max);
         let view_proj = camera.view_proj();
         let sides = side_scales(view_proj);
@@ -250,8 +258,7 @@ impl DrawCache {
             }
             let up = Vec3::from(placed.up).normalize_or(Vec3::Y);
             let rotation = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(placed.turn);
-            // A shape stands on the ground rather than half in it.
-            let lift = if model.is_none() { Vec3::Y * 0.5 } else { Vec3::ZERO };
+            let lift = if standing[placed.layer] { Vec3::Y * 0.5 } else { Vec3::ZERO };
             let local = Mat4::from_scale_rotation_translation(Vec3::splat(placed.scale), rotation, Vec3::from(placed.position)) * Mat4::from_translation(lift);
             let model_matrix = world * local;
             let mesh = model.map(|m| bayleaf_render::at_detail(m, model_matrix, camera));
@@ -262,7 +269,7 @@ impl DrawCache {
             }
             let item = DrawItem {
                 object: id,
-                shape: settings.shape,
+                shape: Shape::of_model(&settings.model).unwrap_or_default(),
                 model: model_matrix,
                 color: Vec4::from(settings.color),
                 metallic: 0.0,
