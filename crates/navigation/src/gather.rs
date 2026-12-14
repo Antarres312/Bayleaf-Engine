@@ -55,6 +55,7 @@ fn placed(id: StableId, world: DMat4, area: &NavigationArea) -> PlacedArea {
         side: area.flat && area.side_view,
         jump_height: f64::from(area.jump_height),
         jump_distance: f64::from(area.jump_distance),
+        gravity: crate::bake::STANDARD_GRAVITY,
     };
     PlacedArea { id, min: centre - half, max: centre + half, settings, area: area.clone() }
 }

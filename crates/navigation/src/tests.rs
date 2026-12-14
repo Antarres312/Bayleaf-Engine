@@ -17,6 +17,7 @@ fn settings() -> BakeSettings {
         side: false,
         jump_height: 2.0,
         jump_distance: 3.0,
+        gravity: 9.81,
     }
 }
 
@@ -827,4 +828,141 @@ fn scattered_things_that_collide_are_gone_round() {
     let flat: Vec<DVec2> = round.iter().map(|w| DVec2::new(w.position.x, w.position.z)).collect();
     assert!(!crosses(&flat, DVec2::new(-10.0, -0.3), DVec2::new(6.0, 0.3), 0.3), "between no trunks: {flat:?}");
     assert!(length(&round) > length(&straight) + 5.0, "round the end");
+}
+
+#[test]
+fn a_jump_keeps_the_running_speed_it_needs_and_slower_agents_do_not_take_it() {
+    use crate::path::find_path_at;
+    let grid = platformer(2.0);
+    assert_eq!(grid.jump_speeds.len(), grid.jumps.len());
+    // Leaping farther across needs more speed; straight up through the one-way platform, none.
+    let across = |i: usize| (grid.position(grid.jumps[i].0 as usize).x - grid.position(grid.jumps[i].1 as usize).x).abs();
+    let (near, far) = (0..grid.jumps.len())
+        .filter(|i| across(*i) > 0.0)
+        .fold((0, 0), |(n, f), i| (if across(i) < across(n) || across(n) == 0.0 { i } else { n }, if across(i) > across(f) { i } else { f }));
+    assert!(grid.jump_speed(far) > grid.jump_speed(near), "{} {}", grid.jump_speed(far), grid.jump_speed(near));
+    assert!((0..grid.jumps.len()).any(|i| across(i) == 0.0 && grid.jump_speed(i) == 0.0));
+    let grids = [grid];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let reaches =
+        |speed: f64| find_path_at(&grids, on(8.0, 0.0), on(4.0, 1.5), &[], &[], speed).is_some_and(|p| p.last().unwrap().position.distance(on(4.0, 1.5)) < 0.3);
+    assert!(reaches(4.0), "running, it jumps up onto the block");
+    assert!(!reaches(0.05), "barely moving, no jump onto the block is within its reach");
+    assert!(find_path(&grids, on(8.0, 0.0), on(4.0, 1.5), &[]).is_some(), "a path for no agent in particular takes every jump");
+    // A slow agent of the crowd finds no way up; a fast one does.
+    let params = |speed| AgentParams { speed, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params(0.05), on(8.0, 0.0));
+    crowd.place(2u32, params(4.0), on(7.0, 0.0));
+    assert!(crowd.move_to(2, on(4.0, 1.5), &grids, &[]));
+    assert!(!crowd.move_to(1, on(4.0, 1.5), &grids, &[]) || crowd.agents[&1].path.last().unwrap().position.distance(on(4.0, 1.5)) > 0.3);
+}
+
+#[test]
+fn baked_jump_speeds_are_kept_in_the_file_and_older_files_take_every_jump() {
+    let grid = platformer(2.0);
+    let bytes = grid.to_bytes();
+    assert_eq!(NavGrid::from_bytes(&bytes).unwrap(), grid);
+    // Version 3 had each jump's two cells and no speed.
+    let jumps = grid.jumps.len();
+    let start = bytes.len() - jumps * 12;
+    let mut old = bytes[..start].to_vec();
+    old[4..8].copy_from_slice(&3u32.to_le_bytes());
+    for entry in bytes[start..].chunks(12) {
+        old.extend_from_slice(&entry[..8]);
+    }
+    let read = NavGrid::from_bytes(&old).unwrap();
+    assert_eq!(read.jumps, grid.jumps);
+    assert!(read.jump_speeds.is_empty() && (0..jumps).all(|i| read.jump_speed(i) == 0.0));
+    let grids = [read];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    assert!(crate::path::find_path_at(&grids, on(8.0, 0.0), on(4.0, 1.5), &[], &[], 0.05).is_some(), "an old jump needs no speed");
+    // A speed that is not a number is refused.
+    let mut wrong = bytes.clone();
+    let n = wrong.len();
+    wrong[n - 4..].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(NavGrid::from_bytes(&wrong).is_err());
+}
+
+#[test]
+fn a_leap_with_the_launch_it_gives_comes_down_where_it_should() {
+    let g = 9.81;
+    for (from, to) in [(DVec3::new(0.0, 0.0, 0.0), DVec3::new(2.0, 1.5, 0.0)), (DVec3::new(0.0, 3.0, 0.0), DVec3::new(-2.5, 0.0, 0.0))] {
+        let (across, up) = crate::crowd::leap(from, to, g).unwrap();
+        // Flown step by step: it rises above the higher end and comes down on the far one.
+        let (mut p, mut v, dt) = (from, up, 1.0 / 600.0);
+        let mut top = p.y;
+        loop {
+            p += across * dt + DVec3::Y * v * dt;
+            v -= g * dt;
+            top = top.max(p.y);
+            if v < 0.0 && p.y <= to.y {
+                break;
+            }
+        }
+        assert!(p.distance(to) < 0.05, "{p} for {to}");
+        assert!(top > from.y.max(to.y) + 0.3);
+    }
+    assert!(crate::crowd::leap(DVec3::ZERO, DVec3::X, 0.0).is_none(), "nothing falls without gravity");
+}
+
+#[test]
+fn an_agent_whose_body_jumps_itself_is_not_carried_and_goes_on_when_it_lands() {
+    let grids = [platformer(2.0)];
+    let on = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, on(8.0, 0.0));
+    crowd.set_jumps_by_body(1, true);
+    assert!(crowd.move_to(1, on(4.0, 1.5), &grids, &[]));
+    // It walks to the foot of the block; there it asks its body to jump instead of being carried.
+    let mut jump = None;
+    for _ in 0..600 {
+        crowd.step(&grids, 1.0 / 60.0);
+        jump = crowd.agents[&1].body_jump();
+        if jump.is_some() {
+            break;
+        }
+    }
+    let (from, to) = jump.expect("it reached a jump");
+    assert!(to.y > from.y + 1.0);
+    let at = crowd.agents[&1].position;
+    crowd.step(&grids, 0.2);
+    assert_eq!(crowd.agents[&1].position, at, "not carried: the body moves it");
+    // The body leaps: off the ground, up, and down on the far end; the agent goes on from there.
+    crowd.set_on_ground(1, false);
+    crowd.moved_to(1, from.lerp(to, 0.5) + DVec3::Y);
+    crowd.step(&grids, 0.1);
+    assert!(crowd.agents[&1].body_jump().is_some(), "still in the air");
+    crowd.set_on_ground(1, true);
+    crowd.moved_to(1, to);
+    crowd.step(&grids, 0.1);
+    assert!(crowd.agents[&1].body_jump().is_none());
+    for _ in 0..300 {
+        crowd.step(&grids, 1.0 / 60.0);
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(crowd.agents[&1].position.distance(on(4.0, 1.5)) < 0.3);
+
+    // A body that comes down short finds a new way from where it fell.
+    crowd.moved_to(1, on(8.0, 0.0));
+    assert!(crowd.move_to(1, on(4.0, 1.5), &grids, &[]));
+    let mut jump = None;
+    for _ in 0..600 {
+        crowd.step(&grids, 1.0 / 60.0);
+        jump = crowd.agents[&1].body_jump();
+        if jump.is_some() {
+            break;
+        }
+    }
+    let (from, _) = jump.expect("at the jump again");
+    crowd.set_on_ground(1, false);
+    crowd.step(&grids, 0.05);
+    crowd.set_on_ground(1, true);
+    crowd.moved_to(1, from + DVec3::X * 1.5);
+    crowd.step(&grids, 0.05);
+    assert!(crowd.agents[&1].body_jump().is_none(), "the jump is given up");
+    let sent = crowd.reroute(&grids, &[]);
+    assert_eq!(sent, vec![1], "it finds a new way");
+    assert_eq!(crowd.agents[&1].status, Status::Moving);
 }

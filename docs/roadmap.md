@@ -545,8 +545,14 @@ What a larger 3D scene needs to stay fast and look finished.
   modules, gathered as physics gathers them: a Terrain's ground that collides (only its cells
   under the area, its holes left out), the surface of a Bend Along Spline that collides (in place
   of its object's Collider) and the upright cylinders of scattered things that collide, which
-  paths go round. Still to come: jumps by physics for agents on a Character 2D (now carried
-  across, as across links), and jumps that depend on running speed.)
+  paths go round. An agent on a Character 2D (that gravity pulls) makes its jumps by physics:
+  at a jump link or a ledge jump it is not carried but its character leaps, at the speed up and
+  across that brings it down on the far end (the project's gravity times its own scale), and it
+  goes on once the character has left the ground and landed there; one that comes down elsewhere,
+  or not in time, finds a new way from where it is. Baked jumps keep the running speed they need
+  (`.bnav` version 4; older files' jumps need none): the time in the air of a leap as high as Jump
+  Height, falling by the project's gravity, against the distance across; an agent slower than
+  that does not take the jump, and finds another way or none.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain
