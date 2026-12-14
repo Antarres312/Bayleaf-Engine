@@ -45,8 +45,9 @@ struct InstanceIn {
     @location(10) params: vec4<f32>,
     // The part of the images shown: offset xy, size zw (a flipbook's frame).
     @location(12) uv_rect: vec4<f32>,
-    // x: the first of its skin's matrices, y: 1 when skinned; z, w: the distance from the eye where
-    // it starts to fade and where it is gone (w 0: it never fades).
+    // x: the first of its skin's matrices, y: 1 when skinned, or minus how much the wind sways it
+    // (see bl_sway); z, w: the distance from the eye where it starts to fade and where it is gone
+    // (w 0: it never fades).
     @location(15) skin: vec4<f32>,
 };
 
@@ -105,7 +106,9 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     let model = mat4x4<f32>(i.model_0, i.model_1, i.model_2, i.model_3);
     let normal_matrix = bl_normal_matrix(model);
     let skin = bl_skin(v.joints, v.weights, i.skin);
-    let world = model * skin * vec4<f32>(v.position, 1.0);
+    let placed = model * skin * vec4<f32>(v.position, 1.0);
+    // Scattered grass and trees sway in the wind.
+    let world = vec4<f32>(placed.xyz + bl_sway(model, placed.xyz, i.skin, globals.camera_pos.w), 1.0);
     var out: VertexOut;
     out.clip = globals.view_proj * world;
     out.world_pos = world.xyz;

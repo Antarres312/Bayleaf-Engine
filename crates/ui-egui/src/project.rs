@@ -97,6 +97,8 @@ enum Kind {
     KeyframeAnimation,
     /// A tile set (`.btileset`): an image cut into tiles that tile maps paint with.
     TileSet,
+    /// A Terrain's height map (`.bterrain`).
+    HeightMap,
     Other,
 }
 
@@ -122,6 +124,7 @@ impl Kind {
             Some(bayleaf_engine::scene::text::TEXT_EXTENSION) => Kind::GameText,
             Some(bayleaf_engine::scene::timeline::EXTENSION) => Kind::KeyframeAnimation,
             Some(bayleaf_engine::scene::tiles::EXTENSION) => Kind::TileSet,
+            Some(bayleaf_engine::scene::terrain::EXTENSION) => Kind::HeightMap,
             Some("png" | "jpg" | "jpeg" | "exr" | "webp" | "ktx2") => Kind::Image,
             Some(ext) if bayleaf_engine::render::assets::MODEL_EXTENSIONS.contains(&ext) => Kind::Model,
             Some(ext) if bayleaf_engine::scene::components::SOUND_EXTENSIONS.contains(&ext) => Kind::Sound,
@@ -155,6 +158,7 @@ impl Kind {
             Kind::Sound => "Sound",
             Kind::KeyframeAnimation => "Keyframe Animation",
             Kind::TileSet => "Tile Set",
+            Kind::HeightMap => "Height Map",
             Kind::Other => "File",
         }
     }
@@ -334,6 +338,11 @@ impl ProjectView {
     /// Every tile set (`.btileset`) in the project.
     pub(crate) fn tileset_files(&self) -> Vec<String> {
         self.files_of(&[Kind::TileSet])
+    }
+
+    /// Every Terrain height map (`.bterrain`) in the project.
+    pub(crate) fn height_map_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::HeightMap])
     }
 
     /// Every Input Map (`.binput`) in the project.
@@ -1794,7 +1803,8 @@ fn default_action(entry: &Entry) -> Option<Action> {
         | Kind::DataShape
         | Kind::DataFile
         | Kind::Enum
-        | Kind::TileSet => None,
+        | Kind::TileSet
+        | Kind::HeightMap => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
         Kind::GameText => Some(Action::OpenGameText(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
@@ -2000,6 +2010,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::Image
         | Kind::Sound
         | Kind::TileSet
+        | Kind::HeightMap
         | Kind::Other => {
             // A page with a folded corner.
             let fold = s * 0.22;
@@ -2016,6 +2027,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
                 Kind::Image => t.axis_y,
                 Kind::TileSet => t.pin_int,
+                Kind::HeightMap => t.axis_x,
                 Kind::Sound | Kind::GameText => t.pin_text,
                 _ => t.text_muted,
             };

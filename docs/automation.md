@@ -403,6 +403,21 @@ reads how it is laid: `{copies, wanted, vertices, triangles, limit, capped, mess
 triangle surface built when physics starts. Without the module the commands refuse and the
 components do nothing.
 
+A Terrain's height map is a `.bterrain` file of its own (`terrain.create`; the Inspector picks it
+among the project's height maps). `terrain.sculpt` (`{id, tool, points, radius, strength,
+falloff?, height?}`) shapes it with `raise`, `lower`, `smooth` and `flatten`, and cuts holes with
+`cutHole` (filled again with `fillHole`): a cell with a hole at a corner is not drawn, has no
+collision and grows no scattered things, and `terrain.sample` gives `hole: true` and no `y` there.
+`terrain.import` (`{id, path}`) sets the heights from a PNG inside the readable folders, its
+brightness the height (8 or 16 bits a sample; a colour picture's red), stretched to the map's
+samples; it keeps the painting and the holes, and is one undo step. The map file is version 2 (it
+keeps the holes); version 1 files still read. `scatter.paint` takes `onto: "surfaces"` to drop each
+thing onto whatever is under it (a Terrain or any object's Mesh, by its model's triangles) instead
+of the Scatter's own ground. A Scatter layer's `wind` sways it in the mesh shader (not at time 0, so
+`scene.render` pictures stay still), `cardDistance` and `cardImage` draw far ones as upright cards
+turned to the camera, and `collisionRadius` gives each an upright cylinder in 3D physics, built
+when physics starts (also for `physics.raycast` outside play), at most 50 000 in a scene.
+
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
 `profile.frames` (`{last?}`) returning each play step's milliseconds by part (`scripts` with
 `byScript`, slowest first, `physics`, `streaming`, `sound`, `particles`), what the Game view or the

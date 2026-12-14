@@ -236,3 +236,73 @@ fn a_basic_shape_stands_on_the_ground_from_its_file_or_the_engine_s_own_copy() {
         assert_eq!(items[0].shape, Shape::Sphere);
     }
 }
+
+#[test]
+fn far_things_are_flat_cards_facing_the_camera_and_near_ones_sway_as_their_layer_says() {
+    let layer =
+        ScatterLayer { density: 0.0, fade: [1000.0, 1000.0], wind: 0.4, card_distance: 30.0, ..ScatterLayer::new("Trees", &Shape::Cube.model(), [1.0; 4]) };
+    // One near the camera and one past the card distance, both in view.
+    let scatter = Scatter { layers: vec![layer], area: [1.0, 1.0], seed: 1, painted: vec![[0.0, 0.0, 0.0, 10.0, 0.0, 2.0], [0.0, 0.0, 0.0, -40.0, 0.0, 2.0]] };
+    let eye = Vec3::new(0.0, 3.0, 25.0);
+    let camera = CameraView::look_at(eye, Vec3::new(0.0, 0.0, -10.0), 60.0, 1.0);
+    let mut items = Vec::new();
+    DrawCache::default().scatter_items(ID, &scatter, None, &mut Out { world: Mat4::IDENTITY, camera: &camera, assets: &mut NoAssets, items: &mut items });
+    assert_eq!(items.len(), 2);
+    let near = items.iter().find(|i| i.model.w_axis.z > 0.0).unwrap();
+    let far = items.iter().find(|i| i.model.w_axis.z < 0.0).unwrap();
+    assert_eq!(near.shape, Shape::Cube);
+    assert!(near.look.wind > 0.0, "the model sways");
+    assert_eq!(far.shape, Shape::Quad, "past the card distance it is a card");
+    // The card's face (the quad's +Z) turns toward the camera, and it is as tall as the thing.
+    let facing = far.model.transform_vector3(Vec3::Z).normalize();
+    let to_eye = (eye - far.model.w_axis.truncate()).normalize();
+    assert!(facing.dot(Vec3::new(to_eye.x, 0.0, to_eye.z).normalize()) > 0.99, "the card faces {facing}, the eye is toward {to_eye}");
+    assert!((far.model.transform_vector3(Vec3::Y).length() - 2.0).abs() < 1e-3);
+    // Without a card distance the far one keeps its model.
+    let mut whole = scatter.clone();
+    whole.layers[0].card_distance = 0.0;
+    let mut items = Vec::new();
+    DrawCache::default().scatter_items(ID, &whole, None, &mut Out { world: Mat4::IDENTITY, camera: &camera, assets: &mut NoAssets, items: &mut items });
+    assert!(items.iter().all(|i| i.shape == Shape::Cube));
+}
+
+/// Gives every image asked for as a small picture of its own.
+struct Pictures;
+
+impl AssetSource for Pictures {
+    fn material(&mut self, _path: &str) -> Option<Arc<CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::Image>> {
+        let id = path.len() as u64 * 2 + 1;
+        Some(Arc::new(bayleaf_render::assets::Image::new(id, 2, 2, vec![200; 16])))
+    }
+    fn model(&mut self, _path: &str) -> Option<Arc<MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _path: &str, _node: &str) -> Option<Arc<MeshData>> {
+        None
+    }
+}
+
+#[test]
+fn a_terrain_with_normal_maps_gives_its_chunks_their_image_in_the_fifth_slot() {
+    let map = HeightMap::flat(17).unwrap();
+    let mut terrain = Terrain { chunk_cells: 16, ..Terrain::default() };
+    let camera = CameraView::look_at(Vec3::new(0.0, 100.0, 1.0), Vec3::ZERO, 60.0, 1.0);
+    let draw = |terrain: &Terrain| {
+        let mut items = Vec::new();
+        let mut out = Out { world: Mat4::IDENTITY, camera: &camera, assets: &mut Pictures, items: &mut items };
+        DrawCache::default().terrain_items(ID, terrain, Some(MapRef { map: &map, generation: 1 }), &mut out);
+        items
+    };
+    assert!(draw(&terrain).iter().all(|i| i.textures.len() <= bayleaf_scene::terrain::MAX_LAYERS), "no normal maps, no fifth image");
+    terrain.layers[1].normal = "rock-normal.png".to_owned();
+    let items = draw(&terrain);
+    assert!(!items.is_empty());
+    for item in &items {
+        let atlas = item.textures.get(4).cloned().flatten().expect("the normal maps' image in slot 4");
+        assert!(atlas.data, "read as numbers, not colours");
+        assert!(item.material.as_ref().is_some_and(|m| m.surface.contains("SPLAT_NORMALS")));
+    }
+}

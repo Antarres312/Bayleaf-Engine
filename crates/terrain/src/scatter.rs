@@ -38,10 +38,10 @@ impl Surface<'_> {
         }
     }
 
-    /// The height and up direction at the point (`x`, `z`), or `None` past the edge.
+    /// The height and up direction at the point (`x`, `z`), or `None` past the edge or over a hole.
     pub fn at(&self, x: f32, z: f32) -> Option<(f32, [f32; 3])> {
         match self {
-            Surface::Terrain(ground, _) => ground.covers(x, z).then(|| (ground.height_at(x, z), ground.normal_at(x, z))),
+            Surface::Terrain(ground, _) => (ground.covers(x, z) && !ground.hole_at(x, z)).then(|| (ground.height_at(x, z), ground.normal_at(x, z))),
             Surface::Flat([w, d]) => (x.abs() <= w * 0.5 && z.abs() <= d * 0.5).then_some((0.0, [0.0, 1.0, 0.0])),
         }
     }
@@ -164,6 +164,38 @@ pub fn paint(scatter: &mut Scatter, surface: Option<&Surface>, layer: usize, poi
             let [small, large] = settings.scale;
             let scale = small + (large - small) * unit(h, 4);
             scatter.painted.push([layer as f32, x, y, z, unit(h, 3) * 360.0, scale]);
+            placed += 1;
+        }
+    }
+    placed
+}
+
+/// A painting stroke onto any surface: as [`paint`], each spot within `radius` (along X and Z) of
+/// a point, at the point's height, is put where `drop` lands it (the object's space), and left
+/// out where it lands nowhere. Returns how many it placed (it stops at [`MAX_PAINTED`]).
+pub fn paint_onto(
+    scatter: &mut Scatter,
+    layer: usize,
+    points: &[[f32; 3]],
+    radius: f32,
+    count: usize,
+    seed: u64,
+    drop: impl Fn([f32; 3]) -> Option<[f32; 3]>,
+) -> usize {
+    let Some(settings) = scatter.layers.get(layer).cloned() else { return 0 };
+    let mut placed = 0;
+    for (n, point) in points.iter().enumerate() {
+        for k in 0..count {
+            if scatter.painted.len() >= MAX_PAINTED {
+                return placed;
+            }
+            let h = mix(&[seed, n as u64, k as u64, scatter.painted.len() as u64]);
+            let (r, angle) = (radius * unit(h, 1).sqrt(), unit(h, 2) * std::f32::consts::TAU);
+            let spot = [point[0] + r * angle.cos(), point[1], point[2] + r * angle.sin()];
+            let Some(at) = drop(spot).filter(|p| p.iter().all(|v| v.is_finite())) else { continue };
+            let [small, large] = settings.scale;
+            let scale = small + (large - small) * unit(h, 4);
+            scatter.painted.push([layer as f32, at[0], at[1], at[2], unit(h, 3) * 360.0, scale]);
             placed += 1;
         }
     }

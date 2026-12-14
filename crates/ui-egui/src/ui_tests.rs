@@ -6695,6 +6695,68 @@ fn a_terrain_card_makes_its_height_map_and_sculpts_without_a_mouse() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Opens the file field (a combo box) labelled `name`.
+fn open_file_field(harness: &mut Harness<'static, Editor>, name: &'static str) {
+    let field = move || egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(name));
+    harness.query_all(field()).next().expect("the file field").scroll_to_me();
+    // Until the scrolling has settled, so the click lands on the field.
+    harness.run_steps(20);
+    harness.query_all(field()).next().expect("the file field").click();
+    harness.run_steps(2);
+}
+
+#[test]
+fn a_terrains_height_map_is_picked_from_the_projects_files_and_its_heights_import_from_a_picture() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-terrain-pick-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 33, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.dispatch("terrain.create", &json!({ "name": "Spare", "resolution": 17, "path": "spare.bterrain" }), None).unwrap();
+    // A picture brighter toward its right edge.
+    let mut picture = Vec::new();
+    let mut encoder = png::Encoder::new(&mut picture, 8, 2);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0, 36, 72, 108, 144, 180, 216, 255, 0, 36, 72, 108, 144, 180, 216, 255]).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(dir.join("hill.png"), picture).unwrap();
+    editor.project.rescan_soon();
+    editor.select_only(Some(id));
+    harness.run_steps(3);
+    let heights =
+        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Terrain>(id).unwrap().heights.clone();
+    let own = heights(&harness);
+
+    // The map is chosen among the project's height maps, as other file fields are.
+    open_file_field(&mut harness, "Height Map");
+    assert!(harness.query_by_label("spare.bterrain").is_some(), "the project's other height map is offered");
+    harness.get_by_label("spare.bterrain").click();
+    harness.run_steps(2);
+    assert_eq!(heights(&harness), "spare.bterrain");
+    open_file_field(&mut harness, "Height Map");
+    harness.get_by_label(own.as_str()).click();
+    harness.run_steps(2);
+    assert_eq!(heights(&harness), own, "and back");
+
+    // Import Heights waits for a picture, then sets the ground from it in one step.
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Import Heights")).is_disabled(), "no picture chosen yet");
+    open_file_field(&mut harness, "Height Picture");
+    harness.get_by_label("hill.png").click();
+    harness.run_steps(2);
+    press_by_keyboard(&mut harness, "Import Heights");
+    assert!(terrain_highest(&mut harness, id) > 7.0, "the picture's white edge is the top ({})", harness.state().status);
+    assert_eq!(harness.state().terrain_brush.said, "Imported the heights");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "one undo step");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Presses the button labelled `label` by keyboard.
 fn press_by_keyboard(harness: &mut Harness<'static, Editor>, label: &str) {
     harness.get_by_label(label).focus();

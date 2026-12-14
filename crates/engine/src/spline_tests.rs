@@ -497,3 +497,27 @@ fn snapping_drops_points_onto_the_ground_below_in_one_step() {
     assert!(nothing.is_err(), "nothing to drop onto is said");
     assert_eq!(session.scene().to_doc(), before);
 }
+
+#[cfg(all(feature = "physics", feature = "terrain"))]
+#[test]
+fn snapping_passes_through_a_terrains_hole() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = temp_dir("snap-hole");
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("level.bscene")})).unwrap();
+    let made = registry.execute(&mut session, "terrain.create", &json!({"resolution": 65, "size": [64, 64], "height": 16})).unwrap();
+    let terrain = made["id"].as_str().unwrap().to_owned();
+    registry.execute(&mut session, "terrain.sculpt", &json!({"id": terrain, "tool": "cutHole", "points": [[0, 0]], "radius": 4, "strength": 1})).unwrap();
+    let sampled = registry.execute(&mut session, "terrain.sample", &json!({"id": terrain, "points": [[20, 0]]})).unwrap();
+    let ground = sampled["samples"][0]["y"].as_f64().unwrap();
+    let spline = json!({"points": [{"position": [0, 10, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}, {"position": [20, 10, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}]});
+    let path = create(&registry, &mut session, json!({"name": "Path", "components": {"spline": spline}}));
+
+    let snapped = registry.execute(&mut session, "spline.snap", &json!({"id": path})).unwrap();
+    assert_eq!(snapped["missed"], json!([0]), "the point over the hole finds no ground: {snapped}");
+    assert_eq!(snapped["moved"], json!([1]), "{snapped}");
+    let after = points(&registry, &mut session, &path);
+    assert!((vector(&after[0]["position"]).y - 10.0).abs() < 1e-6, "it stays where it was");
+    assert!((vector(&after[1]["position"]).y - ground).abs() < 0.01, "the other lands on the ground: {:?} against {ground}", after[1]);
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -642,6 +642,7 @@ dependencies = [
  "bayleaf-streaming",
  "bayleaf-terrain",
  "miniz_oxide 0.8.9",
+ "png",
  "serde",
  "serde_json",
  "sys-locale",
@@ -835,6 +836,7 @@ dependencies = [
  "bayleaf-core",
  "bayleaf-render",
  "bayleaf-scene",
+ "png",
 ]
 
 [[package]]
