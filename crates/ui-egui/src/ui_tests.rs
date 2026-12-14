@@ -6094,6 +6094,9 @@ fn a_navigation_area_s_card_bakes_the_walkable_ground_and_the_scene_view_draws_i
     harness.state_mut().select_only(Some(id));
     harness.run();
     assert!(bayleaf_engine::navigation::overlay(&harness.state().session).areas.is_empty(), "nothing baked yet");
+    // The card is taller than the panel: the button is scrolled to, as a user would.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Navigation").scroll_to_me();
+    harness.run();
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Navigation").click();
     harness.run();
     let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::NavigationArea>(id).unwrap().baked.clone();

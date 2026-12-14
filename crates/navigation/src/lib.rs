@@ -10,12 +10,14 @@ pub mod bake;
 pub mod crowd;
 pub mod gather;
 pub mod grid;
+pub mod obstacle;
 pub mod path;
 
 pub use bake::{BakeSettings, Geometry, Shape2, bake};
 pub use crowd::{AgentParams, Crowd, Status};
 pub use grid::NavGrid;
-pub use path::{Link, LinkKind, Waypoint, find_path};
+pub use obstacle::Obstacle;
+pub use path::{Link, LinkKind, Waypoint, find_path, find_path_avoiding};
 
 /// The extension of baked navigation files.
 pub const EXTENSION: &str = "bnav";

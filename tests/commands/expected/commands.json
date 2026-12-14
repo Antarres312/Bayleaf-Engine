@@ -633,7 +633,7 @@
     "label": "Find Navigation Path",
     "menu": "",
     "shortcut": "",
-    "params": "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
+    "params": "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way (and Navigation Obstacles that cut paths, where they are now) and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
     "prompt": "none",
     "enabled": true
   },

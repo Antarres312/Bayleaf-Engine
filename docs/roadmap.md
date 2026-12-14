@@ -515,10 +515,31 @@ What a larger 3D scene needs to stay fast and look finished.
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
   straight without navigation ground or a way. The Scene view's Navigation switch draws the baked
-  ground and the agents' ways ahead. Still to come: finding a new way when a door closes under an agent; Tile Map solids in
-  2D areas; turned areas (the box follows the object's position and scale, not its rotation);
-  paths across several areas joined at their edges; 2D navigation for platformers (jumps between
-  ledges); agents moved by physics bodies and Characters; obstacles that move.)
+  ground and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
+  link turned off or moved) finds a new way from where it is, or stops with no path when none is
+  left. Flat areas take Tile Maps' solid tiles on their layers that collide, as 2D Physics shapes
+  them (boxes on square grids, diamonds and hexagons on the others). An area's box turns with its
+  object about the up axis (Y on the ground, Z flat; a tilt is left out, so the ground stays level),
+  and its cells run along the turned box (`.bnav` version 2 keeps the turn; version 1 files read as
+  not turned). A Navigation Obstacle (scene format 59: Shape Box or Round, Size, Cut Paths) need not
+  stand still: agents step aside as it comes, and while it cuts paths the cells under it, grown by
+  the agents' radius, are left out of the paths found and walked wherever it is now, without baking
+  again; an agent whose way ahead it closes finds a new one (at most four times a second). Baking
+  leaves its object's colliders out. An agent on a Character, a Character 2D or a dynamic body is
+  moved by physics: the agent gives the velocity it wants, the Character walks at it (a body takes
+  it across the ground, keeping its own speed up and down), the agent goes on each step from where
+  physics left the object, and it is carried across links. Paths go from one area onto another
+  where their edges meet (side by side or overlapping): a cell at the edge of its ground that faces
+  its box's side within the agent's radius is joined to the nearest cell of another area just past
+  that side, at a height the agent can step to, and agents walk across the strip between the two
+  grounds; links may join areas too. A flat area can be seen from the side (Side View, Jump Height,
+  Jump Distance, scene format 59), as in a platformer: its cells run along X with floors stacked at
+  heights where 2D colliders have room for the agent above, and baking joins ledges by jumps (up as
+  high as Jump Height, across as far as Jump Distance, down from any height) where the agent's body
+  clears what is solid on the way, and up through and down through one-way colliders that face up,
+  which it stands on (`.bnav` version 3 keeps the side view and the jumps; older files still read).
+  Agents arc across those jumps. Still to come: jumps by physics for agents on a Character 2D (now
+  carried across, as across links), and jumps that depend on running speed.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain

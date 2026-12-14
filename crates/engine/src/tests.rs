@@ -5878,3 +5878,59 @@ fn a_scene_outside_a_project_reads_no_text_tables_around_it() {
     assert!(!console.contains("broken.btext"), "the table beside the scene is not read: {console}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A Navigation Agent on a Character or a dynamic body is moved by physics, which follows the
+/// velocity the agent wants: the Character walks round the wall standing on the floor, and the
+/// ball rolls round it resting on the floor, instead of being put at the ground's height.
+#[cfg(all(feature = "navigation", feature = "physics"))]
+#[test]
+fn navigation_agents_on_characters_and_dynamic_bodies_are_moved_by_physics() {
+    use bayleaf_core::StableId;
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"collider": collider, "transform": placed([0.0, 1.0, 0.0], [12.0, 2.0, 0.5])}}));
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let walker = create(
+        &registry,
+        &mut session,
+        json!({"name": "Walker", "components": {
+            "navigationAgent": {"speed": 3},
+            "characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3},
+            "transform": placed([2.0, 0.95, -6.0], [1.0, 1.0, 1.0])}}),
+    );
+    let ball = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ball", "components": {
+            "navigationAgent": {"speed": 3},
+            "rigidBody": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": true},
+            "collider": {"shape": "sphere", "size": [0.8, 0.8, 0.8], "friction": 0.0, "restitution": 0, "trigger": false},
+            "transform": placed([-2.0, 0.45, -6.0], [1.0, 1.0, 1.0])}}),
+    );
+    let (walker, ball) = (StableId::parse_hex(&walker).unwrap(), StableId::parse_hex(&ball).unwrap());
+    let at =
+        |session: &Session, id: StableId| bayleaf_core::math::DVec3::from(session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    for (id, x) in [(walker, 2.0), (ball, -2.0)] {
+        let sent = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": id, "to": [x, 0, 6]})).unwrap();
+        assert_eq!(sent["status"], "moving");
+    }
+    let mut lowest = [f64::INFINITY; 2];
+    for _ in 0..240 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+        for (i, id) in [walker, ball].into_iter().enumerate() {
+            let p = at(&session, id);
+            lowest[i] = lowest[i].min(p.y);
+            assert!(!(p.x.abs() < 6.0 && p.z.abs() < 0.25), "it went through the wall at {p}");
+        }
+    }
+    for (i, (id, x)) in [(walker, 2.0), (ball, -2.0)].into_iter().enumerate() {
+        let p = at(&session, id);
+        assert!(bayleaf_core::math::DVec2::new(p.x - x, p.z - 6.0).length() < 0.6, "it went round the wall to its point: {p}");
+        assert!(lowest[i] > 0.3, "physics kept it standing on the floor, not put at the ground's height: lowest {}", lowest[i]);
+    }
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+}
