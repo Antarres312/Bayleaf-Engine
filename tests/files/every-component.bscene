@@ -44,12 +44,13 @@
         "directionalLight": {"color": [1, 0.96, 0.9], "intensity": 3},
         "pointLight": {"color": [1, 0.95, 0.85], "intensity": 8, "range": 8, "shadows": true},
         "spotLight": {"color": [1, 1, 1], "intensity": 12, "range": 12, "angle": 45, "softness": 0.3},
-        "light2d": {"kind": "spot", "color": [1, 0.8, 0.5], "intensity": 1.5, "radius": 6, "falloff": 0.75, "angle": 50, "softness": 0.2},
+        "light2d": {"kind": "spot", "color": [1, 0.8, 0.5], "intensity": 1.5, "radius": 6, "falloff": 0.75, "angle": 50, "softness": 0.2, "shadows": "soft"},
         "environment": {"skyColor": [0.18, 0.36, 0.72], "horizonColor": [0.62, 0.72, 0.82], "groundColor": [0.22, 0.2, 0.18], "ambient": 1, "showSky": false},
         "effectsArea": {"postProcessing": "post/cave.bpost", "size": [4, 3, 8], "fadeDistance": 1.5, "strength": 0.75, "priority": -2},
         "bakedLightArea": {"size": [6, 3, 6], "spacing": 1.5, "bounces": 3, "rays": 64, "baked": "scenes/cave light.bbake"},
         "decal": {"image": "ui/marker.png", "color": [0.4, 0.3, 0.2, 0.9], "size": [2, 1, 0.5], "roughness": 0.6},
         "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true, "slices": {"left": 4, "right": 4, "top": 6, "bottom": 2, "pixelsPerUnit": 16, "tile": true}},
+        "shadowCaster2d": {},
         "tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [0.5, 0.5], "color": [1, 1, 1, 1], "layer": -1, "order": 3, "cells": [[-2, -1, 4], [0, -1, 5], [1, 0, 0]]},
         "spriteAnimation": {"sheet": "tiles/hero.btileset", "clips": [{"name": "Walk", "frames": [0, 1, 2, 1], "rate": 8, "events": [{"frame": 1, "event": "step"}]}, {"name": "Idle", "frames": [3], "rate": 1}], "clip": "Walk", "playing": true, "looping": false, "speed": 1.5, "states": "hero.banim"}
       }

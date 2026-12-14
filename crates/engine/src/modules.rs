@@ -98,7 +98,7 @@ pub const MODULES: &[Module] = &[
         name: "2D Lights",
         description: "Point, spot and global lights for sprites in the world",
         needs: &["render2d"],
-        components: &["light2d"],
+        components: &["light2d", "shadowCaster2d"],
         nodes: &[],
         commands: &[],
         // Sprites take the light in the 2D drawing path.

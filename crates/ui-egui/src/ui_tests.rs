@@ -835,6 +835,27 @@ fn the_inspector_cuts_a_sprite_in_nine_and_makes_a_collider_2d_one_way() {
     assert!(harness.state().session.can_undo(), "each change is an undo step, made by a command");
 }
 
+#[test]
+fn a_light_2d_chooses_its_shadows_and_a_shadow_caster_2d_shows_its_card() {
+    use bayleaf_engine::scene::components::{Light2d, Shadows2d};
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "light2d": null } }), None);
+    harness.run();
+    let id = harness.state().selected.unwrap();
+    let shows = |harness: &Harness<'static, Editor>, value: &str| harness.query_all_by_label("Shadows").any(|n| n.value().as_deref() == Some(value));
+    assert!(shows(&harness, "None"), "a choice, none at first");
+    let id_value = json!(id);
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id_value, "component": "shadowCaster2d" }), None);
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Shadow Caster 2D").next().is_some(), "the caster has its card");
+    let mut light = serde_json::to_value(harness.state().session.scene().get::<Light2d>(id).unwrap()).unwrap();
+    light["shadows"] = json!("soft");
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": id_value, "component": "light2d", "value": light }), None);
+    harness.run();
+    assert_eq!(harness.state().session.scene().get::<Light2d>(id).unwrap().shadows, Shadows2d::Soft);
+    assert!(shows(&harness, "Soft"), "the choice shows it");
+}
+
 /// An editor whose project folder is a fresh temporary folder.
 fn project_harness(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-new-{name}-{}", std::process::id()));

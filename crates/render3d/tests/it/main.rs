@@ -269,6 +269,43 @@ fn lights_2d_light_sprites_in_the_world_by_their_place_and_leave_overlays_alone(
 }
 
 #[test]
+fn a_shadow_caster_2d_stops_a_2d_light_behind_it_and_soft_shadows_blur_their_edge() {
+    let Some(gpu) = gpu() else { return };
+    // A white sprite over the flat view, a lamp at the left and a 1 by 2 box standing at the middle.
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64, y: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [10, 10]}), [0.0; 3], [0.0; 3]);
+    let wall = json!({"shape": "box", "size": [1, 2], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    let caster = object(&mut scene, "collider2d", wall, [0.0; 3], [0.0; 3]);
+    scene.add_component(caster, "shadowCaster2d").unwrap();
+    let light = |shadows: &str| json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 8, "falloff": 0.2, "angle": 60, "softness": 0.3, "shadows": shadows});
+    let lamp = object(&mut scene, "light2d", light("none"), [-3.0, 0.0, 0.0], [0.0; 3]);
+    let shade = |scene: &Scene, x: f64, y: f64| {
+        let image = gpu.render(&extract(scene, camera, OPTIONS), 64, 64).unwrap();
+        let (px, py) = at(x, y);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    // Behind the box and as far from the lamp beside it; and inside the box's outline.
+    let (behind, beside, inside) = ((2.0, 0.0), (-3.0, 4.5), (0.2, 0.0));
+    let open = shade(&scene, behind.0, behind.1);
+    assert!(open > 300, "without shadows the light passes the box: {open}");
+
+    scene.set_component(lamp, "light2d", light("hard")).unwrap();
+    let (dark, lit) = (shade(&scene, behind.0, behind.1), shade(&scene, beside.0, beside.1));
+    assert!(dark + 200 < lit, "behind the box is in its shadow, beside it is not: {dark} {lit}");
+    assert!(shade(&scene, inside.0, inside.1) > 300, "the box's own place stays lit");
+
+    // Just inside the shadow's top edge (the line from the lamp past the box's top left corner meets
+    // x = 2 at y = 2), a soft shadow lets some light in.
+    let hard_edge = shade(&scene, 2.0, 1.8);
+    scene.set_component(lamp, "light2d", light("soft")).unwrap();
+    let soft_edge = shade(&scene, 2.0, 1.8);
+    assert!(soft_edge > hard_edge + 30, "a soft edge blurs: hard {hard_edge}, soft {soft_edge}");
+    assert!(shade(&scene, behind.0, behind.1) + 200 < lit, "deep behind the box it is still dark");
+}
+
+#[test]
 fn a_shape_casts_a_shadow_from_the_sun_unless_shadows_are_off() {
     let Some(gpu) = gpu() else { return };
     let sun = |shadows: bool| ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": shadows}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);

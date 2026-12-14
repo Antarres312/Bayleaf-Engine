@@ -290,6 +290,11 @@
         "removable": true
       },
       {
+        "label": "Shadow Caster 2D",
+        "name": "shadowCaster2d",
+        "removable": true
+      },
+      {
         "label": "Environment",
         "name": "environment",
         "removable": true

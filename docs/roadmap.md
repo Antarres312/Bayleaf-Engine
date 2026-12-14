@@ -504,7 +504,16 @@ What a larger 3D scene needs to stay fast and look finished.
   and middle stretch between them, or with Tile repeat at their own size. Borders wider than the
   sprite shrink alike. The 2D path cuts the image in the sprite shader, so a cut sprite is still one
   quad and draws in the same call as other sprites of its image. Still to come: game interfaces'
-  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.)
+  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.
+  Shadows from 2D shapes: a Shadow Caster 2D (part of 2D Lights) makes its object's Collider 2D
+  shape, else its Sprite's rectangle, stop the light of point and spot Lights 2D whose Shadows are
+  Hard or Soft (scene format 57). The outlines' edges go to the sprite shader with the frame (at
+  most 128, those nearest the camera; circles and capsule ends as many-sided outlines), and a pixel
+  is in shadow where an edge facing away from the light stands between them, so a caster's own
+  sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
+  a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
+  caster. Still to come: Tile Maps' solid tiles casting shadows, shadows that let some light through,
+  and lights that cast from a shape of their own rather than a point.)
 
 ## M16 Gameplay systems
 

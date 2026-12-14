@@ -7,7 +7,7 @@ use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D};
+use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
@@ -72,7 +72,7 @@ pub struct Light2dRaw {
     /// x, y: a spot's direction; z, w: cosines of its outer edge and of where its fade starts (-1
     /// for a point light).
     pub aim: [f32; 4],
-    /// rgb: colour times intensity.
+    /// rgb: colour times intensity; w: its shadows, 0 none, 1 hard, 2 soft.
     pub radiance: [f32; 4],
 }
 
@@ -130,6 +130,8 @@ pub struct Globals {
     pub baked_box: [[f32; 4]; 4],
     // x: 1 when there is baked light; y, z, w: its points along each side.
     pub baked_view: [f32; 4],
+    // The edges of Shadow Casters 2D: from x, y to z, w, counter-clockwise round each shape.
+    pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

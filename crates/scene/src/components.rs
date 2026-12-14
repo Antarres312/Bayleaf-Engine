@@ -709,11 +709,37 @@ pub struct Light2d {
     pub angle: f32,
     /// How much of a spot's edge fades: 0 for a hard edge, 1 for a fade from its middle.
     pub softness: f32,
+    /// Whether Shadow Casters 2D stop a point or spot light's light (version 57).
+    #[serde(default)]
+    pub shadows: Shadows2d,
+}
+
+/// How a point or spot Light 2D's light is stopped by Shadow Casters 2D.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shadows2d {
+    /// It shines through them.
+    #[default]
+    None,
+    /// Shadows with sharp edges, as from a light that is a point.
+    Hard,
+    /// Shadows whose edges blur wider away from the caster, as from a light a tenth of its radius
+    /// across.
+    Soft,
 }
 
 impl Default for Light2d {
     fn default() -> Self {
-        Self { kind: LightKind2d::Point, color: [1.0, 1.0, 1.0], intensity: 1.0, radius: 5.0, falloff: 1.0, angle: 60.0, softness: 0.3 }
+        Self {
+            kind: LightKind2d::Point,
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            radius: 5.0,
+            falloff: 1.0,
+            angle: 60.0,
+            softness: 0.3,
+            shadows: Shadows2d::None,
+        }
     }
 }
 
@@ -731,8 +757,26 @@ impl SceneComponent for Light2d {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "kind" { &["point", "spot", "global"] } else { &[] }
+        match field {
+            "kind" => &["point", "spot", "global"],
+            "shadows" => &["none", "hard", "soft"],
+            _ => &[],
+        }
     }
+}
+
+/// Makes the object's 2D shape stop the light of point and spot 2D lights that cast shadows: its
+/// Collider 2D's shape, else its Sprite's rectangle. Its own sprite stays lit; what lies behind it,
+/// seen from the light, is in shadow.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowCaster2d {}
+
+impl SceneComponent for ShadowCaster2d {
+    const NAME: &'static str = "shadowCaster2d";
+    const LABEL: &'static str = "Shadow Caster 2D";
+    const MENU: &'static str = "Light/Shadow Caster 2D";
+    const REMOVABLE: bool = true;
 }
 
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
@@ -1838,7 +1882,44 @@ impl Default for Collider2d {
     }
 }
 
+/// Corners a circle's outline has, and each round end of a capsule's.
+const ROUND_CORNERS: usize = 16;
+
 impl Collider2d {
+    /// The shape's outline in the object's own X and Y before its scale (its offset included),
+    /// counter-clockwise: a circle and a capsule's ends are many-sided.
+    pub fn outline(&self) -> Vec<[f64; 2]> {
+        let [w, h] = self.size.map(f64::from);
+        let [ox, oy] = self.offset.map(f64::from);
+        let arc = |cx: f64, cy: f64, radius: f64, from: f64, corners: usize| -> Vec<[f64; 2]> {
+            (0..=corners)
+                .map(|i| {
+                    let angle = from + std::f64::consts::PI * i as f64 / corners as f64;
+                    [cx + radius * angle.cos(), cy + radius * angle.sin()]
+                })
+                .collect()
+        };
+        let local = match self.shape {
+            ColliderShape2d::Box => vec![[-w / 2.0, -h / 2.0], [w / 2.0, -h / 2.0], [w / 2.0, h / 2.0], [-w / 2.0, h / 2.0]],
+            ColliderShape2d::Circle => {
+                let mut round = arc(0.0, 0.0, w / 2.0, 0.0, ROUND_CORNERS / 2);
+                round.pop();
+                round.extend(arc(0.0, 0.0, w / 2.0, std::f64::consts::PI, ROUND_CORNERS / 2));
+                round.pop();
+                round
+            }
+            ColliderShape2d::Capsule => {
+                let radius = w / 2.0;
+                let half = (h / 2.0 - radius).max(0.0);
+                let mut round = arc(0.0, half, radius, 0.0, ROUND_CORNERS / 2);
+                round.extend(arc(0.0, -half, radius, std::f64::consts::PI, ROUND_CORNERS / 2));
+                round
+            }
+            ColliderShape2d::Polygon => convex_outline(&self.points).unwrap_or_default(),
+        };
+        local.into_iter().map(|[x, y]| [x + ox, y + oy]).collect()
+    }
+
     /// The way a one-way collider's solid side faces, in the object's own X and Y, at unit length.
     pub fn solid_side(&self) -> [f64; 2] {
         let (sin, cos) = f64::from(self.one_way_angle).to_radians().sin_cos();

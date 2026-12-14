@@ -69,6 +69,56 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     return out;
 }
 
+// Whether the way from `source` to `to` crosses the edge from `a` to `b`.
+fn crosses(source: vec2<f32>, to: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> bool {
+    let way = to - source;
+    let edge = b - a;
+    let d = way.x * edge.y - way.y * edge.x;
+    if (abs(d) < 1e-9) {
+        return false;
+    }
+    let start = a - source;
+    let t = (start.x * edge.y - start.y * edge.x) / d;
+    let u = (start.x * way.y - start.y * way.x) / d;
+    return t > 0.0 && t < 1.0 && u >= 0.0 && u <= 1.0;
+}
+
+// 0 when an edge of a Shadow Caster 2D's outline that faces away from a light at `source` stands
+// between it and `to`, else 1. Edges facing the light let it in, so a caster's own sprite stays
+// lit and what lies behind it is shadowed.
+fn reaches(source: vec2<f32>, to: vec2<f32>) -> f32 {
+    let count = min(u32(globals.lights2d_count.y), MAX_SHADOW_EDGES_2D);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let e = globals.shadow_edges2d[i];
+        let edge = e.zw - e.xy;
+        // Outward, for an outline that goes counter-clockwise.
+        let outward = vec2<f32>(edge.y, -edge.x);
+        if (dot(outward, e.xy - source) > 0.0 && crosses(source, to, e.xy, e.zw)) {
+            return 0.0;
+        }
+    }
+    return 1.0;
+}
+
+// How much of a light at `source` with radius `radius` reaches `to`: all or none for hard shadows;
+// for soft ones, the share of four points across a light a tenth of its radius wide, so a
+// shadow's edge blurs wider away from its caster.
+fn unshadowed(mode: f32, source: vec2<f32>, to: vec2<f32>, radius: f32) -> f32 {
+    if (mode < 0.5 || globals.lights2d_count.y < 0.5) {
+        return 1.0;
+    }
+    if (mode < 1.5) {
+        return reaches(source, to);
+    }
+    let way = to - source;
+    let across = vec2<f32>(-way.y, way.x) / max(length(way), 1e-6) * radius * 0.05;
+    var total = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        total = total + reaches(source + across * (f32(k) * 2.0 - 3.0) / 3.0, to);
+    }
+    return total * 0.25;
+}
+
 // The light 2D lights give a sprite at `p` (measured from the frame's origin), by its place on the
 // XY plane: the global light, and each point or spot light it is within. `n` is the way the pixel
 // faces (z out of the plane): each point or spot light stands a quarter of its radius out of the
@@ -96,6 +146,10 @@ fn light_2d(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         // A quarter of the radius high, so `toward.z` is at least 1/sqrt(17) within the radius.
         let toward = normalize(vec3<f32>(-offset, radius * 0.25));
         let facing = clamp(dot(n, toward) / toward.z, 0.0, 2.0);
+        if (amount * facing <= 0.0) {
+            continue;
+        }
+        amount = amount * unshadowed(light.radiance.w, light.place.xy, p.xy, radius);
         total = total + light.radiance.rgb * amount * facing;
     }
     return total;

@@ -3,6 +3,7 @@
 
 const MAX_LIGHTS: u32 = 8u;
 const MAX_LIGHTS_2D: u32 = 32u;
+const MAX_SHADOW_EDGES_2D: u32 = 128u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
 // table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
@@ -29,7 +30,7 @@ struct Light2d {
     place: vec4<f32>,
     // xy: a spot's direction; z, w: cosines of its outer edge and of where its fade starts (-1: point)
     aim: vec4<f32>,
-    // rgb: colour times intensity
+    // rgb: colour times intensity; w: its shadows, 0 none, 1 hard, 2 soft
     radiance: vec4<f32>,
 };
 
@@ -74,7 +75,7 @@ struct Globals {
     lights: array<Light, MAX_LIGHTS>,
     // rgb: the light Global 2D lights give sprites; w: 1 when sprites are lit by 2D lights.
     ambient2d: vec4<f32>,
-    // x: point and spot 2D lights in `lights2d`.
+    // x: point and spot 2D lights in `lights2d`, y: edges in `shadow_edges2d`.
     lights2d_count: vec4<f32>,
     lights2d: array<Light2d, MAX_LIGHTS_2D>,
     // x: lights past `lights` (in `cluster_lights`), y: the depth the slices start from, z: slices
@@ -91,6 +92,8 @@ struct Globals {
     baked_box: mat4x4<f32>,
     // x: 1 when there is baked light; y, z, w: its points along each side.
     baked_view: vec4<f32>,
+    // The edges of Shadow Casters 2D: from xy to zw, counter-clockwise round each shape.
+    shadow_edges2d: array<vec4<f32>, MAX_SHADOW_EDGES_2D>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

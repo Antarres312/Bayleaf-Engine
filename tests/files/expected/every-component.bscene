@@ -181,6 +181,7 @@
           "intensity": 1.5,
           "kind": "spot",
           "radius": 6.0,
+          "shadows": "soft",
           "softness": 0.20000000298023224
         },
         "name": "Lights",
@@ -194,6 +195,7 @@
           "range": 8.0,
           "shadows": true
         },
+        "shadowCaster2d": {},
         "spotLight": {
           "angle": 45.0,
           "color": [
