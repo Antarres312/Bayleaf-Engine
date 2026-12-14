@@ -15,6 +15,7 @@ mod dialog;
 mod dock;
 mod drag_wrap;
 mod enum_choices;
+mod export_progress;
 mod export_window;
 mod file_drop;
 mod file_inspector;
@@ -39,6 +40,7 @@ mod inspector;
 pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
+mod modules_window;
 mod new_project_window;
 mod number;
 mod packs_view;
@@ -185,10 +187,12 @@ pub struct Editor {
     export_window: Option<export_window::ExportWindow>,
     /// The New Project window, while it is open.
     pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
+    /// The Modules window, while it is open.
+    pub(crate) modules_window: Option<modules_window::ModulesWindow>,
     /// The sample counts the window's GPU can draw with, once it is known.
     pub(crate) gpu_samples: Option<Vec<u32>>,
-    /// A native player building in the background, from Export Game.
-    native_build: Option<export_window::Building>,
+    /// The export running in the background, from Export Game, and how the last one went.
+    pub(crate) exports: export_progress::Exports,
     /// The interface language setting (Window > Language).
     language: String,
     /// How the editor looks to the person using it (Project Settings > Preferences).
@@ -275,8 +279,9 @@ impl Default for Editor {
             scene_selected: false,
             export_window: None,
             new_project_window: None,
+            modules_window: None,
             gpu_samples: None,
-            native_build: None,
+            exports: export_progress::Exports::default(),
             language: "en".to_owned(),
             personalization: personalization::Personalization::default(),
             fonts_language: "en",
@@ -345,9 +350,7 @@ impl Editor {
                     // A visible sign that an agent can change the scene.
                     theme::tag(ui, &crate::i18n::tf("Open to agents: {note}", &[("note", &note.to_string())]), t.accent, t.on_accent);
                 }
-                if let Some(build) = &self.native_build {
-                    export_window::progress_bar(ui, build, 260.0);
-                }
+                export_progress::status_indicator(self, ui);
                 ui.label(egui::RichText::new(&self.status).color(t.text_muted));
             });
         });
@@ -392,9 +395,11 @@ impl Editor {
             ui.ctx().copy_text(text);
         }
         self.show_form(ui.ctx());
-        export_window::poll_build(self, ui.ctx());
+        export_progress::poll(self, ui.ctx());
         export_window::show(self, ui.ctx());
+        export_progress::toast(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
+        modules_window::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -730,6 +735,11 @@ impl Editor {
                 if response.changed() {
                     dock::set_open(&mut self.dock, panel, open);
                 }
+                // The project's modules have a window of their own, beside its settings.
+                if panel == Panel::ProjectSettings && ui.button(tl("Modules…")).clicked() {
+                    self.open_modules_window();
+                    ui.close();
+                }
             }
             ui.separator();
             for layout in Layout::ALL {
@@ -755,6 +765,13 @@ impl Editor {
                 }
             });
         });
+    }
+
+    /// Opens the Modules window, or keeps the one open.
+    pub(crate) fn open_modules_window(&mut self) {
+        if self.modules_window.is_none() {
+            self.modules_window = Some(modules_window::ModulesWindow::new());
+        }
     }
 
     fn menus(&mut self, ui: &mut egui::Ui) {

@@ -4633,10 +4633,7 @@ fn a_cards_menu_resets_it_from_the_keyboard_and_offers_reset_to_prefab_on_a_copy
 #[test]
 fn a_native_build_shows_how_far_it_is_in_the_status_bar_and_says_how_it_went() {
     let mut harness = harness();
-    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::native_export::Progress { done: 3, total: 10, doing: "serde".to_owned() }));
-    let (sender, answer) = std::sync::mpsc::channel();
-    harness.state_mut().native_build =
-        Some(crate::export_window::Building { path: "out/My Game".to_owned(), progress: std::sync::Arc::clone(&progress), answer });
+    let (progress, _stop, sender) = running_export(&mut harness, bayleaf_engine::export::Step::Building, 3, 10);
     harness.run();
     assert!(harness.query_by_label_contains("3 of 10 parts").is_some(), "the status bar shows the parts built, with the Export window closed");
     if let Ok(mut now) = progress.lock() {
@@ -4644,9 +4641,10 @@ fn a_native_build_shows_how_far_it_is_in_the_status_bar_and_says_how_it_went() {
     }
     harness.run();
     assert!(harness.query_by_label_contains("7 of 10 parts").is_some(), "and follows the build");
-    sender.send(Ok(())).unwrap();
+    let result = json!({ "path": "out/My Game", "program": "out/My Game/My Game.exe" });
+    sender.send(Ok(bayleaf_engine::export::Finished { result, lines: Vec::new() })).unwrap();
     harness.run();
-    assert!(harness.state().native_build.is_none(), "a finished build is over");
+    assert!(harness.state().exports.running.is_none(), "a finished build is over");
     assert!(harness.state().status.contains("out/My Game"), "the status says where it went: {}", harness.state().status);
 }
 
@@ -5004,12 +5002,18 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
     harness.run_steps(2);
     harness.get_by_label("Modules").click();
     harness.run();
-    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").click();
+    // Project Settings > Modules opens the Modules window, where the modules are switched.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Open Modules…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "3D Physics").click();
     harness.run_steps(2);
     let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
     let physics = listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == "physics").unwrap().clone();
     assert_eq!(physics["on"], false, "the switch turns the module off in the project");
-    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the page says what the scene keeps of it");
+    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the window says what the scene keeps of it");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    harness.run();
+    assert!(harness.state().modules_window.is_none(), "Close closes the window");
 
     harness.state_mut().show_panel(crate::Panel::Inspector);
     harness.run_steps(2);
@@ -5044,14 +5048,15 @@ fn a_module_turned_on_later_brings_what_it_needs_and_its_colliders_join_add_comp
         };
         assert!(!search(&mut harness), "a {start} project starts without {module}");
 
-        harness.state_mut().show_panel(crate::Panel::ProjectSettings);
-        harness.run_steps(2);
-        harness.get_by_label("Modules").click();
+        open_modules_window(&mut harness);
+        harness.get_by_role_and_label(egui::accesskit::Role::Switch, module).scroll_to_me();
         harness.run();
-        let checkbox = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, module);
-        assert!(!egui_kittest::kittest::NodeT::accesskit_node(&checkbox).is_disabled(), "{module} can be turned on in a {start} project");
-        checkbox.click();
+        let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, module);
+        assert!(!egui_kittest::kittest::NodeT::accesskit_node(&switch).is_disabled(), "{module} can be turned on in a {start} project");
+        switch.click();
         harness.run_steps(2);
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+        harness.run();
         harness.state_mut().show_panel(crate::Panel::Inspector);
         harness.run_steps(2);
         assert!(search(&mut harness), "{collider} is offered under {folder} at once");
@@ -5063,17 +5068,13 @@ fn a_module_turned_on_later_brings_what_it_needs_and_its_colliders_join_add_comp
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-later-needs-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "3d" }), None).unwrap();
-    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
-    harness.run_steps(2);
-    harness.get_by_label("Modules").click();
+    open_modules_window(&mut harness);
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").scroll_to_me();
     harness.run();
-    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Tile Maps").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").click();
     harness.run_steps(2);
-    let on = |harness: &mut Harness<'static, Editor>, id: &str| {
-        let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
-        listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"] == true
-    };
-    assert!(on(&mut harness, "tilemap") && on(&mut harness, "render2d"), "Tile Maps came with 2D Drawing");
+    assert!(module_on(&mut harness, "tilemap") && module_on(&mut harness, "render2d"), "Tile Maps came with 2D Drawing");
+    assert!(harness.query_by_label("Tile Maps is on, with 2D Drawing, which it needs.").is_some(), "and the window says so");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -7262,6 +7263,261 @@ fn with_a_gpu_the_editor_is_drawn_in_the_chosen_themes_own_colours() {
         let backgrounds = [t.backdrop, t.panel, t.surface, t.field].map(|c| [c.r(), c.g(), c.b()]);
         assert!(backgrounds.contains(&most), "{id:?}: the window is mostly {most:?}, not one of its backgrounds");
     }
+}
+
+/// What a test holds of an export it says is running: how far it is, its stop, and where its answer goes.
+type HeldExport = (
+    std::sync::Arc<std::sync::Mutex<bayleaf_engine::export::Progress>>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::mpsc::Sender<Result<bayleaf_engine::export::Finished, bayleaf_engine::CommandError>>,
+);
+
+/// An export the test runs by hand: at `step`, with `done` of `total` parts.
+fn running_export(harness: &mut Harness<'static, Editor>, step: bayleaf_engine::export::Step, done: usize, total: usize) -> HeldExport {
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::export::Progress { step, done, total, doing: "serde".to_owned() }));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (sender, answer) = std::sync::mpsc::channel();
+    harness.state_mut().exports.running = Some(crate::export_progress::Running {
+        started: std::time::Instant::now(),
+        progress: std::sync::Arc::clone(&progress),
+        stop: std::sync::Arc::clone(&stop),
+        answer,
+    });
+    (progress, stop, sender)
+}
+
+#[test]
+fn an_export_says_where_the_game_went_aloud_and_opens_its_folder() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-done-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir.join("Game") }), None);
+    harness.run();
+    let player = dir.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &bayleaf_engine::export::FORMATS].concat()).unwrap();
+    crate::export_progress::start(harness.state_mut(), &json!({ "folder": dir.join("out"), "player": player }));
+    assert!(harness.state().exports.running.is_some(), "it writes in the background");
+    for _ in 0..400 {
+        // One frame at a time: the export's thread finishes when it does.
+        harness.run_steps(1);
+        if harness.state().exports.running.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // The notice's first frame only sizes it.
+    harness.run();
+    assert!(harness.state().exports.running.is_none(), "the export finished: {}", harness.state().status);
+    let said = harness.query_all_by_label_contains("Export finished").next().expect("the editor says it finished");
+    let said = egui_kittest::kittest::NodeT::accesskit_node(&said);
+    assert_eq!(said.live(), egui::accesskit::Live::Polite, "and screen readers read it out");
+    let text = said.label().or_else(|| said.value()).unwrap_or_default();
+    assert!(text.contains(&dir.join("out").join("Game").display().to_string()), "with where the game is: {text}");
+    assert!(harness.query_by_label_contains("Took ").is_some(), "and how long it took");
+    let out = dir.join("out").join("Game");
+    let opened = harness.state().exports.opened.clone();
+    assert!(opened.len() == 1 && opened[0].starts_with(&out), "the game's folder is shown once: {opened:?}");
+    assert!(harness.state().session.console().iter().any(|l| l.text.starts_with("Exported")), "the console says so too");
+
+    harness.get_by_label("Open Folder").click();
+    harness.run();
+    assert_eq!(harness.state().exports.opened.len(), 2, "Open Folder shows it again");
+    harness.get_by_label("Dismiss").click();
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Export finished").next().is_none(), "the notice goes when dismissed");
+
+    // With Open the folder when done unticked, the next export opens nothing.
+    harness.state_mut().personalization.open_export_folder = false;
+    crate::export_progress::start(harness.state_mut(), &json!({ "folder": dir.join("again"), "player": player }));
+    for _ in 0..400 {
+        // One frame at a time: the export's thread finishes when it does.
+        harness.run_steps(1);
+        if harness.state().exports.running.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // The notice's first frame only sizes it.
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Export finished").next().is_some(), "{}", harness.state().status);
+    assert_eq!(harness.state().exports.opened.len(), 2, "nothing more was opened");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_failed_export_says_why_with_the_build_log_to_copy_and_opens_nothing() {
+    let mut harness = harness();
+    let (_progress, _stop, sender) = running_export(&mut harness, bayleaf_engine::export::Step::Building, 3, 10);
+    harness.run();
+    let log = "the native player did not build:\nerror[E0425]: cannot find value `speed` in this scope\nerror: could not compile `mover`";
+    sender.send(Err(bayleaf_engine::CommandError::Failed(log.to_owned()))).unwrap();
+    harness.run();
+    let said = harness.query_all_by_label_contains("Export failed: the native player did not build").next().expect("the editor says why");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite);
+    assert!(harness.state().exports.opened.is_empty(), "no folder opens after a failure");
+    assert!(harness.query_by_label_contains("could not compile").is_none(), "the notice keeps the log for the Export window");
+
+    harness.get_by_label("Show Log").click();
+    harness.run_steps(3);
+    assert!(harness.state().export_window.is_some(), "Show Log opens the Export window");
+    assert!(harness.query_by_label_contains("error: could not compile `mover`").is_some(), "which shows the build's last lines");
+    harness.get_by_label("Copy Log").click();
+    harness.run_steps(2);
+    assert!(harness.state().status.contains("copied"), "{}", harness.state().status);
+}
+
+#[test]
+fn a_running_export_shows_its_step_in_the_status_bar_and_cancel_stops_it_where_it_can() {
+    use bayleaf_engine::export::Step;
+    let mut harness = harness();
+    let (progress, stop, sender) = running_export(&mut harness, Step::Reading, 2, 5);
+    harness.run();
+    let bar = harness.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Reading the game's files: 2 of 5");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&bar).numeric_value().is_some_and(|v| v > 0.0), "the bar exposes how far it is");
+    bar.click();
+    harness.run_steps(3);
+    assert!(harness.state().export_window.is_some(), "the status bar's progress opens the Export window");
+
+    // While the game's folder is written, Cancel cannot stop it, and says so.
+    if let Ok(mut now) = progress.lock() {
+        *now = bayleaf_engine::export::Progress { step: Step::Writing, ..Default::default() };
+    }
+    harness.run_steps(2);
+    let cancel = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&cancel).is_disabled(), "not while the folder is written");
+    if let Ok(mut now) = progress.lock() {
+        *now = bayleaf_engine::export::Progress { step: Step::Building, done: 1, total: 4, doing: String::new() };
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    harness.run_steps(2);
+    assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "Cancel asks the build to stop");
+    assert!(harness.query_by_label_contains("Stopping…").is_some());
+    sender.send(Err(bayleaf_engine::CommandError::Failed("the build was stopped".to_owned()))).unwrap();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label_contains("Export cancelled").next().is_some(), "it says it was cancelled, not that it failed");
+    assert!(harness.state().exports.opened.is_empty(), "and opens nothing");
+}
+
+/// Opens the Modules window from Window > Modules….
+fn open_modules_window(harness: &mut Harness<'static, Editor>) {
+    harness.get_by_label("Window").click();
+    harness.run();
+    harness.get_by_label("Modules…").click();
+    harness.run_steps(2);
+    assert!(harness.state().modules_window.is_some(), "Window > Modules… opens the window");
+}
+
+/// Whether the open project has the module `id` on.
+fn module_on(harness: &mut Harness<'static, Editor>, id: &str) -> bool {
+    let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
+    listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"] == true
+}
+
+/// A new project from the starting point `start`, with the Modules window open.
+fn modules_window_harness(start: &str, name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-modules-window-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": start }), None).unwrap();
+    harness.run();
+    open_modules_window(&mut harness);
+    (harness, dir)
+}
+
+#[test]
+fn the_modules_window_switches_a_module_by_keyboard_and_says_what_changed() {
+    let (mut harness, dir) = modules_window_harness("3d", "keys");
+    assert!(harness.get_by_label("Search modules").is_focused(), "the search takes the keyboard as the window opens");
+    // The header counts the modules on, out of every module.
+    let total = format!(" of {} on", bayleaf_engine::modules::MODULES.len());
+    let count = |harness: &Harness<'static, Editor>| {
+        let node = harness.get_by_label_contains(&total);
+        let node = egui_kittest::kittest::NodeT::accesskit_node(&node);
+        node.label().or_else(|| node.value()).unwrap_or_default()
+    };
+    let before = count(&harness);
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Sound");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&switch).toggled(), Some(egui::accesskit::Toggled::True), "the switch shows the module on");
+    switch.focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(!module_on(&mut harness, "audio"), "Space on the switch turns the module off");
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Sound");
+    assert!(switch.is_focused(), "the keyboard stays on the switch");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&switch).toggled(), Some(egui::accesskit::Toggled::False), "and it shows the module off");
+    let said = harness.get_by_label("Sound is off.");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the change is said to screen readers");
+    assert_ne!(count(&harness), before, "the count of modules on changed");
+    // The details follow the switch the keyboard is on: Sound's, with what it adds.
+    assert!(harness.query_by_label("Off for this project").is_some(), "the details show the module switched, and that it is off");
+    assert!(harness.query_all_by_label_contains("Audio Source").next().is_some(), "and its components");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "audio"), "Enter turns it on again");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().modules_window.is_none(), "Esc closes the window");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn turning_off_a_module_others_need_asks_and_names_them() {
+    let (mut harness, dir) = modules_window_harness("2d", "needs");
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "2D Drawing").click();
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "render2d"), "nothing changes before the answer");
+    let asked = harness.get_by_label_contains("Turning off 2D Drawing also turns off 2D Lights, Tile Maps, Sprite Animation");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&asked).live(), egui::accesskit::Live::Polite, "the question is said to screen readers");
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Turn Off").is_focused(), "the answer takes the keyboard");
+    keep_for_review(&picture(&mut harness), "modules");
+
+    // Keep On leaves them all on and gives the keyboard back to the switch.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Keep On").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Turning off 2D Drawing").is_none(), "the question is gone");
+    assert!(module_on(&mut harness, "render2d") && module_on(&mut harness, "tilemap"));
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Switch, "2D Drawing").is_focused(), "the keyboard is back on the switch");
+
+    // Asked again and answered, it turns off with what needs it; what needs nothing stays.
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    for id in ["render2d", "lights2d", "tilemap", "animation2d"] {
+        assert!(!module_on(&mut harness, id), "{id} turned off");
+    }
+    assert!(module_on(&mut harness, "physics2d"), "2D Physics does not need 2D Drawing and stays on");
+    assert!(harness.query_by_label_contains("2D Drawing is off, with").is_some(), "the window says what turned off");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_modules_window_search_narrows_the_list_and_says_how_many_match() {
+    let (mut harness, dir) = modules_window_harness("3d", "search");
+    let switches = |harness: &Harness<'static, Editor>| harness.query_all_by_role(egui::accesskit::Role::Switch).count();
+    let all = switches(&harness);
+    harness.get_by_label("Search modules").type_text("tile");
+    harness.run_steps(2);
+    assert_eq!(switches(&harness), 1, "only Tile Maps is left");
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").is_some());
+    let said = harness.get_by_label("1 module matches");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the count is said as the list narrows");
+    // A component's name finds its module too.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_label("Search modules").type_text("rigid body");
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Switch, "3D Physics").is_some(), "Rigid Body finds 3D Physics");
+    assert!(switches(&harness) < all);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_label("Search modules").type_text("nothing like this");
+    harness.run_steps(2);
+    assert_eq!(switches(&harness), 0);
+    assert!(harness.query_by_label("No modules match").is_some(), "the window says nothing matches");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A new project with an `art` folder, its files shown in the Project panel.

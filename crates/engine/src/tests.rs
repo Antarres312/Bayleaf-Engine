@@ -5936,3 +5936,86 @@ fn navigation_agents_on_characters_and_dynamic_bodies_are_moved_by_physics() {
     }
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
 }
+
+#[test]
+fn an_export_run_away_from_the_session_tells_each_step_and_stops_when_asked() {
+    use crate::export::Step;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-export-steps-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": base.join("Steps")})).unwrap();
+    let player = base.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+    let job = crate::export::prepare(&session, &json!({"folder": base.join("out"), "player": player})).unwrap();
+
+    // Stopped before it starts or while it packs, it writes nothing and says it was stopped.
+    for stop_at in [Step::Gathering, Step::Packing] {
+        let stop = AtomicBool::new(false);
+        let answer = crate::export::run(
+            &job,
+            &mut |now| {
+                if now.step == stop_at {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+            &stop,
+        );
+        assert!(matches!(&answer, Err(CommandError::Said(m)) if m.to_string().contains("stopped")), "{stop_at:?}: {answer:?}");
+        assert!(!job.folder().exists(), "{stop_at:?}: nothing is written");
+    }
+
+    // Run through, it tells each step once, in order, never past its parts in all.
+    let mut seen: Vec<Step> = Vec::new();
+    let finished = crate::export::run(
+        &job,
+        &mut |now| {
+            assert!(now.total == 0 || now.done <= now.total, "{now:?}");
+            if seen.last() != Some(&now.step) {
+                assert!(!seen.contains(&now.step), "{:?} came back after {seen:?}", now.step);
+                seen.push(now.step);
+            }
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(seen, [Step::Gathering, Step::Compiling, Step::Reading, Step::Sheets, Step::Packing, Step::Writing], "the project's visual script compiles");
+    let program = std::fs::metadata(finished.result["program"].as_str().unwrap()).unwrap().len();
+    let pack = std::fs::metadata(job.folder().join(crate::pack::PACK_FILE)).unwrap().len();
+    assert!(finished.result["bytes"].as_u64().unwrap() >= program + pack, "the folder's size: {}", finished.result);
+    assert!(!session.console().iter().any(|l| l.text.starts_with("Exported")), "the console is told only when asked");
+    finished.tell(&mut session);
+    assert!(session.console().iter().any(|l| l.text.starts_with("Exported")));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_native_export_stops_its_build_when_asked() {
+    use crate::export::{Platform, ScriptMode, Step};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    assert!(ScriptMode::Native.available_for(Platform::current()), "a test run from the source tree has the engine's source and cargo");
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-native-stop-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": base.join("Stopped")})).unwrap();
+    let job = crate::export::prepare(&session, &json!({"folder": base.join("out"), "mode": "native"})).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut steps = Vec::new();
+    let answer = crate::export::run(
+        &job,
+        &mut |now| {
+            steps.push(now.step);
+            if now.step == Step::Building {
+                assert!(now.step.can_stop(), "a build stops cleanly");
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        &stop,
+    );
+    assert!(matches!(&answer, Err(CommandError::Said(m)) if m.to_string().contains("stopped")), "{answer:?}");
+    assert!(steps.contains(&Step::Building), "it got to the build: {steps:?}");
+    assert!(!job.folder().exists(), "the game's folder is written only once the player is built");
+    std::fs::remove_dir_all(&base).ok();
+}

@@ -25,6 +25,8 @@ pub struct Module {
     pub name: &'static str,
     /// One line on what it adds (a translation key).
     pub description: &'static str,
+    /// The part of a game it belongs to, which the Modules window groups it by.
+    pub area: Area,
     /// The modules it needs on.
     pub needs: &'static [&'static str],
     /// The components it adds, by their key in scene files.
@@ -38,12 +40,53 @@ pub struct Module {
     pub built: bool,
 }
 
+/// The parts of a game modules belong to, in the order the Modules window shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    /// Drawing and physics in three dimensions.
+    ThreeD,
+    /// Sprites, tiles, their lights, animation and physics on a plane.
+    TwoD,
+    /// Ground, curves and worlds too large to load at once.
+    World,
+    /// What players control and how characters find their way.
+    Gameplay,
+    Sound,
+}
+
+impl Area {
+    pub const ALL: [Area; 5] = [Area::ThreeD, Area::TwoD, Area::World, Area::Gameplay, Area::Sound];
+
+    /// Its id in `project.modules`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Area::ThreeD => "3d",
+            Area::TwoD => "2d",
+            Area::World => "world",
+            Area::Gameplay => "gameplay",
+            Area::Sound => "sound",
+        }
+    }
+
+    /// Its name in the editor (a translation key).
+    pub fn name(self) -> &'static str {
+        match self {
+            Area::ThreeD => "3D",
+            Area::TwoD => "2D",
+            Area::World => "World",
+            Area::Gameplay => "Gameplay",
+            Area::Sound => "Sound",
+        }
+    }
+}
+
 /// Every module the engine knows.
 pub const MODULES: &[Module] = &[
     Module {
         id: "render3d",
         name: "3D Drawing",
         description: "Meshes, lit materials, lights, shadows and the sky, and the particles and model animations that draw with them",
+        area: Area::ThreeD,
         needs: &[],
         components: &[
             "mesh",
@@ -87,6 +130,7 @@ pub const MODULES: &[Module] = &[
         id: "render2d",
         name: "2D Drawing",
         description: "Sprites, drawn by layer and order, for 2D cameras in whole pixels",
+        area: Area::TwoD,
         needs: &[],
         components: &["sprite"],
         nodes: &[],
@@ -97,6 +141,7 @@ pub const MODULES: &[Module] = &[
         id: "lights2d",
         name: "2D Lights",
         description: "Point, spot and global lights for sprites in the world",
+        area: Area::TwoD,
         needs: &["render2d"],
         components: &["light2d", "shadowCaster2d"],
         nodes: &[],
@@ -108,6 +153,7 @@ pub const MODULES: &[Module] = &[
         id: "tilemap",
         name: "Tile Maps",
         description: "Tile sets cut from images, painted onto grids in the Scene view; their solid tiles collide in 2D Physics",
+        area: Area::TwoD,
         needs: &["render2d"],
         components: &["tileMap"],
         nodes: &[],
@@ -119,6 +165,7 @@ pub const MODULES: &[Module] = &[
         id: "animation2d",
         name: "Sprite Animation",
         description: "Clips of frames from sprite sheets, played on sprites alone or by animation states, with events scripts get",
+        area: Area::TwoD,
         needs: &["render2d"],
         components: &["spriteAnimation"],
         nodes: &["playClip", "stopClip", "setAnimationNumber", "setAnimationFlag", "triggerAnimation", "animationState"],
@@ -140,6 +187,7 @@ pub const MODULES: &[Module] = &[
         id: "physics",
         name: "3D Physics",
         description: "Rigid bodies, colliders, characters and joints that move and collide in 3D in play mode",
+        area: Area::ThreeD,
         needs: &[],
         components: &["rigidBody", "collider", "characterBody", "joint"],
         nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
@@ -150,6 +198,7 @@ pub const MODULES: &[Module] = &[
         id: "physics2d",
         name: "2D Physics",
         description: "Rigid bodies, colliders (boxes, circles, capsules and polygons), characters and joints that move and collide on the XY plane in play mode",
+        area: Area::TwoD,
         needs: &[],
         components: &["rigidBody2d", "collider2d", "characterBody2d", "joint2d"],
         // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D.
@@ -161,6 +210,7 @@ pub const MODULES: &[Module] = &[
         id: "audio",
         name: "Sound",
         description: "Audio Sources, and sounds that scripts play in play mode",
+        area: Area::Sound,
         needs: &[],
         components: &["audioSource"],
         nodes: &["playSound", "stopSound", "playSoundAt"],
@@ -171,6 +221,7 @@ pub const MODULES: &[Module] = &[
         id: "gameplay",
         name: "Gameplay",
         description: "Player Control, Game Rules and Player Start",
+        area: Area::Gameplay,
         needs: &[],
         components: &["playerControl", "gameRules", "playerStart"],
         nodes: &[],
@@ -181,6 +232,7 @@ pub const MODULES: &[Module] = &[
         id: "navigation",
         name: "Navigation",
         description: "Walkable ground baked from colliders, paths found on it, and agents that follow them around each other, in 3D and 2D",
+        area: Area::Gameplay,
         needs: &[],
         components: &["navigationArea", "navigationAgent", "navigationLink", "navigationObstacle"],
         nodes: &["findPath", "moveTo", "stopMoving", "arrived"],
@@ -191,6 +243,7 @@ pub const MODULES: &[Module] = &[
         id: "streaming",
         name: "World Streaming",
         description: "Streamed Areas: parts of a large world that load and unload as the camera moves",
+        area: Area::World,
         needs: &[],
         components: &["streamedArea"],
         nodes: &[],
@@ -201,6 +254,7 @@ pub const MODULES: &[Module] = &[
         id: "terrain",
         name: "Terrain",
         description: "Ground sculpted and painted with material layers in the Scene view, drawn in chunks and colliding in 3D Physics; and trees, grass and rocks scattered over it or anywhere",
+        area: Area::World,
         needs: &["render3d"],
         components: &["terrain", "scatter"],
         nodes: &[],
@@ -211,6 +265,7 @@ pub const MODULES: &[Module] = &[
         id: "splines",
         name: "Splines",
         description: "Curves of points with handles, edited in the Scene view: objects that follow them in play, copies of a model or prefab spread along them, and scripts that read places on them",
+        area: Area::World,
         needs: &[],
         components: &["spline", "followSpline", "spreadAlongSpline", "bendAlongSpline"],
         nodes: &["splineAt", "splineLength"],
@@ -239,7 +294,7 @@ pub struct Start {
     pub name: &'static str,
     /// One line on what the project starts with (a translation key).
     pub description: &'static str,
-    /// The modules it turns on; the project can change them later in Project Settings > Modules.
+    /// The modules it turns on; the project can change them later in Window > Modules.
     pub modules: &'static [&'static str],
     pub scene: StartScene,
     /// The small game `project.new` can add beside the first scene, if it offers one.
@@ -414,8 +469,8 @@ pub fn problems_in(session: &Session, doc: &Value) -> Vec<crate::Message> {
         .into_iter()
         .map(|(module, count, labels)| {
             crate::msg!(count = count;
-                "1 object uses {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Project Settings > Modules).",
-                "{n} objects use {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Project Settings > Modules).",
+                "1 object uses {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Window > Modules).",
+                "{n} objects use {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Window > Modules).",
                 components = labels.join(", "),
                 module = module.name
             )
@@ -473,16 +528,15 @@ pub fn node_off(session: &Session, kind: &str) -> Option<&'static Module> {
 
 /// Why something `what` names cannot be used: its module is off.
 pub fn off_message(what: &str, module: &Module) -> String {
-    format!("{what} needs the {} module, which this project has turned off; turn it on in Project Settings > Modules", module.name)
+    format!("{what} needs the {} module, which this project has turned off; turn it on in Window > Modules", module.name)
 }
 
 /// Refuses a command whose module the project has turned off.
 pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), crate::Message> {
     match all_off(session, |m| m.commands.contains(&id)) {
-        Some(module) => Err(crate::msg!(
-            "This command needs the {module} module, which this project has turned off; turn it on in Project Settings > Modules",
-            module = module.name
-        )),
+        Some(module) => {
+            Err(crate::msg!("This command needs the {module} module, which this project has turned off; turn it on in Window > Modules", module = module.name))
+        }
         None => Ok(()),
     }
 }
@@ -578,8 +632,8 @@ pub fn problems(session: &Session) -> Vec<crate::Message> {
         .filter_map(|(id, count, labels)| {
             let module = module(id)?;
             Some(crate::msg!(count = count;
-                "1 object uses {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
-                "{n} objects use {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
+                "1 object uses {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Window > Modules).",
+                "{n} objects use {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Window > Modules).",
                 components = labels.join(", "),
                 module = module.name
             ))
@@ -594,7 +648,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Modules",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
+            params: "none; returns {project, modules: [{id, name, description, area, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; area is the part of a game it belongs to (3d, 2d, world, gameplay or sound); starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -634,6 +688,7 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
                 "id": m.id,
                 "name": m.name,
                 "description": m.description,
+                "area": m.area.id(),
                 "needs": m.needs,
                 "neededBy": needed_by,
                 "on": is_on(session, m.id),
@@ -684,7 +739,8 @@ mod tests {
 
     #[test]
     fn a_module_is_refused_without_the_modules_it_needs() {
-        let base = Module { id: "base", name: "", description: "", needs: &[], components: &[], nodes: &[], commands: &[], built: true };
+        let base =
+            Module { id: "base", name: "", description: "", area: super::Area::World, needs: &[], components: &[], nodes: &[], commands: &[], built: true };
         let known = [base, Module { id: "top", needs: &["base"], ..base }];
         let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert!(check(&known, &ids(&["top", "base"])).is_ok());
@@ -696,7 +752,8 @@ mod tests {
 
     #[test]
     fn a_module_turned_on_brings_what_it_needs_and_what_that_needs() {
-        let base = Module { id: "base", name: "", description: "", needs: &[], components: &[], nodes: &[], commands: &[], built: true };
+        let base =
+            Module { id: "base", name: "", description: "", area: super::Area::World, needs: &[], components: &[], nodes: &[], commands: &[], built: true };
         let known = [base, Module { id: "middle", needs: &["base"], ..base }, Module { id: "top", needs: &["middle"], ..base }];
         let (on, added) = with_needs(&known, &["top".to_owned()]);
         assert!(check(&known, &on).is_ok(), "{on:?}");

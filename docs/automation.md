@@ -170,6 +170,12 @@ computer's system), and the check says when they are missing. In native mode
 `project.export` builds the game's own player with its Rust scripts in (minutes the first time);
 with `wait: false` it returns once the build can start, with `build: {folder, program}` and `native`
 (the modules built in), and a program builds it with `native_export::build` in the background.
+The result also gives `bytes`, the size of the game's folder. A program that shows how far an export
+is, as the editor does, calls `export::prepare` with the same params (it checks and settles
+everything, paths included, and writes nothing), then `export::run` on a thread of its own: `run`
+tells a callback each step (`gathering`, `compiling`, `reading`, `sheets`, `packing`, `writing`,
+`building`) with the parts done and in all, and stops when its flag is set, except while it writes the
+game's folder (`Step::can_stop`); stopped, it has written nothing there.
 
 `scene.settings` returns the open scene's own settings (`{lighting}`) and `scene.settings.set`
 (`{lighting?}`) changes them, as an undo step. A lighting asset (`.blight`) holds a scene's sky,
@@ -250,7 +256,8 @@ lights, particles, model animations), `render2d` (2D Drawing: sprites), `physics
 and `streaming` (World Streaming). A visual script node or a command two modules add (contacts,
 pushes, velocities, `physics.raycast`) stays while either is on.
 `project.modules` lists every module with whether the project uses it (`on`), whether this build
-has it (`built`), what it adds (component keys, visual script node kinds, command ids), how many
+has it (`built`), the part of a game it belongs to (`area`: `3d`, `2d`, `world`, `gameplay` or
+`sound`, as the Modules window groups them), what it adds (component keys, visual script node kinds, command ids), how many
 objects of the open scene use its components, and `problems`: what the scene keeps of modules that
 are off, and `starts`: the starting points a new project can take (`{id, name, description,
 modules, sample}`). `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format

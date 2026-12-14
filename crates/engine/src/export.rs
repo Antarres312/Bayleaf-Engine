@@ -11,6 +11,7 @@
 //! modules out are still to come, and the check says so.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,7 +77,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Export Game…",
             menu: "File/Export Game…",
             shortcut: "",
-            params: "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped}",
+            params: "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder)",
             prompt: Prompt::Dialog,
             mutates: Mutates::No,
             enabled: exportable,
@@ -262,6 +263,54 @@ fn named_scenes(path: &Path) -> Vec<String> {
 }
 
 fn export_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let job = prepare(session, params)?;
+    let finished = run(&job, &mut |_| {}, &AtomicBool::new(false))?;
+    finished.tell(session);
+    Ok(finished.result)
+}
+
+/// An export checked and ready to write: what it reads and writes, chosen and allowed while the
+/// session was at hand, so [`run`] needs no session and can go on another thread. `project.export`
+/// makes one and runs it at once; a program that stays in use meanwhile makes one with [`prepare`],
+/// runs it in the background, shows its [`Progress`] and can stop it.
+#[derive(Clone, Debug)]
+pub struct Job {
+    /// The game's name, as a file name.
+    name: String,
+    project: PathBuf,
+    /// The game's own folder, which the export makes.
+    out: PathBuf,
+    platform: Platform,
+    mode: ScriptMode,
+    target: Target,
+    /// Native mode: build the player now, else leave it to build (`build` in the result).
+    wait: bool,
+}
+
+impl Job {
+    /// The game's own folder, which the export makes.
+    pub fn folder(&self) -> &Path {
+        &self.out
+    }
+}
+
+/// What the game's program comes from.
+#[derive(Clone, Debug)]
+enum Target {
+    /// A player program, copied; on Windows with the game's icon (`icon`, an image) written in.
+    Player { program: PathBuf, icon: Option<PathBuf> },
+    /// A player built with the game's Rust scripts in, in the workspace `folder`, from the engine's
+    /// source in `engine`, with the `modules` the project uses and the game's icon (an image).
+    Native { engine: PathBuf, folder: PathBuf, icon: Option<PathBuf>, modules: Vec<&'static str> },
+    /// The web player, from its folder.
+    Web { player: PathBuf },
+}
+
+/// Checks an export as `project.export` takes its params and settles what it reads and writes,
+/// writing nothing: refused as the command is, when the check finds an error or a path is not
+/// allowed. [`run`] then writes it.
+pub fn prepare(session: &Session, params: &Value) -> Result<Job, CommandError> {
+    exportable(session).map_err(CommandError::Said)?;
     let p: ExportParams = parse(params)?;
     let project = session.project_dir().map(Path::to_path_buf).ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
     let project = session.allowed(&project, Access::Read)?;
@@ -290,106 +339,311 @@ fn export_command(session: &mut Session, params: &Value) -> Result<Value, Comman
         return Err(CommandError::Said(crate::msg!("{out} already exists and is not empty; pick another folder", out = out.display())));
     }
 
-    let choice = scene_choice(&project);
-    let GameFiles { used: files, left, .. } = game_files(&project, &choice)?;
-    // Compile every visual script first, so a broken one stops the export before anything is written.
-    let mut compiled = Vec::new();
-    for relative in files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_script::VISUAL_EXTENSION)) {
-        let bytes = bayleaf_script::module_bytes(&project.join(relative))
-            .map_err(|e| CommandError::Said(crate::msg!("{relative} does not compile: {e}", relative = relative.display(), e = e)))?;
-        compiled.push((relative.clone(), bytes));
-    }
-
-    if platform == Platform::Web {
-        return export_web(
-            session,
-            &WebExport {
-                out: &out,
-                name: &name,
-                project: &project,
-                files: &files,
-                left: &left,
-                compiled: &compiled,
-                mode,
-                start: &choice.start,
-                player: p.player.as_deref(),
-            },
-        );
-    }
-    // The game's files in one pack: beside the program, or (native mode) built into it, where the
-    // modules of the scripts built in are not needed.
-    let natives = crate::native_export::sources(&project, &files);
-    let left_out: Vec<PathBuf> = if mode == ScriptMode::Native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
-    let (base, named) = split_packs(&project, packed_files(&project, &files, &compiled, (platform, mode, &choice.start), &left_out)?)?;
-    let game = crate::pack::pack(&base);
-    std::fs::create_dir_all(&out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
-    // Each named pack in a file of its own; the report lists every pack, largest first.
-    let mut packs_report = vec![pack_report(crate::packs::BASE, crate::pack::PACK_FILE, game.len(), &base)];
-    if !named.is_empty() {
-        let folder = out.join(crate::pack::PACKS_FOLDER);
-        std::fs::create_dir_all(&folder).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = folder.display(), e = e)))?;
-        for (pack_name, pack_files) in &named {
-            let file = format!("{pack_name}.{}", crate::pack::PACK_EXTENSION);
-            let bytes = crate::pack::pack(pack_files);
-            let path = folder.join(&file);
-            std::fs::write(&path, &bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
-            packs_report.push(pack_report(pack_name, &format!("{}/{file}", crate::pack::PACKS_FOLDER), bytes.len(), pack_files));
-        }
-    }
-    packs_report.sort_by(|a, b| b["bytes"].as_u64().cmp(&a["bytes"].as_u64()));
-    let program = out.join(format!("{name}{}", if platform == Platform::Windows { ".exe" } else { "" }));
-    // The plain player, or (native mode) one built with the game's Rust scripts in it.
-    let mut pending = None;
-    match &player {
-        Some(player) => {
-            std::fs::copy(player, &program).map_err(|e| CommandError::Said(crate::msg!("cannot write {program}: {e}", program = program.display(), e = e)))?;
-            if platform == Platform::Windows {
-                give_icon(session, &project, &program)?;
-            }
-            let pack = out.join(crate::pack::PACK_FILE);
-            std::fs::write(&pack, &game).map_err(|e| CommandError::Said(crate::msg!("cannot write {pack}: {e}", pack = pack.display(), e = e)))?;
+    let target = match player {
+        Some(program) => Target::Player { program, icon: game_icon_path(session, &project) },
+        None if platform == Platform::Web => {
+            let folder = crate::web_export::player_folder(p.player.as_deref()).ok_or_else(|| CommandError::Failed(WEB_PLAYER_MISSING.to_owned()))?;
+            Target::Web { player: session.allowed(&folder, Access::Read)? }
         }
         None => {
             let engine = crate::native_export::engine_source().ok_or_else(|| CommandError::Said(crate::msg!("the engine's source is not found")))?;
             let folder = session.allowed(&project.join(".build").join("native").join(platform.code()), Access::Write)?;
-            // The program's icon: the game's, else the engine's logo.
-            let icon = game_icon_data(session, &project).or_else(|| image_icon_data(&engine.join("assets").join("brand").join("bayleaf-logo.png")));
-            let plan = crate::native_export::prepare(&engine, &project, &natives, &crate::modules::used(session), &folder, &program, &game)
-                .map_err(CommandError::Failed)?;
-            crate::native_export::set_icon(&folder, icon.as_deref()).map_err(CommandError::Failed)?;
-            if p.wait {
-                crate::native_export::build(&plan).map_err(CommandError::Failed)?;
-            } else {
-                pending = Some(plan);
-            }
+            Target::Native { engine, folder, icon: game_icon_path(session, &project), modules: crate::modules::used(session) }
+        }
+    };
+    Ok(Job { name, project, out, platform, mode, target, wait: p.wait })
+}
+
+/// A step of an export, in the order they come.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    /// Not started yet.
+    #[default]
+    Starting,
+    /// Finding the files the game takes along.
+    Gathering,
+    /// Compiling its visual scripts.
+    Compiling,
+    /// Reading its files.
+    Reading,
+    /// Packing sprites' images into sheets.
+    Sheets,
+    /// Packing its files into packs.
+    Packing,
+    /// Writing the game's folder.
+    Writing,
+    /// Building the game's own player (native mode).
+    Building,
+}
+
+impl Step {
+    /// What the step does, in a few words.
+    pub fn label(self) -> &'static str {
+        match self {
+            Step::Starting => "Getting ready",
+            Step::Gathering => "Finding the game's files",
+            Step::Compiling => "Compiling visual scripts",
+            Step::Reading => "Reading the game's files",
+            Step::Sheets => "Packing sprites' images into sheets",
+            Step::Packing => "Packing the game's files",
+            Step::Writing => "Writing the game's folder",
+            Step::Building => "Building the game's player",
         }
     }
 
-    if platform == Platform::Linux {
-        linux_files(&out, &name, &project)?;
+    /// Whether an export stops cleanly in this step: every one but writing the game's folder, which
+    /// would leave part of a game behind.
+    pub fn can_stop(self) -> bool {
+        self != Step::Writing
+    }
+}
+
+/// How far an export has got: its step, the parts of the step done and in all (0 in all while that
+/// is not known), and what it works on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub step: Step,
+    pub done: usize,
+    pub total: usize,
+    pub doing: String,
+}
+
+/// What a finished export answers: what `project.export` returns, and what it says in the console.
+#[derive(Clone, Debug)]
+pub struct Finished {
+    pub result: Value,
+    pub lines: Vec<crate::ConsoleLine>,
+}
+
+impl Finished {
+    /// Writes what the export says (where the game went, and anything to know) in the console.
+    pub fn tell(&self, session: &mut Session) {
+        for line in &self.lines {
+            session.push_line(line.clone());
+        }
+    }
+}
+
+/// An export's way to say how far it is, and to see whether it was asked to stop.
+struct Steps<'a> {
+    report: &'a mut dyn FnMut(&Progress),
+    stop: &'a AtomicBool,
+}
+
+impl Steps<'_> {
+    fn at(&mut self, step: Step, done: usize, total: usize, doing: &str) {
+        (self.report)(&Progress { step, done, total, doing: doing.to_owned() });
     }
 
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Refuses to go on once the export was asked to stop.
+    fn go_on(&self) -> Result<(), CommandError> {
+        if self.stopped() { Err(stopped()) } else { Ok(()) }
+    }
+}
+
+/// What an export answers when it was stopped.
+fn stopped() -> CommandError {
+    CommandError::Said(crate::msg!("the export was stopped"))
+}
+
+/// Writes the export [`prepare`] settled, telling `report` how far it has got step by step, and
+/// answers what `project.export` returns. Setting `stop` stops it before its next file, or at once
+/// while the native player builds, and it answers that it was stopped; once it writes the game's
+/// folder it finishes that first ([`Step::can_stop`]). Nothing is in the game's folder before that,
+/// though a native player's workspace (in the project's `.build`) is kept for the next build.
+pub fn run(job: &Job, report: &mut dyn FnMut(&Progress), stop: &AtomicBool) -> Result<Finished, CommandError> {
+    let mut steps = Steps { report, stop };
+    let (project, out, name) = (job.project.as_path(), job.out.as_path(), job.name.as_str());
+    steps.at(Step::Gathering, 0, 0, "");
+    let choice = scene_choice(project);
+    let GameFiles { used: files, left, .. } = game_files(project, &choice)?;
+    steps.go_on()?;
+    // Compile every visual script first, so a broken one stops the export before anything is written.
+    let visual: Vec<&PathBuf> = files.iter().filter(|f| f.extension().is_some_and(|e| e == bayleaf_script::VISUAL_EXTENSION)).collect();
+    let mut compiled = Vec::new();
+    for (n, relative) in visual.iter().enumerate() {
+        steps.at(Step::Compiling, n, visual.len(), &slashed(relative));
+        steps.go_on()?;
+        let bytes = bayleaf_script::module_bytes(&project.join(relative))
+            .map_err(|e| CommandError::Said(crate::msg!("{relative} does not compile: {e}", relative = relative.display(), e = e)))?;
+        compiled.push(((*relative).clone(), bytes));
+    }
+
+    // The game's files in packs: beside the program, or (native mode) built into it, where the
+    // modules of the scripts built in are not needed. The web takes one pack.
+    let natives = crate::native_export::sources(project, &files);
+    let native = matches!(job.target, Target::Native { .. });
+    let left_out: Vec<PathBuf> = if native { natives.iter().map(|s| PathBuf::from(&s.module)).collect() } else { Vec::new() };
+    let packed = packed_files(project, &files, &compiled, (job.platform, job.mode, &choice.start), &left_out, &mut steps)?;
+    let (base, named) = if job.platform == Platform::Web { (packed, Vec::new()) } else { split_packs(project, packed)? };
+    let total = base.len() + named.iter().map(|(_, f)| f.len()).sum::<usize>();
+    let game = pack_step(&mut steps, &base, 0, total, crate::pack::PACK_FILE)?;
+    let mut named_bytes = Vec::new();
+    let mut offset = base.len();
+    for (pack_name, pack_files) in &named {
+        let file = format!("{pack_name}.{}", crate::pack::PACK_EXTENSION);
+        let bytes = pack_step(&mut steps, pack_files, offset, total, &file)?;
+        offset += pack_files.len();
+        named_bytes.push((file, bytes));
+    }
+    steps.go_on()?;
+
+    let mut lines = Vec::new();
+    let mut pending = None;
+    let program = out.join(format!("{name}{}", if job.platform == Platform::Windows { ".exe" } else { "" }));
+    let program = match &job.target {
+        Target::Web { player } => {
+            steps.at(Step::Writing, 0, 0, "");
+            let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot write {what}: {e}", what = what.display(), e = e));
+            std::fs::create_dir_all(out).map_err(|e| failed(out, e))?;
+            let page = out.join("index.html");
+            std::fs::write(&page, crate::web_export::index_html(name)).map_err(|e| failed(&page, e))?;
+            // The player with what wasm-bindgen wrote beside it (its `snippets` folder).
+            crate::web_export::copy_player(player, out).map_err(CommandError::Failed)?;
+            let pack = out.join(crate::web_export::PACK_FILE);
+            std::fs::write(&pack, &game).map_err(|e| failed(&pack, e))?;
+            page
+        }
+        Target::Player { program: player, icon } => {
+            steps.at(Step::Writing, 0, 0, "");
+            write_folder(out, &named_bytes)?;
+            std::fs::copy(player, &program).map_err(|e| CommandError::Said(crate::msg!("cannot write {program}: {e}", program = program.display(), e = e)))?;
+            if job.platform == Platform::Windows
+                && let Some(note) = give_icon(icon.as_deref(), &program)?
+            {
+                lines.push(crate::ConsoleLine { level: crate::Level::Info, text: note, message: None });
+            }
+            let pack = out.join(crate::pack::PACK_FILE);
+            std::fs::write(&pack, &game).map_err(|e| CommandError::Said(crate::msg!("cannot write {pack}: {e}", pack = pack.display(), e = e)))?;
+            program
+        }
+        Target::Native { engine, folder, icon, modules } => {
+            // The workspace that builds the player with the game's Rust scripts in.
+            steps.at(Step::Writing, 0, 0, "");
+            // The program's icon: the game's, else the engine's logo.
+            let icon = icon.as_deref().and_then(image_icon_data).or_else(|| image_icon_data(&engine.join("assets").join("brand").join("bayleaf-logo.png")));
+            let plan = crate::native_export::prepare(engine, project, &natives, modules, folder, &program, &game).map_err(CommandError::Failed)?;
+            crate::native_export::set_icon(folder, icon.as_deref()).map_err(CommandError::Failed)?;
+            let built = if job.wait {
+                let stop = steps.stop;
+                steps.at(Step::Building, 0, 0, "");
+                match crate::native_export::compile(&plan, &mut |now| steps.at(Step::Building, now.done, now.total, &now.doing), stop) {
+                    Ok(built) => Some(built),
+                    Err(_) if stop.load(Ordering::Relaxed) => return Err(stopped()),
+                    Err(why) => return Err(CommandError::Failed(why)),
+                }
+            } else {
+                None
+            };
+            steps.at(Step::Writing, 0, 0, "");
+            write_folder(out, &named_bytes)?;
+            match built {
+                Some(built) => {
+                    std::fs::copy(&built, &program).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", program.display())))?;
+                }
+                None => pending = Some(plan),
+            }
+            program
+        }
+    };
+    if job.platform == Platform::Linux {
+        linux_files(out, name, project)?;
+    }
+
+    let bytes = folder_size(out);
     let shown = |list: &[PathBuf]| list.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
-    session.say(
-        crate::Level::Info,
-        crate::msg!(
-            "Exported {name} to {out}: {files} files, {compiled} visual scripts compiled.",
-            name = name,
-            out = out.display(),
-            files = files.len(),
-            compiled = compiled.len()
-        ),
+    let compiled_shown = shown(&compiled.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>());
+    if job.platform == Platform::Web {
+        let text = format!("Exported {name} for the web to {}: {} files, {} visual scripts compiled.", out.display(), files.len(), compiled.len());
+        lines.push(crate::ConsoleLine { level: crate::Level::Info, text, message: None });
+        return Ok(Finished {
+            result: json!({
+                "path": out,
+                "program": program,
+                "files": files.len(),
+                "compiled": compiled_shown,
+                "skipped": shown(&left),
+                "native": Vec::<String>::new(),
+                "build": Value::Null,
+                "bytes": bytes,
+            }),
+            lines,
+        });
+    }
+    // Every pack, largest first.
+    let mut packs_report = vec![pack_report(crate::packs::BASE, crate::pack::PACK_FILE, game.len(), &base)];
+    for ((pack_name, pack_files), (file, packed)) in named.iter().zip(&named_bytes) {
+        packs_report.push(pack_report(pack_name, &format!("{}/{file}", crate::pack::PACKS_FOLDER), packed.len(), pack_files));
+    }
+    packs_report.sort_by(|a, b| b["bytes"].as_u64().cmp(&a["bytes"].as_u64()));
+    let said = crate::msg!(
+        "Exported {name} to {out}: {files} files, {compiled} visual scripts compiled.",
+        name = name,
+        out = out.display(),
+        files = files.len(),
+        compiled = compiled.len()
     );
-    Ok(json!({
-        "path": out,
-        "program": program,
-        "files": files.len(),
-        "compiled": shown(&compiled.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>()),
-        "skipped": shown(&left),
-        "native": if mode == ScriptMode::Native { natives.iter().map(|s| s.module.clone()).collect::<Vec<_>>() } else { Vec::new() },
-        "build": pending,
-        "packs": packs_report,
-    }))
+    lines.push(crate::ConsoleLine { level: crate::Level::Info, text: said.to_string(), message: Some(said) });
+    Ok(Finished {
+        result: json!({
+            "path": out,
+            "program": program,
+            "files": files.len(),
+            "compiled": compiled_shown,
+            "skipped": shown(&left),
+            "native": if native { natives.iter().map(|s| s.module.clone()).collect::<Vec<_>>() } else { Vec::new() },
+            "build": pending,
+            "packs": packs_report,
+            "bytes": bytes,
+        }),
+        lines,
+    })
+}
+
+/// Packs `files`, reporting them as files `offset..` of the `total` the export packs, unless it is
+/// asked to stop.
+fn pack_step(steps: &mut Steps<'_>, files: &[(String, Vec<u8>)], offset: usize, total: usize, file: &str) -> Result<Vec<u8>, CommandError> {
+    let packed = crate::pack::pack_reporting(files, &mut |n| {
+        steps.at(Step::Packing, offset + n, total, file);
+        !steps.stopped()
+    });
+    packed.ok_or_else(stopped)
+}
+
+/// Makes the game's folder `out` and writes the named packs (file name and bytes) in its packs folder.
+fn write_folder(out: &Path, named: &[(String, Vec<u8>)]) -> Result<(), CommandError> {
+    std::fs::create_dir_all(out).map_err(|e| CommandError::Said(crate::msg!("cannot make {out}: {e}", out = out.display(), e = e)))?;
+    if named.is_empty() {
+        return Ok(());
+    }
+    let folder = out.join(crate::pack::PACKS_FOLDER);
+    std::fs::create_dir_all(&folder).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = folder.display(), e = e)))?;
+    for (file, bytes) in named {
+        let path = folder.join(file);
+        std::fs::write(&path, bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+    }
+    Ok(())
+}
+
+/// The bytes of every file under `dir`.
+fn folder_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            match entry.metadata() {
+                Ok(meta) if meta.is_dir() => pending.push(entry.path()),
+                Ok(meta) => total += meta.len(),
+                Err(_) => {}
+            }
+        }
+    }
+    total
 }
 
 /// Files of the game with their bytes, by their path relative to it.
@@ -433,19 +687,23 @@ fn pack_report(name: &str, file: &str, bytes: usize, files: &[(String, Vec<u8>)]
 /// The game's files for its pack: visual scripts compiled, the project file saying how scripts run
 /// on the platform and which scene the game starts with (`how`: the platform, the mode and the
 /// start scene), the modules in `left_out` (scripts built into a native player) left out, and
-/// sprites' images packed into sheets (`crate::sheets`).
+/// sprites' images packed into sheets (`crate::sheets`), telling `steps` how far it is.
 fn packed_files(
     project: &Path,
     files: &[PathBuf],
     compiled: &[(PathBuf, Vec<u8>)],
     how: (Platform, ScriptMode, &str),
     left_out: &[PathBuf],
+    steps: &mut Steps<'_>,
 ) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
     let (platform, mode, start) = how;
-    let mut packed = Vec::with_capacity(files.len());
-    for relative in files.iter().filter(|f| !left_out.contains(f)) {
+    let reading: Vec<&PathBuf> = files.iter().filter(|f| !left_out.contains(f)).collect();
+    let mut packed = Vec::with_capacity(reading.len());
+    for (n, relative) in reading.iter().enumerate() {
+        steps.at(Step::Reading, n, reading.len(), &slashed(relative));
+        steps.go_on()?;
         let full = project.join(relative);
-        let mut bytes = match compiled.iter().find(|(f, _)| f == relative) {
+        let mut bytes = match compiled.iter().find(|(f, _)| f == *relative) {
             Some((_, bytes)) => bytes.clone(),
             None => std::fs::read(&full).map_err(|e| CommandError::Said(crate::msg!("cannot read {full}: {e}", full = full.display(), e = e)))?,
         };
@@ -457,52 +715,10 @@ fn packed_files(
         packed.push((relative.to_string_lossy().replace('\\', "/"), bytes));
     }
     // Sprites' images into sheets, so the game draws many sprites from one image.
+    steps.at(Step::Sheets, 0, 0, "");
+    steps.go_on()?;
     crate::sheets::pack_sprite_images(&mut packed);
     Ok(packed)
-}
-
-/// What a web export writes from.
-struct WebExport<'a> {
-    out: &'a Path,
-    name: &'a str,
-    project: &'a Path,
-    files: &'a [PathBuf],
-    left: &'a [PathBuf],
-    compiled: &'a [(PathBuf, Vec<u8>)],
-    mode: ScriptMode,
-    /// The scene the game starts with.
-    start: &'a str,
-    player: Option<&'a Path>,
-}
-
-/// Writes a game for the web: `index.html`, the web player and the game's files in one pack.
-fn export_web(session: &mut Session, web: &WebExport<'_>) -> Result<Value, CommandError> {
-    let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot write {what}: {e}", what = what.display(), e = e));
-    let folder = crate::web_export::player_folder(web.player).ok_or_else(|| CommandError::Failed(WEB_PLAYER_MISSING.to_owned()))?;
-    let folder = session.allowed(&folder, Access::Read)?;
-    let packed = packed_files(web.project, web.files, web.compiled, (Platform::Web, web.mode, web.start), &[])?;
-    std::fs::create_dir_all(web.out).map_err(|e| failed(web.out, e))?;
-    let page = web.out.join("index.html");
-    std::fs::write(&page, crate::web_export::index_html(web.name)).map_err(|e| failed(&page, e))?;
-    // The player with what wasm-bindgen wrote beside it (its `snippets` folder).
-    crate::web_export::copy_player(&folder, web.out).map_err(CommandError::Failed)?;
-    let pack = web.out.join(crate::web_export::PACK_FILE);
-    std::fs::write(&pack, crate::pack::pack(&packed)).map_err(|e| failed(&pack, e))?;
-
-    let shown = |list: &[PathBuf]| list.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
-    session.log(
-        crate::Level::Info,
-        format!("Exported {} for the web to {}: {} files, {} visual scripts compiled.", web.name, web.out.display(), web.files.len(), web.compiled.len()),
-    );
-    Ok(json!({
-        "path": web.out,
-        "program": page,
-        "files": web.files.len(),
-        "compiled": shown(&web.compiled.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>()),
-        "skipped": shown(web.left),
-        "native": Vec::<String>::new(),
-        "build": Value::Null,
-    }))
 }
 
 /// Why a web export cannot start without the web player.
@@ -912,11 +1128,13 @@ fn linux_files(out: &Path, name: &str, project: &Path) -> Result<(), CommandErro
 /// The game's icon (Project Settings > Game > Icon) as a Windows program icon, if it names an image
 /// that reads.
 fn game_icon_data(session: &Session, project: &Path) -> Option<Vec<u8>> {
+    image_icon_data(&game_icon_path(session, project)?)
+}
+
+/// The image Project Settings > Game > Icon names, if it names one.
+fn game_icon_path(session: &Session, project: &Path) -> Option<PathBuf> {
     let icon = crate::project_cmds::settings_of(session).game.icon;
-    if icon.is_empty() {
-        return None;
-    }
-    image_icon_data(&project.join(icon))
+    (!icon.is_empty()).then(|| project.join(icon))
 }
 
 /// The image at `path` as a Windows program icon, if it reads.
@@ -925,23 +1143,20 @@ fn image_icon_data(path: &Path) -> Option<Vec<u8>> {
     Some(bayleaf_core::program_icon::icon_data(&image.rgba, image.width as usize, image.height as usize))
 }
 
-/// Writes the game's icon over the player's in the Windows program at `program`, when the game has
-/// one; says so in the console when the player carries no icon to replace.
-fn give_icon(session: &mut Session, project: &Path, program: &Path) -> Result<(), CommandError> {
-    let Some(icon) = game_icon_data(session, project) else { return Ok(()) };
+/// Writes the game's icon (the image `icon`, when it reads) over the player's in the Windows
+/// program at `program`; answers a line for the console when the player carries no icon to replace.
+fn give_icon(icon: Option<&Path>, program: &Path) -> Result<Option<String>, CommandError> {
+    let Some(icon) = icon.and_then(image_icon_data) else { return Ok(None) };
     let failed = |e: std::io::Error| CommandError::Said(crate::msg!("cannot write the icon into {program}: {e}", program = program.display(), e = e));
     let mut bytes = std::fs::read(program).map_err(failed)?;
     if bayleaf_core::program_icon::replace(&mut bytes, &icon) {
-        std::fs::write(program, bytes).map_err(failed)
+        std::fs::write(program, bytes).map_err(failed)?;
+        Ok(None)
     } else {
-        session.log(
-            crate::Level::Info,
-            format!(
-                "{} keeps the player's own icon: the player carries no icon to replace (it was built before players had one, or not with the Microsoft linker); build it again ({BUILD_PLAYER}).",
-                program.display()
-            ),
-        );
-        Ok(())
+        Ok(Some(format!(
+            "{} keeps the player's own icon: the player carries no icon to replace (it was built before players had one, or not with the Microsoft linker); build it again ({BUILD_PLAYER}).",
+            program.display()
+        )))
     }
 }
 

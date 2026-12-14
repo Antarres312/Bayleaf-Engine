@@ -1,8 +1,8 @@
 //! Project Settings: what applies to the whole project, such as the modules it uses, physics, the
 //! project's Input Map, how shadows are drawn, what files brought in start with and the editor's
 //! preferences for it. Reads the settings
-//! once per project and changes them only through `project.settings.set` (the modules through
-//! `project.modules.set`).
+//! once per project and changes them only through `project.settings.set`. Its Modules page says
+//! which modules are on and opens the Modules window (`modules_window`), which changes them.
 
 use crate::i18n::tl;
 use bayleaf_engine::project_cmds::{MAX_SHADOW_DISTANCE, PhysicsPrecision, PhysicsSettings, ProjectSettings, SHADOW_RESOLUTIONS, settings_of};
@@ -97,7 +97,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let images = editor.project.image_files();
     let gpu_samples = editor.gpu_samples.clone();
     let mut edit = None;
-    let mut modules = None;
+    let mut open_modules = false;
     let mut category = editor.project_settings.category;
     let mut personalization = editor.personalization;
     let mut pack_changes = Vec::new();
@@ -127,8 +127,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 crate::personalization::section(ui, t, &mut personalization);
                 ui.add_space(theme::GAP);
             }
+            // The Modules window opens outside a project too, to read what each module adds.
+            if category == Category::Modules {
+                open_modules = modules_section(ui, t, &editor.session);
+            }
             ui.add_enabled_ui(project.is_some(), |ui| match category {
-                Category::Modules => modules = modules_section(ui, t, &editor.session),
+                Category::Modules => {}
                 Category::Physics => physics_section(ui, t, &mut settings),
                 Category::Layers => layers_section(ui, t, &mut settings),
                 Category::Input => edit = input_section(ui, t, &input_files, &mut settings),
@@ -153,8 +157,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
     }
     crate::packs_view::apply(editor, pack_changes);
-    if let Some(on) = modules {
-        editor.dispatch("project.modules.set", &json!({ "modules": on }), None);
+    if open_modules {
+        editor.open_modules_window();
     }
     if let Some(relative) = edit {
         let path = editor.session.script_dir().join(relative);
@@ -162,57 +166,23 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
 }
 
-/// The modules the project uses, each with what it adds; returns the new list when one is turned on
-/// or off. A module others need stays on while they are; one turned on brings what it needs.
-fn modules_section(ui: &mut egui::Ui, t: &theme::Tokens, session: &bayleaf_engine::Session) -> Option<Vec<&'static str>> {
-    use bayleaf_engine::modules::{MODULES, is_on, objects_using_module};
-    let on: Vec<&'static str> = MODULES.iter().filter(|m| is_on(session, m.id)).map(|m| m.id).collect();
-    let mut changed = None;
-    theme::headed(t, "Modules").about(tl("A module that is off leaves Add Component, the node menu and play mode. What scenes keep of it stays as written and comes back when it is on again.")).show(ui, |ui| {
-        ui.add_space(theme::GAP);
-        for module in MODULES {
-            let mut checked = on.contains(&module.id);
-            let needed_by: Vec<&str> = MODULES.iter().filter(|m| on.contains(&m.id) && m.needs.contains(&module.id)).map(|m| tl(m.name)).collect();
-            let missing: Vec<&str> = module.needs.iter().filter(|n| !on.contains(n)).filter_map(|n| bayleaf_engine::modules::module(n)).map(|m| tl(m.name)).collect();
-            let locked = checked && !needed_by.is_empty();
-            let response = ui
-                .horizontal(|ui| {
-                    let response = ui.add_enabled(!locked, egui::Checkbox::new(&mut checked, tl(module.name)));
-                    crate::hint::info(ui, tl(module.name), tl(module.description));
-                    response
-                })
-                .inner;
-            let response = if !needed_by.is_empty() {
-                response.on_disabled_hover_text(crate::i18n::tf("Needed by {modules}", &[("modules", &needed_by.join(", "))]))
-            } else if !missing.is_empty() {
-                // Turning it on brings what it needs (project.modules.set adds them).
-                response.on_hover_text(crate::i18n::tf("Also turns on {modules}, which it needs", &[("modules", &missing.join(", "))]))
-            } else {
-                response
-            };
-            if response.changed() {
-                let list: Vec<&'static str> = MODULES.iter().filter(|m| if m.id == module.id { checked } else { on.contains(&m.id) }).map(|m| m.id).collect();
-                changed = Some(list);
-            }
-            let note = |ui: &mut egui::Ui, text: &str, color: egui::Color32| {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(color)).wrap());
-                });
-            };
-            if !module.built {
-                note(ui, tl("This build of the editor does not have it, so it does nothing here."), t.warning);
-            }
-            if !checked {
-                let objects = objects_using_module(session, module.id);
-                if objects > 0 {
-                    note(ui, &crate::i18n::tn(objects as u64, "1 object in this scene uses it; kept as written.", "{n} objects in this scene use it; kept as written."), t.warning);
-                }
-            }
-            ui.add_space(4.0);
-        }
-    });
-    changed
+/// Which modules the project uses, in a line, and the button that opens the Modules window, where
+/// they are turned on and off. Returns whether it was pressed.
+fn modules_section(ui: &mut egui::Ui, t: &theme::Tokens, session: &bayleaf_engine::Session) -> bool {
+    use bayleaf_engine::modules::{MODULES, is_on};
+    let on: Vec<&str> = MODULES.iter().filter(|m| is_on(session, m.id)).map(|m| tl(m.name)).collect();
+    theme::headed(t, "Modules")
+        .about(tl("A module that is off leaves Add Component, the node menu and play mode. What scenes keep of it stays as written and comes back when it is on again."))
+        .show(ui, |ui| {
+            ui.add_space(theme::GAP);
+            let count = crate::i18n::tf("{on} of {total} on", &[("on", &on.len().to_string()), ("total", &MODULES.len().to_string())]);
+            ui.label(egui::RichText::new(count).strong());
+            let names = if on.is_empty() { tl("No modules").to_owned() } else { on.join(", ") };
+            ui.add(egui::Label::new(egui::RichText::new(names).color(t.text_muted)).wrap());
+            ui.add_space(theme::GAP * 2.0);
+            ui.button(tl("Open Modules…")).on_hover_text(tl("Turn modules on and off, and see what each one adds and needs")).clicked()
+        })
+        .inner
 }
 
 /// Physics in play mode: on or off, gravity, and how precisely positions count.
