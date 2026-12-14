@@ -9,7 +9,7 @@
     "style": { "width": "100%", "height": "100%", "alignItems": "center", "gap": " 16px ", "padding": "8px 16px", "background": "#202020c0", "gap": "12px" },
     "children": [
       { "kind": "text", "name": "Title", "text": "Tab\there \"quoted\" back\\slash \u0001 😀 é 🌿\nnew line", "style": { "fontSize": "40px", "textAlign": "center", "color": "#ffffff" } },
-      { "kind": "image", "name": "Logo", "image": "assets/Logo.PNG", "style": { "maxWidth": "400px", "minHeight": "0px" } },
+      { "kind": "image", "name": "Logo", "image": "assets/Logo.PNG", "style": { "maxWidth": "400px", "minHeight": "0px", "slices": "6px 8px" } },
       { "kind": "button", "name": "Start", "text": "Start", "onClick": "startGame", "classes": ["big"] },
       { "kind": "toggle", "name": "Sound", "text": "Sound", "value": 1 },
       { "kind": "slider", "name": "Volume", "value": 0.5, "min": -1e-7, "max": 1e20 },

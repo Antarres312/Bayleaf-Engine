@@ -379,3 +379,46 @@ fn wrapped_text_in_a_fixed_size_box_keeps_the_height_of_its_lines() {
     tall_enough(&all, "Label");
     assert!(placed(&all, "Label").rect.bottom() <= placed(&all, "Under").rect.y + 0.01, "the row is as tall as its wrapped text");
 }
+
+#[test]
+fn an_image_cut_in_nine_keeps_its_corners_stretches_the_rest_and_shrinks_borders_wider_than_the_box() {
+    let rect = Rect { x: 10.0, y: 20.0, w: 200.0, h: 100.0 };
+    let parts = nine_slices(rect, [32.0, 32.0], [8.0; 4], [16.0; 4]);
+    assert_eq!(parts.len(), 9);
+    let (corner, shows) = parts[0];
+    assert_eq!((corner.w, corner.h), (16.0, 16.0), "a corner is drawn its size however big the box is");
+    assert_eq!((shows.w, shows.h), (0.25, 0.25), "and shows the image's corner, 8 of its 32 pixels");
+    let (middle, shows) = parts[4];
+    assert!(middle.w > 100.0 && shows.w == 0.5, "the middle stretches: {middle:?} {shows:?}");
+    let covered: f32 = parts.iter().map(|(r, _)| r.w * r.h).sum();
+    assert!((covered - rect.w * rect.h).abs() < 1e-3, "the parts fill the box without overlap");
+    // Drawn borders wider than the box shrink alike, leaving no middle column.
+    let narrow = nine_slices(Rect { w: 20.0, ..rect }, [32.0, 32.0], [8.0; 4], [16.0; 4]);
+    assert!(narrow.iter().all(|(r, _)| r.w <= 10.0 + 1e-4), "{narrow:?}");
+    assert_eq!(narrow.len(), 6, "two columns of three");
+    assert_eq!(nine_slices(rect, [32.0, 32.0], [0.0; 4], [0.0; 4]), [(rect, Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })], "no slices: the image whole");
+
+    // The style property reads as padding does, and the layout scales how wide it is drawn.
+    let mut image = element(Kind::Image, "Frame", &[("slices", "8px 4px"), ("width", "100px"), ("height", "50px")]);
+    image.image = "frame.png".to_owned();
+    let all = layout(&image, &[], [800.0, 600.0], 2.0, &Monospace);
+    let style = &placed(&all, "Frame").style;
+    assert_eq!((style.slices, style.slice_size), ([8.0, 4.0, 8.0, 4.0], [16.0, 8.0, 16.0, 8.0]), "image pixels kept, drawn size scaled");
+    assert!(crate::style::check_property("slices", "-1px").is_err() && crate::style::check_property("slices", "1px 2px 3px").is_err());
+}
+
+#[test]
+fn a_layout_or_style_using_slices_is_written_as_version_3_and_older_ones_keep_theirs() {
+    let mut layout = Layout::starter();
+    layout.version = 1;
+    assert!(layout.to_text().contains("\"version\": 1"), "nothing new in it");
+    layout.root.children[1].style.insert("slices".to_owned(), "6px".to_owned());
+    let written = Layout::from_text(&layout.to_text()).unwrap();
+    assert_eq!(written.version, 3, "an editor that cannot cut images says the file is newer");
+    let mut sheet: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 2, "rules": [{"kind": "image", "set": {"slices": "4px"}}]}"#).unwrap();
+    assert!(sheet.validate().is_ok());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 3);
+    sheet.rules.clear();
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 2);
+}

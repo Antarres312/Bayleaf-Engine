@@ -616,8 +616,11 @@ What a larger 3D scene needs to stay fast and look finished.
   scene unit there; the corners keep that size however the sprite is sized or scaled, and the edges
   and middle stretch between them, or with Tile repeat at their own size. Borders wider than the
   sprite shrink alike. The 2D path cuts the image in the sprite shader, so a cut sprite is still one
-  quad and draws in the same call as other sprites of its image. Still to come: game interfaces'
-  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.
+  quad and draws in the same call as other sprites of its image. Game interfaces' images cut in
+  nine too (interface format 3): the `slices` style property gives an image's borders in its own
+  pixels (one, two or four, as `padding`), drawn that many interface pixels wide and scaled with
+  the layout; borders wider than the box shrink alike, and a file using it is written as version
+  3. Still to come: a Scene view handle for a sprite's borders.
   Shadows from 2D shapes: a Shadow Caster 2D (part of 2D Lights) makes its object's Collider 2D
   shape, else its Sprite's rectangle, stop the light of point and spot Lights 2D whose Shadows are
   Hard or Soft (scene format 57). The outlines' edges go to the sprite shader with the frame (at
