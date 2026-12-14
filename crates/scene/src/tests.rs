@@ -595,6 +595,7 @@ fn rewrite(path: &std::path::Path) -> Option<String> {
         "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),
         "btext" => crate::text::TextTable::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
         "btileset" => crate::tiles::TileSet::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
+        "bsave" => std::fs::read_to_string(path).ok().and_then(|t| crate::save_game::SaveGame::from_text(&t).ok()).map_or_else(refused, |s| s.to_text()),
         "btimeline" => std::fs::read_to_string(path)
             .ok()
             .and_then(|t| crate::timeline::Timeline::from_json(&t).ok())

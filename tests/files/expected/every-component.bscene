@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 62,
+  "version": 64,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -690,6 +690,19 @@
             1.0
           ],
           "startSize": 0.20000000298023224
+        },
+        "savedObject": {
+          "allComponents": false,
+          "allProperties": false,
+          "components": [
+            "transform",
+            "rigidBody"
+          ],
+          "properties": [
+            "health"
+          ],
+          "spawned": false,
+          "staysRemoved": true
         },
         "spline": {
           "closed": true,

@@ -92,6 +92,7 @@
         "navigationAgent": {"speed": 4, "acceleration": 10, "radius": 0.5, "stoppingDistance": 0.2, "avoidOthers": false, "faceMovement": true},
         "navigationLink": {"kind": "door", "end": [0, 0.5, -3], "bothWays": false, "open": true},
         "navigationObstacle": {"shape": "round", "size": [1.5, 2, 1.5], "cutPaths": false},
+        "savedObject": {"allComponents": false, "components": ["transform", "rigidBody"], "allProperties": false, "properties": ["health"], "spawned": false, "staysRemoved": true},
         "spline": {"points": [{"position": [0, 0, 0], "in": [-1, 0, 0], "out": [1, 0.5, 0], "mode": "free", "roll": 15}, {"position": [4, 1e-7, -2.5], "in": [0, 0, 1], "out": [0, 0, -1], "mode": "corner"}], "closed": true},
         "followSpline": {"spline": "Effects", "speed": -3.5, "start": 2, "repeat": "backAndForth", "facing": "flat"},
         "spreadAlongSpline": {"spline": "", "model": "models/post.glb", "prefab": "prefabs/door.bprefab", "color": [1, 0.5, 0, 1], "spacing": 0.5, "start": 1, "align": false, "scale": 2},

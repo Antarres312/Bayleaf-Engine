@@ -1627,7 +1627,7 @@ impl SceneComponent for Scripts {
             if script.module.is_empty() || script.module.contains('\0') {
                 return Err("a script needs a module path without NUL characters".to_owned());
             }
-            if script.properties.values().any(|v| !PropertyType::ALL.iter().any(|ty| PropertyShape::all().any(|shape| v.fits_shape(*ty, shape)))) {
+            if !script.properties.values().all(fits_some_property) {
                 return Err(format!(
                     "a script property must be a finite number, true or false, three finite numbers, text up to 1024 bytes, or a list or map of at most {MAX_PROPERTY_ITEMS} of one of them"
                 ));
@@ -1635,6 +1635,11 @@ impl SceneComponent for Scripts {
         }
         Ok(())
     }
+}
+
+/// Whether a script property's value fits some type and shape a script may declare.
+pub fn fits_some_property(value: &PropertyValue) -> bool {
+    PropertyType::ALL.iter().any(|ty| PropertyShape::all().any(|shape| value.fits_shape(*ty, shape)))
 }
 
 fn finite<'a>(what: &str, mut values: impl Iterator<Item = &'a f32>) -> Result<(), String> {
@@ -3342,6 +3347,85 @@ impl SceneComponent for BehaviourTree {
         file_field("tree", &self.tree, &["bbehaviour"])?;
         if !(self.rate.is_finite() && (0.0..=MAX_TREE_RATE).contains(&self.rate)) {
             return Err(format!("rate must be from 0 (every step) to {MAX_TREE_RATE} ticks a second"));
+        }
+        Ok(())
+    }
+}
+
+/// Most components and script properties a Saved Object names.
+pub const MAX_SAVED_NAMES: usize = 256;
+
+/// Marks an object whose state save games keep (version 64): its components and its scripts'
+/// properties, all of them or those named, matched by the object's id when a save is loaded. A
+/// copy of a prefab placed while playing (spawned) that carries one is saved and placed again; one
+/// from the scene that was removed while playing stays removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedObject {
+    /// Every component is kept (but this one and the list of scripts); else only `components`.
+    pub all_components: bool,
+    /// The components kept when not all are, by name (`transform`, `rigidBody`).
+    pub components: Vec<String>,
+    /// Every property of the object's scripts is kept; else only `properties`.
+    pub all_properties: bool,
+    /// The script properties kept when not all are, by name, on whichever script has them.
+    pub properties: Vec<String>,
+    /// A copy of a prefab placed while playing is saved, and placed again when the save is loaded.
+    pub spawned: bool,
+    /// Removed while playing, it is removed again when the save is loaded.
+    pub stays_removed: bool,
+}
+
+impl Default for SavedObject {
+    fn default() -> Self {
+        Self { all_components: true, components: Vec::new(), all_properties: true, properties: Vec::new(), spawned: true, stays_removed: true }
+    }
+}
+
+impl SavedObject {
+    /// Whether a save keeps the component `name`: never this one or the list of scripts (whose
+    /// properties are kept on their own).
+    pub fn keeps_component(&self, name: &str) -> bool {
+        !matches!(name, SavedObject::NAME | Scripts::NAME) && (self.all_components || self.components.iter().any(|c| c == name))
+    }
+
+    /// Whether a save keeps a script property of this name.
+    pub fn keeps_property(&self, name: &str) -> bool {
+        self.all_properties || self.properties.iter().any(|p| p == name)
+    }
+}
+
+/// Whether `name` may name a script property: 1 to 64 bytes, without `:` or control characters.
+pub fn valid_property_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.contains(':') && !name.chars().any(char::is_control)
+}
+
+impl SceneComponent for SavedObject {
+    const NAME: &'static str = "savedObject";
+    const LABEL: &'static str = "Saved Object";
+    const MENU: &'static str = "Gameplay/Saved Object";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.components.len() > MAX_SAVED_NAMES || self.properties.len() > MAX_SAVED_NAMES {
+            return Err(format!("a Saved Object names at most {MAX_SAVED_NAMES} components and {MAX_SAVED_NAMES} properties"));
+        }
+        let registry = crate::registry::ComponentRegistry::builtin();
+        for (i, name) in self.components.iter().enumerate() {
+            if registry.find(name).is_none() || matches!(name.as_str(), SavedObject::NAME | Scripts::NAME) {
+                return Err(format!("{name:?} is not a component a save keeps"));
+            }
+            if self.components[..i].contains(name) {
+                return Err(format!("{name} is listed twice"));
+            }
+        }
+        for (i, name) in self.properties.iter().enumerate() {
+            if !valid_property_name(name) {
+                return Err(format!("{name:?} is not a property name: 1 to 64 bytes without : or control characters"));
+            }
+            if self.properties[..i].contains(name) {
+                return Err(format!("{name} is listed twice"));
+            }
         }
         Ok(())
     }

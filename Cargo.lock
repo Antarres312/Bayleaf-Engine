@@ -786,6 +786,7 @@ version = "0.4.0"
 dependencies = [
  "bayleaf-core",
  "bayleaf-ecs",
+ "chrono",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1071,6 +1072,15 @@ name = "cfg_aliases"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "clang-sys"
