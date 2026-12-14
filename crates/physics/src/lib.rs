@@ -395,7 +395,13 @@ macro_rules! on {
 
 impl Backend {
     /// The 3D world, if this build has it.
-    fn three(scene: &Scene, gravity: [f64; 3], precision: Precision, layers: LayerTable, shapes: (ColliderModels, HeightFields, Uprights, Surfaces)) -> Option<Self> {
+    fn three(
+        scene: &Scene,
+        gravity: [f64; 3],
+        precision: Precision,
+        layers: LayerTable,
+        shapes: (ColliderModels, HeightFields, Uprights, Surfaces),
+    ) -> Option<Self> {
         #[cfg(feature = "three")]
         return Some(match precision {
             Precision::Single => Backend::Single(Box::new(single::World::build(scene, gravity, layers, shapes))),

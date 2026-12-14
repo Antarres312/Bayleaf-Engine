@@ -510,7 +510,8 @@ fn snapping_passes_through_a_terrains_hole() {
     registry.execute(&mut session, "terrain.sculpt", &json!({"id": terrain, "tool": "cutHole", "points": [[0, 0]], "radius": 4, "strength": 1})).unwrap();
     let sampled = registry.execute(&mut session, "terrain.sample", &json!({"id": terrain, "points": [[20, 0]]})).unwrap();
     let ground = sampled["samples"][0]["y"].as_f64().unwrap();
-    let spline = json!({"points": [{"position": [0, 10, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}, {"position": [20, 10, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}]});
+    let spline =
+        json!({"points": [{"position": [0, 10, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}, {"position": [20, 10, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}]});
     let path = create(&registry, &mut session, json!({"name": "Path", "components": {"spline": spline}}));
 
     let snapped = registry.execute(&mut session, "spline.snap", &json!({"id": path})).unwrap();
