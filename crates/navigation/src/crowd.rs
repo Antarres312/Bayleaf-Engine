@@ -66,8 +66,10 @@ struct Crossing {
     from: DVec3,
     to: DVec3,
     kind: LinkKind,
-    /// The link it crosses.
+    /// The link it crosses (none when it steps from one area onto the next).
     via: Option<Link>,
+    /// The grid it lands on.
+    area: usize,
     /// 0 to 1 along it.
     done: f64,
     seconds: f64,
@@ -140,6 +142,10 @@ impl Agent {
         let open = |c: usize| c == here || Some(c) == end || !shut.contains(&c);
         let mut at = (here, self.position);
         for w in self.path.iter().skip(self.next) {
+            if w.area != g {
+                // On another area: its cells are not these.
+                return false;
+            }
             if w.link.is_some() {
                 // Past a link the way goes on from its far end.
                 let Some(c) = grid.nearest(w.position, grid.cell * 2.0 + grid.agent.radius) else { return false };
@@ -221,7 +227,7 @@ impl<K: Ord + Copy> Crowd<K> {
             // Mid-leap: the new way starts where it lands.
             return match path::find_path_avoiding(grids, c.to, to, links, obstacles) {
                 Some(found) => {
-                    agent.path = vec![Waypoint::on_ground(c.from), Waypoint { position: c.to, link: Some(c.kind), via: c.via }];
+                    agent.path = vec![Waypoint::on_ground(c.from, c.area), Waypoint { position: c.to, link: c.via.map(|l| l.kind), via: c.via, area: c.area }];
                     agent.path.extend(found.into_iter().skip(1));
                     agent.status = Status::Moving;
                     true
@@ -337,14 +343,17 @@ impl<K: Ord + Copy> Crowd<K> {
 /// corners it has reached, and starts across a link when the next corner is a link's far end (it
 /// has reached the link's start, the corner before).
 fn desired(agent: &mut Agent, grid: &NavGrid) -> DVec3 {
+    let area = agent.grid.map_or(0, |(g, _)| g);
     loop {
         let Some(corner) = agent.path.get(agent.next).copied() else {
             agent.status = Status::Arrived;
             return DVec3::ZERO;
         };
-        if let Some(kind) = corner.link {
+        // A link, or a step onto another area across the strip between their grounds (walked).
+        let crossing = corner.link.or((corner.area != area && agent.next > 0).then_some(LinkKind::Door));
+        if let Some(kind) = crossing {
             let seconds = (agent.position.distance(corner.position) / agent.params.speed).max(0.3);
-            agent.crossing = Some(Crossing { from: agent.position, to: corner.position, kind, via: corner.via, done: 0.0, seconds });
+            agent.crossing = Some(Crossing { from: agent.position, to: corner.position, kind, via: corner.via, area: corner.area, done: 0.0, seconds });
             return DVec3::ZERO;
         }
         let last = agent.next + 1 == agent.path.len();
@@ -496,7 +505,7 @@ fn cross(agent: &mut Agent, grids: &[NavGrid], dt: f64) {
     if c.done >= 1.0 {
         agent.crossing = None;
         agent.next += 1;
-        agent.grid = path::grid_at(grids, c.to);
+        agent.grid = grids.get(c.area).and_then(|g| g.nearest(c.to, path::link_reach(g))).map(|cell| (c.area, cell)).or_else(|| path::grid_at(grids, c.to));
         if let Some((g, cell)) = agent.grid
             && let Some(grid) = grids.get(g)
         {

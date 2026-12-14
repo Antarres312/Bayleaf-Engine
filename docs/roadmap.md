@@ -493,8 +493,12 @@ What a larger 3D scene needs to stay fast and look finished.
   leaves its object's colliders out. An agent on a Character, a Character 2D or a dynamic body is
   moved by physics: the agent gives the velocity it wants, the Character walks at it (a body takes
   it across the ground, keeping its own speed up and down), the agent goes on each step from where
-  physics left the object, and it is carried across links. Still to come: paths across several
-  areas joined at their edges; 2D navigation for platformers (jumps between ledges).)
+  physics left the object, and it is carried across links. Paths go from one area onto another
+  where their edges meet (side by side or overlapping): a cell at the edge of its ground that faces
+  its box's side within the agent's radius is joined to the nearest cell of another area just past
+  that side, at a height the agent can step to, and agents walk across the strip between the two
+  grounds; links may join areas too. Still to come: 2D navigation for platformers (jumps between
+  ledges).)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
   (Done: convex hulls and exact meshes (scene format 38), height fields for terrain (the Terrain

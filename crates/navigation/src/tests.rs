@@ -580,3 +580,37 @@ fn an_agent_whose_body_something_else_moves_goes_on_from_where_the_body_is() {
     let (adrift, _) = run(false);
     assert!(adrift.distance(to) > body.distance(to) + 1.0, "untold, the agent goes on as if the body were where it put it: {adrift}");
 }
+
+#[test]
+fn a_path_goes_from_one_area_onto_the_next_where_their_edges_meet() {
+    // One floor, baked as two areas side by side (the second a little higher, a step up) and a
+    // third far off that meets neither.
+    let mut tris = floor_20();
+    tris.extend(block(DVec3::new(5.0, 0.1, 0.0), DVec3::new(5.0, 0.1, 10.0), 0.0));
+    let geometry = Geometry { triangles: tris, shapes: Vec::new() };
+    let west = bake(&settings(), DVec3::new(-10.0, -1.0, -10.0), DVec3::new(0.0, 5.0, 10.0), &geometry).unwrap();
+    let east = bake(&settings(), DVec3::new(0.0, -1.0, -10.0), DVec3::new(10.0, 5.0, 10.0), &geometry).unwrap();
+    let grids = [west, east];
+    let (from, to) = (DVec3::new(-6.0, 0.0, 2.0), DVec3::new(6.0, 0.2, -3.0));
+    let path = find_path(&grids, from, to, &[]).expect("across the edge between the areas");
+    assert_eq!(path.first().map(|w| w.area), Some(0));
+    assert_eq!(path.last().map(|w| w.area), Some(1));
+    assert!(path.iter().all(|w| w.link.is_none()), "stepping across is not a link");
+    assert!(length(&path) < from.distance(to) + 1.0, "about straight: {path:?}");
+    assert!(find_path(&grids[..1], from, to, &[]).is_none_or(|p| p.last().unwrap().position.distance(to) > 1.0), "one area alone does not reach");
+    // Areas whose edges do not meet are not joined.
+    let apart = bake(&settings(), DVec3::new(3.0, -1.0, -10.0), DVec3::new(10.0, 5.0, 10.0), &geometry).unwrap();
+    let gap = [grids[0].clone(), apart];
+    assert!(find_path(&gap, from, to, &[]).is_none(), "three units apart, the edges do not meet");
+
+    // An agent walks it from one area onto the other.
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, from);
+    assert!(crowd.move_to(1, to, &grids, &[]));
+    for _ in 0..(8 * 60) {
+        crowd.step(&grids, 1.0 / 60.0);
+    }
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    assert!(crowd.agents[&1].position.distance(to) < 0.3, "{}", crowd.agents[&1].position);
+}
