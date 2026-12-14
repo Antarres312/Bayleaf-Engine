@@ -584,7 +584,10 @@ What a larger 3D scene needs to stay fast and look finished.
   isometric ones; a group's Variants show now and then in place of a pattern's tile, by weight, the
   same at a cell each time it is painted (picked by a hash of its place); and a group Joins others
   whose tiles count as its own around it (grass running on into water, the water keeping its edge).
-  Still to come: staggered isometric maps; a layer's own draw depth apart from the map's.)
+  Staggered isometric maps (scene format 61): diamonds in rows half a cell apart, odd rows half a
+  cell right, so a map fills a rectangle; painting, joined groups (the isometric neighbours),
+  colliders, shadows and draw order work as on the isometric grid. Still to come: a layer's own
+  draw depth apart from the map's.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
   (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels

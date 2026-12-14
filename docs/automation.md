@@ -597,7 +597,9 @@ nothing, and only layers that collide make colliders; at most 262,144 cells in a
 older scene (formats 33 to 55, `cells` in place of `tileLayers`) opens with one layer, "Layer 1".
 `grid` is `square` (cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object),
 `isometric` (diamonds `cellSize` wide and tall; x goes up and right, y up and left, cell (0, 0)'s
-bottom corner on the object), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
+bottom corner on the object), `isometricStaggered` (the same diamonds in rows half a cell apart,
+odd rows shifted right by half a cell, so a rectangle of cells fills a rectangle; neighbours lie as
+on `isometric`, north up and left; scene format 61), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
 cell apart) or `hexFlatTop` (odd columns shifted up by half a cell; columns ¾ of a cell apart). On
 grids other than square a tile is as wide as the cell and stands on the bottom of the cell's box, so
 a tile taller than the cell reaches over the ones behind it. Without a tile set cells draw in the

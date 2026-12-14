@@ -889,6 +889,9 @@ pub enum TileGrid {
     Square,
     /// Diamonds: the square grid turned an eighth of a turn and squashed to the cell's height.
     Isometric,
+    /// Diamonds in rows half a cell apart, each odd row half a cell to the right, so the map
+    /// fills a rectangle (scene format 61).
+    IsometricStaggered,
     /// Hexagons with a corner up, in rows, each odd row half a cell to the right.
     HexPointyTop,
     /// Hexagons with a side up, in columns, each odd column half a cell up.
@@ -1086,7 +1089,7 @@ impl SceneComponent for TileMap {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "grid" { &["square", "isometric", "hexPointyTop", "hexFlatTop"] } else { &[] }
+        if field == "grid" { &["square", "isometric", "isometricStaggered", "hexPointyTop", "hexFlatTop"] } else { &[] }
     }
 }
 

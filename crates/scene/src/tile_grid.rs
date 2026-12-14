@@ -5,6 +5,10 @@
 //! - Isometric: diamonds as wide as w and as tall as h; cell (x, y)'s middle is at
 //!   ((x - y) w / 2, (x + y + 1) h / 2), so cell (0, 0)'s lowest corner is the origin, +x goes up
 //!   and right and +y up and left. Neighbours are those of the square grid.
+//! - Isometric, staggered: the same diamonds in rows half a cell tall apart, odd rows half a cell
+//!   to the right, so the cells of a rectangle of x and y fill a rectangle: cell (x, y)'s middle
+//!   is at ((x + odd(y) / 2 + 1/2) w, (y + 1) h / 2). Neighbours lie as on the isometric grid:
+//!   north is up and left, east up and right.
 //! - Hexagonal, pointy top: rows of hexagons w wide and h tall, each row 3/4 h above the one
 //!   below, odd rows half a cell to the right.
 //! - Hexagonal, flat top: columns of hexagons, each 3/4 w right of the one before, odd columns
@@ -29,6 +33,7 @@ pub fn centre(grid: TileGrid, size: [f32; 2], x: i32, y: i32) -> [f32; 2] {
     match grid {
         TileGrid::Square => [(fx + 0.5) * w, (fy + 0.5) * h],
         TileGrid::Isometric => [(fx - fy) * w * 0.5, (fx + fy + 1.0) * h * 0.5],
+        TileGrid::IsometricStaggered => [(fx + 0.5 * odd(y) + 0.5) * w, (fy + 1.0) * h * 0.5],
         TileGrid::HexPointyTop => [(fx + 0.5 * odd(y) + 0.5) * w, (fy * 0.75 + 0.5) * h],
         TileGrid::HexFlatTop => [(fx * 0.75 + 0.5) * w, (fy + 0.5 * odd(x) + 0.5) * h],
     }
@@ -40,7 +45,7 @@ pub fn outline(grid: TileGrid, size: [f32; 2], x: i32, y: i32) -> Vec<[f32; 2]> 
     let [w, h] = [size[0] * 0.5, size[1] * 0.5];
     let corners: &[[f32; 2]] = match grid {
         TileGrid::Square => &[[1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]],
-        TileGrid::Isometric => &[[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]],
+        TileGrid::Isometric | TileGrid::IsometricStaggered => &[[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]],
         TileGrid::HexPointyTop => &[[1.0, -0.5], [1.0, 0.5], [0.0, 1.0], [-1.0, 0.5], [-1.0, -0.5], [0.0, -1.0]],
         TileGrid::HexFlatTop => &[[1.0, 0.0], [0.5, 1.0], [-0.5, 1.0], [-1.0, 0.0], [-0.5, -1.0], [0.5, -1.0]],
     };
@@ -54,6 +59,22 @@ pub fn cell_at(grid: TileGrid, size: [f32; 2], point: [f32; 2]) -> (i32, i32) {
     match grid {
         TileGrid::Square => ((px / w).floor() as i32, (py / h).floor() as i32),
         TileGrid::Isometric => ((px / w + py / h).floor() as i32, (py / h - px / w).floor() as i32),
+        // The diamond a point is in is the one whose middle is nearest by |dx| / w + |dy| / h.
+        TileGrid::IsometricStaggered => {
+            let row = (py / h * 2.0 - 1.0).round() as i32;
+            let mut best = ((0, 0), f32::INFINITY);
+            for y in row - 1..=row + 1 {
+                let column = (px / w - 0.5 * odd(y) - 0.5).round() as i32;
+                for x in column - 1..=column + 1 {
+                    let [mx, my] = centre(grid, size, x, y);
+                    let d = ((px - mx) / w).abs() + ((py - my) / h).abs();
+                    if d < best.1 {
+                        best = ((x, y), d);
+                    }
+                }
+            }
+            best.0
+        }
         // Stretched until the hexagons are regular, the nearest middle is the cell's.
         TileGrid::HexPointyTop => {
             let p = [px / w * ROOT_3, py / h * 2.0];
@@ -103,7 +124,7 @@ pub fn draw_rank(grid: TileGrid, x: i32, y: i32) -> i32 {
     match grid {
         TileGrid::Square => 0,
         TileGrid::Isometric => -(x.saturating_add(y)),
-        TileGrid::HexPointyTop => -y,
+        TileGrid::IsometricStaggered | TileGrid::HexPointyTop => -y,
         TileGrid::HexFlatTop => -(y.saturating_mul(2).saturating_add(x.rem_euclid(2))),
     }
 }
@@ -234,11 +255,19 @@ pub const AROUND: [(i32, i32); 8] = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (
 const HEX_POINTY: [[(i32, i32); 6]; 2] = [[(1, 0), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1)], [(1, 0), (1, 1), (0, 1), (-1, 0), (0, -1), (1, -1)]];
 const HEX_FLAT: [[(i32, i32); 6]; 2] = [[(1, 0), (0, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)], [(1, 1), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, 0)]];
 
+/// The eight cells around a staggered isometric cell, as (dx, dy), in [`AROUND`]'s order as the
+/// isometric grid lies (north up and left, north-east straight up, east up and right, and so
+/// round), for an even row and an odd one.
+const STAGGERED: [[(i32, i32); 8]; 2] =
+    [[(-1, 1), (0, 2), (0, 1), (1, 0), (0, -1), (0, -2), (-1, -1), (-1, 0)], [(0, 1), (0, 2), (1, 1), (1, 0), (1, -1), (0, -2), (0, -1), (-1, 0)]];
+
 /// The cells around cell (x, y) on `grid`, in the order of a joined group's pattern bits: eight on
-/// square and isometric grids ([`AROUND`]), six on hexagonal ones.
+/// square and isometric grids ([`AROUND`], or as they lie on a staggered one), six on hexagonal
+/// ones.
 pub fn neighbours(grid: TileGrid, x: i32, y: i32) -> Vec<(i32, i32)> {
     let offsets: &[(i32, i32)] = match grid {
         TileGrid::Square | TileGrid::Isometric => &AROUND,
+        TileGrid::IsometricStaggered => &STAGGERED[y.rem_euclid(2) as usize],
         TileGrid::HexPointyTop => &HEX_POINTY[y.rem_euclid(2) as usize],
         TileGrid::HexFlatTop => &HEX_FLAT[x.rem_euclid(2) as usize],
     };
@@ -247,7 +276,7 @@ pub fn neighbours(grid: TileGrid, x: i32, y: i32) -> Vec<(i32, i32)> {
 
 /// Whether joined groups paint on `grid`: on every grid, each with groups of a kind that fits it.
 pub fn joins_on(grid: TileGrid) -> bool {
-    matches!(grid, TileGrid::Square | TileGrid::Isometric | TileGrid::HexPointyTop | TileGrid::HexFlatTop)
+    matches!(grid, TileGrid::Square | TileGrid::Isometric | TileGrid::IsometricStaggered | TileGrid::HexPointyTop | TileGrid::HexFlatTop)
 }
 
 /// Whether `tile` counts as of `group` around its cells: one of its own, or of a group it joins.
@@ -323,7 +352,7 @@ pub fn paint_joined(map: &mut TileMap, layer: usize, set: &TileSet, group: Optio
 mod tests {
     use super::*;
 
-    const GRIDS: [TileGrid; 4] = [TileGrid::Square, TileGrid::Isometric, TileGrid::HexPointyTop, TileGrid::HexFlatTop];
+    const GRIDS: [TileGrid; 5] = [TileGrid::Square, TileGrid::Isometric, TileGrid::IsometricStaggered, TileGrid::HexPointyTop, TileGrid::HexFlatTop];
 
     #[test]
     fn each_cell_s_middle_and_points_inside_its_outline_fall_in_it_on_every_grid() {
@@ -418,8 +447,35 @@ mod tests {
     }
 
     #[test]
+    fn a_staggered_isometric_map_fills_a_rectangle_and_its_neighbours_lie_as_on_the_isometric_grid() {
+        let size = [2.0, 1.0];
+        // Rows half a cell apart, odd rows half a cell right: a rectangle of cells covers a rectangle.
+        let middles: Vec<[f32; 2]> = (0..6).flat_map(|y| (0..4).map(move |x| centre(TileGrid::IsometricStaggered, size, x, y))).collect();
+        assert!(middles.iter().all(|[x, y]| (1.0..=8.0).contains(x) && (0.5..=3.0).contains(y)), "{middles:?}");
+        let mut map = TileMap { grid: TileGrid::IsometricStaggered, cell_size: size, ..TileMap::default() };
+        for (x, y) in [(0, 0), (3, 1), (-2, -3), (1, 4)] {
+            let here = centre(TileGrid::IsometricStaggered, size, x, y);
+            let iso = centre(TileGrid::Isometric, size, 0, 0);
+            for ((nx, ny), (dx, dy)) in neighbours(TileGrid::IsometricStaggered, x, y).into_iter().zip(AROUND) {
+                let there = centre(TileGrid::IsometricStaggered, size, nx, ny);
+                let want = centre(TileGrid::Isometric, size, dx, dy);
+                let (got, want) = ([there[0] - here[0], there[1] - here[1]], [want[0] - iso[0], want[1] - iso[1]]);
+                assert!((got[0] - want[0]).abs() < 1e-5 && (got[1] - want[1]).abs() < 1e-5, "({x}, {y}) to ({nx}, {ny}): {got:?}, not {want:?}");
+            }
+        }
+        // Joined groups paint on it, picking the tile the same neighbours pick on the isometric grid.
+        let mut set = TileSet::cut("tiles.png", 8 * 16, 8 * 16, [16, 16]).unwrap();
+        set.groups.push(TileGroup::laid_out("Grass", crate::tiles::JoinKind::Sides, 0, set.count()).unwrap());
+        let group = set.group("Grass").unwrap().clone();
+        // On the odd row, (0, 1) has (0, 2) up and left of it (north) and (0, 0) down and left (west).
+        assert_eq!(paint_joined(&mut map, 0, &set, Some(&group), &[[0, 0], [0, 1], [0, 2]]), Ok(3));
+        assert_eq!(map.tile(0, 0, 1), group.pick(crate::tiles::NORTH | crate::tiles::WEST));
+        assert_eq!(map.tile(0, 0, 0), group.pick(crate::tiles::EAST), "(0, 1) is up and right of (0, 0)");
+    }
+
+    #[test]
     fn farther_up_cells_draw_before_nearer_ones_on_grids_whose_tiles_overlap() {
-        for grid in [TileGrid::Isometric, TileGrid::HexPointyTop, TileGrid::HexFlatTop] {
+        for grid in [TileGrid::Isometric, TileGrid::IsometricStaggered, TileGrid::HexPointyTop, TileGrid::HexFlatTop] {
             for (a, b) in [((0, 0), (1, 1)), ((2, 0), (2, 1)), ((0, 0), (1, 0)), ((-2, 3), (4, 3))] {
                 let (ya, yb) = (centre(grid, [1.0, 1.0], a.0, a.1)[1], centre(grid, [1.0, 1.0], b.0, b.1)[1]);
                 let (ra, rb) = (draw_rank(grid, a.0, a.1), draw_rank(grid, b.0, b.1));
