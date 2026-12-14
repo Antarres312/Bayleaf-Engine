@@ -200,6 +200,9 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
         self.assets.material(path)
     }
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        self.assets.sprite_material(path)
+    }
     fn image(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::Image>> {
         self.assets.image(path)
     }

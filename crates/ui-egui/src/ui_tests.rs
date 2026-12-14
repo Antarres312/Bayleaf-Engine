@@ -7150,3 +7150,31 @@ fn with_a_gpu_edit_spline_drags_a_point_in_one_step_and_keys_choose_add_and_remo
     assert_eq!(spline_points(&harness, id).len(), 2, "Backspace removes the chosen point");
     assert!(harness.query_by_label_contains("Point 2 removed").is_some(), "read out under the view");
 }
+
+#[test]
+fn a_sprite_card_picks_a_material_and_says_when_sprites_cannot_draw_it() {
+    let (mut harness, dir) = project_harness("sprite-material");
+    let catalog = &bayleaf_render::material::CATALOG;
+    let mut lit = bayleaf_engine::graph::Graph::new(catalog);
+    let out = lit.nodes[0].id;
+    let light = lit.add_node(catalog, "mainLight", [0.0, 0.0]).unwrap();
+    let link =
+        bayleaf_engine::graph::Link { from: bayleaf_engine::graph::PinRef::new(light, "color"), to: bayleaf_engine::graph::PinRef::new(out, "baseColor") };
+    lit.connect(catalog, link).unwrap();
+    std::fs::write(dir.join("lit.bmaterial"), lit.to_json()).unwrap();
+    std::fs::write(dir.join("plain.bmaterial"), bayleaf_engine::graph::Graph::new(catalog).to_json()).unwrap();
+    let sprite = json!({ "color": [1, 1, 1, 1], "size": [1, 1], "material": "plain.bmaterial" });
+    let editor = harness.state_mut();
+    editor.dispatch("scene.object.create", &json!({ "name": "Glow", "components": { "sprite": sprite } }), None).unwrap();
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Material").any(|n| n.value().as_deref() == Some("plain.bmaterial")), "the material is picked from the project");
+    assert!(harness.query_all_by_label_contains("Main Light").next().is_none());
+
+    let id = harness.state().selected.unwrap();
+    let lit = json!({ "color": [1, 1, 1, 1], "size": [1, 1], "material": "lit.bmaterial" });
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": id, "component": "sprite", "value": lit }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("Main Light").next().is_some(), "the card says why the sprite draws without it");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -579,8 +579,21 @@ What a larger 3D scene needs to stay fast and look finished.
   images over 512 pixels a side, and an image alone in its group; the images themselves still go
   along. Still to come: a script that switches a packed sprite to another image sets its Region too
   (the export does not change scripts), normal maps packed into matching sheets, Sprite Animations'
-  and Tile Sets' images packed with the rest, game interfaces' images, and 2D materials (a sprite
-  naming a `.bmaterial` whose graph runs in the 2D path).)
+  and Tile Sets' images packed with the rest, and game interfaces' images.
+  2D materials (scene format 60): a Sprite's Material names a `.bmaterial` whose graph works out the
+  sprite's colour in the 2D path. The graph is compiled as for meshes and put into the sprite shader
+  (`crates/render2d/src/shaders/sprite_material.wgsl`; what graphs compile against, the surface's
+  fields and the pattern helpers, is shared with the mesh shader in
+  `crates/render/src/shaders/material.wgsl`); Object Color reads the sprite's colour times its image
+  (cut in nine, its region and a Sprite Animation's frame as usual), texture coordinates run across
+  the sprite, and the result takes the light of 2D lights as a plain sprite does, with emission added; Custom Lighting Output
+  shows its colour as it is. Sprites of one material, image and order next to each other draw in
+  one instanced call. Main Light and Other Lights read 3D lights, which sprites do not take: a
+  sprite whose material uses them draws without it, and the Inspector and `scene.render`'s
+  warnings say so. A GPU test draws sprites through materials and counts the calls,
+  and every node kind is drawn in the sprite shader. Still to come: a material's normal map or
+  normal turning a sprite toward 2D lights (a sprite with a material keeps no normal map), an
+  outline round a sprite (a material's outline is not drawn in 2D), and materials on Tile Maps.)
 
 ## M16 Gameplay systems
 

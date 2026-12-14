@@ -228,7 +228,8 @@ impl DrawPath for Path3d {
             self.shadow_layers = views;
             self.shadow_size = settings.resolution;
         }
-        for material in frame.items.iter().filter_map(|i| i.material.as_deref()) {
+        // Sprites' materials are the 2D path's.
+        for material in frame.items.iter().filter(|i| i.sprite.is_none()).filter_map(|i| i.material.as_deref()) {
             self.prepare_material(device, material);
         }
         self.settle_checks();
@@ -691,7 +692,12 @@ const OUTLINE: vec4<f32> = vec4<f32>(0.0);";
 /// The mesh shader with `surface` filled in, reading the shadow map as `device` can.
 fn mesh_source(device: &wgpu::Device, surface: &str) -> String {
     let shadow_tap = if shadow_compare_in_shader(device) { include_str!("shaders/shadow_tap_gl.wgsl") } else { include_str!("shaders/shadow_tap.wgsl") };
-    with_common(&include_str!("shaders/mesh.wgsl").replace("// @shadow_tap", shadow_tap).replace("// @surface", surface))
+    with_common(
+        &include_str!("shaders/mesh.wgsl")
+            .replace("// @shadow_tap", shadow_tap)
+            .replace("// @material", bayleaf_render::material::SURFACE_WGSL)
+            .replace("// @surface", surface),
+    )
 }
 
 fn material_key(item: &DrawItem) -> u64 {

@@ -1514,6 +1514,19 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             problem: normal,
             editable: false,
         });
+        // A material the 2D path cannot draw is said here, as the sprite is drawn without it.
+        let material =
+            (!sprite.material.is_empty()).then(|| editor.scene_view.materials.get(&base.join(&sprite.material)).and_then(|m| m.in_2d()).err()).flatten();
+        fields.push(FileField {
+            component: "sprite",
+            field: "material",
+            label: "Material",
+            none: "None (colour and image above)",
+            no_files: "No .bmaterial files in the project folder",
+            files: editor.project.material_files(),
+            problem: material,
+            editable: true,
+        });
     }
     if let Some(decal) = decal {
         let image = (!decal.image.is_empty()).then(|| editor.scene_view.assets.image(&base.join(&decal.image)).err()).flatten();

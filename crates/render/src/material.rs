@@ -191,7 +191,7 @@ pub const CATALOG: Catalog = Catalog {
             "objectColor",
             "Object Color",
             "Inputs",
-            "The colour set on the object's Mesh component.",
+            "The colour set on the object's Mesh component; on a sprite, its colour times its image.",
             &[],
             &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
         ),
@@ -368,6 +368,23 @@ pub struct CompiledMaterial {
     pub animated: bool,
     /// An outline around the shape: its colour (linear RGB) and width in world units.
     pub outline: Option<([f32; 3], f32)>,
+    /// Reads the 3D lights (Main Light, Other Lights), which sprites do not take.
+    pub lights: bool,
+}
+
+/// What material graphs are compiled against, in every shader that draws with them: the
+/// `Surface` and `SurfaceIn` structs and the pattern helpers the nodes call. A shader puts it at
+/// its `// @material` mark, and the compiled `surface` at its `// @surface` mark.
+pub const SURFACE_WGSL: &str = include_str!("shaders/material.wgsl");
+
+impl CompiledMaterial {
+    /// Whether the 2D path can draw this material on sprites, and why not.
+    pub fn in_2d(&self) -> Result<(), String> {
+        if self.lights {
+            return Err("its Main Light or Other Lights node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -444,7 +461,8 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.hash(&mut hasher);
     transparent.hash(&mut hasher);
-    Ok(CompiledMaterial { surface, key: hasher.finish() | 1, transparent, animated: compiler.animated, textures: compiler.textures, outline })
+    let lights = compiler.uses_lights;
+    Ok(CompiledMaterial { surface, key: hasher.finish() | 1, transparent, animated: compiler.animated, textures: compiler.textures, outline, lights })
 }
 
 /// Widest outline, in world units.

@@ -4,13 +4,17 @@
 //! so a 2D game sets what covers what instead of leaving it to distances. Once the scene has a
 //! Light 2D, sprites in the world take the light of its 2D lights; overlays keep their own colours.
 //! In a game without 3D Drawing, particles draw here too, at their emitters' layers; those that add
-//! their light (fire, sparks) are light themselves and take none.
+//! their light (fire, sparks) are light themselves and take none. A sprite with a material draws
+//! with a pipeline made from the material's graph (`shaders/sprite_material.wgsl`); sprites with the
+//! same material, image and order next to each other are one call.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use bayleaf_core::math::Vec3;
+use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, Light2dRaw, Shared, Stage, VERTEX_ATTRIBUTES, Vertex,
     indices, mesh_key, texture_key, with_common,
@@ -32,6 +36,9 @@ pub fn path(device: &wgpu::Device, layouts: &Layouts<'_>) -> Box<dyn DrawPath> {
     Box::new(Path2d::new(device, layouts))
 }
 
+/// The GPU's answer on whether it takes a material's shader: no error, or why not.
+type ShaderCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Option<wgpu::Error>>>>;
+
 /// The 2D path: sprites in the world ([`Stage::World`]), and sprites over the 3D scene
 /// ([`Stage::Overlay`]).
 struct Path2d {
@@ -39,6 +46,13 @@ struct Path2d {
     overlay: wgpu::RenderPipeline,
     /// Particles in the world that add their light.
     glow: wgpu::RenderPipeline,
+    /// Sprites' materials' pipelines by material key, in the world and over it; `None` for a
+    /// material whose shader the GPU refused (its sprites draw as plain sprites).
+    materials: HashMap<u64, Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>>,
+    /// Why the last refused material shader was refused.
+    material_error: Option<String>,
+    /// Materials whose shader the GPU has not yet answered for; their pipelines draw meanwhile.
+    checks: Vec<(u64, ShaderCheck)>,
 }
 
 impl Path2d {
@@ -46,23 +60,83 @@ impl Path2d {
     fn new(device: &wgpu::Device, layouts: &Layouts<'_>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf sprite shader"),
-            source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/sprite.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                with_common(&format!("{}\n{}", include_str!("shaders/sprite_shared.wgsl"), include_str!("shaders/sprite.wgsl"))).into(),
+            ),
         });
         let (layout, samples) = (layouts.scene, layouts.samples);
         Self {
             world: pipeline(device, layout, &shader, Blend::World, samples),
             overlay: pipeline(device, layout, &shader, Blend::Overlay, samples),
             glow: pipeline(device, layout, &shader, Blend::Glow, samples),
+            materials: HashMap::new(),
+            material_error: None,
+            checks: Vec::new(),
         }
     }
 
     fn of(&self, item: &DrawItem) -> &wgpu::RenderPipeline {
-        match blend_of(item) {
+        let blend = blend_of(item);
+        if let Some(Some((world, overlay))) = self.materials.get(&material_key(item)) {
+            match blend {
+                Blend::Overlay => return overlay,
+                Blend::World => return world,
+                Blend::Glow => {}
+            }
+        }
+        match blend {
             Blend::Overlay => &self.overlay,
             Blend::Glow => &self.glow,
             Blend::World => &self.world,
         }
     }
+
+    /// Builds the pipelines of a sprite's material the first time it is drawn. A shader the GPU
+    /// refuses is remembered as refused, so it is tried once.
+    fn prepare_material(&mut self, device: &wgpu::Device, layouts: &Layouts<'_>, material: &CompiledMaterial) {
+        if self.materials.contains_key(&material.key) {
+            return;
+        }
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bayleaf sprite material shader"),
+            source: wgpu::ShaderSource::Wgsl(material_source(&material.surface).into()),
+        });
+        let (layout, samples) = (layouts.scene, layouts.samples);
+        let pipelines = (pipeline(device, layout, &shader, Blend::World, samples), pipeline(device, layout, &shader, Blend::Overlay, samples));
+        self.materials.insert(material.key, Some(pipelines));
+        // Never waits for the answer: a browser gives it only after this frame.
+        self.checks.push((material.key, Box::pin(scope.pop())));
+    }
+
+    /// Takes the GPU's answers that have come: a refused shader's sprites draw as plain sprites.
+    fn settle_checks(&mut self) {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut refused = Vec::new();
+        self.checks.retain_mut(|(key, check)| match check.as_mut().poll(&mut context) {
+            std::task::Poll::Pending => true,
+            std::task::Poll::Ready(answer) => {
+                if let Some(error) = answer {
+                    refused.push((*key, error.to_string()));
+                }
+                false
+            }
+        });
+        for (key, why) in refused {
+            self.materials.insert(key, None);
+            self.material_error = Some(why);
+        }
+    }
+}
+
+/// The sprite shader with a material's `surface` in place of the sprite's colour times its image.
+fn material_source(surface: &str) -> String {
+    let own = include_str!("shaders/sprite_material.wgsl").replace("// @material", bayleaf_render::material::SURFACE_WGSL).replace("// @surface", surface);
+    with_common(&format!("{}\n{own}", include_str!("shaders/sprite_shared.wgsl")))
+}
+
+fn material_key(item: &DrawItem) -> u64 {
+    item.material.as_ref().map_or(0, |m| m.key)
 }
 
 /// How a sprite's colour meets what is behind it.
@@ -87,6 +161,21 @@ fn blend_of(item: &DrawItem) -> Blend {
 }
 
 impl DrawPath for Path2d {
+    fn prepare(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue, layouts: &Layouts<'_>, frame: &Frame) {
+        for material in frame.items.iter().filter(|i| i.sprite.is_some()).filter_map(|i| i.material.as_deref()) {
+            self.prepare_material(device, layouts, material);
+        }
+        self.settle_checks();
+    }
+
+    fn material_error(&self) -> Option<&str> {
+        self.material_error.as_deref()
+    }
+
+    fn refused(&self, material: &CompiledMaterial) -> bool {
+        matches!(self.materials.get(&material.key), Some(None))
+    }
+
     /// The scene's 2D lights, for sprites in the world.
     fn globals(&self, frame: &Frame, globals: &mut Globals) {
         globals.ambient2d = frame.ambient2d.map_or([0.0; 4], |light| light.extend(1.0).to_array());
@@ -114,10 +203,10 @@ impl DrawPath for Path2d {
         sorted(items, frame.camera.position)
     }
 
-    /// Runs of the same image, shape and pipeline are one instanced call. Sprites are squares;
-    /// particles may be other shapes.
+    /// Runs of the same image, shape, material and pipeline are one instanced call. Sprites are
+    /// squares; particles may be other shapes.
     fn draw(&self, _stage: Stage, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, sprites: &[&DrawItem], first: u32, drawn: &mut Drawn) {
-        let key = |item: &DrawItem| (texture_key(item), mesh_key(item), blend_of(item));
+        let key = |item: &DrawItem| (texture_key(item), mesh_key(item), blend_of(item), material_key(item));
         let mut bound = None;
         let mut start = 0usize;
         while start < sprites.len() {
