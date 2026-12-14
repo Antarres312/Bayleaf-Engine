@@ -422,7 +422,8 @@ What a larger 3D scene needs to stay fast and look finished.
   brush's outline in the 2D view.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
-  (Done: a Scatter component with up to 16 layers, each a model or a shape, tint, density (per 100
+  (Done: a Scatter component with up to 16 layers, each a model (a basic shape is one of the
+  project's shape files, standing on the ground rather than half in it), tint, density (per 100
   square units), size range, fade start and end, steepest slope, leaning with the ground and the
   Terrain layer it grows on. On an object with a Terrain they spread over its ground; without one,
   over `area` on its XZ plane. Density placement is a seeded jittered grid, worked out per cell
@@ -534,6 +535,16 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
 
 ## M17 Editor and workflow
+
+- **The basic shapes are the project's own models.** (Done: a Mesh has only a model, no shape. Every
+  new project gets `shapes/Cube.glb`, `Sphere.glb`, `Plane.glb` and `Quad.glb`, glTF files the
+  engine writes from its own meshes, and Add's Cube, Sphere and Plane name them like any other
+  model, so a project may edit or replace them; opening a project from before (format 20) writes
+  the ones it lacks. Scenes and prefabs from before scene format 54 name their mesh's or scatter
+  layer's old shape's file as its model. Where a project lacks the file (a scene outside any
+  project, a deleted file), the engine draws, collides and navigates with its own copy of the shape,
+  and the Inspector, `scene.render` and play say so. Particle Emitters drawn as `mesh` keep their
+  `meshShape`, as a particle has no model.)
 
 - **Files dropped on a graph become nodes.** Today the Graph panel takes nothing dragged from the
   Project panel or the hierarchy. A file dropped on a graph's canvas makes the node that uses it,
