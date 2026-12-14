@@ -12,5 +12,10 @@ bayleaf-core = { workspace = true }
 bayleaf-render = { workspace = true }
 wgpu = { workspace = true }
 
+[dev-dependencies]
+# Scenes with tile maps, for the order sprites draw in.
+bayleaf-scene = { workspace = true }
+serde_json = { workspace = true }
+
 [lints]
 workspace = true

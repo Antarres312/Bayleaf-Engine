@@ -43,6 +43,8 @@ enum Pending {
     Preview(&'static str, Value),
     /// A command run as given.
     Command(&'static str, Value),
+    /// A command run as given, a step of a drag: the steps of one drag undo together.
+    Drag(&'static str, Value),
     /// A Terrain or Scatter card's button: its command, and what to read out when it has run.
     Brush(crate::terrain_brush::Ask),
 }
@@ -145,14 +147,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // A tile map's palette and brush.
     let mut tile_card = editor.session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).cloned().map(|map| {
         let shown = (!map.tile_set.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &map.tile_set));
-        crate::tile_palette::MapCard {
-            id,
-            tile_set: map.tile_set,
-            shown,
-            cells: map.cells.len(),
-            brush: editor.tiles.brush.clone(),
-            said: editor.tiles.said.clone(),
-        }
+        crate::tile_palette::MapCard { id, map, shown, brush: editor.tiles.brush.clone(), said: editor.tiles.said.clone(), ended: false }
     });
     // A Terrain's and a Scatter's brush, whose keyboard dabs go to the object's middle.
     let scene = editor.session.scene();
@@ -510,6 +505,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(card) = tile_card {
         editor.tiles.brush = card.brush;
         editor.tiles.said = card.said;
+        gesture_ended |= card.ended;
     }
     if let Some(card) = spline_card {
         editor.spline.point = card.chosen.map(|i| (id, i));
@@ -529,11 +525,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
 }
 
 /// The field of component `name` its card shows instead of the rows that edit values, taken out
-/// of `edited`: a tile map's cells (painted, not typed: the card counts them), a Terrain's height
+/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them), a Terrain's height
 /// map (made by its card's button) and a Scatter's painted ones (placed by its brush).
 fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
     let field = match name {
-        "tileMap" => "cells",
+        "tileMap" => "tileLayers",
         "terrain" => "heights",
         "scatter" => "painted",
         _ => return None,
@@ -553,7 +549,8 @@ fn brush_card(
     ),
 ) -> Option<Pending> {
     match name {
-        "tileMap" => crate::tile_palette::map_card(ui, tiles.as_mut()?).map(|(command, params)| Pending::Command(command, params)),
+        "tileMap" => crate::tile_palette::map_card(ui, tiles.as_mut()?)
+            .map(|(command, params, drag)| if drag { Pending::Drag(command, params) } else { Pending::Command(command, params) }),
         "terrain" => crate::terrain_brush::terrain_card(ui, terrain.as_mut()?).map(Pending::Brush),
         "scatter" => crate::terrain_brush::scatter_card(ui, scatter.as_mut()?).map(Pending::Brush),
         _ => None,
@@ -1085,6 +1082,10 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         Some(Pending::EditScript(path)) => edit_script(editor, &path),
         Some(Pending::Command(command, params)) => {
             editor.dispatch(command, &params, None);
+        }
+        Some(Pending::Drag(command, params)) => {
+            let key = format!("drag:{id}:{command}:{}", editor.gesture);
+            editor.dispatch(command, &params, Some(&key));
         }
         Some(Pending::Brush(ask)) => {
             // Read out once the command has run: what it did, or why it could not.

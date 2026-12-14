@@ -1,0 +1,1 @@
+[{"cmd": "scene.object.create", "params": {"name": "Map", "components": {"tileMap": {"tileSet": "$root/tests/files/tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "grid": "square"}}}}, {"cmd": "tilemap.paint", "params": {"id": "$0.id", "tile": 0, "cells": [[0, 0]], "tileLayer": 3}}]

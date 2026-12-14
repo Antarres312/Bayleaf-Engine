@@ -5216,11 +5216,99 @@ fn a_tile_map_card_counts_its_cells_and_fills_a_rectangle_without_a_mouse() {
     harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
-    let cells = harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().cells.clone();
+    let cells = harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().tile_layers[0].cells.clone();
     assert_eq!(cells.len(), 6, "every cell of the rectangle ({})", harness.state().status);
     assert!(cells.iter().all(|c| c[2] == 3), "with the chosen tile");
     assert!(harness.query_by_label("6 cells painted").is_some());
     assert!(harness.query_by_label_contains("Filled from 0, 0 to 2, 1").is_some(), "what happened is read out");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_map_card_adds_a_layer_paints_on_it_and_hides_it_by_keyboard() {
+    use bayleaf_engine::scene::components::TileMap;
+    use egui_kittest::kittest::NodeT as _;
+    let (mut harness, dir) = project_harness("tile-layers");
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("tileset.create", &json!({ "image": "rock.png", "tileSize": [8, 8] }), None).unwrap();
+    let map = json!({ "tileSet": "rock.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1] });
+    editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None);
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    let id = harness.state().selected.unwrap();
+    let press = |harness: &mut Harness<'static, Editor>, label: &str, key: egui::Key| {
+        harness.get_by_label(label).focus();
+        harness.run();
+        harness.key_press(key);
+        harness.run_steps(2);
+    };
+    press(&mut harness, "Add Layer", egui::Key::Enter);
+    let layers = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<TileMap>(id).unwrap().tile_layers.clone();
+    assert_eq!(layers(&harness).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Layer 1", "Layer 2"]);
+    assert!(harness.get_by_label("Layer 2").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), "the new layer is the one painted on");
+    harness.state_mut().tiles.brush.tile = 2;
+    harness.run();
+    press(&mut harness, "Fill Cells", egui::Key::Enter);
+    let painted = layers(&harness);
+    assert!(painted[0].cells.is_empty() && painted[1].cells == [[0, 0, 2]], "the fill went to the chosen layer: {painted:?}");
+    press(&mut harness, "Visible: Layer 2", egui::Key::Space);
+    assert!(!layers(&harness)[1].visible, "the checkbox hides it");
+    assert_eq!(harness.get_by_label("Visible: Layer 2").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "and says so");
+    press(&mut harness, "Move Layer Down", egui::Key::Enter);
+    assert_eq!(layers(&harness)[0].name, "Layer 2", "moved under the other");
+    assert!(harness.get_by_label("Layer 2").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), "and still chosen");
+    press(&mut harness, "Remove Layer", egui::Key::Enter);
+    assert_eq!(layers(&harness).len(), 1);
+    assert!(harness.query_by_label("Remove Layer").is_some_and(|b| b.accesskit_node().is_disabled()), "the last layer stays");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_set_card_makes_a_joined_group_and_animates_the_chosen_tile_without_a_mouse() {
+    use bayleaf_engine::scene::tiles::{JoinKind, TileFrame, TileSet};
+    let (mut harness, dir) = project_harness("tile-rules");
+    bayleaf_render::Image { width: 32, height: 32, pixels: vec![120; 32 * 32 * 4] }.write_png(&dir.join("ground.png")).unwrap();
+    harness.state_mut().dispatch("tileset.create", &json!({ "image": "ground.png", "tileSize": [8, 8] }), None).unwrap();
+    let path = dir.join("ground.btileset");
+    harness.state_mut().inspect_file(path.clone());
+    harness.run_steps(2);
+    harness.get_by_label("Group name").focus();
+    harness.run();
+    harness.get_by_label("Group name").type_text("Grass");
+    harness.run();
+    harness.get_by_label("Add Group from Tile 0").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let set = TileSet::load(&path).unwrap();
+    assert_eq!(set.groups.len(), 1, "{}", harness.state().status);
+    assert_eq!((set.groups[0].name.as_str(), set.groups[0].kind, set.groups[0].tiles.len()), ("Grass", JoinKind::Sides, 16));
+    assert!(harness.query_by_label_contains("Tiles: tile 0 of 16, in the group Grass").is_some(), "the palette names a tile's group");
+
+    harness.get_by_label_contains("Tiles: tile 0 of 16").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    // The frame's tile steps up by one from the keyboard.
+    harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Shows tile").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.get_by_label("Add Frame").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let set = TileSet::load(&path).unwrap();
+    let frames = set.animation(1).map(|a| a.frames.clone());
+    assert_eq!(frames, Some(vec![TileFrame { tile: 1, seconds: 0.25 }]), "a frame for the chosen tile, showing the tile stepped to");
+    assert!(harness.query_by_label_contains("Tiles: tile 1 of 16, animated").is_some(), "the palette says it is animated");
+    harness.get_by_label("Remove frame 1").click();
+    harness.run_steps(2);
+    assert!(TileSet::load(&path).unwrap().animated.is_empty(), "its last frame removed, it is still");
+    harness.get_by_label("Remove Grass").click();
+    harness.run_steps(2);
+    assert!(TileSet::load(&path).unwrap().groups.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -5248,8 +5336,9 @@ fn with_a_gpu_dragging_over_the_2d_scene_view_paints_the_selected_tile_map_in_on
     }
     harness.drop_at(to);
     harness.run();
-    let cells =
-        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().cells.clone();
+    let cells = |harness: &Harness<'static, Editor>| {
+        harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().tile_layers[0].cells.clone()
+    };
     let painted = cells(&harness);
     assert!(painted.len() >= 2, "the drag painted a row of cells: {painted:?}");
     assert!(painted.windows(2).all(|p| p[0][1] == p[1][1] && p[1][0] == p[0][0] + 1), "side by side, with no gaps: {painted:?}");

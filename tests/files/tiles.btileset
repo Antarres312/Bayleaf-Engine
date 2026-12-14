@@ -1,0 +1,21 @@
+{
+  "format": "bayleaf.tileset",
+  "version": 4,
+  "image": "assets/png-rgb8.png",
+  "tileSize": [1, 1],
+  "columns": 16,
+  "rows": 8,
+  "solid": [0, 1, 2, 3, 16, 17],
+  "groups": [
+    {
+      "name": "Grass",
+      "kind": "sides",
+      "tiles": [[0, 0], [1, 1], [4, 2], [5, 3], [16, 4], [17, 5], [20, 6], [21, 7], [64, 8], [65, 9], [68, 10], [69, 11], [80, 12], [81, 13], [84, 14], [85, 15]]
+    },
+    {"name": "Water", "kind": "sidesAndCorners", "tiles": [[0, 16], [85, 18], [255, 17]]}
+  ],
+  "animated": [
+    {"tile": 100, "frames": [{"tile": 100, "seconds": 0.5}, {"tile": 101, "seconds": 0.25}]},
+    {"tile": 102, "frames": [{"tile": 103, "seconds": 1}]}
+  ]
+}

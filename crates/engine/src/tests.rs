@@ -51,6 +51,12 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"skyColor": "blue", "ambient": 1e9}),
         json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
+        json!({"path": "../../outside.btileset", "name": "G", "kind": "sidesAndCorners", "first": u32::MAX, "tiles": [[255, u32::MAX]]}),
+        json!({"path": "../../outside.btileset", "tile": u32::MAX, "frames": [{"tile": 0, "seconds": f64::NAN}, {"tile": 1, "seconds": -1}]}),
+        json!({"id": real, "group": "../../etc", "cells": [[i32::MIN, i32::MAX]], "tileLayer": usize::MAX}),
+        json!({"id": real, "tileLayer": 4_000_000_000_u32, "to": -1, "name": "\u{0}", "visible": "yes", "color": [2, 2, 2, 2], "collides": 1}),
+        json!({"id": real, "name": "x".repeat(10_000), "index": usize::MAX}),
+        json!({"id": real, "at": [f64::MAX, f64::NAN, 0], "cell": [i32::MAX, i32::MIN]}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
@@ -4512,6 +4518,68 @@ fn a_tile_set_cut_from_an_image_paints_a_floor_that_holds_a_body_up() {
     assert!(registry.execute(&mut session, "tileset.get", &json!({"path": elsewhere})).is_err());
     assert!(registry.execute(&mut session, "tileset.create", &json!({"image": "assets/tiles.png", "path": elsewhere})).is_err());
     assert!(!elsewhere.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_set_s_joined_groups_and_animated_tiles_are_set_by_command_and_painting_with_a_group_undoes_in_one_step() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-joined-tiles-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // 64 tiles of 2 by 2 pixels.
+    let image = bayleaf_render::Image { width: 16, height: 16, pixels: vec![200; 16 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("ground.png")).unwrap();
+    registry.execute(&mut session, "tileset.create", &json!({"image": "assets/ground.png", "tileSize": [2, 2]})).unwrap();
+    let path = "assets/ground.btileset";
+    let made =
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Grass", "kind": "sides", "first": 8, "tiles": [[0, 63]]})).unwrap();
+    assert_eq!(made["group"]["tiles"].as_array().map(Vec::len), Some(16), "the 16 patterns from tile 8");
+    assert_eq!(made["group"]["tiles"][0], json!([0, 63]), "a pattern given takes its own tile over the laid-out one");
+    assert!(
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Big", "kind": "sidesAndCorners", "first": 20})).is_err(),
+        "47 tiles from 20 run past the 64th"
+    );
+    let frames = json!([{"tile": 1, "seconds": 0.5}, {"tile": 2, "seconds": 0.5}]);
+    let animated = registry.execute(&mut session, "tileset.animation.set", &json!({"path": path, "tile": 1, "frames": frames})).unwrap();
+    assert_eq!(animated["animated"], json!([1]));
+    assert!(registry.execute(&mut session, "tileset.animation.set", &json!({"path": path, "tile": 1, "frames": [{"tile": 99, "seconds": 1}]})).is_err());
+    let set = registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    assert_eq!((set["groups"][0]["name"].as_str(), set["animated"][0]["tile"].as_u64()), (Some("Grass"), Some(1)), "{set}");
+
+    let map = json!({"tileSet": path, "cellSize": [1, 1], "color": [1, 1, 1, 1]});
+    let ground = create(&registry, &mut session, json!({"name": "Ground", "components": {"tileMap": map}}));
+    let before = session.scene().to_doc();
+    let painted = registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": ground, "group": "Grass", "from": [0, 0], "to": [3, 0]})).unwrap();
+    assert_eq!(painted["changed"], 4);
+    let cells = registry.execute(&mut session, "tilemap.cells", &json!({"id": ground})).unwrap()["cells"].clone();
+    let tiles: Vec<u64> = cells.as_array().unwrap().iter().map(|c| c[2].as_u64().unwrap()).collect();
+    assert_ne!(tiles[0], tiles[1], "an end and a middle of the row differ: {tiles:?}");
+    assert_eq!(tiles[1], tiles[2], "the two middles match");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(session.scene().to_doc(), before, "the painting undoes in one step");
+    assert!(registry.execute(&mut session, "tileset.group.remove", &json!({"path": path, "name": "Nothing"})).is_err(), "a group the set does not have");
+    assert_eq!(registry.execute(&mut session, "tileset.group.remove", &json!({"path": path, "name": "Grass"})).unwrap()["groups"], json!([]));
+    registry.execute(&mut session, "tileset.animation.set", &json!({"path": path, "tile": 1, "frames": []})).unwrap();
+    assert!(registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].get("animated").is_none(), "no frames: not animated");
+
+    // Agents change tile sets only inside their folders.
+    let elsewhere = std::env::temp_dir().join(format!("bayleaf-elsewhere-joined-{}.btileset", std::process::id()));
+    let mut outside = bayleaf_scene::tiles::TileSet::cut("assets/ground.png", 16, 16, [2, 2]).unwrap();
+    outside.groups.push(bayleaf_scene::tiles::TileGroup::laid_out("G", bayleaf_scene::tiles::JoinKind::Sides, 0, 64).unwrap());
+    outside.save(&elsewhere).unwrap();
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    for (command, params) in [
+        ("tileset.group.set", json!({"path": elsewhere, "name": "H", "kind": "sides", "first": 0})),
+        ("tileset.group.remove", json!({"path": elsewhere, "name": "G"})),
+        ("tileset.animation.set", json!({"path": elsewhere, "tile": 0, "frames": [{"tile": 1, "seconds": 1}]})),
+    ] {
+        assert!(registry.execute(&mut session, command, &params).is_err(), "{command} outside the folders");
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), text, "{command} left it as it was");
+    }
+    std::fs::remove_file(&elsewhere).ok();
     std::fs::remove_dir_all(&dir).ok();
 }
 

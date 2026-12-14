@@ -678,40 +678,132 @@ impl SceneComponent for Light2d {
 }
 
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
-/// XY plane, drawn as sprites in the world. Cell (x, y) covers x to x + 1 and y to y + 1 cell
-/// sizes from the object's origin, Y up. With 2D Physics the tile set's solid tiles collide.
+/// XY plane, drawn as sprites in the world. On a square grid cell (x, y) covers x to x + 1 and y to
+/// y + 1 cell sizes from the object's origin, Y up; isometric and hexagonal grids lie as
+/// [`crate::tile_grid`] says. The cells are painted on named layers, drawn first to last. With 2D
+/// Physics the tile set's solid tiles collide on the layers that collide.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", try_from = "TileMapFields")]
 pub struct TileMap {
     /// The tile set, relative to the project folder.
     pub tile_set: String,
-    /// Each cell's width and height in scene units.
+    /// Each cell's width and height in scene units: on isometric and hexagonal grids, the width
+    /// and height of the box around its diamond or hexagon.
     pub cell_size: [f32; 2],
     /// Linear RGBA, each 0 to 1: tints every tile.
     pub color: [f32; 4],
     /// Draw order among sprites, as a Sprite's.
-    #[serde(default)]
     pub layer: i32,
-    #[serde(default)]
     pub order: i32,
+    /// How the cells lie.
+    pub grid: TileGrid,
+    /// The layers of painted cells, drawn first to last (version 56; older maps held one list of
+    /// cells, which reads as one layer).
+    pub tile_layers: Vec<TileLayer>,
+}
+
+/// How a Tile Map's cells lie: see [`crate::tile_grid`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TileGrid {
+    /// Rectangles in rows and columns.
+    #[default]
+    Square,
+    /// Diamonds: the square grid turned an eighth of a turn and squashed to the cell's height.
+    Isometric,
+    /// Hexagons with a corner up, in rows, each odd row half a cell to the right.
+    HexPointyTop,
+    /// Hexagons with a side up, in columns, each odd column half a cell up.
+    HexFlatTop,
+}
+
+/// One layer of a Tile Map's cells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TileLayer {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub visible: bool,
+    /// Linear RGBA, each 0 to 1: tints the layer's tiles over the map's colour; alpha fades it.
+    #[serde(default = "white")]
+    pub color: [f32; 4],
+    /// With 2D Physics, its solid tiles collide.
+    #[serde(default = "yes")]
+    pub collides: bool,
     /// The painted cells as `[x, y, tile]`, by row from the bottom (y) and then by column (x), each
     /// place once. Cells not listed are empty.
     #[serde(default)]
     pub cells: Vec<[i32; 3]>,
 }
 
-/// Most cells a Tile Map holds.
-pub const MAX_TILE_CELLS: usize = 262_144;
-/// Most cells a Tile Map's cells go from its origin, either way.
-pub const MAX_TILE_REACH: i32 = 100_000;
+fn white() -> [f32; 4] {
+    [1.0; 4]
+}
 
-impl Default for TileMap {
-    fn default() -> Self {
-        Self { tile_set: String::new(), cell_size: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], layer: 0, order: 0, cells: Vec::new() }
+/// A Tile Map as files and commands give it: with `tileLayers`, or with the one list of `cells`
+/// maps had before layers (scene version 56).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TileMapFields {
+    tile_set: String,
+    cell_size: [f32; 2],
+    color: [f32; 4],
+    #[serde(default)]
+    layer: i32,
+    #[serde(default)]
+    order: i32,
+    #[serde(default)]
+    grid: TileGrid,
+    #[serde(default)]
+    tile_layers: Option<Vec<TileLayer>>,
+    #[serde(default)]
+    cells: Option<Vec<[i32; 3]>>,
+}
+
+impl TryFrom<TileMapFields> for TileMap {
+    type Error = String;
+
+    fn try_from(f: TileMapFields) -> Result<Self, String> {
+        let tile_layers = match (f.tile_layers, f.cells) {
+            (Some(_), Some(_)) => return Err("give tileLayers, or cells as older maps did, not both".to_owned()),
+            (Some(layers), None) => layers,
+            (None, cells) => vec![TileLayer::new(FIRST_TILE_LAYER, cells.unwrap_or_default())],
+        };
+        Ok(Self { tile_set: f.tile_set, cell_size: f.cell_size, color: f.color, layer: f.layer, order: f.order, grid: f.grid, tile_layers })
     }
 }
 
-impl TileMap {
+/// Most cells a Tile Map holds, on all its layers together.
+pub const MAX_TILE_CELLS: usize = 262_144;
+/// Most cells a Tile Map's cells go from its origin, either way.
+pub const MAX_TILE_REACH: i32 = 100_000;
+/// Most layers a Tile Map has.
+pub const MAX_TILE_LAYERS: usize = 32;
+/// Longest name of a Tile Map's layer, in bytes.
+pub const MAX_TILE_LAYER_NAME: usize = 64;
+/// The name of a new map's layer, and of an older map's cells.
+pub const FIRST_TILE_LAYER: &str = "Layer 1";
+
+impl Default for TileMap {
+    fn default() -> Self {
+        Self {
+            tile_set: String::new(),
+            cell_size: [1.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            layer: 0,
+            order: 0,
+            grid: TileGrid::Square,
+            tile_layers: vec![TileLayer::new(FIRST_TILE_LAYER, Vec::new())],
+        }
+    }
+}
+
+impl TileLayer {
+    /// A visible layer that collides, holding `cells`.
+    pub fn new(name: &str, cells: Vec<[i32; 3]>) -> Self {
+        Self { name: name.to_owned(), visible: true, color: white(), collides: true, cells }
+    }
+
     fn search(&self, x: i32, y: i32) -> Result<usize, usize> {
         self.cells.binary_search_by(|c| (c[1], c[0]).cmp(&(y, x)))
     }
@@ -721,31 +813,57 @@ impl TileMap {
         self.search(x, y).ok().map(|i| self.cells[i][2] as u32)
     }
 
-    /// Paints `tile` at cell (x, y), or empties it with `None`. False for a cell out of reach or a
-    /// map already full.
-    pub fn paint(&mut self, x: i32, y: i32, tile: Option<u32>) -> bool {
-        if x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH {
-            return false;
-        }
+    /// Puts `tile` at cell (x, y), or empties it with `None`; the map checks reach and room.
+    fn put(&mut self, x: i32, y: i32, tile: Option<u32>) {
         match (self.search(x, y), tile) {
             (Ok(i), Some(tile)) => self.cells[i][2] = tile as i32,
             (Ok(i), None) => {
                 self.cells.remove(i);
             }
-            (Err(i), Some(tile)) => {
-                if self.cells.len() >= MAX_TILE_CELLS {
-                    return false;
-                }
-                self.cells.insert(i, [x, y, tile as i32]);
-            }
+            (Err(i), Some(tile)) => self.cells.insert(i, [x, y, tile as i32]),
             (Err(_), None) => {}
         }
+    }
+}
+
+impl TileMap {
+    /// How many cells are painted, on all layers.
+    pub fn cell_count(&self) -> usize {
+        self.tile_layers.iter().map(|l| l.cells.len()).sum()
+    }
+
+    /// The tile at cell (x, y) of layer `layer`, if one is painted there.
+    pub fn tile(&self, layer: usize, x: i32, y: i32) -> Option<u32> {
+        self.tile_layers.get(layer)?.tile(x, y)
+    }
+
+    /// Paints `tile` at cell (x, y) of layer `layer`, or empties it with `None`. False for a layer
+    /// the map does not have, a cell out of reach or a map already full.
+    pub fn paint(&mut self, layer: usize, x: i32, y: i32, tile: Option<u32>) -> bool {
+        if x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || layer >= self.tile_layers.len() {
+            return false;
+        }
+        let adds = tile.is_some() && self.tile_layers[layer].tile(x, y).is_none();
+        if adds && self.cell_count() >= MAX_TILE_CELLS {
+            return false;
+        }
+        self.tile_layers[layer].put(x, y, tile);
         true
     }
 
     /// The cell a point in the object's own space falls in.
     pub fn cell_at(&self, x: f32, y: f32) -> (i32, i32) {
-        ((x / self.cell_size[0]).floor() as i32, (y / self.cell_size[1]).floor() as i32)
+        crate::tile_grid::cell_at(self.grid, self.cell_size, [x, y])
+    }
+
+    /// The middle of cell (x, y) in the object's own space.
+    pub fn cell_centre(&self, x: i32, y: i32) -> [f32; 2] {
+        crate::tile_grid::centre(self.grid, self.cell_size, x, y)
+    }
+
+    /// The corners of cell (x, y) in the object's own space, counter-clockwise.
+    pub fn cell_outline(&self, x: i32, y: i32) -> Vec<[f32; 2]> {
+        crate::tile_grid::outline(self.grid, self.cell_size, x, y)
     }
 }
 
@@ -764,17 +882,33 @@ impl SceneComponent for TileMap {
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
-        if self.cells.len() > MAX_TILE_CELLS {
+        if !(1..=MAX_TILE_LAYERS).contains(&self.tile_layers.len()) {
+            return Err(format!("a tile map has 1 to {MAX_TILE_LAYERS} tileLayers"));
+        }
+        if self.cell_count() > MAX_TILE_CELLS {
             return Err(format!("a tile map holds at most {MAX_TILE_CELLS} cells"));
         }
         let max_tile = (crate::tiles::MAX_TILES_ACROSS * crate::tiles::MAX_TILES_ACROSS) as i32;
-        if self.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
-            return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
-        }
-        if !self.cells.windows(2).all(|w| (w[0][1], w[0][0]) < (w[1][1], w[1][0])) {
-            return Err("cells must list each place once, by y and then x".to_owned());
+        for (i, layer) in self.tile_layers.iter().enumerate() {
+            if layer.name.trim().is_empty() || layer.name.len() > MAX_TILE_LAYER_NAME || layer.name.chars().any(char::is_control) {
+                return Err(format!("each of tileLayers needs a name of 1 to {MAX_TILE_LAYER_NAME} bytes"));
+            }
+            if self.tile_layers[..i].iter().any(|other| other.name == layer.name) {
+                return Err(format!("two tileLayers are named \"{}\"", layer.name));
+            }
+            unit_range("a tile layer's color", &layer.color)?;
+            if layer.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
+                return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
+            }
+            if !layer.cells.windows(2).all(|w| (w[0][1], w[0][0]) < (w[1][1], w[1][0])) {
+                return Err("cells must list each place once, by y and then x".to_owned());
+            }
         }
         Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "grid" { &["square", "isometric", "hexPointyTop", "hexFlatTop"] } else { &[] }
     }
 }
 

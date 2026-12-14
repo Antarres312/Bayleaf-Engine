@@ -1,0 +1,20 @@
+[
+  {"cmd": "scene.object.create", "params": {"name": "Ground", "components": {"tileMap": {"tileSet": "$root/tests/files/tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "grid": "square", "tileLayers": [{"name": "Ground"}]}}}},
+  {"cmd": "tilemap.joined.paint", "params": {"id": "$0.id", "group": "Grass", "from": [0, 0], "to": [2, 0]}},
+  {"cmd": "tilemap.joined.paint", "params": {"id": "$0.id", "group": "Grass", "cells": [[1, 1]]}},
+  {"cmd": "tilemap.cells", "params": {"id": "$0.id"}},
+  {"cmd": "tilemap.joined.paint", "params": {"id": "$0.id", "group": null, "cells": [[2, 0]]}},
+  {"cmd": "tilemap.cells", "params": {"id": "$0.id"}},
+  {"cmd": "tilemap.layer.add", "params": {"id": "$0.id", "name": "Trees"}},
+  {"cmd": "tilemap.paint", "params": {"id": "$0.id", "tile": 100, "cells": [[0, 3]], "tileLayer": 1}},
+  {"cmd": "tilemap.layer.set", "params": {"id": "$0.id", "tileLayer": 1, "visible": false, "color": [1, 0.5, 0.5, 0.75], "collides": false}},
+  {"cmd": "tilemap.layer.move", "params": {"id": "$0.id", "tileLayer": 1, "to": 0}},
+  {"cmd": "tilemap.cells", "params": {"id": "$0.id", "tileLayer": 0}},
+  {"cmd": "tilemap.layer.remove", "params": {"id": "$0.id", "tileLayer": 0}},
+  {"cmd": "scene.object.create", "params": {"name": "Diamonds", "components": {"tileMap": {"tileSet": "", "cellSize": [2, 1], "color": [1, 1, 1, 1], "grid": "isometric"}}}},
+  {"cmd": "tilemap.locate", "params": {"id": "$12.id", "cell": [1, 0]}},
+  {"cmd": "tilemap.locate", "params": {"id": "$12.id", "at": [1, 1, 0]}},
+  {"cmd": "scene.object.create", "params": {"name": "Hexagons", "components": {"tileMap": {"tileSet": "$root/tests/files/tiles.btileset", "cellSize": [0.866, 1], "color": [1, 1, 1, 1], "grid": "hexPointyTop"}}}},
+  {"cmd": "tilemap.locate", "params": {"id": "$15.id", "at": [0.9, 0.9, 0], "cell": [1, 1]}},
+  {"cmd": "tilemap.cells", "params": {"id": "$0.id"}}
+]

@@ -228,6 +228,24 @@ fn older_meshes_and_scatter_layers_get_their_shape_s_file_as_their_model() {
 }
 
 #[test]
+fn an_older_scene_s_tile_map_cells_open_as_its_one_layer_and_save_as_layers() {
+    let older: SceneDoc = serde_json::from_value(json!({"format": "bayleaf.scene", "version": 55, "objects": [
+        {"id": "00000000000000000000000000000001", "parent": null, "components": {
+            "tileMap": {"tileSet": "", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 0, "cells": [[0, 0, 1], [3, 0, 2]]}
+        }}
+    ]}))
+    .unwrap();
+    let scene = Scene::from_doc(&older).unwrap();
+    let map = scene.get::<crate::components::TileMap>(scene.children(None)[0]).unwrap();
+    assert_eq!((map.tile_layers.len(), map.tile(0, 3, 0)), (1, Some(2)));
+    assert_eq!(map.grid, crate::components::TileGrid::Square, "older maps were square");
+    let saved = scene.to_doc();
+    assert_eq!(saved.version, doc::VERSION);
+    let map = &saved.objects[0].components["tileMap"];
+    assert!(map.get("cells").is_none() && map["tileLayers"][0]["cells"] == json!([[0, 0, 1], [3, 0, 2]]), "{map}");
+}
+
+#[test]
 fn script_names_come_from_the_module_file() {
     let name = |module: &str| crate::components::ScriptRef { module: module.into(), properties: Default::default() }.display_name();
     assert_eq!(name("scripts/player_controller.wasm"), "Player Controller");
@@ -543,6 +561,7 @@ fn rewrite(path: &std::path::Path) -> Option<String> {
         "bdata" => crate::data::DataFile::load(path).map(|d| d.to_text()).unwrap_or_else(|_| refused()),
         "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),
         "btext" => crate::text::TextTable::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
+        "btileset" => crate::tiles::TileSet::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
         "btimeline" => std::fs::read_to_string(path)
             .ok()
             .and_then(|t| crate::timeline::Timeline::from_json(&t).ok())

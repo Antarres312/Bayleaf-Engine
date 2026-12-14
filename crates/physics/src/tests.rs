@@ -941,6 +941,36 @@ fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through()
 }
 
 #[test]
+fn an_isometric_map_s_solid_cells_are_diamonds_and_a_layer_that_does_not_collide_lets_bodies_through() {
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![0], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    let mut scene = Scene::new();
+    // Cell (0, 0)'s diamond is 2 wide and 1 tall, its top corner at (0, 1); cell (3, -3) is at x = 6.
+    let layers = json!([{"name": "Ground", "cells": [[0, 0, 0]]}, {"name": "Decor", "collides": false, "cells": [[3, -3, 0]]}]);
+    let map = object(
+        &mut scene,
+        "Diamonds",
+        json!({"tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [2, 1], "color": [1, 1, 1, 1], "grid": "isometric", "tileLayers": layers}}),
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+    );
+    let through = body_2d(&mut scene, "Through", json!({"size": [0.5, 0.5]}), 1.0, 0.0);
+    scene.set(through, Transform { position: [6.0, 3.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let only_2d = super::Worlds { three: false, two: true };
+    let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
+    let mut physics = Physics::build_with(&scene, GRAVITY, Precision::Single, only_2d, super::Extras { tile_sets: sets, ..Default::default() });
+    let down = |physics: &Physics, x: f64| physics.raycast([x, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, super::Filter::ALL);
+    let top = down(&physics, 0.0).expect("the ray meets the diamond");
+    assert!(top.object == map && (top.point.y - 1.0).abs() < 1e-3, "at its top corner: {top:?}");
+    let side = down(&physics, 0.5).expect("and its sloping side");
+    assert!((side.point.y - 0.75).abs() < 1e-3, "a diamond, not the box around it: {side:?}");
+    assert!(down(&physics, 6.0).is_none_or(|h| h.object != map), "the layer that does not collide has no collider");
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!(y(&scene, through) < 0.0, "a body falls through it: {}", y(&scene, through));
+}
+
+#[test]
 fn a_body_moved_by_a_script_goes_on_from_its_new_place() {
     for precision in [Precision::Single, Precision::Double] {
         let mut scene = Scene::new();
