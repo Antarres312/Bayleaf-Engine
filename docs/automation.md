@@ -256,7 +256,8 @@ lights, particles, model animations), `render2d` (2D Drawing: sprites), `physics
 and `streaming` (World Streaming). A visual script node or a command two modules add (contacts,
 pushes, velocities, `physics.raycast`) stays while either is on.
 `project.modules` lists every module with whether the project uses it (`on`), whether this build
-has it (`built`), what it adds (component keys, visual script node kinds, command ids), how many
+has it (`built`), the part of a game it belongs to (`area`: `3d`, `2d`, `world`, `gameplay` or
+`sound`, as the Modules window groups them), what it adds (component keys, visual script node kinds, command ids), how many
 objects of the open scene use its components, and `problems`: what the scene keeps of modules that
 are off, and `starts`: the starting points a new project can take (`{id, name, description,
 modules, sample}`). `project.modules.set` (`{modules: [id]}`) writes the list to the project file (format
