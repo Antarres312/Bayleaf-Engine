@@ -5290,13 +5290,18 @@ fn a_tile_set_card_makes_a_joined_group_and_animates_the_chosen_tile_without_a_m
     harness.run();
     harness.key_press(egui::Key::ArrowRight);
     harness.run();
+    // The frame's tile steps up by one from the keyboard.
+    harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Shows tile").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
     harness.get_by_label("Add Frame").focus();
     harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
     let set = TileSet::load(&path).unwrap();
     let frames = set.animation(1).map(|a| a.frames.clone());
-    assert_eq!(frames, Some(vec![TileFrame { tile: 0, seconds: 0.25 }]), "a frame for the chosen tile");
+    assert_eq!(frames, Some(vec![TileFrame { tile: 1, seconds: 0.25 }]), "a frame for the chosen tile, showing the tile stepped to");
     assert!(harness.query_by_label_contains("Tiles: tile 1 of 16, animated").is_some(), "the palette says it is animated");
     harness.get_by_label("Remove frame 1").click();
     harness.run_steps(2);

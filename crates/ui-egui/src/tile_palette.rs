@@ -523,7 +523,7 @@ pub(crate) fn rules_rows(ui: &mut egui::Ui, set: &TileSet, tile: u32, form: &mut
     }
     ui.horizontal_wrapped(|ui| {
         let shows = ui.label(tl("Shows tile"));
-        ui.add(egui::DragValue::new(&mut form.frame_tile).range(0..=set.count().saturating_sub(1))).labelled_by(shows.id);
+        ui.add(crate::number::whole(&mut form.frame_tile, |d| d.range(0..=set.count().saturating_sub(1)))).labelled_by(shows.id);
         let lasts = ui.label(tl("Seconds"));
         ui.add(egui::DragValue::new(&mut form.frame_seconds).range(0.01..=60.0).speed(0.01).max_decimals(2)).labelled_by(lasts.id);
         if ui.button(tl("Add Frame")).on_hover_text(tl("Add a frame showing this tile for these seconds")).clicked() {
