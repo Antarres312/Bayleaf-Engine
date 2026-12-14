@@ -28,11 +28,20 @@ pub struct Link {
     pub kind: LinkKind,
 }
 
-/// A corner of a path. `link` says the way to it from the corner before is across a link.
+/// A corner of a path. `link` says the way to it from the corner before is across a link, and
+/// `via` which link that is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Waypoint {
     pub position: DVec3,
     pub link: Option<LinkKind>,
+    pub via: Option<Link>,
+}
+
+impl Waypoint {
+    /// A corner reached over the ground.
+    pub fn on_ground(position: DVec3) -> Self {
+        Self { position, link: None, via: None }
+    }
 }
 
 /// How far from the ground a point may be and still find it, in world units.
@@ -77,8 +86,8 @@ pub fn find_path(grids: &[NavGrid], from: DVec3, to: DVec3, links: &[Link]) -> O
     Some(out)
 }
 
-/// A link crossed: how, and from where to where.
-type Crossed = (LinkKind, DVec3, DVec3);
+/// A link crossed: which, and from where to where.
+type Crossed = (Link, DVec3, DVec3);
 
 /// A step of a found way: to a cell, across a link or not.
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +96,7 @@ struct Step {
     link: Option<Crossed>,
 }
 
-type Jumps = HashMap<usize, Vec<(usize, f64, LinkKind, DVec3, DVec3)>>;
+type Jumps = HashMap<usize, Vec<(usize, f64, Link, DVec3, DVec3)>>;
 
 /// The links as ways from cell to cell: each end's nearest cell, its cost the distance across.
 fn link_edges(grid: &NavGrid, links: &[Link]) -> Jumps {
@@ -100,9 +109,9 @@ fn link_edges(grid: &NavGrid, links: &[Link]) -> Jumps {
         }
         let cost = link.from.distance(link.to).max(grid.cell);
         let (pa, pb) = (grid.onto(a, link.from), grid.onto(b, link.to));
-        out.entry(a).or_default().push((b, cost, link.kind, pa, pb));
+        out.entry(a).or_default().push((b, cost, *link, pa, pb));
         if link.both_ways {
-            out.entry(b).or_default().push((a, cost, link.kind, pb, pa));
+            out.entry(b).or_default().push((a, cost, *link, pb, pa));
         }
     }
     out
@@ -147,8 +156,8 @@ fn search(grid: &NavGrid, start: usize, goal: usize, jumps: &Jumps) -> Option<Ve
                 next.push((n, at.distance(grid.position(n)), None));
             }
         }
-        for (to, c, kind, a, b) in jumps.get(&cell).into_iter().flatten() {
-            next.push((*to, *c, Some((*kind, *a, *b))));
+        for (to, c, link, a, b) in jumps.get(&cell).into_iter().flatten() {
+            next.push((*to, *c, Some((*link, *a, *b))));
         }
         for (n, step, link) in next {
             let total = here + step;
@@ -181,14 +190,14 @@ fn walk_back(start: usize, goal: usize, came: &HashMap<usize, Step>) -> Vec<Step
 
 /// The corners of the way the steps go, pulled straight between links.
 fn pull(grid: &NavGrid, steps: &[Step], from: DVec3, to: DVec3) -> Vec<Waypoint> {
-    let mut out = vec![Waypoint { position: from, link: None }];
+    let mut out = vec![Waypoint::on_ground(from)];
     // Each stretch on the ground: its cells; a link ends one and starts the next.
     let mut stretch: Vec<usize> = Vec::new();
     let mut start_point = from;
     for step in steps {
-        if let Some((kind, a, b)) = step.link {
+        if let Some((link, a, b)) = step.link {
             straighten(grid, &stretch, start_point, a, &mut out);
-            out.push(Waypoint { position: b, link: Some(kind) });
+            out.push(Waypoint { position: b, link: Some(link.kind), via: Some(link) });
             stretch.clear();
             start_point = b;
         }
@@ -214,11 +223,11 @@ fn straighten(grid: &NavGrid, cells: &[usize], from: DVec3, to: DVec3, out: &mut
             far -= 1;
         }
         anchor_point = point(far);
-        out.push(Waypoint { position: anchor_point, link: None });
+        out.push(Waypoint::on_ground(anchor_point));
         anchor = far;
     }
     if cells.len() == 1 {
-        out.push(Waypoint { position: to, link: None });
+        out.push(Waypoint::on_ground(to));
     }
 }
 

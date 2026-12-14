@@ -363,3 +363,79 @@ fn an_agent_sent_from_well_off_the_ground_walks_onto_it_instead_of_jumping_there
     assert_eq!(crowd.agents[&1].status, Status::Arrived);
     assert!(last.distance(to) < 0.3, "it walked on to the point: {last}");
 }
+
+#[test]
+fn flat_ground_goes_around_the_solid_tiles_of_tile_map_layers_that_collide() {
+    use bayleaf_scene::components::{TileGrid, TileLayer, TileMap, Transform};
+    use bayleaf_scene::tiles::TileSet;
+    let set = TileSet { solid: vec![1], ..TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    let mut scene = bayleaf_scene::Scene::new();
+    let id = scene.create_object(None, "Map").unwrap();
+    scene.set(id, Transform { position: [-6.0, -0.5, 0.0], ..Transform::default() }).unwrap();
+    // A row of solid tiles from x -6 to 6 (with a tile that is not solid in it, too narrow for an
+    // agent), and a row across the whole area at y 3 on a layer that does not collide.
+    let mut map = TileMap { tile_set: "tiles.btileset".to_owned(), ..TileMap::default() };
+    map.tile_layers[0].cells = (0..12).map(|x| [x, 0, if x == 6 { 0 } else { 1 }]).collect();
+    map.tile_layers.push(TileLayer { collides: false, ..TileLayer::new("Decor", (-10..10).map(|x| [x, 3, 1]).collect()) });
+    scene.set(id, map.clone()).unwrap();
+    let area = crate::gather::PlacedArea {
+        id,
+        min: DVec3::new(-10.0, -10.0, -1.0),
+        max: DVec3::new(10.0, 10.0, 1.0),
+        settings: BakeSettings { flat: true, ..settings() },
+        area: Default::default(),
+    };
+    let sources = crate::gather::Sources { tile_sets: [("tiles.btileset".to_owned(), std::sync::Arc::new(set))].into(), ..Default::default() };
+    let way = |scene: &bayleaf_scene::Scene| {
+        let grid = bake(&area.settings, area.min, area.max, &crate::gather::geometry(scene, &area, &sources)).unwrap();
+        find_path(std::slice::from_ref(&grid), DVec3::new(0.0, -5.0, 0.0), DVec3::new(0.0, 5.0, 0.0), &[]).expect("a way")
+    };
+    let path = way(&scene);
+    let flat: Vec<DVec2> = path.iter().map(|w| w.position.truncate()).collect();
+    assert!(!crosses(&flat, DVec2::new(-6.0, -0.5), DVec2::new(6.0, 0.5), 0.3), "round the solid tiles: {flat:?}");
+    assert!(length(&path) > 14.0, "round an end of the row, through the row that does not collide");
+    // On an isometric grid the same cells are diamonds in other places: the way changes with them.
+    let mut turned = map;
+    turned.grid = TileGrid::Isometric;
+    scene.set(id, turned).unwrap();
+    assert_ne!(way(&scene), path, "the diamonds are in the way, not the squares");
+}
+
+#[test]
+fn an_agent_whose_door_shuts_on_its_way_takes_another_or_stops_with_no_path() {
+    // A wall right across the floor, with a door through it on each side.
+    let mut tris = floor_20();
+    tris.extend(block(DVec3::new(0.0, 1.0, 0.0), DVec3::new(10.0, 1.0, 0.25), 0.0));
+    let grid = baked(tris, &settings());
+    let grids = std::slice::from_ref(&grid);
+    let door = |x: f64| Link { from: DVec3::new(x, 0.0, -1.0), to: DVec3::new(x, 0.0, 1.0), both_ways: true, kind: LinkKind::Door };
+    let (west, east) = (door(-4.0), door(4.0));
+    let params = AgentParams { speed: 4.0, acceleration: 20.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true };
+    let mut crowd = Crowd::new();
+    crowd.place(1u32, params, DVec3::new(-4.0, 0.0, -6.0));
+    let goal = DVec3::new(-4.0, 0.0, 6.0);
+    assert!(crowd.move_to(1, goal, grids, &[west, east]));
+    assert!(crowd.agents[&1].path.iter().any(|w| w.via == Some(west)), "it goes through the near door");
+    // The near door shuts while it walks to it: it goes round by the other.
+    let mut crossed_at = None;
+    for i in 0..(20 * 60) {
+        let open: &[Link] = if i < 30 { &[west, east] } else { &[east] };
+        crowd.reroute(grids, open);
+        let before = crowd.agents[&1].position;
+        crowd.step(grids, 1.0 / 60.0);
+        let after = crowd.agents[&1].position;
+        if before.z < 0.0 && after.z >= 0.0 {
+            crossed_at = Some(after.x);
+        }
+    }
+    assert!(crossed_at.is_some_and(|x| x > 2.0), "it went through the door still open, not the shut one: {crossed_at:?}");
+    assert_eq!(crowd.agents[&1].status, Status::Arrived);
+    // Sent back, the last door shuts on its way: it stops, saying there is no way.
+    assert!(crowd.move_to(1, DVec3::new(4.0, 0.0, -6.0), grids, &[east]));
+    for _ in 0..10 {
+        crowd.step(grids, 1.0 / 60.0);
+    }
+    assert_eq!(crowd.reroute(grids, &[]), vec![1]);
+    assert_eq!(crowd.agents[&1].status, Status::NoPath);
+    assert!(crowd.agents[&1].position.z > 0.5, "it stayed on its side of the wall");
+}

@@ -480,10 +480,13 @@ What a larger 3D scene needs to stay fast and look finished.
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
   straight without navigation ground or a way. The Scene view's Navigation switch draws the baked
-  ground and the agents' ways ahead. Still to come: finding a new way when a door closes under an agent; Tile Map solids in
-  2D areas; turned areas (the box follows the object's position and scale, not its rotation);
-  paths across several areas joined at their edges; 2D navigation for platformers (jumps between
-  ledges); agents moved by physics bodies and Characters; obstacles that move.)
+  ground and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
+  link turned off or moved) finds a new way from where it is, or stops with no path when none is
+  left. Flat areas take Tile Maps' solid tiles on their layers that collide, as 2D Physics shapes
+  them (boxes on square grids, diamonds and hexagons on the others). Still to come: turned areas
+  (the box follows the object's position and scale, not its rotation); paths across several areas
+  joined at their edges; 2D navigation for platformers (jumps between ledges); agents moved by
+  physics bodies and Characters; obstacles that move.)
 - **More collider shapes.** Convex hulls and exact meshes of models for 3D physics (also set up
   from Blender, M13), height fields for terrain; one-way platforms for 2D.
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and

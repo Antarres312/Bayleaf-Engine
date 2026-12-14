@@ -256,7 +256,7 @@ mod imp {
     /// none (or the file cannot be read); with what went wrong, and the areas baked now.
     fn grids_for(session: &Session) -> (Vec<NavGrid>, Vec<crate::Message>, Vec<String>) {
         let scene = session.scene();
-        let mut models = None;
+        let mut sources = None;
         let (mut grids, mut problems, mut unbaked) = (Vec::new(), Vec::new(), Vec::new());
         for area in gather::areas(scene) {
             let name = scene.name(area.id).unwrap_or("Object").to_owned();
@@ -276,13 +276,20 @@ mod imp {
             } else {
                 unbaked.push(name.clone());
             }
-            let models = models.get_or_insert_with(|| crate::play::collider_models(session).0);
-            match bayleaf_navigation::bake(&area.settings, area.min, area.max, &gather::geometry(scene, &area, models)) {
+            let sources = sources.get_or_insert_with(|| sources_of(session));
+            match bayleaf_navigation::bake(&area.settings, area.min, area.max, &gather::geometry(scene, &area, sources)) {
                 Ok(grid) => grids.push(grid),
                 Err(why) => problems.push(crate::msg!("{name}: navigation could not be baked: {why}", name = name, why = why)),
             }
         }
         (grids, problems, unbaked)
+    }
+
+    /// What baking reads besides the scene: collider models, and the Tile Maps' tile sets when the
+    /// project uses tile maps.
+    fn sources_of(session: &Session) -> gather::Sources {
+        let tile_sets = if crate::modules::is_on(session, "tilemap") { crate::tile_cmds::tile_sets(session) } else { Default::default() };
+        gather::Sources { models: crate::play::collider_models(session).0, tile_sets }
     }
 
     fn read_baked(session: &Session, relative: &str) -> Result<NavGrid, String> {
@@ -311,6 +318,9 @@ mod imp {
     pub(crate) fn step(session: &mut Session, dt: f32) {
         let Some(mut runtime) = session.play.as_mut().and_then(|p| p.navigation.take()) else { return };
         sync_agents(&session.scene, &mut runtime);
+        // A door that shut (or a link turned off or moved) under an agent on its way: a new way.
+        let links = gather::links(&session.scene);
+        runtime.crowd.reroute(&runtime.grids, &links);
         let before: Vec<(StableId, DVec3)> = runtime.crowd.agents.iter().map(|(id, a)| (*id, a.position)).collect();
         runtime.crowd.step(&runtime.grids, f64::from(dt));
         let flat = runtime.grids.first().is_some_and(|g| g.flat);
@@ -321,7 +331,7 @@ mod imp {
                 place(&mut session.scene, id, agent.position, facing);
             }
         }
-        tell_scripts(session, &runtime);
+        tell_scripts(session, &runtime, links);
         if let Some(play) = session.play.as_mut() {
             play.navigation = Some(runtime);
         }
@@ -364,10 +374,9 @@ mod imp {
     }
 
     /// What the scripts read in the next step: the agents' statuses and a way to find paths.
-    fn tell_scripts(session: &mut Session, runtime: &Runtime) {
+    fn tell_scripts(session: &mut Session, runtime: &Runtime, links: Vec<bayleaf_navigation::Link>) {
         let status = runtime.crowd.agents.iter().filter(|(_, a)| a.status != Status::Idle).map(|(id, a)| (*id, a.status.code())).collect();
         let grids = Arc::clone(&runtime.grids);
-        let links = gather::links(&session.scene);
         let paths: bayleaf_script::PathFinder = Box::new(move |from, to| {
             bayleaf_navigation::find_path(&grids, DVec3::from(from), DVec3::from(to), &links).map(|p| p.iter().map(|w| w.position.to_array()).collect())
         });
@@ -526,11 +535,11 @@ mod imp {
             taken.push(relative.clone());
             planned.push((area, relative, path));
         }
-        let models = crate::play::collider_models(session).0;
+        let sources = sources_of(session);
         let mut results = Vec::new();
         for (area, relative, path) in planned {
             let started = bayleaf_core::time::Instant::now();
-            let geometry = gather::geometry(session.scene(), &area, &models);
+            let geometry = gather::geometry(session.scene(), &area, &sources);
             let grid = bayleaf_navigation::bake(&area.settings, area.min, area.max, &geometry).map_err(CommandError::Failed)?;
             write(&path, &grid.to_bytes())?;
             if area.area.baked != relative {

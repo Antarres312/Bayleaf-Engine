@@ -53,6 +53,15 @@ impl Shape2 {
             Self::Polygon(points) => polygon_distance(p, points),
         }
     }
+
+    /// The smallest and largest corners of a box around the shape.
+    pub fn bounds(&self) -> (DVec2, DVec2) {
+        match self {
+            Self::Circle(c, r) => (*c - DVec2::splat(*r), *c + DVec2::splat(*r)),
+            Self::Capsule(a, b, r) => (a.min(*b) - DVec2::splat(*r), a.max(*b) + DVec2::splat(*r)),
+            Self::Polygon(points) => points.iter().fold((DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)), |(lo, hi), p| (lo.min(*p), hi.max(*p))),
+        }
+    }
 }
 
 fn segment_distance(p: DVec2, a: DVec2, b: DVec2) -> f64 {
@@ -121,13 +130,27 @@ type Floors = Vec<Vec<(i32, i32)>>;
 fn flat_floors(grid: &NavGrid, shapes: &[Shape2]) -> Floors {
     let half = grid.cell * 0.5;
     let origin = grid.plane(grid.origin);
-    (0..grid.width as u64 * grid.depth as u64)
-        .map(|column| {
-            let (a, b) = grid.coords(column as u32);
-            let middle = origin + DVec2::new(a as f64 + 0.5, b as f64 + 0.5) * grid.cell;
-            if shapes.iter().any(|s| s.distance(middle) < half) { Vec::new() } else { vec![(0, i32::MAX)] }
-        })
-        .collect()
+    let mut floors: Floors = vec![vec![(0, i32::MAX)]; grid.width as usize * grid.depth as usize];
+    // Each shape blocks the columns whose middles are within half a cell of it, looked for only
+    // among the columns its bounds cover.
+    for shape in shapes {
+        let (lo, hi) = shape.bounds();
+        if !(lo.is_finite() && hi.is_finite()) {
+            continue;
+        }
+        let (a0, b0) = grid.coords_at(lo - DVec2::splat(half));
+        let (a1, b1) = grid.coords_at(hi + DVec2::splat(half));
+        for b in b0.max(0)..=b1.min(i64::from(grid.depth) - 1) {
+            for a in a0.max(0)..=a1.min(i64::from(grid.width) - 1) {
+                let Some(column) = grid.column(a, b) else { continue };
+                let middle = origin + DVec2::new(a as f64 + 0.5, b as f64 + 0.5) * grid.cell;
+                if shape.distance(middle) < half {
+                    floors[column as usize].clear();
+                }
+            }
+        }
+    }
+    floors
 }
 
 fn ground_floors(grid: &NavGrid, settings: &BakeSettings, height: f64, triangles: &[[DVec3; 3]]) -> Result<Floors, String> {

@@ -62,6 +62,8 @@ struct Crossing {
     from: DVec3,
     to: DVec3,
     kind: LinkKind,
+    /// The link it crosses.
+    via: Option<Link>,
     /// 0 to 1 along it.
     done: f64,
     seconds: f64,
@@ -91,6 +93,13 @@ impl Agent {
     /// The corners left to go, from where it is.
     pub fn remaining(&self) -> Vec<DVec3> {
         std::iter::once(self.position).chain(self.path.iter().skip(self.next).map(|w| w.position)).collect()
+    }
+
+    /// Whether the way ahead crosses a link that is not among `links` (one it is crossing now
+    /// does not count: it is already on its way over).
+    fn crosses_missing(&self, links: &[Link]) -> bool {
+        let ahead = if self.crossing.is_some() { self.next + 1 } else { self.next };
+        self.path.iter().skip(ahead).any(|w| w.via.is_some_and(|link| !links.contains(&link)))
     }
 }
 
@@ -131,7 +140,7 @@ impl<K: Ord + Copy> Crowd<K> {
             // Mid-leap: the new way starts where it lands.
             return match path::find_path(grids, c.to, to, links) {
                 Some(found) => {
-                    agent.path = vec![Waypoint { position: c.from, link: None }, Waypoint { position: c.to, link: Some(c.kind) }];
+                    agent.path = vec![Waypoint::on_ground(c.from), Waypoint { position: c.to, link: Some(c.kind), via: c.via }];
                     agent.path.extend(found.into_iter().skip(1));
                     agent.status = Status::Moving;
                     true
@@ -167,6 +176,19 @@ impl<K: Ord + Copy> Crowd<K> {
                 false
             }
         }
+    }
+
+    /// The agents on their way whose path crosses a link no longer among the open `links` (a door
+    /// that shut, a link turned off or moved) find a new way from where they are, as [`Crowd::move_to`]
+    /// does; one that finds none stops with [`Status::NoPath`]. Returns the agents sent again.
+    pub fn reroute(&mut self, grids: &[NavGrid], links: &[Link]) -> Vec<K> {
+        let shut: Vec<K> = self.agents.iter().filter(|(_, a)| a.status == Status::Moving && a.crosses_missing(links)).map(|(k, _)| *k).collect();
+        for key in &shut {
+            if let Some(target) = self.agents.get(key).and_then(|a| a.target) {
+                self.move_to(*key, target, grids, links);
+            }
+        }
+        shut
     }
 
     /// Stops the agent where it is; one crossing a link lands first.
@@ -222,7 +244,7 @@ fn desired(agent: &mut Agent, grid: &NavGrid) -> DVec3 {
         };
         if let Some(kind) = corner.link {
             let seconds = (agent.position.distance(corner.position) / agent.params.speed).max(0.3);
-            agent.crossing = Some(Crossing { from: agent.position, to: corner.position, kind, done: 0.0, seconds });
+            agent.crossing = Some(Crossing { from: agent.position, to: corner.position, kind, via: corner.via, done: 0.0, seconds });
             return DVec3::ZERO;
         }
         let last = agent.next + 1 == agent.path.len();

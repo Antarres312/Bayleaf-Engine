@@ -1,14 +1,19 @@
 //! What baking and play take from a scene: each Navigation Area's box and settings with the shapes
 //! inside it, the links, and the agents.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bayleaf_assets::collision::ColliderModels;
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, DVec2, DVec3};
 use bayleaf_scene::Scene;
 use bayleaf_scene::components::{
     BodyKind, CharacterBody, CharacterBody2d, Collider, Collider2d, ColliderShape, ColliderShape2d, Mesh, NavigationAgent, NavigationArea, NavigationLink,
-    RigidBody, RigidBody2d,
+    RigidBody, RigidBody2d, TileMap,
 };
+use bayleaf_scene::tile_grid::{SolidPiece, solid_pieces};
+use bayleaf_scene::tiles::TileSet;
 
 use crate::bake::{BakeSettings, Geometry, Shape2};
 use crate::crowd::AgentParams;
@@ -51,8 +56,17 @@ fn still(scene: &Scene, id: StableId) -> bool {
     !moving && scene.get::<NavigationAgent>(id).is_none() && scene.get::<CharacterBody>(id).is_none() && scene.get::<CharacterBody2d>(id).is_none()
 }
 
-/// The shapes baking takes for an area: 3D colliders' triangles on the ground, 2D colliders flat.
-pub fn geometry(scene: &Scene, area: &PlacedArea, models: &ColliderModels) -> Geometry {
+/// What colliders' shapes are read from besides the scene: the models Mesh and Convex Colliders
+/// take their shapes from, and Tile Maps' tile sets by the path the maps give them.
+#[derive(Clone, Default)]
+pub struct Sources {
+    pub models: ColliderModels,
+    pub tile_sets: HashMap<String, Arc<TileSet>>,
+}
+
+/// The shapes baking takes for an area: 3D colliders' triangles on the ground; flat, 2D colliders
+/// and Tile Maps' solid tiles (on their layers that collide, as 2D physics makes them).
+pub fn geometry(scene: &Scene, area: &PlacedArea, sources: &Sources) -> Geometry {
     let mut out = Geometry::default();
     for (id, world) in scene.world_matrices() {
         if !still(scene, id) {
@@ -62,11 +76,33 @@ pub fn geometry(scene: &Scene, area: &PlacedArea, models: &ColliderModels) -> Ge
             if let Some(c) = scene.get::<Collider2d>(id).filter(|c| !c.trigger) {
                 out.shapes.push(shape_2d(c, world));
             }
+            if let Some(map) = scene.get::<TileMap>(id)
+                && let Some(set) = sources.tile_sets.get(&map.tile_set)
+            {
+                out.shapes.extend(solid_pieces(map, set).into_iter().map(|piece| tile_shape(piece, world)));
+            }
         } else if let Some(c) = scene.get::<Collider>(id).filter(|c| !c.trigger) {
-            collider_triangles(c, scene.get::<Mesh>(id), world, models, &mut out.triangles);
+            collider_triangles(c, scene.get::<Mesh>(id), world, &sources.models, &mut out.triangles);
         }
     }
     out
+}
+
+/// A solid piece of a Tile Map in world space, on the XY plane.
+fn tile_shape(piece: SolidPiece, world: DMat4) -> Shape2 {
+    let corners = match piece {
+        SolidPiece::Box(lo, hi) => vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]],
+        SolidPiece::Outline(corners) => corners,
+    };
+    Shape2::Polygon(
+        corners
+            .into_iter()
+            .map(|[x, y]| {
+                let p = world.transform_point3(DVec3::new(x, y, 0.0));
+                DVec2::new(p.x, p.y)
+            })
+            .collect(),
+    )
 }
 
 /// A 2D collider's shape in world space, on the XY plane.
