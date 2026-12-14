@@ -16,6 +16,7 @@ pub mod confine;
 mod data_cmds;
 mod enum_cmds;
 pub mod export;
+pub mod folder_styles;
 pub mod game_text;
 mod graph_cmds;
 pub mod import;
@@ -864,6 +865,7 @@ impl CommandRegistry {
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
         commands.extend(packs::commands());
+        commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
         commands.extend(interface::commands());

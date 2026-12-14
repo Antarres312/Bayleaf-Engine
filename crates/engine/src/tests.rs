@@ -60,6 +60,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
         json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
+        json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
+        json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
         json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
         json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
         json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),

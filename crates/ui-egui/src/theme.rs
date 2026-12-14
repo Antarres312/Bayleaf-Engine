@@ -69,6 +69,10 @@ pub(crate) struct Tokens {
     pub status_running: Color32,
     pub status_succeeded: Color32,
     pub status_failed: Color32,
+    /// The Project panel's folder colours, in the order of
+    /// `bayleaf_engine::folder_styles::FolderColor::ALL` (the theme's own first): each 3:1 against
+    /// panels, stripes and a hovered tile, checked by `folder_icon`'s tests.
+    pub folders: [Color32; 10],
 }
 
 pub(crate) const DARK: Tokens = Tokens {
@@ -112,6 +116,18 @@ pub(crate) const DARK: Tokens = Tokens {
     status_running: Color32::from_rgb(0x6C, 0xB6, 0xFF),
     status_succeeded: Color32::from_rgb(0x6B, 0xC4, 0x6D),
     status_failed: Color32::from_rgb(0xFF, 0x7B, 0x72),
+    folders: [
+        Color32::from_rgb(0xD9, 0xAE, 0x5C), // Default
+        Color32::from_rgb(0xEF, 0x6B, 0x6B), // Red
+        Color32::from_rgb(0xF0, 0x90, 0x4A), // Orange
+        Color32::from_rgb(0xE8, 0xC9, 0x3A), // Yellow
+        Color32::from_rgb(0x5C, 0xC0, 0x7A), // Green
+        Color32::from_rgb(0x3F, 0xC1, 0xB0), // Teal
+        Color32::from_rgb(0x5A, 0x9C, 0xF0), // Blue
+        Color32::from_rgb(0xA9, 0x8A, 0xF0), // Purple
+        Color32::from_rgb(0xEC, 0x7D, 0xB8), // Pink
+        Color32::from_rgb(0x9A, 0xA1, 0xAD), // Grey
+    ],
 };
 
 pub(crate) const LIGHT: Tokens = Tokens {
@@ -155,6 +171,18 @@ pub(crate) const LIGHT: Tokens = Tokens {
     status_running: Color32::from_rgb(0x1F, 0x63, 0xC6),
     status_succeeded: Color32::from_rgb(0x23, 0x6A, 0x28),
     status_failed: Color32::from_rgb(0xC6, 0x28, 0x28),
+    folders: [
+        Color32::from_rgb(0xA8, 0x75, 0x14), // Default
+        Color32::from_rgb(0xC7, 0x38, 0x38), // Red
+        Color32::from_rgb(0xC2, 0x57, 0x0F), // Orange
+        Color32::from_rgb(0x8F, 0x72, 0x00), // Yellow
+        Color32::from_rgb(0x2A, 0x83, 0x44), // Green
+        Color32::from_rgb(0x00, 0x80, 0x6F), // Teal
+        Color32::from_rgb(0x2F, 0x6C, 0xCB), // Blue
+        Color32::from_rgb(0x7A, 0x52, 0xC7), // Purple
+        Color32::from_rgb(0xBC, 0x3A, 0x7C), // Pink
+        Color32::from_rgb(0x69, 0x71, 0x80), // Grey
+    ],
 };
 
 /// One of the editor's colour themes. The first two are the standard ones; the others are
@@ -293,6 +321,18 @@ const SOFT_DARK: Tokens = Tokens {
     status_running: Color32::from_rgb(0x6C, 0xB6, 0xFF),
     status_succeeded: Color32::from_rgb(0x6B, 0xC4, 0x6D),
     status_failed: Color32::from_rgb(0xFF, 0x7B, 0x72),
+    folders: [
+        Color32::from_rgb(0xDD, 0xB5, 0x66), // Default
+        Color32::from_rgb(0xF2, 0x79, 0x79), // Red
+        Color32::from_rgb(0xF2, 0x9A, 0x58), // Orange
+        Color32::from_rgb(0xEA, 0xCF, 0x4E), // Yellow
+        Color32::from_rgb(0x6C, 0xC9, 0x86), // Green
+        Color32::from_rgb(0x52, 0xC9, 0xB9), // Teal
+        Color32::from_rgb(0x6F, 0xA9, 0xF2), // Blue
+        Color32::from_rgb(0xB4, 0x9A, 0xF2), // Purple
+        Color32::from_rgb(0xEE, 0x8C, 0xC1), // Pink
+        Color32::from_rgb(0xA6, 0xAD, 0xB8), // Grey
+    ],
 };
 
 const INK: Tokens = Tokens {
@@ -336,6 +376,18 @@ const INK: Tokens = Tokens {
     status_running: Color32::from_rgb(0x7F, 0xC6, 0xFF),
     status_succeeded: Color32::from_rgb(0x7F, 0xE0, 0x82),
     status_failed: Color32::from_rgb(0xFF, 0x8A, 0x80),
+    folders: [
+        Color32::from_rgb(0xF0, 0xC6, 0x74), // Default
+        Color32::from_rgb(0xFF, 0x80, 0x80), // Red
+        Color32::from_rgb(0xFF, 0xA3, 0x5C), // Orange
+        Color32::from_rgb(0xFF, 0xE1, 0x4D), // Yellow
+        Color32::from_rgb(0x6E, 0xE0, 0x8E), // Green
+        Color32::from_rgb(0x4F, 0xE0, 0xCC), // Teal
+        Color32::from_rgb(0x7A, 0xB8, 0xFF), // Blue
+        Color32::from_rgb(0xC4, 0xA8, 0xFF), // Purple
+        Color32::from_rgb(0xFF, 0x99, 0xCF), // Pink
+        Color32::from_rgb(0xC2, 0xC7, 0xD0), // Grey
+    ],
 };
 
 const SNOW: Tokens = Tokens {
@@ -379,6 +431,18 @@ const SNOW: Tokens = Tokens {
     status_running: Color32::from_rgb(0x00, 0x38, 0xA8),
     status_succeeded: Color32::from_rgb(0x15, 0x60, 0x1A),
     status_failed: Color32::from_rgb(0xA3, 0x00, 0x00),
+    folders: [
+        Color32::from_rgb(0x7F, 0x56, 0x00), // Default
+        Color32::from_rgb(0xA3, 0x1F, 0x1F), // Red
+        Color32::from_rgb(0x9A, 0x40, 0x00), // Orange
+        Color32::from_rgb(0x6B, 0x55, 0x00), // Yellow
+        Color32::from_rgb(0x1C, 0x6B, 0x33), // Green
+        Color32::from_rgb(0x00, 0x66, 0x5A), // Teal
+        Color32::from_rgb(0x1F, 0x55, 0xA8), // Blue
+        Color32::from_rgb(0x5E, 0x3A, 0xA6), // Purple
+        Color32::from_rgb(0x96, 0x2B, 0x60), // Pink
+        Color32::from_rgb(0x4E, 0x55, 0x63), // Grey
+    ],
 };
 
 const EMBER: Tokens = Tokens {
@@ -422,6 +486,18 @@ const EMBER: Tokens = Tokens {
     status_running: Color32::from_rgb(0x6C, 0xB6, 0xFF),
     status_succeeded: Color32::from_rgb(0x6B, 0xC4, 0x6D),
     status_failed: Color32::from_rgb(0xFF, 0x7B, 0x72),
+    folders: [
+        Color32::from_rgb(0xD9, 0xA8, 0x66), // Default
+        Color32::from_rgb(0xEF, 0x6E, 0x62), // Red
+        Color32::from_rgb(0xF0, 0x91, 0x4A), // Orange
+        Color32::from_rgb(0xE6, 0xC5, 0x48), // Yellow
+        Color32::from_rgb(0x7C, 0xC0, 0x7A), // Green
+        Color32::from_rgb(0x4F, 0xBF, 0xAE), // Teal
+        Color32::from_rgb(0x6F, 0xA3, 0xE8), // Blue
+        Color32::from_rgb(0xB0, 0x8D, 0xE8), // Purple
+        Color32::from_rgb(0xE8, 0x83, 0xAE), // Pink
+        Color32::from_rgb(0xA8, 0x9F, 0x96), // Grey
+    ],
 };
 
 const TIDE: Tokens = Tokens {
@@ -465,6 +541,18 @@ const TIDE: Tokens = Tokens {
     status_running: Color32::from_rgb(0x6C, 0xB6, 0xFF),
     status_succeeded: Color32::from_rgb(0x6B, 0xC4, 0x6D),
     status_failed: Color32::from_rgb(0xFF, 0x7B, 0x72),
+    folders: [
+        Color32::from_rgb(0xD8, 0xB2, 0x6A), // Default
+        Color32::from_rgb(0xEF, 0x73, 0x73), // Red
+        Color32::from_rgb(0xF0, 0x96, 0x57), // Orange
+        Color32::from_rgb(0xE8, 0xCB, 0x45), // Yellow
+        Color32::from_rgb(0x5F, 0xC4, 0x8A), // Green
+        Color32::from_rgb(0x40, 0xC6, 0xC0), // Teal
+        Color32::from_rgb(0x6A, 0xB0, 0xF5), // Blue
+        Color32::from_rgb(0xAE, 0x95, 0xF2), // Purple
+        Color32::from_rgb(0xEE, 0x86, 0xC0), // Pink
+        Color32::from_rgb(0x9D, 0xAA, 0xBB), // Grey
+    ],
 };
 
 const LINEN: Tokens = Tokens {
@@ -508,6 +596,18 @@ const LINEN: Tokens = Tokens {
     status_running: Color32::from_rgb(0x1A, 0x56, 0xAD),
     status_succeeded: Color32::from_rgb(0x23, 0x6A, 0x28),
     status_failed: Color32::from_rgb(0xB0, 0x20, 0x20),
+    folders: [
+        Color32::from_rgb(0xA0, 0x70, 0x1A), // Default
+        Color32::from_rgb(0xBF, 0x3A, 0x30), // Red
+        Color32::from_rgb(0xB5, 0x56, 0x0F), // Orange
+        Color32::from_rgb(0x85, 0x70, 0x00), // Yellow
+        Color32::from_rgb(0x35, 0x7D, 0x3E), // Green
+        Color32::from_rgb(0x0F, 0x7A, 0x6A), // Teal
+        Color32::from_rgb(0x35, 0x67, 0xBC), // Blue
+        Color32::from_rgb(0x75, 0x52, 0xB8), // Purple
+        Color32::from_rgb(0xB0, 0x3C, 0x72), // Pink
+        Color32::from_rgb(0x6E, 0x6A, 0x62), // Grey
+    ],
 };
 
 /// Corner radius of buttons and fields: nearly square, so short controls read as controls and not
@@ -746,7 +846,7 @@ fn style(theme: ThemeId) -> egui::Style {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{ThemeId, Tokens};
     use egui::Color32;
 
@@ -758,7 +858,7 @@ mod tests {
         0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
     }
 
-    fn contrast(a: Color32, b: Color32) -> f64 {
+    pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
     }
