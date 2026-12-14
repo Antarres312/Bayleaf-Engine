@@ -32,8 +32,6 @@ pub(crate) struct ExportWindow {
     player: String,
     /// The last check, for the platform and mode it was made for: its report, or why it failed.
     report: Option<(CheckedFor, Result<Value, String>)>,
-    /// What the last export said: where it went, or why not.
-    outcome: Option<Result<String, String>>,
     /// The game takes every scene, also ones added later (no `game.scenes` list), as the last check
     /// found the settings.
     every_scene: bool,
@@ -42,51 +40,6 @@ pub(crate) struct ExportWindow {
     start_chosen: bool,
     /// The scene the details show on the Scenes tab: the one last ticked, chosen or reached.
     scene: Option<String>,
-}
-
-/// A native player building in the background: the game's folder, how far the build is, and its
-/// answer. The editor keeps it, so closing the Export window leaves the build going and its
-/// progress in the status bar.
-pub(crate) struct Building {
-    pub(crate) path: String,
-    pub(crate) progress: std::sync::Arc<std::sync::Mutex<bayleaf_engine::native_export::Progress>>,
-    pub(crate) answer: std::sync::mpsc::Receiver<Result<(), String>>,
-}
-
-/// Takes the build's answer once it came: the status bar says how it went, and an open Export
-/// window too.
-pub(crate) fn poll_build(editor: &mut Editor, ctx: &egui::Context) {
-    let Some(build) = &editor.native_build else { return };
-    let outcome = match build.answer.try_recv() {
-        Ok(result) => result.map(|()| build.path.clone()),
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(tl("the build stopped without an answer").to_owned()),
-        Err(std::sync::mpsc::TryRecvError::Empty) => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-            return;
-        }
-    };
-    editor.status = match &outcome {
-        Ok(path) => tf("Exported to {path}", &[("path", path)]),
-        Err(why) => tf("Not exported: {problem}", &[("problem", why.lines().next().unwrap_or_default())]),
-    };
-    if let Some(window) = editor.export_window.as_mut() {
-        window.outcome = Some(outcome);
-    }
-    editor.native_build = None;
-}
-
-/// How far the build is, as a bar `width` wide saying how many parts of how many are built.
-pub(crate) fn progress_bar(ui: &mut egui::Ui, build: &Building, width: f32) -> bayleaf_engine::native_export::Progress {
-    let progress = build.progress.lock().map(|p| p.clone()).unwrap_or_default();
-    let (fraction, text) = if progress.total == 0 {
-        (0.0, tl("Building the game's player: getting ready…").to_owned())
-    } else {
-        let shown = [("done", progress.done.to_string()), ("total", progress.total.to_string())];
-        let shown: Vec<(&str, &str)> = shown.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        (progress.done as f32 / progress.total as f32, tf("Building the game's player: {done} of {total} parts", &shown))
-    };
-    ui.add(egui::ProgressBar::new(fraction).desired_width(width).text(text).animate(progress.total == 0));
-    progress
 }
 
 impl ExportWindow {
@@ -101,7 +54,6 @@ impl ExportWindow {
             folder: String::new(),
             player: String::new(),
             report: None,
-            outcome: None,
             every_scene: true,
             start_chosen: false,
             scene: None,
@@ -516,8 +468,8 @@ fn details(ui: &mut egui::Ui, t: &Tokens, window: &ExportWindow) {
     }
 }
 
-/// The verdict, the folder, Export and Close; how far a native build is, and what the last export
-/// said.
+/// The verdict, the folder, Export and Close; how far a running export is, and what the last one
+/// said (`crate::export_progress`).
 fn export_and_close(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: &mut ExportWindow, keep: &mut bool) {
     ui.separator();
     let ready = report(window).is_some_and(|r| r["ready"] == true);
@@ -548,7 +500,7 @@ fn export_and_close(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: 
     });
     ui.add_space(theme::GAP * 2.0);
     ui.horizontal(|ui| {
-        let can = ready && editor.native_build.is_none() && !window.folder.trim().is_empty();
+        let can = ready && editor.exports.running.is_none() && !window.folder.trim().is_empty();
         let export = ui
             .add_enabled(
                 can,
@@ -562,63 +514,15 @@ fn export_and_close(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, window: 
             *keep = false;
         }
     });
-    if let Some(build) = &editor.native_build {
-        ui.add_space(theme::GAP);
-        let progress = progress_bar(ui, build, ui.available_width());
-        if !progress.doing.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(tf("Now: {what}", &[("what", &progress.doing)])).color(t.text_muted)).truncate());
-        }
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(tl("The game's player builds with its Rust scripts; the first build takes several minutes. You can close this window: the status bar shows how far it is."))
-                    .small()
-                    .color(t.text_muted),
-            )
-            .wrap(),
-        );
-    }
-    match &window.outcome {
-        Some(Ok(path)) => {
-            ui.add(egui::Label::new(egui::RichText::new(tf("Exported to {path}", &[("path", path)])).color(t.text)).wrap());
-        }
-        Some(Err(why)) => {
-            ui.add(egui::Label::new(egui::RichText::new(tf("Not exported: {problem}", &[("problem", why)])).color(t.error)).wrap());
-        }
-        None => {}
-    }
+    crate::export_progress::panel(editor, ui, t);
 }
 
-/// Exports with the window's choices. A native player builds for minutes: the export returns when
-/// it can start, and it builds in the background while the editor stays in use.
+/// Exports with the window's choices, in the background: the window and the status bar show how
+/// far it is, and a notice how it went.
 fn start_export(editor: &mut Editor, window: &mut ExportWindow) {
     let mut params = check_params(window);
     params["folder"] = json!(window.folder.trim());
-    params["wait"] = json!(false);
-    match editor.registry.execute(&mut editor.session, "project.export", &params) {
-        Ok(result) => {
-            let path = result["path"].as_str().unwrap_or_default().to_owned();
-            // Native mode: the player still to build (`build` is null otherwise).
-            match serde_json::from_value::<bayleaf_engine::native_export::NativeBuild>(result["build"].clone()) {
-                Ok(plan) => {
-                    let (sender, answer) = std::sync::mpsc::channel();
-                    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::native_export::Progress::default()));
-                    let told = std::sync::Arc::clone(&progress);
-                    std::thread::spawn(move || {
-                        let mut report = |now: &bayleaf_engine::native_export::Progress| {
-                            if let Ok(mut shared) = told.lock() {
-                                *shared = now.clone();
-                            }
-                        };
-                        let _ = sender.send(bayleaf_engine::native_export::build_reporting(&plan, &mut report));
-                    });
-                    editor.native_build = Some(Building { path, progress, answer });
-                    window.outcome = None;
-                }
-                Err(_) => window.outcome = Some(Ok(path)),
-            }
-        }
-        Err(e) => window.outcome = Some(Err(e.to_string())),
-    }
+    crate::export_progress::start(editor, &params);
     // The project may have changed meanwhile; check it again.
     window.report = None;
 }
