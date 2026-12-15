@@ -57,6 +57,7 @@ mod scene_tools;
 mod scene_view;
 mod script_info;
 mod script_panel;
+mod slice_tool;
 mod spline_tool;
 mod sprite_card;
 mod style_editor;

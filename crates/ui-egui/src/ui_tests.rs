@@ -8670,3 +8670,46 @@ fn a_tile_layer_gets_a_draw_depth_of_its_own_by_keyboard_and_gives_it_back() {
     assert_eq!(depth(&harness), None, "the map's depth again");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn with_a_gpu_a_cut_sprites_border_line_is_dragged_with_the_bounds_tool_as_one_undo_step() {
+    use bayleaf_engine::scene::components::Sprite;
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    // 4 by 2 units, its left border 50 pixels in at 100 pixels a unit: the line at x = -1.5.
+    let slices = json!({ "left": 50, "right": 50, "top": 0, "bottom": 0, "pixelsPerUnit": 100, "tile": false });
+    let sprite = json!({ "color": [1, 1, 1, 1], "size": [4, 2], "slices": slices });
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Frame", "components": { "sprite": sprite } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_label("Bounds Tool").click();
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64, y: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, y, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let (from, to) = (on_screen(&harness, -1.5, 0.3), on_screen(&harness, -1.0, 0.3));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let shown = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Sprite>(id).unwrap().clone();
+    let after = shown(&harness);
+    assert!(after.slices.left > 90.0 && after.slices.left < 110.0, "the left border followed the pointer: {:?}", after.slices);
+    assert_eq!((after.slices.right, after.size), (50.0, [4.0, 2.0]), "the other border and the sprite's size stay");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(shown(&harness).slices.left, 50.0, "the drag is one undo step");
+}
