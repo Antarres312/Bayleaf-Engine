@@ -43,6 +43,8 @@ pub fn splat_material(layers: &[TerrainLayer]) -> CompiledMaterial {
         animated: false,
         outline: None,
         lights: false,
+        values: Vec::new(),
+        values_key: 0,
     }
 }
 

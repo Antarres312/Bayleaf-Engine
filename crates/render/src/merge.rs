@@ -144,7 +144,7 @@ fn mergeable(item: &DrawItem, frame: &Frame) -> bool {
 fn group_key(item: &DrawItem, cell: DVec3) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     crate::gpu::texture_key(item).hash(&mut h);
-    item.material.as_ref().map(|m| m.key).hash(&mut h);
+    item.material.as_ref().map(|m| (m.key, m.values_key)).hash(&mut h);
     item.is_transparent().hash(&mut h);
     for v in item.color.to_array().into_iter().chain([item.metallic, item.roughness]).chain(item.uv_rect) {
         v.to_bits().hash(&mut h);
@@ -319,6 +319,8 @@ mod tests {
             animated: false,
             outline: None,
             lights: false,
+            values: Vec::new(),
+            values_key: 0,
         })
     }
 

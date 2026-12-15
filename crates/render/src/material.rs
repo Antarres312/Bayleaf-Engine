@@ -408,6 +408,29 @@ pub struct CompiledMaterial {
     pub outline: Option<([f32; 3], f32)>,
     /// Reads the 3D lights (Main Light, Other Lights), which sprites do not take.
     pub lights: bool,
+    /// The numbers and colours set in the graph, which the shader reads from `material_values`
+    /// (each in its own slot), so changing one needs no new shader: only these differ.
+    pub values: Vec<[f32; 4]>,
+    /// Identifies `values`: equal numbers, equal key (0 with none).
+    pub values_key: u64,
+}
+
+/// How many numbers and colours a material's shader reads from its values; past these, the rest
+/// are written into the shader.
+pub const MAX_VALUES: usize = 64;
+
+/// The key of a material's values, for [`CompiledMaterial::values_key`].
+pub fn values_key(values: &[[f32; 4]]) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for v in values {
+        for n in v {
+            n.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish() | 1
 }
 
 /// What material graphs are compiled against, in every shader that draws with them: the
@@ -443,6 +466,8 @@ struct Compiler<'g> {
     animated: bool,
     /// Reads Main Light or Other Lights, so the shader works them out first.
     uses_lights: bool,
+    /// The numbers and colours set in the graph, read from `material_values`.
+    values: Vec<[f32; 4]>,
 }
 
 /// Compiles a material graph. Problems name the node they are on.
@@ -457,8 +482,16 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         _ => return Err(vec![Problem::graph("a material has one output: remove the Material Output or the Custom Lighting Output")]),
     };
     let custom = output.kind == "customLighting";
-    let mut compiler =
-        Compiler { graph, lines: Vec::new(), textures: Vec::new(), sampled: Default::default(), done: HashMap::new(), animated: false, uses_lights: false };
+    let mut compiler = Compiler {
+        graph,
+        lines: Vec::new(),
+        textures: Vec::new(),
+        sampled: Default::default(),
+        done: HashMap::new(),
+        animated: false,
+        uses_lights: false,
+        values: Vec::new(),
+    };
     let mut problems = Vec::new();
     let mut fields = Vec::new();
     // Custom lighting: its colour goes out as emission, which the shader shows as it is.
@@ -497,7 +530,12 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let transparent = graph.link_into(output.id, opacity).is_some() || graph.value(output.id, opacity).and_then(bayleaf_graph::as_f32).is_some_and(|v| v < 1.0);
     let width = graph.value(output.id, "outlineWidth").and_then(bayleaf_graph::as_f32).filter(|w| w.is_finite() && *w > 0.0);
     let outline = width.map(|w| (graph.value(output.id, "outlineColor").and_then(bayleaf_graph::as_triple).unwrap_or([0.0; 3]), w.min(MAX_OUTLINE)));
-    let mut surface = String::from("fn surface(s: SurfaceIn) -> Surface {\n");
+    let mut surface = String::new();
+    if !compiler.values.is_empty() {
+        // The graph's numbers and colours, beside its images: a new value is new data, not a new shader.
+        let _ = writeln!(surface, "@group(2) @binding(6) var<uniform> material_values: array<vec4<f32>, {MAX_VALUES}>;");
+    }
+    surface.push_str("fn surface(s: SurfaceIn) -> Surface {\n");
     for line in &compiler.lines {
         let _ = writeln!(surface, "    {line}");
     }
@@ -510,7 +548,18 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     surface.hash(&mut hasher);
     transparent.hash(&mut hasher);
     let lights = compiler.uses_lights;
-    Ok(CompiledMaterial { surface, key: hasher.finish() | 1, transparent, animated: compiler.animated, textures: compiler.textures, outline, lights })
+    let values_key = values_key(&compiler.values);
+    Ok(CompiledMaterial {
+        surface,
+        key: hasher.finish() | 1,
+        transparent,
+        animated: compiler.animated,
+        textures: compiler.textures,
+        outline,
+        lights,
+        values: compiler.values,
+        values_key,
+    })
 }
 
 /// Widest outline, in world units.
@@ -557,10 +606,10 @@ impl Compiler<'_> {
         };
         if let Some(value) = self.graph.value(node, pin) {
             if let Some(v) = bayleaf_graph::as_f32(value) {
-                return Ok((lit(v), Ty::F));
+                return Ok((self.number(v), Ty::F));
             }
             if let Some(v) = bayleaf_graph::as_triple(value) {
-                return Ok((vec_lit(v), Ty::V));
+                return Ok((self.vector(v), Ty::V));
             }
         }
         Ok(match pin_def.default {
@@ -575,6 +624,26 @@ impl Compiler<'_> {
             }
         })
         .map(|(code, ty)| if declared == Ty::V && ty == Ty::F && pin_def.ty != Any { (format!("vec3<f32>({code})"), Ty::V) } else { (code, ty) })
+    }
+
+    /// A number set in the graph: read from the material's values while there is room, else written in.
+    fn number(&mut self, v: f32) -> String {
+        if self.values.len() < MAX_VALUES {
+            self.values.push([v, 0.0, 0.0, 0.0]);
+            format!("material_values[{}].x", self.values.len() - 1)
+        } else {
+            lit(v)
+        }
+    }
+
+    /// A vector or colour set in the graph, as [`Self::number`].
+    fn vector(&mut self, v: [f32; 3]) -> String {
+        if self.values.len() < MAX_VALUES {
+            self.values.push([v[0], v[1], v[2], 0.0]);
+            format!("material_values[{}].xyz", self.values.len() - 1)
+        } else {
+            vec_lit(v)
+        }
     }
 
     fn input_as(&mut self, node: u32, pin: &str, want: Ty) -> Result<String, Problem> {
@@ -644,8 +713,8 @@ impl Compiler<'_> {
         }
         let name = |p: &str| format!("n{node}_{p}");
         let (code, ty): Code = match n.kind.as_str() {
-            "number" => (lit(self.graph.value(node, "value").and_then(bayleaf_graph::as_f32).unwrap_or(1.0)), Ty::F),
-            "color" => (vec_lit(self.graph.value(node, "color").and_then(bayleaf_graph::as_triple).unwrap_or([1.0; 3])), Ty::V),
+            "number" => (self.number(self.graph.value(node, "value").and_then(bayleaf_graph::as_f32).unwrap_or(1.0)), Ty::F),
+            "color" => (self.vector(self.graph.value(node, "color").and_then(bayleaf_graph::as_triple).unwrap_or([1.0; 3])), Ty::V),
             "vector" => {
                 let (x, y, z) = (self.input_as(node, "x", Ty::F)?, self.input_as(node, "y", Ty::F)?, self.input_as(node, "z", Ty::F)?);
                 (format!("vec3<f32>({x}, {y}, {z})"), Ty::V)
