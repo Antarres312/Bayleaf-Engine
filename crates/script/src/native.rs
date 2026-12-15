@@ -75,6 +75,7 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("ui_value", "i32 i32 i32", "f64"),
     ("ui_text", "i32 i32 i32 i32 i32", "i32"),
     ("text_get", "i32 i32 i32 i32", "i32"),
+    ("text_count", "i32 i32 i32 i32 i32", "i32"),
     ("language_get", "i32 i32", "i32"),
     ("language_at", "i32 i32 i32", "i32"),
     ("language_set", "i32 i32", "i32"),

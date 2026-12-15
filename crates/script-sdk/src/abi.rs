@@ -117,6 +117,7 @@ mod raw {
         pub fn layer_named(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn layer_name(layer: i32, out: *mut u8, cap: usize) -> i32;
         pub fn text_get(key_ptr: *const u8, key_len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn text_count(key_ptr: *const u8, key_len: usize, count: i32, out: *mut u8, cap: usize) -> i32;
         pub fn language_get(out: *mut u8, cap: usize) -> i32;
         pub fn language_at(index: i32, out: *mut u8, cap: usize) -> i32;
         pub fn language_set(ptr: *const u8, len: usize) -> i32;
@@ -1004,6 +1005,21 @@ mod raw {
             let at = x.put(key)?;
             let room = x.room(cap)?;
             let full = x.call("text_get", &[at, len(key.len()), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn text_count(key_ptr: *const u8, key_len: usize, count: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let key = unsafe { bytes(key_ptr, key_len) };
+        let (full, data) = run(|x| {
+            let at = x.put(key)?;
+            let room = x.room(cap)?;
+            let full = x.call("text_count", &[at, len(key.len()), I32(count), room, len(cap)])?.i32()?;
             let got = usize::try_from(full).unwrap_or(0).min(cap);
             Some((full, x.get(room, got)?))
         })
@@ -2235,6 +2251,20 @@ pub(crate) fn text_get(key: &str) -> String {
         // SAFETY: the pointer and length describe `key`, which the host only reads; `out` has
         // `cap` writable bytes.
         unsafe { raw::text_get(key.as_ptr(), key.len(), out, cap) }
+    })
+    .unwrap_or_else(|| key.to_owned())
+}
+
+/// Counted text `key`'s form for `count` in the language the game plays in, `{count}` filled in; a
+/// key no table can hold gives itself.
+pub(crate) fn text_count(key: &str, count: i32) -> String {
+    if key.len() > MAX_TEXT_KEY {
+        return key.to_owned();
+    }
+    host_text(|out, cap| {
+        // SAFETY: the pointer and length describe `key`, which the host only reads; `out` has
+        // `cap` writable bytes.
+        unsafe { raw::text_count(key.as_ptr(), key.len(), count, out, cap) }
     })
     .unwrap_or_else(|| key.to_owned())
 }

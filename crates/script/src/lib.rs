@@ -552,6 +552,12 @@ impl GameText {
     pub fn text(&self, key: &str) -> String {
         self.texts.text(key, &self.language())
     }
+
+    /// Counted text `key`'s form for `count` in the language now, `{count}` filled in
+    /// ([`bayleaf_scene::text::GameTexts::text_count`]).
+    pub fn text_count(&self, key: &str, count: i64) -> String {
+        self.texts.text_count(key, &self.language(), count)
+    }
 }
 
 /// The game's text, shared by every script of a play session.

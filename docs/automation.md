@@ -325,6 +325,22 @@ innermost one to its file, and `prefab.close` (`{discard?}`) goes back a level, 
 changes unless `discard`; the copies underneath then follow the file, keeping their own changes.
 While a prefab is open, play mode, saving the scene and opening another scene or project wait.
 
+A variant is a prefab made from another, its base (scene format 69). `prefab.variant.create`
+(`{base, path}`) writes a new `.bprefab` that names its `base` and keeps only its `changes`: changed
+fields of the base's components (`values`, each `{object, component, fields}`, or `value` for a
+whole component the base lacks), `removedComponents`, `removedObjects`, `moved` (base objects under
+another parent) and `added` (its own objects). Objects are named by their ids in the base's file,
+which opening, saving and `scene.prefab.apply` keep; objects inside a copy of another prefab are
+matched by their place in it. Reading a variant reads its base (which may be a variant too) and
+makes its changes, so a change to the base reaches the variant and its placed copies; a change
+that no longer fits (its object went) is left out, and a variant made from itself is refused.
+`prefab.open` of a variant returns its `base`; saving it, or applying a copy of it, writes only what
+differs from the base. In the open variant, `prefab.variant.revert` (`{id, component, field?}`)
+gives a component or one field the base's value again (an undo step) and `prefab.variant.apply`
+(the same params) writes it to the base's file instead; `prefab.variant.changes` (`{path?}`) lists
+the changes of the open variant or of a file, with its `bases` nearest first. The base of an open
+variant cannot be opened on top of it. The base's files are checked against the confinement roots.
+
 A post-processing asset (`.bpost`) says what a camera does to the drawn picture: `toneMapping`
 (`enabled`, `exposure`), `bloom` (`enabled`, `strength`, `threshold`), `color` (`enabled`, `contrast`,
 `saturation`, `lookup`, `lookupStrength`), `vignette` (`enabled`, `strength`, `smoothness`), `depthFog` (`enabled`, `color`,
@@ -681,7 +697,9 @@ its own, used in its place; `asset.create` makes them (kinds `interface` and `in
 shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
 element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
 moves a slider or types into a text field, as the player would; the object's scripts hear it.
-An element whose `bind` is `text:<key>` shows that game text in the language the game plays in.
+An element whose `bind` is `text:<key>` shows that game text in the language the game plays in;
+one that holds others bound to `language:menu` holds a button per language (`language:<code>`,
+pressed to play in it; `ui.element.add` takes `bind`).
 
 Game text (the game's own words, not the editor's) lives in text tables (`.btext`, format
 `bayleaf.text` version 1: `{texts: {key: {language: text}}}`); `asset.create` with kind `gameText`
@@ -695,7 +713,12 @@ refused, changing nothing, while a table does not read or a key has texts in bot
 `text.key.rename` (`{path, key, to}`) and `text.key.remove` change keys. `text.check` lists, over
 every table of the project, texts missing per language, keys two tables give and texts whose
 `{name}` placeholders differ from the default language's; `export.check` reports the same.
-`text.lookup` (`{key, language?, values?}`) gives what the game shows. For translators,
+`text.lookup` (`{key, language?, values?, count?}`) gives what the game shows. A counted text has a
+key per plural form, the form's name after a dot (`apples.one`, `apples.few`, `apples.other`; the
+forms are zero, one, two, few, many and other, and our own table of each language's rule says which
+a language uses for a count, `crates/scene/src/plural.rs`); with `count`, the lookup takes the form
+the language uses for it, else `.other`, else the key itself, and fills `{count}`. The check of
+missing texts leaves out the forms a language does not use. For translators,
 `text.export` (`{path, to}`) writes a `.csv` or `.tsv` file (a `key` column, then a column per project
 language; a cell holding a quote is quoted, as spreadsheets do) and `text.import` (`{path, from}`) reads
 one back, its non-empty cells only; both stay inside the read and write roots. A table is at most

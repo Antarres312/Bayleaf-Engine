@@ -3293,6 +3293,15 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let text = caller.data().text.text(&key);
             write_text_out(&mut caller, out, cap, &text, "text_get")
         })?;
+        linker.func_wrap(
+            "bayleaf",
+            "text_count",
+            |mut caller: Caller<'_, HostState>, key_ptr: i32, key_len: i32, count: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let key = read_text(&mut caller, key_ptr, key_len, bayleaf_scene::text::MAX_KEY).map_err(|m| fault(&mut caller, format!("text_count: {m}")))?;
+                let text = caller.data().text.text_count(&key, i64::from(count));
+                write_text_out(&mut caller, out, cap, &text, "text_count")
+            },
+        )?;
         linker.func_wrap("bayleaf", "language_get", |mut caller: Caller<'_, HostState>, out: i32, cap: i32| -> Result<i32, Error> {
             let language = caller.data().text.language();
             write_text_out(&mut caller, out, cap, &language, "language_get")

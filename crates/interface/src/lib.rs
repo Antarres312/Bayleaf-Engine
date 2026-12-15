@@ -399,7 +399,10 @@ fn check_element(element: &Element) -> Result<(), String> {
         return Err(format!("{what}: value, min and max are finite numbers, min at most max"));
     }
     if !element.bind.is_empty() && bind_target(&element.bind).is_none() {
-        return Err(format!("{what}: bind is game:<name>, player:<name> or text:<key>, not {:?}", element.bind));
+        return Err(format!("{what}: bind is game:<name>, player:<name>, text:<key> or {LANGUAGE_MENU}, not {:?}", element.bind));
+    }
+    if element.bind == LANGUAGE_MENU && !element.kind.holds_children() {
+        return Err(format!("{what}: the language menu ({LANGUAGE_MENU}) is a panel, row, column or list, which holds its buttons"));
     }
     for (property, value) in &element.style {
         style::check_property(property, value).map_err(|e| format!("{what}: {e}"))?;
@@ -514,13 +517,27 @@ pub enum BindScope {
     /// A key of the game's text tables (`text:menu.start`): the element shows that text in the
     /// player's language.
     Text,
+    /// The game's language menu (`language:menu`), on an element that holds others: while the game
+    /// plays it holds a button for each of the project's languages, named in that language, and
+    /// pressing one plays in that language.
+    LanguageMenu,
 }
+
+/// What binds an element to the game's language menu.
+pub const LANGUAGE_MENU: &str = "language:menu";
+
+/// The On Click message of the language menu's button for language `code`; pressing it plays in
+/// that language.
+pub const LANGUAGE_MESSAGE: &str = "language:";
 
 /// Longest game text key, in bytes, as text tables allow.
 const MAX_TEXT_KEY: usize = 128;
 
 /// A `bind` text read: its scope and the value's name (or the text's key).
 pub fn bind_target(bind: &str) -> Option<(BindScope, &str)> {
+    if bind == LANGUAGE_MENU {
+        return Some((BindScope::LanguageMenu, "menu"));
+    }
     let (scope, name) = bind.split_once(':')?;
     let (scope, longest) = match scope {
         "game" => (BindScope::Game, 64),

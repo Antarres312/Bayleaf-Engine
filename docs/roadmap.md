@@ -689,10 +689,18 @@ What a larger 3D scene needs to stay fast and look finished.
   `language_at`, `language_set` with the Rust SDK's `game_text`, `game_text_with`, `language`,
   `languages`, `set_language`, and the nodes Game Text, Language and Set Language; the `text.*`
   commands, a check of missing texts, clashing keys and differing placeholders (also in the
-  export check), and CSV/TSV for translators; the Game Text panel. Still to come: plural forms by
-  count, fonts chosen per language (scripts such as Chinese, Japanese and Korean need their own
-  faces in exported games), right-to-left text, pictures and sounds per language, and a language
-  menu the game gets without building one.)
+  export check), and CSV/TSV for translators; the Game Text panel. Plural forms by count: a counted
+  text has a key per form (`apples.one`, `apples.few`, `apples.other`), and our own table of each
+  common language's rule (`crates/scene/src/plural.rs`) picks the form for a count, else `.other`,
+  else the key, filling `{count}`; the check of missing texts leaves out forms a language does not
+  use; the script import `text_count` with the Rust SDK's `game_text_count`, the node Game Text by
+  Count, and `text.lookup`'s `count`. A language menu the game gets without building one: an
+  element that holds others bound to `language:menu` holds a button per language, named in that
+  language, that plays in it (the Interface panel's Add > Language Menu). Still to come: fonts
+  chosen per language (scripts such as Chinese, Japanese and Korean need their own faces in
+  exported games, and the language menu names those languages in their own letters), right-to-left
+  text, pictures and sounds per language (a table of each file's stand-in per language, used when
+  the file is loaded), and counted text in interfaces' binds.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
   run by a component on the object, a few times a second or every step:
@@ -785,6 +793,20 @@ What a larger 3D scene needs to stay fast and look finished.
   rebinding an object's own Input Map, vibration on the web player (the browser's gamepad
   vibration), and touch gestures over world interfaces.)
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
+  (Done: a variant's `.bprefab` names its base and keeps only its changes (scene format 69): changed
+  fields of the base's components, components and objects it removes, base objects it moves and
+  objects it adds, naming the base's objects by their ids in its file, which opening, saving and
+  Apply now keep. Reading one reads its base first, so the base's changes reach its variants and
+  their copies; a variant may be made from a variant, and one made from itself is refused.
+  `prefab.variant.create`, `.changes`, `.revert` and `.apply`; the Project panel's Create Variant; the
+  prefab bar says what an open variant is made from, and the Inspector's Variant card and each
+  component card say in words what differs from the base, with Revert and Apply to Base for each
+  changed field and for the whole component, and Put Back for a removed one. Decisions: the base's
+  objects keep the base's order among their siblings, and a variant's own objects come after them;
+  objects inside a copy of another prefab are matched by their place in that copy, and a variant
+  changes their values but not which objects there are; the base of an open variant cannot be
+  opened on top of it. Still to come: marking changed fields inside the field rows themselves, and
+  reordering the base's objects in a variant.)
 
 ## M17 Editor and workflow
 

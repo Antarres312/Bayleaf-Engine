@@ -39,6 +39,7 @@ mod play;
 mod play_lighting;
 pub mod player;
 pub mod prefab_cmds;
+pub mod prefab_variants;
 pub mod profiler;
 pub mod project_cmds;
 mod save_games;
@@ -1136,6 +1137,9 @@ mod parity_tests;
 
 #[cfg(test)]
 mod cutscene_tests;
+
+#[cfg(test)]
+mod prefab_variant_tests;
 
 #[cfg(test)]
 #[cfg(feature = "terrain")]

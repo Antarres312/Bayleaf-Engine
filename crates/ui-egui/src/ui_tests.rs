@@ -7942,6 +7942,81 @@ fn skeleton_bodies_in_the_inspector_offer_to_make_the_bodies() {
     harness.check_accessibility();
 }
 
+#[test]
+fn a_prefab_gets_a_variant_from_its_menu_which_marks_its_own_changes_and_reverts_one_by_keyboard() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-variant-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    let light = json!({ "color": [1, 1, 1], "intensity": 1, "range": 10 });
+    let goblin = editor.dispatch("scene.object.create", &json!({ "name": "Goblin", "components": { "pointLight": light } }), None).unwrap()["id"].clone();
+    editor.dispatch("scene.prefab.create", &json!({ "id": goblin, "path": "goblin.bprefab" }), None).unwrap();
+    editor.project.current = dir.clone();
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+
+    // Create Variant in the prefab's menu, by keyboard.
+    harness.get_by_label("goblin, Prefab").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.run();
+    harness.get_by_label("Create Variant").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let made = dir.join("goblin Variant.bprefab");
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&made).expect("the variant is beside its base")).unwrap();
+    assert_eq!(file["base"], "goblin.bprefab", "{file}");
+
+    // Opened, it says what it is made from and marks what it changes.
+    let editor = harness.state_mut();
+    editor.dispatch("prefab.open", &json!({ "path": made }), None).unwrap();
+    let root = editor.session.scene().children(None)[0];
+    let brighter = json!({ "color": [1, 1, 1], "intensity": 3, "range": 10 });
+    editor.dispatch("scene.component.set", &json!({ "id": root, "component": "pointLight", "value": brighter }), None).unwrap();
+    harness.run_steps(2);
+    let editor = harness.state_mut();
+    editor.select_only(Some(root));
+    editor.show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Variant of goblin").is_some(), "the prefab bar names its base");
+    assert!(harness.query_by_label("Changed from the base: Intensity").is_some(), "the card says in words which field is its own");
+
+    harness.get_by_label("Revert Intensity of Point Light").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let shown = harness.state().session.scene().component(root, "pointLight").unwrap();
+    assert_eq!(shown["intensity"].as_f64(), Some(1.0), "back to the base's value");
+    assert!(harness.query_by_label("Changed from the base: Intensity").is_none(), "the field is not marked once it is the base's again");
+    assert!(harness.query_by_label("Revert Intensity of Point Light").is_none());
+    harness.check_accessibility();
+    harness.state_mut().dispatch("prefab.close", &json!({ "discard": true }), None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_interface_panels_add_menu_adds_a_language_menu() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-language-menu-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "interface", "folder": "", "name": "menu" }), None);
+    let file = dir.join("menu.bui");
+    harness.state_mut().open_interface(&file);
+    harness.run_steps(2);
+    harness.get_by_label("Add").click();
+    harness.run();
+    harness.get_by_label("Language Menu").click();
+    harness.run_steps(2);
+    let layout = bayleaf_interface::Layout::load(&file).unwrap();
+    let menu = layout.root.children.last().expect("an element was added");
+    assert_eq!((menu.kind, menu.bind.as_str()), (bayleaf_interface::Kind::Column, bayleaf_interface::LANGUAGE_MENU), "{}", harness.state().status);
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The sound groups in Project Settings > Sound, read by their group's name.
 fn sound_groups(harness: &mut Harness<'static, Editor>) -> serde_json::Value {
     harness.state_mut().dispatch("sound.groups", &json!({}), None).unwrap()["groups"].clone()

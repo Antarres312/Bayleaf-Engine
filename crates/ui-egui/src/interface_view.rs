@@ -114,6 +114,8 @@ fn fields(element: &Element) -> serde_json::Map<String, Value> {
 /// What the panel asks for after drawing.
 enum Change {
     Add(Kind),
+    /// A column bound to the game's language menu.
+    AddLanguageMenu,
     Remove,
     /// Up (-1) or down (+1) among its siblings.
     Shift(isize),
@@ -339,6 +341,14 @@ fn add_menu(ui: &mut egui::Ui, change: &mut Option<Change>) {
                 *change = Some(Change::Add(kind));
                 ui.close();
             }
+        }
+        ui.separator();
+        let menu = ui
+            .button(tl("Language Menu"))
+            .on_hover_text(tl("A column that holds a button for each of the game's languages while it plays; pressing one plays in it"));
+        if menu.clicked() {
+            *change = Some(Change::AddLanguageMenu);
+            ui.close();
         }
     })
     .response
@@ -646,12 +656,16 @@ fn apply(editor: &mut Editor, view: &mut InterfaceView, layout: &Layout, path: &
             view.draft = None;
             return;
         }
-        Change::Add(kind) => {
+        Change::Add(_) | Change::AddLanguageMenu => {
+            let (kind, bind) = match change {
+                Change::Add(kind) => (kind, ""),
+                _ => (Kind::Column, bayleaf_interface::LANGUAGE_MENU),
+            };
             // Into the picked element when it holds others, else after it.
             let holds = layout.element_at(&at).is_some_and(|e| e.kind.holds_children());
             let params = match at.split_last() {
-                Some((index, parent)) if !holds => json!({ "path": path, "into": parent, "kind": kind, "index": index + 1 }),
-                _ => json!({ "path": path, "into": at, "kind": kind }),
+                Some((index, parent)) if !holds => json!({ "path": path, "into": parent, "kind": kind, "index": index + 1, "bind": bind }),
+                _ => json!({ "path": path, "into": at, "kind": kind, "bind": bind }),
             };
             editor.dispatch("ui.element.add", &params, None)
         }

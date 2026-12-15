@@ -916,7 +916,7 @@
     "label": "Look Up Game Text",
     "menu": "",
     "shortcut": "",
-    "params": "{key, language?, values?: {name: text or number}}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; returns {text, language, found (some table has the key)}",
+    "params": "{key, language?, values?: {name: text or number}, count?}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; with count, the counted text's form the language uses for that many (key.one, key.few, key.other…, else key) with {count} filled in; returns {text, language, found (some table has the key)}",
     "prompt": "none",
     "enabled": true
   },
@@ -1452,6 +1452,44 @@
     "disabledReason": "no prefab is open"
   },
   {
+    "id": "prefab.variant.create",
+    "label": "Create Variant",
+    "menu": "",
+    "shortcut": "",
+    "params": "{base, path}: writes a new .bprefab at path made from the prefab base, keeping only its own changes (none yet but its root's name, the new file's name) and following the base's; a variant may be the base of another. Returns {path, source, base}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "prefab.variant.changes",
+    "label": "Variant Changes",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path?}: what a variant changes on its base: the open prefab's (as edited, unsaved changes too) or the file's at path. Returns {base, bases, changes: {values, removedComponents, removedObjects, moved, added}}, bases being its base, that one's base and so on",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "prefab.variant.revert",
+    "label": "Revert to Base",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, component, field?}: in the open variant, gives object id's component (or one field of it) the base's value again; a component the base lacks goes, one it has comes back",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "no prefab is open"
+  },
+  {
+    "id": "prefab.variant.apply",
+    "label": "Apply to Base",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, component, field?}: in the open variant, writes object id's component (or one field of it) to the base's file, so the base and its other variants get it; a component the object lacks goes from the base. Returns {base}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "no prefab is open"
+  },
+  {
     "id": "script.new",
     "label": "New Script",
     "menu": "",
@@ -1709,7 +1747,7 @@
     "label": "Add Interface Element",
     "menu": "",
     "shortcut": "",
-    "params": "{path, into?, kind, index?}: adds an element of kind to a layout, inside the element at into (child indices from the root; the root when left out), at index or last. Returns {at}",
+    "params": "{path, into?, kind, index?, bind?}: adds an element of kind to a layout, inside the element at into (child indices from the root; the root when left out), at index or last, bound to bind when given (a column bound to language:menu is the game's language menu). Returns {at}",
     "prompt": "none",
     "enabled": true
   },

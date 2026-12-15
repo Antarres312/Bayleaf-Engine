@@ -341,3 +341,53 @@ fn a_language_rename_changes_every_table_and_the_project_or_nothing() {
     assert_eq!(std::fs::read_to_string(dir.join(&path)).unwrap(), before, "the table written is put back");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The language menu: a column bound to `language:menu` holds a button for each language, named
+/// in its own language, and pressing one plays in it; counted text takes the language's form.
+#[test]
+fn the_language_menu_lists_the_languages_and_a_press_plays_in_one() {
+    let (registry, mut session, dir) = project("menu");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    crate::game_text::write_language(&session, "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    let table = json!({"texts": {"menu.start": {"en": "Start", "pl": "Rozpocznij"}, "lives.one": {"en": "{count} life", "pl": "{count} życie"},
+        "lives.other": {"en": "{count} lives"}, "lives.few": {"pl": "{count} życia"}, "lives.many": {"pl": "{count} żyć"}}});
+    registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": table})).unwrap();
+    let count = |session: &mut Session, language: &str, n: i64| {
+        registry.execute(session, "text.lookup", &json!({"key": "lives", "language": language, "count": n})).unwrap()["text"].clone()
+    };
+    assert_eq!(
+        (count(&mut session, "en", 3), count(&mut session, "pl", 3), count(&mut session, "pl", 5)),
+        (json!("3 lives"), json!("3 życia"), json!("5 żyć"))
+    );
+
+    let mut layout = bayleaf_interface::Layout::starter();
+    layout.root.children[1].bind = "text:menu.start".to_owned();
+    let mut menu = bayleaf_interface::Element::new(bayleaf_interface::Kind::Column);
+    menu.bind = bayleaf_interface::LANGUAGE_MENU.to_owned();
+    layout.root.children.push(menu);
+    std::fs::write(dir.join("text/menu.bui"), layout.to_text()).unwrap();
+    let id = registry.execute(&mut session, "scene.object.create", &json!({"name": "Menu"})).unwrap()["id"].as_str().unwrap().to_owned();
+    registry.execute(&mut session, "scene.component.add", &json!({"id": id, "component": "interface"})).unwrap();
+    let interface = json!({"layout": "text/menu.bui", "visible": true, "order": 0});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "interface", "value": interface})).unwrap();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let state = registry.execute(&mut session, "play.ui.state", &json!({"id": id})).unwrap();
+    let buttons: Vec<(Value, Value)> = state["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"].as_str().is_some_and(|n| n.starts_with("language:")))
+        .map(|e| (e["name"].clone(), e["text"].clone()))
+        .collect();
+    assert_eq!(buttons, [(json!("language:en"), json!("English")), (json!("language:pl"), json!("Polski"))], "each in its own language");
+    registry.execute(&mut session, "play.ui.press", &json!({"id": id, "element": "language:pl"})).unwrap();
+    assert_eq!(registry.execute(&mut session, "play.language.get", &Value::Null).unwrap()["language"], "pl");
+    let state = registry.execute(&mut session, "play.ui.state", &json!({"id": id})).unwrap();
+    let start = state["elements"].as_array().unwrap().iter().find(|e| e["name"] == "Start").unwrap()["text"].clone();
+    assert_eq!(start, "Rozpocznij", "the interface follows at once");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert_eq!(crate::game_text::starting_language(&session).0, "pl", "and the choice is kept for the next play");
+    std::fs::remove_dir_all(&dir).ok();
+}

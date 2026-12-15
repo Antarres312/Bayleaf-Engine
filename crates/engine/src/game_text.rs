@@ -293,7 +293,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "text.lookup",
             "Look Up Game Text",
-            "{key, language?, values?: {name: text or number}}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; returns {text, language, found (some table has the key)}",
+            "{key, language?, values?: {name: text or number}, count?}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; with count, the counted text's form the language uses for that many (key.one, key.few, key.other…, else key) with {count} filled in; returns {text, language, found (some table has the key)}",
             lookup,
         ),
         spec(
@@ -758,6 +758,9 @@ struct LookupParams {
     language: Option<String>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
+    /// For a counted text: how many, which picks the form and fills `{count}`.
+    #[serde(default)]
+    count: Option<i64>,
 }
 
 fn lookup(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -773,7 +776,10 @@ fn lookup(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
         }
         None => text.language(),
     };
-    let template = text.texts().text(&p.key, &language);
+    let template = match p.count {
+        Some(count) => text.texts().text_count(&p.key, &language, count),
+        None => text.texts().text(&p.key, &language),
+    };
     let filled = bayleaf_scene::text::fill(&template, &|name| match p.values.get(name)? {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => n.as_f64().map(number_text),
