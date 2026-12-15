@@ -121,6 +121,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "joint": "x".repeat(10_000), "weight": f64::INFINITY, "target": 5}),
         json!({"id": real, "joint": "Hand.L", "weight": 2, "target": "x".repeat(10_000)}),
         json!({"id": real, "limp": "yes"}),
+        json!({"id": real, "joint": "x".repeat(10_000), "lower": f64::NAN, "upper": 1e30, "limited": "yes"}),
+        json!({"id": real, "joint": "Spine", "lower": 90, "upper": -90}),
         json!({"base": "../../outside.bprefab", "path": "../../outside.bprefab"}),
         json!({"base": "no-such-base.bprefab", "path": "../../etc/passwd.bprefab"}),
         json!({"path": "../../outside.ttf", "text": 5}),

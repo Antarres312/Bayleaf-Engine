@@ -8601,3 +8601,41 @@ fn delete_and_duplicate_act_on_every_file_selected_and_say_how_many() {
     assert_eq!(harness.state().status, "Moved 2 items to the Recycle Bin.");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn skeleton_bodies_in_the_inspector_change_each_joint_s_limits_by_keyboard() {
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    let figure =
+        editor.dispatch("scene.object.create", &json!({ "name": "Figure", "components": { "skeletonBodies": { "limp": false } } }), None).unwrap()["id"]
+            .clone();
+    let joint = |lower: f64, upper: f64| json!({ "kind": "ball", "connected": "Hips Body", "anchor": [0, 0, 0], "axis": [0, 1, 0], "limited": true, "lower": lower, "upper": upper, "motorSpeed": 0, "motorForce": 0 });
+    for (name, bone, limit) in [("Spine Body", "Spine", 20.0), ("Neck Body", "Neck", 30.0)] {
+        let components = json!({ "boneBody": { "joint": bone }, "joint": joint(-limit, limit) });
+        editor.dispatch("scene.object.create", &json!({ "name": name, "parent": figure, "components": components }), None).unwrap();
+    }
+    let figure = bayleaf_core::StableId::parse_hex(figure.as_str().unwrap()).unwrap();
+    editor.select_only(Some(figure));
+    harness.run_steps(2);
+    let steps = harness.state().session.history().len();
+    let upper = |harness: &Harness<'static, Editor>, body: usize| {
+        let scene = harness.state().session.scene();
+        let child = scene.children(Some(figure))[body];
+        scene.get::<bayleaf_engine::scene::components::Joint>(child).unwrap().upper
+    };
+
+    // Each joint's own field, named by its joint and the column.
+    harness.get_by_label("Spine Upper").focus();
+    harness.run();
+    for _ in 0..3 {
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(upper(&harness, 0) > 20.0, "the spine turns further: {}", upper(&harness, 0));
+    assert_eq!(upper(&harness, 1), 30.0, "the neck keeps its own");
+    assert_eq!(harness.state().session.history().len(), steps + 1, "the steps of one edit undo together");
+    harness.check_accessibility();
+}
+
