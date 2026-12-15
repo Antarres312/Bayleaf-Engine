@@ -131,10 +131,18 @@ impl World {
 
     /// Height fields for Terrains that joined the scene after the world was built (a streamed
     /// area's); each becomes a body at the next step. One the world has already is kept.
-    pub(crate) fn add_grounds(&mut self, more: crate::HeightFields) {
+    pub(crate) fn add_grounds(&mut self, more: crate::HeightFields, uprights: crate::Uprights) {
         for (id, field) in more {
             self.heightfields.entry(id).or_insert(field);
         }
+        for (id, things) in uprights {
+            self.uprights.entry(id).or_insert(things);
+        }
+    }
+
+    /// How many upright colliders of scattered things the world was given.
+    pub(crate) fn uprights_given(&self) -> usize {
+        self.uprights.values().map(|u| u.len()).sum()
     }
 
     /// Bodies for objects that gained physics, none for objects that are gone.

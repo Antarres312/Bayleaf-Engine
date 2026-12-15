@@ -181,7 +181,7 @@ pub fn ground_under(session: &Session, id: bayleaf_core::StableId, at: [f64; 3])
 #[cfg(feature = "terrain")]
 pub(crate) use imp::draw;
 #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
-pub(crate) use imp::heightfields_among;
+pub(crate) use imp::{heightfields_among, scatter_colliders_among};
 #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d", feature = "navigation")))]
 pub(crate) use imp::{heightfields_of, scatter_colliders_of};
 
@@ -1196,9 +1196,16 @@ mod imp {
     /// read). At most [`MAX_SCATTER_COLLIDERS`] in all, the painted ones first.
     #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
     pub(crate) fn scatter_colliders_of(session: &Session) -> Vec<(StableId, Vec<Trunk>)> {
+        let all: Vec<StableId> = session.scene.world_matrices().into_iter().map(|(id, _)| id).collect();
+        scatter_colliders_among(session, &all, MAX_SCATTER_COLLIDERS)
+    }
+
+    /// As [`scatter_colliders_of`], for the objects `ids` only and at most `left` in all (what
+    /// [`MAX_SCATTER_COLLIDERS`] leaves when some are already given).
+    #[cfg(any(feature = "physics", feature = "physics2d", feature = "navigation"))]
+    pub(crate) fn scatter_colliders_among(session: &Session, ids: &[StableId], mut left: usize) -> Vec<(StableId, Vec<Trunk>)> {
         let mut out = Vec::new();
-        let mut left = MAX_SCATTER_COLLIDERS;
-        for (id, _) in session.scene.world_matrices() {
+        for &id in ids {
             let Some(scatter) = session.scene.get::<Scatter>(id) else { continue };
             if left == 0 || scatter.layers.iter().all(|l| l.collision_radius <= 0.0) {
                 continue;

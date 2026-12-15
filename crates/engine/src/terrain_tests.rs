@@ -475,6 +475,12 @@ fn terrain_tiles_stream_in_with_their_areas_and_are_ground_for_physics() {
     split_in_four(&registry, &mut session, &id);
     let camera = json!({"transform": {"position": [-16, 5, -16], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "camera": serde_json::to_value(bayleaf_scene::components::Camera::default()).unwrap()});
     registry.execute(&mut session, "scene.object.create", &json!({"name": "Camera", "components": camera})).unwrap();
+    // A tree that collides, painted on the near tile's middle (-16, 0, -16), 2 tall and 1 across.
+    let layer = json!({"name": "Trees", "color": [1, 1, 1, 1], "density": 0, "scale": [1, 1], "fade": [100, 200], "maxSlope": 30, "collisionRadius": 0.5});
+    let scatter = json!({"layers": [layer], "area": [4, 4], "seed": 1, "painted": [[0, 0, 0, 0, 0, 2]]});
+    let near = named(&session, "Terrain Tile 0, 0").unwrap();
+    registry.execute(&mut session, "scene.component.add", &json!({"id": near, "component": "scatter"})).unwrap();
+    registry.execute(&mut session, "scene.component.set", &json!({"id": near, "component": "scatter", "value": scatter})).unwrap();
     // The object that held the Terrain stays; each tile goes to a cell of its own.
     let split = registry.execute(&mut session, "stream.split", &json!({"cellSize": 32, "folder": "cells", "loadDistance": 20, "keepMargin": 2})).unwrap();
     assert_eq!(split["areas"].as_array().unwrap().len(), 4, "{split}");
@@ -489,6 +495,10 @@ fn terrain_tiles_stream_in_with_their_areas_and_are_ground_for_physics() {
     let hit = down(&mut session, -16.0, -16.0);
     assert_eq!(hit["name"], "Terrain Tile 0, 0", "the streamed tile is ground: {hit}");
     assert_eq!(down(&mut session, 16.0, 16.0)["hit"], false, "a tile still away is not");
+    // Low over the ground, a ray across meets the streamed tile's tree.
+    let across = registry.execute(&mut session, "physics.raycast", &json!({"origin": [-30, 0.5, -16], "direction": [1, 0, 0], "distance": 30})).unwrap();
+    assert_eq!(across["name"], "Terrain Tile 0, 0", "its scattered tree collides: {across}");
+    assert!((across["point"][0].as_f64().unwrap() + 17.0).abs() < 0.05, "in front of where it stands: {across}");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
