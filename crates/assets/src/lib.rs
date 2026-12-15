@@ -1513,6 +1513,12 @@ impl AssetCache {
         Ok(())
     }
 
+    /// The program's own face, already baked (as [`AssetCache::set_fallback_font`] would).
+    pub fn set_fallback_face(&mut self, face: SharedFace) {
+        self.fallback_tried = true;
+        self.fallback = Some(face);
+    }
+
     /// The program's own face, when it gave one.
     pub fn fallback_font(&self) -> Option<SharedFace> {
         self.fallback.clone()

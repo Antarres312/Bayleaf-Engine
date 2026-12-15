@@ -124,6 +124,18 @@ pub fn own_name(code: &str) -> Option<&'static str> {
     find(&lower).or_else(|| script_of(&lower).and_then(|script| find(&format!("{}-{script}", primary(&lower))))).or_else(|| find(primary(&lower)))
 }
 
+/// Whether a language is read from right to left: Arabic, Hebrew, Persian, Urdu and the others
+/// written in those scripts, by the code's script subtag when it has one (`az-Arab`, `ku-Latn`),
+/// else by its language part.
+pub fn right_to_left(code: &str) -> bool {
+    const LANGUAGES: &[&str] = &["ar", "ckb", "dv", "fa", "he", "iw", "ks", "ps", "sd", "syr", "ug", "ur", "yi"];
+    let lower = code.to_ascii_lowercase();
+    match script_of(&lower) {
+        Some(script) => matches!(script.as_str(), "arab" | "hebr" | "syrc" | "thaa" | "nkoo" | "adlm" | "rohg"),
+        None => LANGUAGES.contains(&primary(&lower)),
+    }
+}
+
 /// The language part of a code: `pt` of `pt-BR`.
 pub fn primary(code: &str) -> &str {
     code.split('-').next().unwrap_or(code)

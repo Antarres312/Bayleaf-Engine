@@ -343,10 +343,16 @@ pub(crate) fn show_list(
         let list_index: HashMap<*const bayleaf_interface::Element, usize> =
             root.walk().into_iter().enumerate().map(|(i, e)| (std::ptr::from_ref(e), i)).collect();
         cache.load_images(ui.ctx(), &base, &root);
+        let right_to_left = bayleaf_engine::scene::text::right_to_left(&language);
         let placed = {
             let measure =
                 Measure { painter: &painter, images: &cache.images, base: &base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
-            bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], 1.0, &measure)
+            let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], 1.0, &measure);
+            // A language read from right to left reads the interface from the right too.
+            if right_to_left {
+                bayleaf_interface::mirror(&mut placed, area.width());
+            }
+            placed
         };
         for (index, item) in placed.iter().enumerate() {
             // An on-screen control shown on touch devices, on another, neither shows nor takes the pointer.
@@ -360,7 +366,7 @@ pub(crate) fn show_list(
             {
                 blocked = true;
             }
-            let drawing = Drawing { painter: &painter, area, object, base: &base, interactive, language: &language };
+            let drawing = Drawing { painter: &painter, area, object, base: &base, interactive, language: &language, right_to_left };
             draw(ui, &drawing, index, item, cache, &mut inputs);
             let answers = (item.element.kind.is_control() || !item.element.on_click.is_empty()) && item.element.kind != bayleaf_interface::Kind::TextField;
             if interactive && answers && item.clip.w > 0.0 && item.clip.h > 0.0 {
@@ -378,8 +384,10 @@ pub(crate) fn show_list(
                 }
                 let rect = to_screen(item.rect, area);
                 let shown = rect.height() / (rect.height() + most);
+                // On the side the reading ends on.
+                let side = if right_to_left { rect.left() + 1.0 } else { rect.right() - 5.0 };
                 let bar = egui::Rect::from_min_size(
-                    egui::pos2(rect.right() - 5.0, rect.top() + (rect.height() - rect.height() * shown) * (offset / most)),
+                    egui::pos2(side, rect.top() + (rect.height() - rect.height() * shown) * (offset / most)),
                     egui::vec2(4.0, rect.height() * shown),
                 );
                 painter.with_clip_rect(clip).rect_filled(bar, 2.0, color32(item.style.accent, item.style.opacity * 0.8));
@@ -496,11 +504,16 @@ pub(crate) fn preview(
     let root = loaded.root.clone();
     cache.load_images(ui.ctx(), base, &root);
     let language = cache.fonts.default_language();
+    let right_to_left = bayleaf_engine::scene::text::right_to_left(&language);
     let placed = {
         let measure = Measure { painter: &painter, images: &cache.images, base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
-        bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], fit, &measure)
+        let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], fit, &measure);
+        if right_to_left {
+            bayleaf_interface::mirror(&mut placed, area.width());
+        }
+        placed
     };
-    let drawing = Drawing { painter: &painter, area, object: StableId::from_u128(0), base, interactive: false, language: &language };
+    let drawing = Drawing { painter: &painter, area, object: StableId::from_u128(0), base, interactive: false, language: &language, right_to_left };
     let mut inputs = Vec::new();
     for (index, item) in placed.iter().enumerate() {
         draw(ui, &drawing, index, item, cache, &mut inputs);
@@ -523,6 +536,9 @@ struct Drawing<'a> {
     interactive: bool,
     /// The language the game plays in, which chooses the game's font.
     language: &'a str,
+    /// Whether that language reads from right to left: the layout is mirrored, text starts on the
+    /// right and bars fill from it.
+    right_to_left: bool,
 }
 
 /// An image element's picture filling `inner`: cut in nine when its style gives slices, whole
@@ -625,9 +641,47 @@ fn lighter(color: egui::Color32, by: u8, opaque: u8) -> egui::Color32 {
     )
 }
 
+/// The part `share` (0 to 1) of a bar `rect` that is filled, from its left, or from its right for
+/// a language read from right to left.
+fn filled(rect: egui::Rect, share: f32, right_to_left: bool) -> egui::Rect {
+    let width = rect.width() * share;
+    if right_to_left {
+        egui::Rect::from_min_max(egui::pos2(rect.right() - width, rect.top()), rect.max)
+    } else {
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + width, rect.bottom()))
+    }
+}
+
+/// The value a slider's pointer or arrow keys give it, when it changes: along it from its start
+/// (its right for a language read from right to left).
+fn slider_value(ui: &egui::Ui, r: &egui::Response, rect: egui::Rect, element: &bayleaf_interface::Element, right_to_left: bool) -> Option<f64> {
+    let range = (element.max - element.min).max(f64::EPSILON);
+    let mut value = None;
+    if (r.dragged() || r.clicked())
+        && let Some(pointer) = r.interact_pointer_pos()
+    {
+        let from_start = if right_to_left { rect.right() - pointer.x } else { pointer.x - rect.left() };
+        let share = (from_start / rect.width().max(1.0)).clamp(0.0, 1.0);
+        value = Some(element.min + range * f64::from(share));
+    }
+    if r.has_focus() {
+        // The arrow keys move the slider, not the focus: toward its end, more.
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let step = range / 20.0;
+        let (more, less) = if right_to_left { (egui::Key::ArrowLeft, egui::Key::ArrowRight) } else { (egui::Key::ArrowRight, egui::Key::ArrowLeft) };
+        if ui.input(|i| i.key_pressed(more)) {
+            value = Some((element.value + step).min(element.max));
+        }
+        if ui.input(|i| i.key_pressed(less)) {
+            value = Some((element.value - step).max(element.min));
+        }
+    }
+    value.filter(|v| (v - element.value).abs() > f64::EPSILON)
+}
+
 /// Draws one element.
 fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_>, cache: &mut GameInterfaces, inputs: &mut Vec<(StableId, String, Input)>) {
-    let Drawing { painter, area, object, base, interactive, language } = *drawing;
+    let Drawing { painter, area, object, base, interactive, language, right_to_left } = *drawing;
     let style = &item.style;
     let element = item.element;
     let pad_press = cache.pad_pressed() & PAD_SOUTH != 0;
@@ -670,10 +724,10 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
     );
     let font = egui::FontId::new(style.font_size, cache.fonts.family(ui.ctx(), base, style, language));
     let text_at = |galley: &egui::Galley, within: egui::Rect, centred: bool| {
-        let x = match style.text_align {
-            TextAlign::Start => within.left(),
-            TextAlign::Center => within.center().x - galley.size().x / 2.0,
-            TextAlign::End => within.right() - galley.size().x,
+        let x = match (style.text_align, right_to_left) {
+            (TextAlign::Start, false) | (TextAlign::End, true) => within.left(),
+            (TextAlign::Center, _) => within.center().x - galley.size().x / 2.0,
+            (TextAlign::End, false) | (TextAlign::Start, true) => within.right() - galley.size().x,
         };
         let y = if centred { within.center().y - galley.size().y / 2.0 } else { within.top() };
         egui::pos2(x, y)
@@ -693,7 +747,9 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         }
         Kind::Toggle => {
             let side = inner.height().min(style.font_size * 1.25);
-            let mark = egui::Rect::from_min_size(egui::pos2(inner.left(), inner.center().y - side / 2.0), egui::vec2(side, side));
+            // The box at the start of the line, its words after it.
+            let left = if right_to_left { inner.right() - side } else { inner.left() };
+            let mark = egui::Rect::from_min_size(egui::pos2(left, inner.center().y - side / 2.0), egui::vec2(side, side));
             let on = element.value != 0.0;
             if on {
                 painter.rect_filled(mark, 4.0, fade(style.accent));
@@ -707,7 +763,11 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
             } else {
                 painter.rect_stroke(mark, 4.0, egui::Stroke::new(2.0, fade(style.color)), egui::StrokeKind::Inside);
             }
-            let text = egui::Rect::from_min_max(egui::pos2(mark.right() + style.gap, inner.top()), inner.max);
+            let text = if right_to_left {
+                egui::Rect::from_min_max(inner.min, egui::pos2(mark.left() - style.gap, inner.bottom()))
+            } else {
+                egui::Rect::from_min_max(egui::pos2(mark.right() + style.gap, inner.top()), inner.max)
+            };
             let galley = painter.layout(element.text.clone(), font, fade(style.color), text.width().max(1.0) + 1.0);
             painter.galley(text_at(&galley, text, true), galley, fade(style.color));
             if let Some(r) = response.as_ref().filter(|_| control)
@@ -718,38 +778,19 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         }
         Kind::Slider => {
             let share = ((element.value - element.min) / range).clamp(0.0, 1.0) as f32;
-            let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * share, rect.bottom()));
+            let fill_rect = filled(rect, share, right_to_left);
             painter.rect_filled(fill_rect, style.radius, fade(style.accent));
-            let knob = egui::pos2(rect.left() + rect.width() * share, rect.center().y);
+            let knob = egui::pos2(if right_to_left { fill_rect.left() } else { fill_rect.right() }, rect.center().y);
             painter.circle(knob, rect.height() * 0.5, egui::Color32::WHITE, egui::Stroke::new(1.0, fade(style.accent)));
-            if let Some(r) = response.as_ref().filter(|_| control) {
-                let mut value = None;
-                if (r.dragged() || r.clicked())
-                    && let Some(pointer) = r.interact_pointer_pos()
-                {
-                    let share = ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                    value = Some(element.min + range * f64::from(share));
-                }
-                if r.has_focus() {
-                    // The arrow keys move the slider, not the focus.
-                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-                    let step = range / 20.0;
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                        value = Some((element.value + step).min(element.max));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                        value = Some((element.value - step).max(element.min));
-                    }
-                }
-                if let Some(value) = value.filter(|v| (v - element.value).abs() > f64::EPSILON) {
-                    inputs.push((object, element.name.clone(), Input::Changed(value)));
-                }
+            if let Some(r) = response.as_ref().filter(|_| control)
+                && let Some(value) = slider_value(ui, r, rect, element, right_to_left)
+            {
+                inputs.push((object, element.name.clone(), Input::Changed(value)));
             }
         }
         Kind::Progress => {
             let share = element.value.clamp(0.0, 1.0) as f32;
-            let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * share, rect.bottom()));
-            painter.rect_filled(fill_rect, style.radius, fade(style.accent));
+            painter.rect_filled(filled(rect, share, right_to_left), style.radius, fade(style.accent));
         }
         Kind::Image => {
             if let Some((_, Some(texture))) = cache.images.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))) {

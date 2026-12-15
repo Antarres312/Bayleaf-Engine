@@ -538,3 +538,21 @@ fn a_counted_text_bind_names_its_key_and_the_value_that_counts_it() {
     layout.root.children[0].bind = "text:apples#apples".to_owned();
     assert!(layout.validate().is_ok());
 }
+
+#[test]
+fn a_mirrored_layout_starts_rows_on_the_right_and_keeps_every_box_on_screen() {
+    let mut root = element(Kind::Row, "Bar", &[("width", "200px"), ("height", "40px"), ("padding", "0px 0px 0px 20px"), ("gap", "10px")]);
+    root.children.push(element(Kind::Panel, "First", &[("width", "50px")]));
+    root.children.push(element(Kind::Panel, "Second", &[("width", "30px")]));
+    let mut all = layout(&root, &[], [300.0, 100.0], 1.0, &Monospace);
+    let (first, second) = (placed(&all, "First").rect, placed(&all, "Second").rect);
+    assert!(first.x < second.x, "left to right at first");
+    mirror(&mut all, 300.0);
+    let (bar, first_now, second_now) = (placed(&all, "Bar").rect, placed(&all, "First").rect, placed(&all, "Second").rect);
+    assert!(first_now.x > second_now.x, "the first box is on the right");
+    assert!(bar.right() - first_now.right() > first_now.x - second_now.right(), "the start padding is on the right now");
+    assert!(all.iter().all(|p| inside(p.rect, Rect { x: 0.0, y: 0.0, w: 300.0, h: 100.0 })), "all still on screen");
+    assert_eq!((first_now.w, second_now.w), (first.w, second.w), "sizes stay");
+    let style = &placed(&all, "Bar").style;
+    assert!(style.padding[1] > style.padding[3], "and drawing insets it on the right");
+}

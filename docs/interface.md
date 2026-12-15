@@ -237,6 +237,18 @@ the language the game plays in, `chosen`, so styles can mark it. Each button is 
 choice is), and the object's scripts hear the message too. The Interface panel's Add menu has
 Language Menu, which adds such a column. Outside play it shows its own children.
 
+### Languages read from right to left
+
+While the game plays in a language read from right to left (Arabic, Hebrew, Persian, Urdu and the
+others written in those scripts, or a code with such a script subtag, like `az-Arab`), its
+interfaces are mirrored: each box is laid out as usual and then turned across the screen, so a row
+starts on the right, a box's left padding is on its right and a list's scroll bar is on its left.
+Text's `start` is the right edge and `end` the left; a toggle's box stands on the right of its
+words; sliders and progress bars fill from the right, and the left arrow key raises a slider.
+Pictures are not flipped. The text itself is shaped and ordered as the language reads (joined
+Arabic letters, Latin words inside Hebrew left to right). The interface preview mirrors for the
+project's default language. Such languages are offered in the language menu like any other.
+
 ## Commands
 
 `ui.layout.get` and `ui.layout.set` (`{path, layout}`), `ui.style.get` and `ui.style.set`
@@ -254,4 +266,5 @@ field, as the player would. `asset.create` makes a layout (`interface`) or a sty
 
 ## Not yet
 
-Right-to-left text.
+A picture that points a way (an arrow) is not flipped for a language read from right to left; a
+style cannot yet choose a picture per direction.
