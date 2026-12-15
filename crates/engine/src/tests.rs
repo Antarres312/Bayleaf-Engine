@@ -93,6 +93,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
         json!({"id": road, "indices": "all", "offset": 1e300}),
         json!({"id": road, "collider": "sideways"}),
+        json!({"name": "Master", "rename": "\u{0}", "parent": "Master", "volume": f64::NAN, "muted": "yes", "duck": {"group": "x".repeat(10_000)}}),
+        json!({"name": "Music", "lowPass": {"on": true, "cutoff": 1e30}, "echo": {"on": true, "delay": -1, "feedback": 2, "mix": f64::NAN}}),
+        json!({"name": "x".repeat(10_000), "parent": "../../etc"}),
+        json!({"group": "Music", "volume": f64::INFINITY}),
+        json!({"group": "\u{0}".repeat(1000), "volume": 0.5}),
         json!({"name": "../../etc/passwd", "label": 5, "keepScene": "yes", "picture": 1}),
         json!({"name": "CON", "label": "x".repeat(10_000), "keepScene": true}),
         json!({"track": {"kind": "cuts"}, "time": f64::MAX, "camera": "0".repeat(32), "blend": 1e30}),
@@ -2272,7 +2277,7 @@ fn set_component_changes_a_field_in_play_and_stop_restores_it() {
 }
 
 /// A visual script with an On Start chain of `actions`, each `(kind, settings)`, saved as `file`.
-fn script_file(file: &std::path::Path, actions: &[(&str, Value)]) {
+pub(crate) fn script_file(file: &std::path::Path, actions: &[(&str, Value)]) {
     use bayleaf_graph::{Graph, Link, PinRef};
     let catalog = &bayleaf_script::visual::CATALOG;
     let mut graph = Graph::empty(catalog);
@@ -2384,7 +2389,7 @@ fn agents_list_a_projects_files_as_the_project_panel_does_inside_their_folders()
 
 /// A mono 16-bit WAV file of `seconds` at 8 kHz.
 #[cfg(feature = "audio")]
-fn beep(seconds: f64) -> Vec<u8> {
+pub(crate) fn beep(seconds: f64) -> Vec<u8> {
     let frames = (8_000.0 * seconds) as u32;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");

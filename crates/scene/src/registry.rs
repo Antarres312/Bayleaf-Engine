@@ -151,6 +151,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<crate::components::SkeletonBodies>(),
                 ComponentKind::of::<crate::components::BoneBody>(),
                 ComponentKind::of::<AudioSource>(),
+                ComponentKind::of::<crate::components::SoundArea>(),
                 ComponentKind::of::<ParticleEmitter>(),
                 ComponentKind::of::<Interface>(),
                 ComponentKind::of::<StreamedArea>(),

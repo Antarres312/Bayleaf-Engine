@@ -74,6 +74,8 @@ mod raw {
         pub fn cutscene_seek(handle: i32, seconds: f32) -> i32;
         pub fn cutscene_playing(handle: i32) -> i32;
         pub fn sound_play_at(path_ptr: *const u8, path_len: usize, x: f32, y: f32, z: f32, volume: f32) -> i32;
+        pub fn sound_group_volume(name_ptr: *const u8, name_len: usize) -> f32;
+        pub fn sound_group_set_volume(name_ptr: *const u8, name_len: usize, volume: f32) -> i32;
         pub fn scene_unload(path_ptr: *const u8, path_len: usize) -> i32;
         pub fn object_of(reference: i32) -> i32;
         pub fn component_get(handle: i32, c_ptr: *const u8, c_len: usize, f_ptr: *const u8, f_len: usize, out: *mut f32) -> i32;
@@ -694,6 +696,19 @@ mod raw {
     pub unsafe fn sound_play_at(ptr: *const u8, n: usize, x: f32, y: f32, z: f32, volume: f32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         text_call("sound_play_at", unsafe { bytes(ptr, n) }, &[F32(x), F32(y), F32(z), F32(volume)])
+    }
+    pub unsafe fn sound_group_volume(ptr: *const u8, n: usize) -> f32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("sound_group_volume", &[at, len(name.len())])?.f32()
+        })
+        .unwrap_or(-1.0)
+    }
+    pub unsafe fn sound_group_set_volume(ptr: *const u8, n: usize, volume: f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("sound_group_set_volume", unsafe { bytes(ptr, n) }, &[F32(volume)])
     }
     pub unsafe fn scene_unload(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1755,6 +1770,30 @@ pub(crate) fn sound_play_at(path: &str, position: [f32; 3], volume: f32) -> bool
     let [x, y, z] = position;
     // SAFETY: the pointer and length describe `path`; the host only reads.
     unsafe { raw::sound_play_at(path.as_ptr(), path.len(), x, y, z, volume) != 0 }
+}
+
+/// Longest sound group name the host reads, in bytes; no group has a longer one.
+const MAX_GROUP_NAME_BYTES: usize = 128;
+
+/// `None`, without asking the host, for a name no group has.
+pub(crate) fn sound_group_volume(group: &str) -> Option<f32> {
+    if group.len() > MAX_GROUP_NAME_BYTES {
+        return None;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `group`; the host only reads.
+    let volume = unsafe { raw::sound_group_volume(group.as_ptr(), group.len()) };
+    (volume >= 0.0).then_some(volume)
+}
+
+/// False, without asking the host, for a name no group has or a volume that is not a number.
+pub(crate) fn sound_group_set_volume(group: &str, volume: f32) -> bool {
+    if group.len() > MAX_GROUP_NAME_BYTES || !volume.is_finite() {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `group`; the host only reads.
+    unsafe { raw::sound_group_set_volume(group.as_ptr(), group.len(), volume) != 0 }
 }
 
 pub(crate) fn scene_load(path: &str, additive: bool) -> bool {

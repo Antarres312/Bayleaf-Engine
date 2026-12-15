@@ -228,6 +228,16 @@ impl ScriptHost {
         each!(&self.0, host => host.game_text())
     }
 
+    /// The sound groups' volumes as scripts read and set them; scripts loaded after this share it.
+    pub fn set_sound_volumes(&mut self, volumes: crate::SharedVolumes) {
+        each!(&mut self.0, host => host.set_sound_volumes(volumes))
+    }
+
+    /// The sound groups' volumes now.
+    pub fn sound_volumes(&self) -> crate::SharedVolumes {
+        each!(&self.0, host => host.sound_volumes())
+    }
+
     /// The game's save slots as scripts list them; setting the list in it reaches every script.
     pub fn save_slots(&self) -> crate::SharedSlots {
         each!(&self.0, host => host.save_slots())

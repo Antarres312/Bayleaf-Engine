@@ -343,6 +343,20 @@ pub fn mouse_down(button: Button) -> bool {
     abi::mouse_down(button as i32)
 }
 
+/// The volume of the project's sound group `group` (Music, Effects, Voices or one of the
+/// project's own), 0 to 1, as the game's settings set it; `None` when the project has no such
+/// group.
+pub fn group_volume(group: &str) -> Option<f32> {
+    abi::sound_group_volume(group)
+}
+
+/// Sets the volume of the sound group `group`, 0 to 1, as a settings menu does; the group's
+/// sounds and the groups in it follow at once, and the game keeps it for its next plays. False
+/// when the project has no such group.
+pub fn set_group_volume(group: &str, volume: f32) -> bool {
+    abi::sound_group_set_volume(group, volume)
+}
+
 /// Plays a sound file (relative to the project folder) once from a world position, after this step.
 pub fn play_sound_at(path: &str, position: [f32; 3], volume: f32) -> bool {
     abi::sound_play_at(path, position, volume)

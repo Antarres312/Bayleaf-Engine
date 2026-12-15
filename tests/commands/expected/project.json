@@ -56,6 +56,95 @@
           ],
           "precision": "single"
         },
+        "sound": {
+          "groups": [
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Music",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Effects",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "duck": {
+                "amount": 0.5,
+                "attack": 0.20000000298023224,
+                "group": "Music",
+                "release": 0.800000011920929
+              },
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Voices",
+              "parent": "Master",
+              "volume": 1.0
+            }
+          ]
+        },
         "text": {
           "defaultLanguage": "en",
           "languages": [
@@ -134,6 +223,95 @@
             0.0
           ],
           "precision": "single"
+        },
+        "sound": {
+          "groups": [
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Music",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Effects",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "duck": {
+                "amount": 0.5,
+                "attack": 0.20000000298023224,
+                "group": "Music",
+                "release": 0.800000011920929
+              },
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Voices",
+              "parent": "Master",
+              "volume": 1.0
+            }
+          ]
         },
         "text": {
           "defaultLanguage": "en",
@@ -296,7 +474,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 66
+        "version": 67
       }
     },
     {
@@ -516,6 +694,95 @@
           ],
           "precision": "double"
         },
+        "sound": {
+          "groups": [
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Music",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Effects",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "duck": {
+                "amount": 0.5,
+                "attack": 0.20000000298023224,
+                "group": "Music",
+                "release": 0.800000011920929
+              },
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Voices",
+              "parent": "Master",
+              "volume": 1.0
+            }
+          ]
+        },
         "text": {
           "defaultLanguage": "en",
           "languages": [
@@ -582,6 +849,95 @@
             0.0
           ],
           "precision": "double"
+        },
+        "sound": {
+          "groups": [
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Music",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Effects",
+              "parent": "Master",
+              "volume": 1.0
+            },
+            {
+              "duck": {
+                "amount": 0.5,
+                "attack": 0.20000000298023224,
+                "group": "Music",
+                "release": 0.800000011920929
+              },
+              "echo": {
+                "delay": 0.30000001192092896,
+                "feedback": 0.3499999940395355,
+                "mix": 0.30000001192092896,
+                "on": false
+              },
+              "highPass": {
+                "cutoff": 200.0,
+                "on": false
+              },
+              "lowPass": {
+                "cutoff": 2000.0,
+                "on": false
+              },
+              "muted": false,
+              "name": "Voices",
+              "parent": "Master",
+              "volume": 1.0
+            }
+          ]
         },
         "text": {
           "defaultLanguage": "en",
@@ -1016,7 +1372,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 66
+        "version": 67
       }
     },
     {
@@ -1252,7 +1608,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 66
+        "version": 67
       }
     }
   ]

@@ -757,9 +757,14 @@ What a larger 3D scene needs to stay fast and look finished.
   Still to come: bodies under a model's bones keep their own limits per joint (all are 40 degrees
   now), and a limp model's root object does not follow its bodies, so it gets up where it fell
   only as far as its animation moves it.)
-- **Sound, further.** Groups of sounds with their own volume (music, effects, voices) that the game's
-  settings change, effects on a group (echo, low-pass), quieter music while a voice plays, areas that
-  change the effects, and streaming for Ogg Vorbis and FLAC.
+- **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
+  Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
+  another group with an amount, attack and release (Voices lower Music by default); Audio Sources
+  name their group; scripts and visual nodes (Group Volume, Set Group Volume) change volumes while
+  playing, kept in `saves/sound.json`; the Sound Area component changes a group's volume and effects
+  around the listener, blended over its fade distance; Ogg Vorbis and FLAC stream a page or frame at
+  a time; a cutscene's sound tracks play into Effects. Left: reverb, effects on a single source, a
+  group chosen per cutscene sound track, and a meter of each group's level in the editor.)
 - **Input, further.** Touch (taps, drags, pinches) and on-screen controls, players changing their own
   bindings in the game's menu (saved between plays), gamepad vibration.
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.

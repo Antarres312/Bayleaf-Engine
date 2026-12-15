@@ -23,8 +23,11 @@ use std::time::Duration;
 use bayleaf_core::StableId;
 use bayleaf_core::math::DVec3;
 
+mod formats;
+pub mod groups;
 pub mod stream;
 
+pub use groups::{AreaEffect, Duck, Echo, Effects, Filter, GroupSpec, area_weight, default_groups};
 pub use stream::{Streamed, can_stream};
 
 /// A sound to play: decoded whole, or read from its file as it plays.
@@ -133,6 +136,10 @@ pub struct Voice {
     pub volume: f32,
     /// `None` plays the same on both sides at any distance.
     pub place: Option<Place>,
+    /// The sound group it plays into, by name ([`groups`]); one that does not exist is the master.
+    pub group: String,
+    /// The group's index in the mixer.
+    group_index: usize,
     gains: [f32; 2],
 }
 
@@ -158,6 +165,7 @@ pub struct Mixer {
     listener: Listener,
     /// The output's rate, which streamed sounds are read at; [`SILENT_RATE`] until told.
     rate: u32,
+    groups: groups::Groups,
 }
 
 impl Default for Mixer {
@@ -169,42 +177,80 @@ impl Default for Mixer {
 impl Mixer {
     /// A mixer for an output at `rate`.
     pub fn at_rate(rate: u32) -> Self {
-        Self { voices: Vec::new(), next: 0, listener: Listener::default(), rate: rate.max(1) }
+        Self { voices: Vec::new(), next: 0, listener: Listener::default(), rate: rate.max(1), groups: groups::Groups::new(default_groups()) }
     }
 
-    /// Starts a clip; returns its voice id, or `None` when [`MAX_VOICES`] are already playing.
+    /// Takes the project's sound groups ([`groups`]); voices move to their groups by name, and a
+    /// group that keeps its name keeps its echo and ducking as they are.
+    pub fn set_groups(&mut self, specs: Vec<GroupSpec>) {
+        self.groups.set(specs);
+        for voice in &mut self.voices {
+            voice.group_index = self.groups.index(&voice.group);
+        }
+    }
+
+    /// Sets a group's volume (0 to 1) while the game plays; `false` when there is no such group.
+    pub fn set_group_volume(&mut self, name: &str, volume: f32) -> bool {
+        let Some(at) = self.groups.find(name) else { return false };
+        self.groups.list[at].spec.volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.0 };
+        true
+    }
+
+    /// A group's own volume, if there is such a group.
+    pub fn group_volume(&self, name: &str) -> Option<f32> {
+        self.groups.find(name).map(|at| self.groups.list[at].spec.volume)
+    }
+
+    /// The groups: name, own volume, and how loud it is heard now (its volume times its parents',
+    /// with mute, sound areas and ducking).
+    pub fn group_levels(&self) -> Vec<(String, f32, f32)> {
+        self.groups.levels()
+    }
+
+    /// What the sound areas do where the listener is: each area's effect and how far in the
+    /// listener is (0 to 1, [`area_weight`]).
+    pub fn set_areas(&mut self, areas: &[(AreaEffect, f32)]) {
+        self.groups.set_areas(areas);
+    }
+
+    /// Starts a clip in the master group; returns its voice id, or `None` when [`MAX_VOICES`] are
+    /// already playing.
     pub fn play(&mut self, clip: Arc<Clip>, source: &str, owner: Option<StableId>, volume: f32, looping: bool, place: Option<Place>) -> Option<u64> {
-        self.start(Playing::Clip(clip), source, owner, volume, looping, place)
+        self.start(Playing::Clip(clip), source, owner, Start { volume, looping, place, group: groups::MASTER })
     }
 
     /// Starts a sound, loaded or read from its file; its voice id, `Ok(None)` when
     /// [`MAX_VOICES`] are already playing, or why a streamed file cannot start.
-    pub fn play_sound(
-        &mut self,
-        sound: &Sound,
-        source: &str,
-        owner: Option<StableId>,
-        volume: f32,
-        looping: bool,
-        place: Option<Place>,
-    ) -> Result<Option<u64>, String> {
+    pub fn play_sound(&mut self, sound: &Sound, source: &str, owner: Option<StableId>, start: Start<'_>) -> Result<Option<u64>, String> {
         if self.voices.len() >= MAX_VOICES {
             return Ok(None);
         }
         let playing = match sound {
             Sound::Loaded(clip) => Playing::Clip(Arc::clone(clip)),
-            Sound::Streamed(file) => Playing::Stream(Box::new(stream::StreamVoice::start(file, self.rate, looping)?)),
+            Sound::Streamed(file) => Playing::Stream(Box::new(stream::StreamVoice::start(file, self.rate, start.looping)?)),
         };
-        Ok(self.start(playing, source, owner, volume, looping, place))
+        Ok(self.start(playing, source, owner, start))
     }
 
-    fn start(&mut self, playing: Playing, source: &str, owner: Option<StableId>, volume: f32, looping: bool, place: Option<Place>) -> Option<u64> {
+    fn start(&mut self, playing: Playing, source: &str, owner: Option<StableId>, start: Start<'_>) -> Option<u64> {
         if self.voices.len() >= MAX_VOICES {
             return None;
         }
         self.next += 1;
-        let mut voice =
-            Voice { id: self.next, owner, source: source.to_owned(), playing, position: 0, looping, volume: volume.clamp(0.0, 4.0), place, gains: [0.0; 2] };
+        let Start { volume, looping, place, group } = start;
+        let mut voice = Voice {
+            id: self.next,
+            owner,
+            source: source.to_owned(),
+            playing,
+            position: 0,
+            looping,
+            volume: volume.clamp(0.0, 4.0),
+            place,
+            group: group.to_owned(),
+            group_index: self.groups.index(group),
+            gains: [0.0; 2],
+        };
         voice.gains = gains(&voice, &self.listener);
         self.voices.push(voice);
         Some(self.next)
@@ -240,11 +286,15 @@ impl Mixer {
         &self.voices
     }
 
-    /// Adds the voices into `left` and `right` (one sample per frame each) and moves them on;
-    /// voices that end are dropped, looping ones start over.
+    /// Adds the voices into `left` and `right` (one sample per frame each), each through its
+    /// group and the groups above it, and moves them on; voices that end are dropped, looping ones
+    /// start over.
     pub fn mix(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
+        self.groups.clear(frames);
         for voice in &mut self.voices {
+            let Some(bus) = self.groups.list.get_mut(voice.group_index) else { continue };
+            let (left, right) = (&mut bus.left[..], &mut bus.right[..]);
             let clip = match &mut voice.playing {
                 Playing::Clip(clip) => Arc::clone(clip),
                 Playing::Stream(stream) => {
@@ -271,11 +321,23 @@ impl Mixer {
                 written += take;
             }
         }
+        let sounding = self.groups.sounding(self.voices.iter().map(|v| v.group_index));
+        self.groups.finish(self.rate, &sounding, &mut left[..frames], &mut right[..frames]);
         self.voices.retain(|v| match &v.playing {
             Playing::Clip(clip) => v.looping || v.position < clip.frames(),
             Playing::Stream(stream) => !stream.is_over(),
         });
     }
+}
+
+/// How a voice starts: its volume (0 to 4), whether it loops, where it is (`None` the same
+/// everywhere) and the sound group it plays into.
+#[derive(Clone, Copy, Debug)]
+pub struct Start<'a> {
+    pub volume: f32,
+    pub looping: bool,
+    pub place: Option<Place>,
+    pub group: &'a str,
 }
 
 /// A voice's left and right gains: its volume; for a spatial voice also fading to silence at its

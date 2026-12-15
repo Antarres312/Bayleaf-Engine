@@ -694,6 +694,24 @@ one back, its non-empty cells only; both stay inside the read and write roots. A
 plays in and `play.language.set` (`{language}`) changes it as a script would: the choice is kept in
 the project's `saves/language.json` for the next plays. None of these records an undo step.
 
+Sound groups are in the project's settings (`settings.sound.groups`, Master first, each with `name`,
+`parent`, `volume`, `muted`, `lowPass` and `highPass` (`{on, cutoff}` in Hz), `echo` (`{on, delay,
+feedback, mix}`) and an optional `duck` (`{group, amount, attack, release}`: while the group has
+sounds playing, the other group goes down by `amount` over `attack` seconds, and back over
+`release` once they end)). `sound.groups` lists them; `sound.group.add` (`{name, parent?}`),
+`sound.group.remove` (`{name}`: its groups play into its parent, ducking of it stops) and
+`sound.group.set` (`{name, rename?, parent?, volume?, muted?, lowPass?, highPass?, echo?, duck?}`,
+`duck: null` stops ducking) change them in the project file, refusing a change that would leave no
+tree under Master or a number out of range; `project.settings.set` takes them too. An Audio
+Source's `group` names its group (Effects in scenes from before groups; a name the project lacks
+plays into Master). A Sound Area (`soundArea`: `group`, `size`, `fadeDistance`, `volume`, `lowPass`,
+`highPass`, `echo`) gives its group its volume and the effects that are on while the listener (the
+first camera) is inside its box, blended away to the group's own over `fadeDistance` outside it.
+While playing, `audio.group.setVolume` (`{group, volume}`) sets a group's volume as a game's
+settings do (kept in `saves/sound.json` for the next plays), and `audio.playing` also gives each
+group's `volume` and the `level` it is heard at now (with its parents, mute, Sound Areas and
+ducking).
+
 The Project panel draws each folder in a colour and may put a small badge in its lower-right corner.
 `project.folder.style` (`{path, color?, badge?}`) sets them for a folder of the project (relative to the
 project folder or absolute; the folder must be inside the read roots and the project file inside the write

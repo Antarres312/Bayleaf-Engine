@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 66
+      "version": 67
     },
     {
       "ids": [
@@ -400,6 +400,11 @@
         "removable": true
       },
       {
+        "label": "Sound Area",
+        "name": "soundArea",
+        "removable": true
+      },
+      {
         "label": "Particle Emitter",
         "name": "particleEmitter",
         "removable": true
@@ -601,7 +606,7 @@
             "parent": null
           }
         ],
-        "version": 66
+        "version": 67
       }
     }
   ]

@@ -42,9 +42,11 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// Object (`savedObject`), which marks what a save keeps of an object; version 65 cutscenes: the
 /// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`); version 66 animation,
 /// further: clips shared from other models (`modelAnimation.clipsFrom`), the Inverse Kinematics
-/// (`inverseKinematics`), and bodies for a model's skeleton (`skeletonBodies`, `boneBody`).
+/// (`inverseKinematics`), and bodies for a model's skeleton (`skeletonBodies`, `boneBody`);
+/// version 67 sound groups and areas: the group an Audio Source plays into (`audioSource.group`,
+/// Effects in older scenes) and the Sound Area (`soundArea`).
 /// Older files still load.
-pub const VERSION: u32 = 66;
+pub const VERSION: u32 = 67;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

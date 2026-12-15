@@ -217,6 +217,18 @@ language (or one of its family) when the project offers it, else the default lan
 | `language_at` | `(index: i32, out: i32, cap: i32) -> i32` | the project's language at `index` (0 up, in Project Settings' order), as `language_get` writes it; `-1` past the last. Rust: `languages` |
 | `language_set` | `(ptr: i32, len: i32) -> i32` | plays in that language from now on (game text and interfaces follow at once, and the game keeps the choice for its next plays); `1` when the project offers it (in any letter case), else `0` and nothing changes. A code over 35 bytes is a fault. Rust: `set_language` |
 
+### Sound groups
+
+Every sound plays into one of the project's sound groups (Project Settings > Sound: Master, and
+Music, Effects and Voices in it, and the project's own). A game's settings menu changes their
+volumes: the sounds follow at once, and the game keeps the volumes in the project's
+`saves/sound.json` for its next plays.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `sound_group_volume` | `(ptr: i32, len: i32) -> f32` | the group's volume as the game's settings have it, from 0 to 1; `-1` when the project has no group so named (letter case counts). A name over 128 bytes is a fault. Rust: `group_volume` (`None` for no such group). Visual: Group Volume (0 for no such group) |
+| `sound_group_set_volume` | `(ptr: i32, len: i32, volume: f32) -> i32` | sets the group's volume (clamped to 0 to 1) from now on; `1` when the project has the group, else `0` and nothing changes. A name over 128 bytes, or a volume that is not finite, is a fault. Rust: `set_group_volume`. Visual: Set Group Volume |
+
 ### Save games
 
 A save slot keeps the state of the playing game under a name, in the project's
