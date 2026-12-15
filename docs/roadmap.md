@@ -767,6 +767,23 @@ What a larger 3D scene needs to stay fast and look finished.
   group chosen per cutscene sound track, and a meter of each group's level in the editor.)
 - **Input, further.** Touch (taps, drags, pinches) and on-screen controls, players changing their own
   bindings in the game's menu (saved between plays), gamepad vibration.
+  (Done: fingers from the window (native and web player) make gestures each step (tap, double tap,
+  long press, drag, swipe, pinch and two-finger turn; `crates/script/src/touch.rs`), read by scripts
+  (`touch_count`, `touch_point`, `gesture`, `gesture_at`; the SDK's `touches`, `tapped`, `pinch` and
+  the others; the Touches and Gestures nodes) and by `touch:` bindings; the Input Map (version 3)
+  says whether a finger also moves the pointer and whether the mouse acts as a finger. On-screen
+  controls are interface elements (layout version 4): the Virtual Stick and the On-Screen Button,
+  shown on touch devices or always, held by a finger, the mouse or the keyboard, and read by
+  `screen:` bindings. Players rebind the project's Input Map (`binding_*` host functions, Rebind
+  Action, Cancel Rebind, Reset Bindings and Action Bindings nodes, `input.bindings*` commands): what
+  they choose is kept in `saves/input.json`, overrides the map from the next start, and conflicts
+  within a map are told. Gamepads vibrate through gilrs force feedback (strong and weak motors, up
+  to 10 s; `pad_vibrate`, Vibrate Gamepad, Gamepad Can Vibrate), and say "not supported here"
+  (`-1`) where they cannot, as on the web. Decisions: listening takes the first input pressed after
+  what was held is let go, Esc cancels, and no action reads meanwhile; a conflict is allowed and
+  told, not refused; fingers that start on an on-screen control are not the game's. Still to come:
+  rebinding an object's own Input Map, vibration on the web player (the browser's gamepad
+  vibration), and touch gestures over world interfaces.)
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
 
 ## M17 Editor and workflow

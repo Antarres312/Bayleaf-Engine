@@ -283,6 +283,15 @@ pub struct Session {
     /// The mouse's own motion since the last step, for the next step's input: in about pixels, and
     /// in the pointer's units across the view (what a locked pointer moves the movement bindings by).
     mouse_moved: ([f32; 2], [f32; 2]),
+    /// Fingers reported since the last step, for the next step's gestures, and the game view's
+    /// size in points they were reported over.
+    touch_events: Vec<bayleaf_script::touch::TouchEvent>,
+    touch_view: [f32; 2],
+    /// The fingers down as reported (by the window's number for each), where they are in points.
+    touch_down: std::collections::BTreeMap<u64, [f32; 2]>,
+    /// A finger has touched the game in this session, or the system says it has a touch screen:
+    /// on-screen controls shown on touch devices show.
+    touch_device: bool,
     console: Vec<ConsoleLine>,
     /// Set while an automation request runs: the folders it may read and write.
     confinement: Option<confine::Confinement>,
@@ -455,6 +464,84 @@ impl Session {
     /// start, as machine code with no sandbox.
     pub fn set_native_scripts(&mut self, natives: Vec<(PathBuf, bayleaf_script::NativeScript)>) {
         self.native_scripts = natives;
+    }
+
+    /// Fingers on a game view `view` points wide and high (positions in points from its top left
+    /// corner), for the next step: each step takes what was reported since the one before and
+    /// tells the gestures. Reports beyond a few hundred a step are left out.
+    pub fn add_touch_events(&mut self, events: &[bayleaf_script::touch::TouchEvent], view: [f32; 2]) {
+        use bayleaf_script::touch::Phase;
+        if view.iter().all(|v| v.is_finite() && *v >= 1.0) {
+            self.touch_view = view;
+        }
+        for event in events {
+            if self.touch_events.len() >= 512 || !event.position.iter().all(|v| v.is_finite()) {
+                break;
+            }
+            match event.phase {
+                Phase::Start | Phase::Move if self.touch_down.len() < bayleaf_script::touch::MAX_TOUCHES || self.touch_down.contains_key(&event.finger) => {
+                    self.touch_down.insert(event.finger, event.position);
+                }
+                Phase::Start | Phase::Move => continue,
+                Phase::End | Phase::Cancel => {
+                    self.touch_down.remove(&event.finger);
+                }
+            }
+            self.touch_device = true;
+            // Gestures are told only while the game plays.
+            if self.play.is_some() {
+                self.touch_events.push(*event);
+            }
+        }
+    }
+
+    /// The fingers down on the game view as reported, by the window's number for each.
+    pub fn touches_down(&self) -> &std::collections::BTreeMap<u64, [f32; 2]> {
+        &self.touch_down
+    }
+
+    /// Whether the game runs on a touch device: a finger touched it in this session, or the
+    /// program said so ([`Session::set_touch_device`]). On-screen controls shown on touch devices
+    /// show then.
+    pub fn touch_device(&self) -> bool {
+        self.touch_device
+    }
+
+    /// Says the system has a touch screen (the web player asks the browser).
+    pub fn set_touch_device(&mut self, touch: bool) {
+        self.touch_device = touch;
+    }
+
+    /// How touch and the mouse stand in for each other: the project's Input Map's settings while
+    /// the game plays, else the usual ones.
+    pub fn touch_settings(&self) -> bayleaf_script::touch::TouchSettings {
+        self.play.as_ref().and_then(|p| p.host.with_input(|set| set.project.as_ref().map(|s| s.maps().touch()))).unwrap_or_default()
+    }
+
+    /// The on-screen controls (interface sticks and buttons) as the player holds them, by element
+    /// name, as scripts and `screen:` bindings read them.
+    pub fn set_screen_controls(&mut self, screen: std::collections::BTreeMap<String, bayleaf_script::ScreenControl>) {
+        if self.input.screen != screen {
+            self.input = std::sync::Arc::new(bayleaf_script::Input { screen, ..(*self.input).clone() });
+        }
+    }
+
+    /// The on-screen controls as last set, by element name.
+    pub fn screen_controls(&self) -> &std::collections::BTreeMap<String, bayleaf_script::ScreenControl> {
+        &self.input.screen
+    }
+
+    /// Whether the connected gamepad can vibrate here (the program asks the system).
+    pub fn set_pad_vibrates(&mut self, vibrates: bool) {
+        if self.input.pad_vibrates != vibrates {
+            self.input = std::sync::Arc::new(bayleaf_script::Input { pad_vibrates: vibrates, ..(*self.input).clone() });
+        }
+    }
+
+    /// The vibration the game asked for since this was last asked, for the program to play on the
+    /// gamepad.
+    pub fn take_vibration(&mut self) -> Option<play::Vibration> {
+        self.play.as_mut().and_then(|p| p.vibration_wanted.take())
     }
 
     /// The gamepad scripts see (`None`: none connected). Axes are clamped to their ranges.

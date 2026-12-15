@@ -127,6 +127,18 @@ mod raw {
         pub fn layer_mask(names_ptr: *const u8, names_len: usize) -> i32;
         pub fn pad_axis(index: i32) -> f32;
         pub fn pad_button(index: i32) -> i32;
+        pub fn pad_can_vibrate() -> i32;
+        pub fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32;
+        pub fn touch_count() -> i32;
+        pub fn touch_point(index: i32, out: *mut f32) -> i32;
+        pub fn gesture(kind: i32) -> f32;
+        pub fn gesture_at(out: *mut f32) -> i32;
+        pub fn binding_listen(name_ptr: *const u8, name_len: usize, slot: i32) -> i32;
+        pub fn binding_cancel() -> i32;
+        pub fn binding_listening() -> i32;
+        pub fn binding_reset(name_ptr: *const u8, name_len: usize) -> i32;
+        pub fn binding_get(name_ptr: *const u8, name_len: usize, index: i32, readable: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn binding_conflicts(name_ptr: *const u8, name_len: usize, out: *mut u8, cap: usize) -> i32;
         pub fn state_get(scope: i32, handle: i32, name_ptr: *const u8, name_len: usize, out: *mut f64) -> i32;
         pub fn state_set(scope: i32, handle: i32, name_ptr: *const u8, name_len: usize, value: f64) -> i32;
         pub fn game_end(won: i32) -> i32;
@@ -1078,6 +1090,82 @@ mod raw {
     pub unsafe fn pad_button(index: i32) -> i32 {
         plain("pad_button", &[I32(index)])
     }
+    pub unsafe fn pad_can_vibrate() -> i32 {
+        plain("pad_can_vibrate", &[])
+    }
+    pub unsafe fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32 {
+        plain("pad_vibrate", &[F32(strong), F32(weak), F32(seconds)])
+    }
+    pub unsafe fn touch_count() -> i32 {
+        plain("touch_count", &[])
+    }
+    pub unsafe fn touch_point(index: i32, out: *mut f32) -> i32 {
+        let (id, data) = run(|x| {
+            let (id, data) = with_out::<f32>("touch_point", &[I32(index)], 2, x)?;
+            Some((id.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 2 f32.
+        unsafe { numbers_out(out, &data) };
+        id
+    }
+    pub unsafe fn gesture(kind: i32) -> f32 {
+        run(|x| x.call("gesture", &[I32(kind)])?.f32()).unwrap_or(0.0)
+    }
+    pub unsafe fn gesture_at(out: *mut f32) -> i32 {
+        let (found, data) = run(|x| {
+            let (found, data) = with_out::<f32>("gesture_at", &[], 2, x)?;
+            Some((found.i32()?, data))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass room for 2 f32.
+        unsafe { numbers_out(out, &data) };
+        found
+    }
+    pub unsafe fn binding_listen(ptr: *const u8, n: usize, slot: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("binding_listen", unsafe { bytes(ptr, n) }, &[I32(slot)])
+    }
+    pub unsafe fn binding_cancel() -> i32 {
+        plain("binding_cancel", &[])
+    }
+    pub unsafe fn binding_listening() -> i32 {
+        plain("binding_listening", &[])
+    }
+    pub unsafe fn binding_reset(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("binding_reset", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn binding_get(ptr: *const u8, n: usize, index: i32, readable: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (full, data) = run(|x| {
+            let at = x.put(name)?;
+            let room = x.room(cap)?;
+            let full = x.call("binding_get", &[at, len(name.len()), I32(index), I32(readable), room, len(cap)])?.i32()?;
+            let got = if index < 0 { 0 } else { usize::try_from(full).unwrap_or(0).min(cap) };
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn binding_conflicts(ptr: *const u8, n: usize, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (full, data) = run(|x| {
+            let at = x.put(name)?;
+            let room = x.room(cap)?;
+            let full = x.call("binding_conflicts", &[at, len(name.len()), room, len(cap)])?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
     pub unsafe fn state_get(scope: i32, handle: i32, ptr: *const u8, n: usize, out: *mut f64) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         let name = unsafe { bytes(ptr, n) };
@@ -1924,6 +2012,120 @@ pub(crate) fn pad_button(index: i32) -> bool {
     crate::batch::sync();
     // SAFETY: a plain number in and out.
     unsafe { raw::pad_button(index) != 0 }
+}
+
+pub(crate) fn pad_can_vibrate() -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::pad_can_vibrate() != 0 }
+}
+
+/// 1 asked, 0 asked too often in this call, -1 no gamepad here that vibrates. Numbers that are
+/// not finite are not sent (the host stops a script that sends them).
+pub(crate) fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32 {
+    if !(strong.is_finite() && weak.is_finite() && seconds.is_finite()) {
+        return 0;
+    }
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::pad_vibrate(strong, weak, seconds) }
+}
+
+pub(crate) fn touch_count() -> usize {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    usize::try_from(unsafe { raw::touch_count() }).unwrap_or(0)
+}
+
+/// The finger at `index`: its number and where it is; `None` past the last.
+pub(crate) fn touch_point(index: usize) -> Option<(u32, [f32; 2])> {
+    crate::batch::sync();
+    let mut xy = [0.0f32; 2];
+    // SAFETY: `xy` is 2 writable f32, exactly what the host writes.
+    let id = unsafe { raw::touch_point(i32::try_from(index).unwrap_or(i32::MAX), xy.as_mut_ptr()) };
+    u32::try_from(id).ok().filter(|id| *id > 0).map(|id| (id, xy))
+}
+
+pub(crate) fn gesture(kind: i32) -> f32 {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::gesture(kind) }
+}
+
+pub(crate) fn gesture_at() -> Option<[f32; 2]> {
+    crate::batch::sync();
+    let mut xy = [0.0f32; 2];
+    // SAFETY: `xy` is 2 writable f32, exactly what the host writes.
+    let found = unsafe { raw::gesture_at(xy.as_mut_ptr()) };
+    (found != 0).then_some(xy)
+}
+
+/// Longest action name the host takes (`map/action`); longer ones are a fault there, so they are
+/// not sent.
+const MAX_ACTION_NAME: usize = 129;
+
+pub(crate) fn binding_listen(action: &str, slot: usize) -> bool {
+    let Ok(slot) = i32::try_from(slot) else { return false };
+    if action.len() > MAX_ACTION_NAME {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `action`, which the host only reads.
+    unsafe { raw::binding_listen(action.as_ptr(), action.len(), slot) != 0 }
+}
+
+pub(crate) fn binding_cancel() -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::binding_cancel() != 0 }
+}
+
+pub(crate) fn binding_listening() -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number out.
+    unsafe { raw::binding_listening() != 0 }
+}
+
+pub(crate) fn binding_reset(action: &str) -> bool {
+    if action.len() > MAX_ACTION_NAME {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `action`, which the host only reads.
+    unsafe { raw::binding_reset(action.as_ptr(), action.len()) != 0 }
+}
+
+/// The action's bindings, as written or (`readable`) as players read them; `None` for an action
+/// the project's Input Map does not have.
+pub(crate) fn bindings(action: &str, readable: bool) -> Option<Vec<String>> {
+    if action.len() > MAX_ACTION_NAME {
+        return None;
+    }
+    crate::batch::sync();
+    // SAFETY: an index below 0 asks only for the count; no room is given and none is written.
+    let count = unsafe { raw::binding_get(action.as_ptr(), action.len(), -1, 0, std::ptr::null_mut(), 0) };
+    let count = usize::try_from(count).ok()?;
+    let mut out = Vec::with_capacity(count);
+    for index in 0..i32::try_from(count).unwrap_or(0) {
+        let text = host_text(|room, cap| {
+            // SAFETY: the pointer and length describe `action`; `room` has `cap` writable bytes.
+            unsafe { raw::binding_get(action.as_ptr(), action.len(), index, i32::from(readable), room, cap) }
+        })?;
+        out.push(text);
+    }
+    Some(out)
+}
+
+/// The actions of the same map that share a binding with `action`, as `map/action`.
+pub(crate) fn binding_conflicts(action: &str) -> Vec<String> {
+    if action.len() > MAX_ACTION_NAME {
+        return Vec::new();
+    }
+    let text = host_text(|room, cap| {
+        // SAFETY: the pointer and length describe `action`; `room` has `cap` writable bytes.
+        unsafe { raw::binding_conflicts(action.as_ptr(), action.len(), room, cap) }
+    });
+    text.map(|t| t.split(", ").filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// The handle of the first object a ray hits (0 for none), its distance and the hit point.

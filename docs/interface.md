@@ -38,12 +38,28 @@ Each element has a `kind` and may have:
 | `onClick` | The message the object's scripts get when the player clicks it, such as `openInventory`; any kind can have it (a panel, an image, a text), and it then answers the pointer and the keyboard as a button does |
 | `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value. `text:<key>` shows a game text (below) instead of `text` |
 | `style` | Its own style properties, applied last |
+| `shown` | When an on-screen control shows: `touch` (on touch devices, the usual) or `always` (layout version 4) |
 | `children` | The elements inside it; only panels, rows, columns and lists hold others |
 
 Kinds: `panel` (a box, its children in a column unless its style says otherwise), `row`, `column`,
 `text`, `image`, `button`, `toggle`, `slider`, `textField`, `list` (a column that cuts off entries
 past its bottom and scrolls: under the mouse wheel while the game plays, or by its `value`, in points,
-with a bar along its side), `progress`, and `part` (below).
+with a bar along its side), `progress`, `part` (below), and the on-screen controls `stick` and
+`screenButton` (below).
+
+## On-screen controls
+
+For touch screens, a layout can hold a **Virtual Stick** (`stick`) and **On-Screen Buttons**
+(`screenButton`, showing its `text`). They are written as layout version 4 (and a style picking
+their kinds as style version 4). They show on touch devices (one a finger touched, or, in the web
+player, a browser that says it has a touch screen), or always with `"shown": "always"`. A finger
+that starts on one holds it, and the game does not get that finger for its own gestures; the mouse
+holds it too, and with the keyboard focus (Tab, or the D-pad) the arrow keys lean a stick and Space
+or Enter holds a button. A stick leans toward the finger, -1 to 1 each way (y up), fully at its
+edge, with a still middle (0.15 of its reach). The Input Map reads them by name: `screen:Jump` is
+held while the button (or stick) is held, `screen:Move/X+` (`X-`, `Y+`, `Y-`) how far a stick leans.
+Agents hold them with `play.input` (`screen: {name: {x, y, pressed}}`). A stick reads in the
+accessibility tree as a slider with its lean, a button as a button that is pressed or not.
 
 ## Parts
 

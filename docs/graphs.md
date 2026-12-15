@@ -311,7 +311,16 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   older files' Interface Text and Set Interface Text open as these nodes of text, and the Add Node
   search still finds them by those names).
 - **Gamepad Stick**, **Gamepad Trigger** and **Gamepad Button Held** read the first connected gamepad
-  (see `docs/script-abi.md` for the button names).
+  (see `docs/script-abi.md` for the button names). **Vibrate Gamepad** makes it vibrate (Strong and
+  Weak, 0 to 1, for Seconds), where **Gamepad Can Vibrate** says it can.
+- **Touches** reads the fingers on the game view (Count, and the Position of the one at Index);
+  **Gestures** what they did this step: Tapped, Double Tapped, Long Pressed, Swipe (1 left, 2 right,
+  3 up, 4 down), Dragging and Drag, Pinch and Turn, and the gesture's Position.
+- **Rebind Action** listens for the next input pressed as a binding of its Action (at Slot), for a
+  game's controls menu; **Cancel Rebind** stops listening and **Reset Bindings** gives an action (or
+  every one, with no Action) the Input Map's bindings again. **Action Bindings** reads an action's
+  bindings as players read them (Count, Name of the one at Index), whether it is Listening, and the
+  actions Shared With it. What players choose is kept between plays.
 - **Send Message** sends a message name and a number to the scripts of the first object with the
   given name, or of every object when no name is given. **On Message** runs when a message with its
   name arrives; its Value output is the number. Messages arrive after the step. A message sent

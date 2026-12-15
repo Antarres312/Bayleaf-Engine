@@ -8044,3 +8044,117 @@ fn an_audio_source_without_a_clip_still_changes_its_other_fields_in_the_inspecto
     assert_eq!(source["clip"], "", "the empty clip is kept");
     harness.check_accessibility();
 }
+
+/// A playing session with a screen interface, drawn over a plain area as the Game view draws it.
+struct TouchGame {
+    session: bayleaf_engine::Session,
+    cache: crate::game_interface::GameInterfaces,
+}
+
+fn touch(harness: &mut Harness<'static, TouchGame>, finger: u64, phase: egui::TouchPhase, pos: egui::Pos2) {
+    harness.input_mut().events.push(egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(finger), phase, pos, force: None });
+    harness.run_steps(2);
+}
+
+#[test]
+fn on_screen_controls_show_on_touch_answer_fingers_and_keys_and_leave_other_fingers_to_the_game() {
+    let registry = bayleaf_engine::CommandRegistry::with_builtins();
+    let mut session = bayleaf_engine::Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-touch-controls-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({ "path": dir })).unwrap();
+    let layout = json!({ "format": "bayleaf.interface", "version": 4, "root": {
+        "kind": "panel", "style": { "width": "100%", "height": "100%", "direction": "row", "justify": "spaceBetween", "alignItems": "end", "padding": "24px" },
+        "children": [
+            { "kind": "stick", "name": "Move" },
+            { "kind": "screenButton", "name": "Jump", "text": "Jump", "shown": "always" }
+        ]
+    }});
+    std::fs::write(dir.join("pad.bui"), layout.to_string()).unwrap();
+    let components = json!({ "interface": { "layout": "pad.bui", "visible": true, "order": 0 } });
+    registry.execute(&mut session, "scene.object.create", &json!({ "name": "Pad", "components": components })).unwrap();
+    registry.execute(&mut session, "play.start", &serde_json::Value::Null).unwrap();
+    let mut harness = Harness::builder().renderer(lazy_renderer()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
+        |ui, game: &mut TouchGame| {
+            let area = ui.max_rect();
+            crate::game_interface::feed_touches(ui, area, &mut game.session, &mut game.cache);
+            crate::game_interface::show(ui, area, &mut game.session, &mut game.cache, true);
+        },
+        TouchGame { session, cache: crate::game_interface::GameInterfaces::default() },
+    );
+    harness.run_steps(2);
+    let control = |harness: &Harness<'static, TouchGame>, name: &str| harness.state().session.screen_controls().get(name).copied();
+    assert!(harness.query_by_label("Move").is_none(), "a stick shown on touch devices waits for a finger");
+    assert!(harness.query_by_label("Jump").is_some(), "a button shown always shows");
+
+    // A finger on the game, away from the controls, is the game's: it shows the touch controls.
+    let open = egui::pos2(400.0, 100.0);
+    touch(&mut harness, 1, egui::TouchPhase::Start, open);
+    assert!(harness.state().session.touches_down().contains_key(&1));
+    touch(&mut harness, 1, egui::TouchPhase::End, open);
+    assert!(harness.state().session.touches_down().is_empty());
+    let stick = harness.get_by_label("Move").rect();
+
+    // A finger that starts on the stick leans it, and the game does not get it.
+    touch(&mut harness, 7, egui::TouchPhase::Start, stick.center());
+    touch(&mut harness, 7, egui::TouchPhase::Move, egui::pos2(stick.right(), stick.center().y));
+    let leaning = control(&harness, "Move").unwrap();
+    assert!(leaning.value[0] > 0.9 && leaning.value[1].abs() < 0.01 && leaning.pressed, "{leaning:?}");
+    assert!(!harness.state().session.touches_down().contains_key(&7), "the stick's finger is not the game's");
+    touch(&mut harness, 7, egui::TouchPhase::Move, egui::pos2(stick.center().x, stick.top()));
+    assert!(control(&harness, "Move").unwrap().value[1] > 0.9, "dragged up leans up");
+    touch(&mut harness, 7, egui::TouchPhase::End, egui::pos2(stick.center().x, stick.top()));
+    assert_eq!(control(&harness, "Move").map(|c| (c.value, c.pressed)), Some(([0.0, 0.0], false)), "let go, it springs back");
+
+    // By keyboard: the arrow keys lean the stick that has the focus, Space holds the button.
+    harness.get_by_label("Move").focus();
+    harness.run();
+    harness.key_down(egui::Key::ArrowLeft);
+    harness.run_steps(2);
+    assert_eq!(control(&harness, "Move").unwrap().value, [-1.0, 0.0]);
+    harness.key_up(egui::Key::ArrowLeft);
+    harness.get_by_label("Jump").focus();
+    harness.run();
+    harness.key_down(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(control(&harness, "Jump").unwrap().pressed);
+    assert_eq!(
+        egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Jump")).toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "held reads in the tree"
+    );
+    harness.key_up(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(!control(&harness, "Jump").unwrap().pressed);
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_interface_panel_adds_on_screen_controls_and_says_when_they_show() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-touch-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "interface", "folder": "", "name": "pad" }), None);
+    let file = dir.join("pad.bui");
+    harness.state_mut().open_interface(&file);
+    harness.run_steps(2);
+    let read = || bayleaf_interface::Layout::load(&file).unwrap();
+    harness.get_by_label("Button: Start").click();
+    harness.run_steps(2);
+    harness.get_by_label("Add").click();
+    harness.run();
+    harness.get_by_label("On-Screen Button").click();
+    harness.run_steps(2);
+    assert_eq!(read().root.children[2].kind, bayleaf_interface::Kind::ScreenButton);
+    assert_eq!(read().version, bayleaf_interface::VERSION, "a layout holding one is written as the version that has them");
+    // Shown on touch devices until told otherwise.
+    harness.get_by_label("Shown").click();
+    harness.run();
+    harness.get_by_label("Always").click();
+    harness.run_steps(2);
+    assert_eq!(read().root.children[2].shown, bayleaf_interface::Shown::Always);
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}

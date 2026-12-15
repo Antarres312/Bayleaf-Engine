@@ -2464,6 +2464,23 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(inside)
         })?;
         linker.func_wrap("bayleaf", "wheel", |caller: Caller<'_, HostState>| -> f32 { caller.data().input.wheel })?;
+        linker.func_wrap("bayleaf", "touch_count", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().input.touches.len()).unwrap_or(0) })?;
+        linker.func_wrap("bayleaf", "touch_point", |mut caller: Caller<'_, HostState>, index: i32, out: i32| -> Result<i32, Error> {
+            let found = usize::try_from(index).ok().and_then(|i| caller.data().input.touches.get(i).copied());
+            let (xy, id) = found.map_or(([0.0; 2], 0), |t| (t.position, i32::try_from(t.id).unwrap_or(i32::MAX)));
+            let bytes: Vec<u8> = xy.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "touch_point")?;
+            Ok(id)
+        })?;
+        linker.func_wrap("bayleaf", "gesture", |caller: Caller<'_, HostState>, kind: i32| -> f32 {
+            crate::touch::gesture_value(&caller.data().input.gestures, kind)
+        })?;
+        linker.func_wrap("bayleaf", "gesture_at", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
+            let at = caller.data().input.gestures.at;
+            let bytes: Vec<u8> = at.unwrap_or([0.0; 2]).iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "gesture_at")?;
+            Ok(i32::from(at.is_some()))
+        })?;
         linker.func_wrap("bayleaf", "gravity", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
             let gravity = caller.data().world.gravity;
             let bytes: Vec<u8> = gravity.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -2545,6 +2562,56 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             };
             Ok(i32::from(caller.data_mut().switch_input_map(object, &name)))
         })?;
+        linker.func_wrap("bayleaf", "binding_listen", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, slot: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_listen: {m}")))?;
+            let Ok(slot) = usize::try_from(slot) else { return Ok(0) };
+            Ok(i32::from(caller.data_mut().rebind(actions::RebindAsk::Listen(name, slot))))
+        })?;
+        linker.func_wrap("bayleaf", "binding_cancel", |mut caller: Caller<'_, HostState>| -> i32 {
+            i32::from(caller.data_mut().rebind(actions::RebindAsk::Cancel))
+        })?;
+        linker.func_wrap("bayleaf", "binding_listening", |caller: Caller<'_, HostState>| -> i32 {
+            i32::from(actions::lock(&caller.data().input_maps).project.as_ref().is_some_and(|s| s.listening().is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "binding_reset", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_reset: {m}")))?;
+            let ask = actions::RebindAsk::Reset((!name.is_empty()).then_some(name));
+            Ok(i32::from(caller.data_mut().rebind(ask)))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "binding_get",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, index: i32, readable: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_get: {m}")))?;
+                let found = {
+                    let maps = actions::lock(&caller.data().input_maps);
+                    let state = maps.project.as_ref();
+                    state.and_then(|s| s.resolve(&name).and_then(|full| s.maps().actions().iter().find(|a| a.full_name() == full).map(|a| a.bindings.clone())))
+                };
+                let Some(bindings) = found else { return Ok(-1) };
+                if index < 0 {
+                    return Ok(i32::try_from(bindings.len()).unwrap_or(i32::MAX));
+                }
+                let Some(binding) = usize::try_from(index).ok().and_then(|i| bindings.get(i)) else { return Ok(-1) };
+                let text = if readable != 0 { binding.label() } else { binding.text() };
+                write_text_out(&mut caller, out, cap, &text, "binding_get")
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "binding_conflicts",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_conflicts: {m}")))?;
+                let found = {
+                    let maps = actions::lock(&caller.data().input_maps);
+                    maps.project.as_ref().and_then(|s| s.resolve(&name).map(|full| s.maps().conflicts(&full)))
+                };
+                let Some(conflicts) = found else { return Ok(-1) };
+                let mut names: Vec<String> = conflicts.into_iter().map(|(action, _)| action).collect();
+                names.dedup();
+                write_text_out(&mut caller, out, cap, &names.join(", "), "binding_conflicts")
+            },
+        )?;
         linker.func_wrap("bayleaf", "character_walk", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_walk", handle, [x, y, z], |by, object, velocity| Request::Walk { by, object, velocity })
         })?;
@@ -2816,6 +2883,26 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             Ok(1)
         })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
+        linker.func_wrap("bayleaf", "pad_can_vibrate", |caller: Caller<'_, HostState>| -> i32 {
+            let input = &caller.data().input;
+            i32::from(input.pad.is_some() && input.pad_vibrates)
+        })?;
+        linker.func_wrap("bayleaf", "pad_vibrate", |mut caller: Caller<'_, HostState>, strong: f32, weak: f32, seconds: f32| -> Result<i32, Error> {
+            if !(strong.is_finite() && weak.is_finite() && seconds.is_finite()) {
+                return Err(fault(&mut caller, "pad_vibrate: give finite numbers".to_owned()));
+            }
+            let state = caller.data_mut();
+            if state.input.pad.is_none() || !state.input.pad_vibrates {
+                return Ok(-1);
+            }
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            let (strong, weak, seconds) = (strong.clamp(0.0, 1.0), weak.clamp(0.0, 1.0), seconds.clamp(0.0, crate::MAX_VIBRATION_SECONDS));
+            state.requests.push(Request::Vibrate { by, strong, weak, seconds });
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {
             let pad = caller.data().input.pad.unwrap_or_default();
             usize::try_from(index).ok().and_then(|i| pad.axes.get(i).copied()).unwrap_or(0.0)

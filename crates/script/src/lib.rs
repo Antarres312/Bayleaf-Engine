@@ -20,6 +20,7 @@ use bayleaf_scene::components::{DeclaredProperty, PropertyShape, PropertyType, P
 pub mod actions;
 mod native;
 pub use native::NativeScript;
+pub mod touch;
 pub mod visual;
 
 /// File extension of visual scripts, which compile to modules when loaded.
@@ -265,6 +266,26 @@ pub struct Input {
     pub motion_raw: [f32; 2],
     /// The pointer is locked to the game: hidden and held, with only `motion_raw` moving.
     pub pointer_locked: bool,
+    /// The fingers on the game view, in the order they went down.
+    pub touches: Vec<touch::Touch>,
+    /// What the fingers did in this step.
+    pub gestures: touch::Gestures,
+    /// The on-screen controls (interface sticks and buttons) by element name, as the player holds
+    /// them now.
+    pub screen: BTreeMap<String, ScreenControl>,
+    /// The connected gamepad can vibrate here (the system and the gamepad allow it).
+    pub pad_vibrates: bool,
+}
+
+/// Longest a gamepad vibrates for one ask, in seconds.
+pub const MAX_VIBRATION_SECONDS: f32 = 10.0;
+
+/// An on-screen control as the player holds it: a stick's lean (x right, y up, each -1 to 1, at
+/// most 1 long) and whether it, or a button, is pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenControl {
+    pub value: [f32; 2],
+    pub pressed: bool,
 }
 
 /// A gamepad: sticks and triggers (by [`PAD_AXES`]) and the buttons held (bit i: [`PAD_BUTTONS`][i]).
@@ -309,6 +330,8 @@ pub enum Request {
     Push { by: StableId, object: StableId, impulse: [f32; 3] },
     /// Lock the pointer to the game (hide and hold it) or free it.
     PointerLock { by: StableId, on: bool },
+    /// Make the gamepad vibrate: its strong (low) and weak (high) motors, each 0 to 1, for a time.
+    Vibrate { by: StableId, strong: f32, weak: f32, seconds: f32 },
     /// Set a physics body's velocity (world units per second).
     SetVelocity { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Set a character's walking velocity (world units per second).
@@ -1577,6 +1600,22 @@ impl<L> HostState<L> {
 
     /// Makes `map` the active Input Map of `object` (the project's for `None`), or keeps the switch
     /// for the step's end while writes wait. False when there is no such map.
+    /// Asks rebinding of the project's Input Map: at once, or after the step's updates when they
+    /// run on several threads. False when it cannot be done.
+    fn rebind(&mut self, ask: actions::RebindAsk) -> bool {
+        let mut maps = actions::lock(&self.input_maps);
+        let Some(state) = maps.project.as_mut() else { return false };
+        if !self.defer {
+            return state.rebind(&ask);
+        }
+        let would = state.clone().rebind(&ask);
+        drop(maps);
+        if would {
+            self.deferred.push(Deferred::Rebind(ask));
+        }
+        would
+    }
+
     fn switch_input_map(&mut self, object: Option<StableId>, map: &str) -> bool {
         let mut maps = actions::lock(&self.input_maps);
         if !self.defer {
@@ -1601,6 +1640,8 @@ pub(crate) enum Deferred {
     End(bool),
     /// `input_map_set`: an object's Input Map (`None` for the project's) and the map to make active.
     InputMap(Option<StableId>, String),
+    /// `binding_*`: rebinding the project's Input Map.
+    Rebind(actions::RebindAsk),
 }
 
 /// Applies deferred writes to the shared state and Input Maps, in their order.
@@ -1616,6 +1657,11 @@ pub(crate) fn apply_deferred(deferred: Vec<Deferred>, state: &SharedState, input
             Deferred::InputMap(object, map) => {
                 if let Some(maps) = actions::lock(input_maps).get_mut(object) {
                     maps.set_active(&map);
+                }
+            }
+            Deferred::Rebind(ask) => {
+                if let Some(maps) = actions::lock(input_maps).project.as_mut() {
+                    maps.rebind(&ask);
                 }
             }
         }

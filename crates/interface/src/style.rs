@@ -77,10 +77,17 @@ impl StyleSheet {
         Ok(sheet)
     }
 
-    /// The file's text; rules that set `slices` make it at least version 3.
+    /// The file's text; rules that set `slices` make it at least version 3, and rules picking an
+    /// on-screen control's kind at least version 4.
     pub fn to_text(&self) -> String {
-        let sliced = self.rules.iter().any(|r| r.set.contains_key("slices"));
-        let written = if sliced && self.version < crate::SLICES_VERSION { &Self { version: crate::SLICES_VERSION, ..self.clone() } } else { self };
+        let needed = if self.rules.iter().any(|r| r.kind.is_some_and(Kind::is_on_screen)) {
+            crate::SCREEN_CONTROLS_VERSION
+        } else if self.rules.iter().any(|r| r.set.contains_key("slices")) {
+            crate::SLICES_VERSION
+        } else {
+            0
+        };
+        let written = if self.version < needed { &Self { version: needed, ..self.clone() } } else { self };
         let mut text = serde_json::to_string_pretty(written).unwrap_or_default();
         text.push('\n');
         text
@@ -278,6 +285,23 @@ impl Style {
                 style.height = Length::Px(16.0);
                 style.background = Color([40, 40, 40, 200]);
                 style.radius = 8.0;
+            }
+            Kind::Stick => {
+                style.width = Length::Px(140.0);
+                style.height = Length::Px(140.0);
+                style.background = Color([255, 255, 255, 40]);
+                style.border_color = Color([255, 255, 255, 140]);
+                style.border_width = 2.0;
+                style.radius = 70.0;
+            }
+            Kind::ScreenButton => {
+                style.width = Length::Px(72.0);
+                style.height = Length::Px(72.0);
+                style.background = Color([255, 255, 255, 50]);
+                style.border_color = Color([255, 255, 255, 160]);
+                style.border_width = 2.0;
+                style.radius = 36.0;
+                style.text_align = TextAlign::Center;
             }
             Kind::Panel | Kind::Column | Kind::Text | Kind::Image | Kind::Part => {}
         }

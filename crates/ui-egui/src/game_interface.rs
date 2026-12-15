@@ -5,8 +5,13 @@
 //! scripts. Each element is a node in the accessibility tree with its role and its text, so the
 //! game's interface reads like the editor's. Outside play mode the interface shows as it is
 //! written, as a preview.
+//!
+//! On-screen controls (virtual sticks and on-screen buttons) show on touch devices, or always when
+//! they say so. A finger that starts on one holds it (and the game does not get that finger), as
+//! does the mouse; with the focus, the arrow keys lean a stick and Space or Enter holds a button.
+//! What they hold goes to the session for the Input Map's `screen:` bindings.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -32,7 +37,22 @@ pub struct GameInterfaces {
     /// The gamepad's buttons last frame and this frame (bits as `PAD_BUTTONS`).
     pad_before: u32,
     pad_now: u32,
+    /// Fingers holding an on-screen control, by the window's number for each: the control's name
+    /// and where the finger is.
+    held: HashMap<u64, (String, egui::Pos2)>,
+    /// Fingers the game has (they started on the game view, not on a control).
+    game_fingers: HashSet<u64>,
+    /// The mouse stands in for a finger now (the Input Map's `touchFromMouse`).
+    mouse_finger: bool,
+    /// The on-screen controls drawn in the last frame and this one: name and box.
+    screen_rects: Vec<(String, egui::Rect)>,
+    screen_rects_next: Vec<(String, egui::Rect)>,
+    /// The on-screen controls as the player holds them this frame.
+    screen_next: BTreeMap<String, bayleaf_engine::script::ScreenControl>,
 }
+
+/// The finger number the mouse takes when it stands in for one.
+const MOUSE_FINGER: u64 = u64::MAX;
 
 /// Gamepad buttons the interface answers, as bits of `bayleaf_script::PAD_BUTTONS`.
 const PAD_SOUTH: u32 = 1 << 0;
@@ -147,10 +167,98 @@ fn color32(color: Color, opacity: f32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * opacity.clamp(0.0, 1.0)).round() as u8)
 }
 
+/// Passes this frame's fingers on the game view `area` to the session, for gestures and `touch:`
+/// bindings, except those that start on an on-screen control (drawn in the last frame): those hold
+/// the control. With the Input Map's `touchFromMouse`, the left mouse button acts as a finger too.
+/// Returns whether the pointer comes from a finger now while the Input Map says touch does not
+/// stand in for the mouse (`mouseFromTouch` off): the game then sees no pointer.
+pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces) -> bool {
+    use bayleaf_engine::script::touch::{Phase, TouchEvent};
+    let settings = session.touch_settings();
+    let (touches, touching) = ui.input(|i| {
+        let touches: Vec<(u64, egui::TouchPhase, egui::Pos2)> = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Touch { id, phase, pos, .. } => Some((id.0, *phase, *pos)),
+                _ => None,
+            })
+            .collect();
+        (touches, i.any_touches())
+    });
+    let at = |pos: egui::Pos2| [pos.x - area.left(), pos.y - area.top()];
+    let mut events = Vec::new();
+    for (finger, phase, pos) in &touches {
+        let finger = *finger;
+        match phase {
+            egui::TouchPhase::Start => {
+                if let Some((name, _)) = cache.screen_rects.iter().find(|(_, r)| r.contains(*pos)) {
+                    cache.held.insert(finger, (name.clone(), *pos));
+                } else if area.contains(*pos) {
+                    cache.game_fingers.insert(finger);
+                    events.push(TouchEvent { finger, phase: Phase::Start, position: at(*pos) });
+                }
+            }
+            egui::TouchPhase::Move => {
+                if let Some(held) = cache.held.get_mut(&finger) {
+                    held.1 = *pos;
+                } else if cache.game_fingers.contains(&finger) {
+                    events.push(TouchEvent { finger, phase: Phase::Move, position: at(*pos) });
+                }
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                cache.held.remove(&finger);
+                if cache.game_fingers.remove(&finger) {
+                    let phase = if *phase == egui::TouchPhase::End { Phase::End } else { Phase::Cancel };
+                    events.push(TouchEvent { finger, phase, position: at(*pos) });
+                }
+            }
+        }
+    }
+    // The mouse as a finger, while no real finger touches.
+    let (down, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+    if settings.touch_from_mouse && touches.is_empty() && !touching {
+        match (down, cache.mouse_finger, pointer) {
+            (true, false, Some(pos)) if area.contains(pos) && !cache.screen_rects.iter().any(|(_, r)| r.contains(pos)) => {
+                cache.mouse_finger = true;
+                events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Start, position: at(pos) });
+            }
+            (true, true, Some(pos)) => events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Move, position: at(pos) }),
+            (false, true, _) => {
+                cache.mouse_finger = false;
+                let pos = pointer.unwrap_or(area.center());
+                events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::End, position: at(pos) });
+            }
+            _ => {}
+        }
+    } else if cache.mouse_finger {
+        cache.mouse_finger = false;
+        events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Cancel, position: [0.0, 0.0] });
+    }
+    session.add_touch_events(&events, [area.width(), area.height()]);
+    !settings.mouse_from_touch && (touching || !touches.is_empty())
+}
+
 /// Draws every visible Interface of the scene inside `area`. With `interactive`, its controls
 /// answer the player and the session hears about it. Returns whether the pointer is over an
 /// element that takes it, so the game does not also get its clicks.
 pub fn show(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
+    let blocked = show_screen(ui, area, session, cache, interactive);
+    if interactive {
+        // The on-screen controls as held this frame, and where they are for the next.
+        cache.screen_rects = std::mem::take(&mut cache.screen_rects_next);
+        session.set_screen_controls(std::mem::take(&mut cache.screen_next));
+    } else {
+        cache.held.clear();
+        cache.game_fingers.clear();
+        cache.screen_rects.clear();
+        cache.screen_rects_next.clear();
+        cache.screen_next.clear();
+    }
+    blocked
+}
+
+fn show_screen(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
     let scene = session.scene();
     let mut list: Vec<(StableId, Interface)> = scene
         .world_matrices()
@@ -181,6 +289,7 @@ pub(crate) fn show_list(
     let painter = ui.painter_at(area);
     // The controls drawn, in order, for the D-pad to move the focus between.
     let mut controls: Vec<(egui::Id, egui::Rect)> = Vec::new();
+    let touch_device = session.touch_device();
     for (object, component) in list {
         let state = session.interface_state(object);
         if !state.and_then(|s| s.visible).unwrap_or(component.visible) {
@@ -216,6 +325,10 @@ pub(crate) fn show_list(
             bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], 1.0, &measure)
         };
         for (index, item) in placed.iter().enumerate() {
+            // An on-screen control shown on touch devices, on another, neither shows nor takes the pointer.
+            if item.element.kind.is_on_screen() && item.element.shown == bayleaf_interface::Shown::Touch && !touch_device {
+                continue;
+            }
             if let Some(p) = pointer
                 && !blocked
                 && to_screen(item.clip, area).contains(p)
@@ -398,6 +511,94 @@ fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle, inner: egu
     }
 }
 
+/// What an on-screen control holds now: from a finger on it, else the mouse held on it, else the
+/// keyboard while it has the focus (arrow keys lean a stick, Space or Enter holds a button).
+fn on_screen_state(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    element: &bayleaf_interface::Element,
+    response: Option<&egui::Response>,
+    cache: &GameInterfaces,
+) -> bayleaf_engine::script::ScreenControl {
+    let finger = cache.held.values().find(|(name, _)| !name.is_empty() && *name == element.name).map(|(_, at)| *at);
+    let mouse = response.filter(|r| r.is_pointer_button_down_on()).and_then(|_| ui.input(|i| i.pointer.interact_pos()));
+    let focused = response.is_some_and(egui::Response::has_focus);
+    if let Some(r) = response.filter(|_| focused) {
+        // The arrow keys lean the stick (or are the button's), not move the focus.
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+    }
+    let touched = finger.or(mouse);
+    match element.kind {
+        Kind::Stick => {
+            let box_ = bayleaf_interface::Rect { x: rect.left(), y: rect.top(), w: rect.width(), h: rect.height() };
+            let mut value = touched.map_or([0.0, 0.0], |p| bayleaf_interface::stick_value(box_, [p.x, p.y]));
+            if focused && touched.is_none() {
+                let held = |k: egui::Key| f32::from(u8::from(ui.input(|i| i.key_down(k))));
+                let keyed = [held(egui::Key::ArrowRight) - held(egui::Key::ArrowLeft), held(egui::Key::ArrowUp) - held(egui::Key::ArrowDown)];
+                let length = keyed[0].hypot(keyed[1]);
+                if length > 0.0 {
+                    value = [keyed[0] / length, keyed[1] / length];
+                }
+            }
+            bayleaf_engine::script::ScreenControl { value, pressed: touched.is_some() || value != [0.0, 0.0] }
+        }
+        _ => {
+            let keyed = focused && ui.input(|i| i.key_down(egui::Key::Space) || i.key_down(egui::Key::Enter));
+            bayleaf_engine::script::ScreenControl { value: [0.0, 0.0], pressed: touched.is_some() || keyed }
+        }
+    }
+}
+
+/// An on-screen control's state now, kept for the session with the box it is drawn in.
+fn keep_on_screen(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    clip: egui::Rect,
+    element: &bayleaf_interface::Element,
+    response: Option<&egui::Response>,
+    cache: &mut GameInterfaces,
+) -> bayleaf_engine::script::ScreenControl {
+    let state = on_screen_state(ui, rect, element, response, cache);
+    if !element.name.is_empty() {
+        cache.screen_next.insert(element.name.clone(), state);
+        cache.screen_rects_next.push((element.name.clone(), clip));
+    }
+    state
+}
+
+/// A stick's knob, where it leans (y up).
+fn draw_knob(painter: &egui::Painter, rect: egui::Rect, lean: [f32; 2], fill: egui::Color32, edge: egui::Color32) {
+    let reach = rect.width().min(rect.height()) / 2.0;
+    let knob = rect.center() + egui::vec2(lean[0], -lean[1]) * reach * 0.6;
+    painter.circle(knob, reach * 0.4, fill, egui::Stroke::new(2.0, edge));
+}
+
+/// A pressable box's fill: darker while held down, lighter while hovered or focused.
+fn box_fill(ui: &egui::Ui, fill: egui::Color32, pressable: Option<&egui::Response>) -> egui::Color32 {
+    let Some(r) = pressable else { return fill };
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if r.is_pointer_button_down_on() {
+        fill.gamma_multiply(0.75)
+    } else if r.hovered() || r.has_focus() {
+        lighter(fill, 24, 0)
+    } else {
+        fill
+    }
+}
+
+/// A colour lighter by `by` in each part, and more opaque by `opaque`.
+fn lighter(color: egui::Color32, by: u8, opaque: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        color.r().saturating_add(by),
+        color.g().saturating_add(by),
+        color.b().saturating_add(by),
+        color.a().saturating_add(opaque),
+    )
+}
+
+/// Draws one element.
 fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_>, cache: &mut GameInterfaces, inputs: &mut Vec<(StableId, String, Input)>) {
     let Drawing { painter, area, object, base, interactive } = *drawing;
     let style = &item.style;
@@ -412,12 +613,12 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
     let painter = painter.with_clip_rect(clip);
     let fade = |c: Color| color32(c, style.opacity);
     let id = ui.scope_id().with(("game interface", object, index));
-    let label = if element.text.is_empty() { element.name.clone() } else { element.text.clone() };
+    let label = element_label(element);
     // Any element with On Click answers the pointer and the keyboard, as a button does.
     let clickable = interactive && !element.on_click.is_empty() && element.kind != Kind::TextField;
     let control = clickable || (interactive && element.kind.is_control() && element.kind != Kind::TextField);
     let response = if control {
-        let sense = if element.kind == Kind::Slider { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+        let sense = if matches!(element.kind, Kind::Slider | Kind::Stick) { egui::Sense::click_and_drag() } else { egui::Sense::click() };
         Some(ui.interact(clip, id, sense))
     } else if matches!(element.kind, Kind::Text | Kind::Image | Kind::Progress) || (element.kind.is_control() && element.kind != Kind::TextField) {
         // Read by screen readers even when it does not answer the pointer.
@@ -426,18 +627,11 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         None
     };
 
+    // An on-screen control's state, kept for the Input Map's `screen:` bindings.
+    let held = (control && element.kind.is_on_screen()).then(|| keep_on_screen(ui, rect, clip, element, response.as_ref(), cache));
     // The box: its fill, lighter while hovered and darker while held, and its border.
-    let mut fill = fade(style.background);
-    if let Some(r) = response.as_ref().filter(|_| control && (element.kind == Kind::Button || clickable)) {
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if r.is_pointer_button_down_on() {
-            fill = fill.gamma_multiply(0.75);
-        } else if r.hovered() || r.has_focus() {
-            fill = egui::Color32::from_rgba_unmultiplied(fill.r().saturating_add(24), fill.g().saturating_add(24), fill.b().saturating_add(24), fill.a());
-        }
-    }
+    let held_fill = if held.is_some_and(|h| h.pressed) { lighter(fade(style.background), 40, 60) } else { fade(style.background) };
+    let fill = box_fill(ui, held_fill, response.as_ref().filter(|_| control && (element.kind == Kind::Button || clickable)));
     painter.rect_filled(rect, style.radius, fill);
     if style.border_width > 0.0 {
         painter.rect_stroke(rect, style.radius, egui::Stroke::new(style.border_width, fade(style.border_color)), egui::StrokeKind::Inside);
@@ -553,6 +747,12 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
                 painter.galley(text_at(&galley, inner, true), galley, fade(style.color));
             }
         }
+        Kind::Stick => draw_knob(&painter, rect, held.map_or([0.0, 0.0], |h| h.value), fade(style.accent), fade(style.border_color)),
+        Kind::ScreenButton => {
+            let galley = painter.layout(element.text.clone(), font, fade(style.color), inner.width().max(1.0) + 1.0);
+            let at = text_at(&galley, inner, true);
+            painter.galley(at, galley, fade(style.color));
+        }
         Kind::Panel | Kind::Row | Kind::Column | Kind::List | Kind::Part => {}
     }
 
@@ -570,15 +770,47 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
     if control && response.has_focus() {
         painter.rect_stroke(rect.expand(2.0), style.radius, egui::Stroke::new(2.0, fade(style.accent)), egui::StrokeKind::Outside);
     }
-    let enabled = control;
-    response.widget_info(|| match element.kind {
-        Kind::Button => egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label),
+    response.widget_info(|| widget_info(element, &label, control, clickable, held));
+}
+
+/// What an element reads as in the accessibility tree: its text, else its name, else (an
+/// on-screen control) what it is.
+fn element_label(element: &bayleaf_interface::Element) -> String {
+    match (element.text.is_empty(), element.name.is_empty(), element.kind) {
+        (false, _, _) => element.text.clone(),
+        (true, false, _) => element.name.clone(),
+        (true, true, Kind::Stick) => crate::i18n::tl("Virtual Stick").to_owned(),
+        (true, true, Kind::ScreenButton) => crate::i18n::tl("On-Screen Button").to_owned(),
+        (true, true, _) => String::new(),
+    }
+}
+
+/// An element's role, name and state for assistive technology; `enabled` while it answers the
+/// player, `held` an on-screen control's state.
+fn widget_info(
+    element: &bayleaf_interface::Element,
+    label: &str,
+    enabled: bool,
+    clickable: bool,
+    held: Option<bayleaf_engine::script::ScreenControl>,
+) -> egui::WidgetInfo {
+    match element.kind {
+        Kind::Button => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
         // A clickable panel, image or text reads as the button it acts as.
-        _ if clickable && !matches!(element.kind, Kind::Toggle | Kind::Slider) => egui::WidgetInfo::labeled(egui::Role::Button, true, &label),
-        Kind::Toggle => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, element.value != 0.0, &label),
-        Kind::Slider => egui::WidgetInfo::slider(enabled, element.value, &label),
-        Kind::Progress => egui::WidgetInfo::slider(false, element.value, &label),
-        Kind::Image => egui::WidgetInfo::labeled(egui::Role::Image, true, &label),
-        _ => egui::WidgetInfo::labeled(egui::Role::Label, true, &label),
-    });
+        _ if clickable && !matches!(element.kind, Kind::Toggle | Kind::Slider) => egui::WidgetInfo::labeled(egui::Role::Button, true, label),
+        Kind::Toggle => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, element.value != 0.0, label),
+        Kind::Slider => egui::WidgetInfo::slider(enabled, element.value, label),
+        Kind::Progress => egui::WidgetInfo::slider(false, element.value, label),
+        Kind::Image => egui::WidgetInfo::labeled(egui::Role::Image, true, label),
+        // A stick tells how far it leans each way.
+        Kind::Stick => {
+            let lean = held.map_or([0.0, 0.0], |h| h.value);
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Slider, enabled, label);
+            info.current_text_value = Some(crate::i18n::tf("{x} across, {y} up", &[("x", &format!("{:.2}", lean[0])), ("y", &format!("{:.2}", lean[1]))]));
+            info
+        }
+        // An on-screen button tells whether it is held.
+        Kind::ScreenButton => egui::WidgetInfo::selected(egui::Role::Button, enabled, held.is_some_and(|h| h.pressed), label),
+        _ => egui::WidgetInfo::labeled(egui::Role::Label, true, label),
+    }
 }

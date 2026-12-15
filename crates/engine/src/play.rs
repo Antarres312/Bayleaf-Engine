@@ -77,9 +77,28 @@ pub(crate) struct Play {
     pointer_before: Option<[f32; 2]>,
     /// The game asked to lock the pointer and was not freed since (Esc).
     pub(crate) pointer_lock: bool,
+    /// The fingers from step to step, and the gestures they make.
+    gestures: bayleaf_script::touch::GestureTracker,
+    /// The fingers and gestures of the last step, as `input.state` tells them.
+    pub(crate) touched: (Vec<bayleaf_script::touch::Touch>, bayleaf_script::touch::Gestures),
+    /// The last vibration the game asked for, and the one the program has not played yet.
+    pub(crate) vibration: Option<Vibration>,
+    pub(crate) vibration_wanted: Option<Vibration>,
     /// The following camera's heading (Player Control), degrees about Y; `None` while nothing follows.
     #[cfg(feature = "gameplay")]
     follow_heading: Option<f32>,
+}
+
+/// A gamepad vibration the game asked for: the strong (low) and weak (high) motors, each 0 to 1,
+/// for a time, asked at a moment of play.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Vibration {
+    pub strong: f32,
+    pub weak: f32,
+    pub seconds: f32,
+    /// Seconds of play when it was asked.
+    pub at: f64,
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -133,7 +152,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Held Keys",
             menu: "",
             shortcut: "",
-            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game}; what scripts see as held, until the next call or the next editor frame",
+            params: "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, padVibrates?: whether that gamepad can vibrate, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game, touches?: [{id, x, y}] the fingers on the view (-1 to 1, +y up, over a view 1000 points square: new ids go down, listed ones move, fingers not listed lift; the next steps tell the gestures), screen?: {name: {x, y, pressed}} on-screen controls held (a stick's lean, -1 to 1, at most 1 long)}; what scripts see as held, until the next call or the next editor frame",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: playing,
@@ -429,6 +448,10 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         audio: Some(sound_open.0),
         pointer_before: None,
         pointer_lock: false,
+        gestures: bayleaf_script::touch::GestureTracker::default(),
+        touched: (Vec::new(), bayleaf_script::touch::Gestures::default()),
+        vibration: None,
+        vibration_wanted: None,
         #[cfg(feature = "gameplay")]
         follow_heading: None,
     });
@@ -511,6 +534,18 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     match project_input(session) {
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
         Err(problem) => problems.push(crate::msg!("The project's Input Map: {problem}", problem = problem)),
+    }
+    // The bindings the player chose in earlier plays.
+    match crate::input_cmds::read_player_bindings(session) {
+        Ok(saved) if !saved.is_empty() => {
+            let not_given =
+                host.with_input(|set| set.project.as_mut().map(|state| crate::input_cmds::apply_player_bindings(state, &saved)).unwrap_or_default());
+            for problem in not_given {
+                problems.push(crate::msg!("The player's bindings: {problem}", problem = problem));
+            }
+        }
+        Ok(_) => {}
+        Err(problem) => problems.push(crate::msg!("The player's bindings: {problem}", problem = problem)),
     }
     let mut assets = InputAssets::new();
     problems.extend(sync_object_input(session, &host, &mut assets));
@@ -885,6 +920,9 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
     keep_saved(session);
     let play = session.play.take().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
+    // Fingers down now are no one's in the next play.
+    session.touch_events.clear();
+    session.touch_down.clear();
     session.scene = Scene::from_doc(&play.snapshot)?;
     session.animation.clear();
     session.say(Level::Info, crate::msg!("Play mode stopped after {time} s; the scene is back as it was.", time = format!("{:.2}", play.time)));
@@ -932,7 +970,39 @@ struct InputParams {
     /// Whether the pointer is locked to the game (as the editor or player holds it).
     #[serde(default)]
     locked: bool,
+    /// The fingers on the view, each `{id, x, y}` (-1 to 1, +y up, over a view 1000 points
+    /// square); a finger down before and not listed lifts.
+    #[serde(default)]
+    touches: Vec<FingerParams>,
+    /// On-screen controls held, by element name: `{x, y, pressed}`.
+    #[serde(default)]
+    screen: std::collections::BTreeMap<String, ScreenParams>,
+    /// Whether the gamepad can vibrate.
+    #[serde(default, rename = "padVibrates")]
+    pad_vibrates: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FingerParams {
+    id: u64,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenParams {
+    #[serde(default)]
+    x: f32,
+    #[serde(default)]
+    y: f32,
+    #[serde(default)]
+    pressed: bool,
+}
+
+/// The side of the square view that `play.input` places fingers over, in points.
+const SIMULATED_VIEW: f32 = 1000.0;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -957,6 +1027,23 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if !p.motion.iter().all(|v| v.is_finite()) {
         return Err(CommandError::BadParams("motion must be two finite numbers".to_owned()));
     }
+    if p.touches.len() > bayleaf_script::touch::MAX_TOUCHES || p.touches.iter().any(|f| !(f.x.is_finite() && f.y.is_finite())) {
+        return Err(CommandError::BadParams(format!("touches: at most {} fingers, each at finite x and y", bayleaf_script::touch::MAX_TOUCHES)));
+    }
+    let mut ids: Vec<u64> = p.touches.iter().map(|f| f.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != p.touches.len() {
+        return Err(CommandError::BadParams("touches: each finger has its own id".to_owned()));
+    }
+    if p.screen.len() > 64
+        || p.screen.iter().any(|(name, c)| name.is_empty() || name.len() > bayleaf_script::actions::MAX_SCREEN_NAME || !(c.x.is_finite() && c.y.is_finite()))
+    {
+        return Err(CommandError::BadParams(format!(
+            "screen: at most 64 controls, named in at most {} bytes, each with finite x and y",
+            bayleaf_script::actions::MAX_SCREEN_NAME
+        )));
+    }
     let pad = match p.pad {
         Some(pad) => {
             let mut bits = 0u32;
@@ -978,6 +1065,32 @@ fn input(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.set_pointer_locked(p.locked);
     // As over a view 1000 points square.
     session.add_mouse_motion(p.motion, [1000.0; 2]);
+    // Fingers: new ones go down, listed ones move, the others lift.
+    use bayleaf_script::touch::{Phase, TouchEvent};
+    let at = |x: f32, y: f32| [(x.clamp(-1.0, 1.0) + 1.0) / 2.0 * SIMULATED_VIEW, (1.0 - y.clamp(-1.0, 1.0)) / 2.0 * SIMULATED_VIEW];
+    let mut events: Vec<TouchEvent> = session
+        .touches_down()
+        .iter()
+        .filter(|(finger, _)| !p.touches.iter().any(|f| f.id == **finger))
+        .map(|(finger, position)| TouchEvent { finger: *finger, phase: Phase::End, position: *position })
+        .collect();
+    for finger in &p.touches {
+        let phase = if session.touches_down().contains_key(&finger.id) { Phase::Move } else { Phase::Start };
+        events.push(TouchEvent { finger: finger.id, phase, position: at(finger.x, finger.y) });
+    }
+    session.add_touch_events(&events, [SIMULATED_VIEW; 2]);
+    let screen = p
+        .screen
+        .into_iter()
+        .map(|(name, c)| {
+            // A stick leans at most 1 far.
+            let length = c.x.hypot(c.y);
+            let scale = if length > 1.0 { 1.0 / length } else { 1.0 };
+            (name, bayleaf_script::ScreenControl { value: [c.x * scale, c.y * scale], pressed: c.pressed })
+        })
+        .collect();
+    session.set_screen_controls(screen);
+    session.set_pad_vibrates(p.pad_vibrates);
     Ok(json!({}))
 }
 
@@ -1023,21 +1136,26 @@ fn timed<T>(session: &mut Session, part: crate::profiler::Part, run: impl FnOnce
 
 /// The input for a step, with how far the pointer moved and the wheel turned since the last one
 /// (none in the further steps of one frame, where they stay put).
-fn with_motion(session: &mut Session) -> std::sync::Arc<bayleaf_script::Input> {
+fn with_motion(session: &mut Session, dt: f32) -> std::sync::Arc<bayleaf_script::Input> {
     let input = std::sync::Arc::clone(&session.input);
     let wheel = std::mem::take(&mut session.wheel);
     let (motion_raw, across) = std::mem::take(&mut session.mouse_moved);
+    let touch_events = std::mem::take(&mut session.touch_events);
     let Some(play) = session.play.as_mut() else { return input };
+    // The fingers' gestures in this step; a resting finger presses long as time goes by.
+    let gestures = play.gestures.step(&touch_events, session.touch_view, dt);
+    let touches = play.gestures.touches(session.touch_view);
+    play.touched = (touches.clone(), gestures);
     let pointed = match (input.pointer, std::mem::replace(&mut play.pointer_before, input.pointer)) {
         (Some(now), Some(before)) => [now[0] - before[0], now[1] - before[1]],
         _ => [0.0; 2],
     };
     // A locked pointer stays put: the mouse's own motion moves the movement bindings instead.
     let motion = if input.pointer_locked { across } else { pointed };
-    if motion == input.motion && wheel == input.wheel && motion_raw == input.motion_raw {
+    if motion == input.motion && wheel == input.wheel && motion_raw == input.motion_raw && gestures == input.gestures && touches == input.touches {
         return input;
     }
-    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, motion_raw, ..(*input).clone() })
+    std::sync::Arc::new(bayleaf_script::Input { motion, wheel, motion_raw, gestures, touches, ..(*input).clone() })
 }
 
 fn step_parts(session: &mut Session, dt: f32) {
@@ -1046,7 +1164,7 @@ fn step_parts(session: &mut Session, dt: f32) {
     while remaining > 0.0 {
         let dt = remaining.min(MAX_STEP);
         remaining -= dt;
-        let input = with_motion(session);
+        let input = with_motion(session, dt);
         // Objects that came or went (spawned, destroyed) get or drop their own Input Map.
         let mut assets = match session.play.as_mut() {
             Some(play) => std::mem::take(&mut play.input_assets),
@@ -1152,6 +1270,7 @@ fn step_parts(session: &mut Session, dt: f32) {
 fn drain(session: &mut Session) {
     crate::game_text::keep_language(session);
     crate::sound_groups::keep_volumes(session);
+    crate::input_cmds::keep_bindings(session);
     let Some(play) = session.play.as_mut() else { return };
     let logs = play.host.take_logs();
     let faults: Vec<ScriptFault> = play.host.take_faults();
@@ -1245,6 +1364,13 @@ fn apply_requests(session: &mut Session) {
             }),
             Request::MoveTo { by, object, to } => crate::navigation::request(session, by, object, Some(to)),
             Request::StopMoving { by, object } => crate::navigation::request(session, by, object, None),
+            Request::Vibrate { strong, weak, seconds, .. } => {
+                if let Some(play) = session.play.as_mut() {
+                    let asked = Vibration { strong, weak, seconds, at: play.time };
+                    play.vibration = Some(asked);
+                    play.vibration_wanted = Some(asked);
+                }
+            }
             Request::PointerLock { on, .. } => {
                 if let Some(play) = session.play.as_mut() {
                     play.pointer_lock = on;
