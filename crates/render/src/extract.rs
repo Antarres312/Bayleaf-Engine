@@ -1102,6 +1102,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut mesh_worlds = std::collections::HashMap::new();
     let mut still = std::collections::HashMap::new();
     for (id, scene_world) in followed_worlds(scene, options.time, assets) {
+        // What a cutscene turned off is not drawn.
+        if !scene.is_shown(id) {
+            continue;
+        }
         let world = camera.relative(scene_world);
         if let Some(decal) = scene.get::<Decal>(id) {
             decals.push(crate::decal::Placed { id, world: scene_world, decal });
@@ -1424,14 +1428,44 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
     }
 }
 
-/// The first camera object in hierarchy order, if the scene has one: the one the game shows.
+/// The camera object the game shows: the one a cutscene cut to ([`Scene::live_camera`]), else the
+/// first camera object in hierarchy order, if the scene has one.
 pub fn camera_object(scene: &Scene) -> Option<StableId> {
+    if let Some(live) = scene.live_camera().filter(|live| scene.get::<Camera>(live.camera).is_some()) {
+        return Some(live.camera);
+    }
     scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<Camera>(*id).is_some())
 }
 
-/// The view of the first camera object in hierarchy order, if the scene has one.
+/// The view the game shows: a cutscene's camera (part of the way from the camera before while a
+/// blend runs), else the first camera object's in hierarchy order, if the scene has one.
 pub fn scene_camera(scene: &Scene, viewport: Viewport) -> Option<CameraView> {
+    if let Some(view) = scene.live_camera().and_then(|live| live_view(scene, live, viewport)) {
+        return Some(view);
+    }
     scene.world_matrices().into_iter().find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))
+}
+
+/// The view of a cutscene's camera: during a blend, its place, turn and lens part of the way from
+/// the camera before.
+fn live_view(scene: &Scene, live: bayleaf_scene::LiveCamera, viewport: Viewport) -> Option<CameraView> {
+    let to = (scene.world_matrix(live.camera)?, scene.get::<Camera>(live.camera)?);
+    let from = live.from.filter(|_| live.blend < 1.0).and_then(|from| Some((scene.world_matrix(from)?, scene.get::<Camera>(from)?)));
+    let Some((from_world, from_camera)) = from else { return Some(CameraView::from_camera(to.0, to.1, viewport)) };
+    let amount = f64::from(live.blend.clamp(0.0, 1.0));
+    let (scale_a, turn_a, at_a) = from_world.to_scale_rotation_translation();
+    let (scale_b, turn_b, at_b) = to.0.to_scale_rotation_translation();
+    let world =
+        bayleaf_core::math::DMat4::from_scale_rotation_translation(scale_a.lerp(scale_b, amount), turn_a.slerp(turn_b, amount), at_a.lerp(at_b, amount));
+    let mix = |a: f32, b: f32| a + (b - a) * amount as f32;
+    let camera = Camera {
+        fov: mix(from_camera.fov, to.1.fov),
+        size: mix(from_camera.size, to.1.size),
+        near: mix(from_camera.near, to.1.near),
+        far: mix(from_camera.far, to.1.far),
+        ..to.1.clone()
+    };
+    Some(CameraView::from_camera(world, &camera, viewport))
 }
 
 /// What the game shows: the first camera's view, or for a scene without a camera a view of

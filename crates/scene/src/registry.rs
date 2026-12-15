@@ -144,6 +144,8 @@ impl ComponentRegistry {
                 ComponentKind::of::<Joint2d>(),
                 ComponentKind::of::<ModelAnimation>(),
                 ComponentKind::of::<KeyframeAnimation>(),
+                ComponentKind::of::<crate::components::CutscenePlayer>(),
+                ComponentKind::of::<crate::components::FrameTarget>(),
                 ComponentKind::of::<FollowJoint>(),
                 ComponentKind::of::<AudioSource>(),
                 ComponentKind::of::<ParticleEmitter>(),

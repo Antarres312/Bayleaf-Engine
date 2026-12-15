@@ -1,0 +1,1 @@
+{"format": "bayleaf.timeline", "version": 3, "length": 2, "parts": [], "cutscene": {"cuts": [{"time": 1, "camera": "00000000000000000000000000000001"}], "events": [{"name": "E", "keys": [{"time": 0.5, "message": "a", "function": "b"}]}]}}
