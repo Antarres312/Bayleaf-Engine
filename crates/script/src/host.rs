@@ -271,6 +271,7 @@ pub struct ScriptHost {
     subscriptions: Vec<Subscription>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    cutscenes: Arc<HashSet<StableId>>,
     carried: Arc<Velocities>,
     navigation: Arc<crate::NavigationView>,
     splines: Arc<crate::SplineView>,
@@ -283,6 +284,8 @@ pub struct ScriptHost {
     data: SharedData,
     /// The game's text and its language, set before scripts load.
     text: crate::SharedText,
+    /// The game's save slots, as scripts list them.
+    slots: crate::SharedSlots,
     /// A loaded script reads or sets component fields, so each step takes their values along.
     reads_fields: bool,
     /// Script properties set during the step, applied when it ends.
@@ -333,6 +336,7 @@ impl ScriptHost {
             subscriptions: Vec::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            cutscenes: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
             splines: Arc::default(),
@@ -343,6 +347,7 @@ impl ScriptHost {
             state: SharedState::default(),
             data: SharedData::default(),
             text: crate::SharedText::default(),
+            slots: crate::SharedSlots::default(),
             reads_fields: false,
             property_writes: Vec::new(),
             view: Arc::default(),
@@ -680,6 +685,7 @@ impl ScriptHost {
         state.input_maps = Arc::clone(&self.input_maps);
         state.data = Arc::clone(&self.data);
         state.text = Arc::clone(&self.text);
+        state.slots = Arc::clone(&self.slots);
         state.fuel = self.fuel;
         // The world view comes before each call (init, start, every step), so a script just loaded
         // keeps none: loading stays linear in the scene, not objects times scripts.
@@ -777,6 +783,7 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            cutscenes: &self.cutscenes,
             carried: &self.carried,
             navigation: &self.navigation,
             splines: &self.splines,
@@ -1002,6 +1009,7 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            cutscenes: &self.cutscenes,
             carried: &self.carried,
             navigation: &self.navigation,
             splines: &self.splines,
@@ -1207,6 +1215,11 @@ impl ScriptHost {
         self.grounded = Arc::new(grounded.into_iter().collect());
     }
 
+    /// The Cutscene Players whose cutscene plays, as scripts see them in the next calls.
+    pub fn set_cutscenes(&mut self, playing: impl IntoIterator<Item = StableId>) {
+        self.cutscenes = Arc::new(playing.into_iter().collect());
+    }
+
     /// The project's data files as scripts read them (`data_*`), by path relative to the project
     /// folder. Scripts loaded after this see them; play sets them once, before any script loads.
     pub fn set_data(&mut self, data: HashMap<String, crate::DataValues>) {
@@ -1222,6 +1235,53 @@ impl ScriptHost {
     /// The game's text and the language it plays in now.
     pub fn game_text(&self) -> crate::SharedText {
         Arc::clone(&self.text)
+    }
+
+    /// The game's save slots as scripts list them; the engine sets the list in it, and every
+    /// script of the session sees it at once.
+    pub fn save_slots(&self) -> crate::SharedSlots {
+        Arc::clone(&self.slots)
+    }
+
+    /// The properties of the running scripts of `object` that hold one value (not lists or maps),
+    /// by each script's place on the object: its module file's name and the values now.
+    pub fn script_properties(&self, object: StableId) -> Vec<(usize, String, BTreeMap<String, PropertyValue>)> {
+        self.instances
+            .iter()
+            .filter(|i| i.object == object && !i.stopped)
+            .map(|entry| {
+                let store = entry.store();
+                let values = store
+                    .data()
+                    .properties
+                    .iter()
+                    .filter(|(_, (_, value))| !matches!(value, PropertyValue::List { .. } | PropertyValue::Map { .. }))
+                    .map(|(name, (_, value))| (name.clone(), value.clone()))
+                    .collect();
+                (entry.index, module_file(&entry.path), values)
+            })
+            .collect()
+    }
+
+    /// Sets properties of the running script at `index` on `object`, when its module file is
+    /// `module`: each it declares with one value of that type. Returns how many were set.
+    pub fn set_script_properties(&mut self, object: StableId, index: usize, module: &str, values: &BTreeMap<String, PropertyValue>) -> usize {
+        let mut set = 0;
+        for entry in self.instances.iter_mut().filter(|i| i.object == object && i.index == index && module_file(&i.path) == module_file(Path::new(module))) {
+            let mut store = entry.store();
+            let state = store.data_mut();
+            for (name, value) in values {
+                if let Some((ty, slot)) = state.properties.get_mut(name)
+                    && !matches!(slot, PropertyValue::List { .. } | PropertyValue::Map { .. })
+                    && value.fits(*ty)
+                {
+                    *slot = value.clone();
+                    set += 1;
+                }
+            }
+            state.mark_properties_changed();
+        }
+        set
     }
 
     /// The tile sets of the scene's Tile Maps, by the path each map gives: their solid tiles are
@@ -1334,6 +1394,7 @@ struct Shares<'a> {
     input: &'a Arc<Input>,
     velocities: &'a Arc<Velocities>,
     grounded: &'a Arc<HashSet<StableId>>,
+    cutscenes: &'a Arc<HashSet<StableId>>,
     carried: &'a Arc<Velocities>,
     navigation: &'a Arc<crate::NavigationView>,
     splines: &'a Arc<crate::SplineView>,
@@ -1366,6 +1427,7 @@ impl Shares<'_> {
         share(&mut state.world, self.world);
         share(&mut state.velocities, self.velocities);
         share(&mut state.grounded, self.grounded);
+        share(&mut state.cutscenes, self.cutscenes);
         share(&mut state.carried, self.carried);
         share(&mut state.navigation, self.navigation);
         share(&mut state.splines, self.splines);
@@ -1833,6 +1895,31 @@ fn read_text(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usiz
     String::from_utf8(bytes).map_err(|_| "text is not valid UTF-8".to_owned())
 }
 
+/// A module's file name (`mover.wasm`), which a save keeps to know a script again: the same file
+/// moved to another folder is still the same script.
+fn module_file(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Asks for a save slot request after the step: 1 when asked, 0 for a slot that cannot be (a name
+/// that is no slot's, a slot not listed when `listed` is asked) or after 64 asks in one call.
+fn slot_request(
+    caller: &mut Caller<'_, HostState>,
+    what: &str,
+    (ptr, len): (i32, i32),
+    listed: bool,
+    make: impl FnOnce(StableId, String) -> Request,
+) -> Result<i32, Error> {
+    let name = read_text(caller, ptr, len, bayleaf_scene::save_game::MAX_SLOT_NAME).map_err(|m| fault(caller, format!("{what}: {m}")))?;
+    let state = caller.data_mut();
+    if !bayleaf_scene::save_game::valid_slot_name(&name) || (listed && !state.slots.has(&name)) || state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return Ok(0);
+    }
+    let by = state.object;
+    state.requests.push(make(by, name));
+    Ok(1)
+}
+
 /// Records a guest error so the trap message explains it, and returns the trap.
 /// Says once, in the console, that setting `component`'s `field` on `object` did nothing and why.
 fn nothing_done(state: &mut HostState, object: StableId, component: &str, field: &str, reason: String) {
@@ -1935,6 +2022,20 @@ fn interface_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
     }
     let by = state.object;
     state.requests.push(Request::Interface { by, object, element, change });
+    Ok(1)
+}
+
+/// Records what a script asks of the Cutscene Player of the object with `handle`, done after the step.
+fn cutscene_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32, action: crate::CutsceneAction) -> Result<i32, Error> {
+    let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+        return Err(fault(caller, format!("{what}: there is no object with handle {handle}")));
+    };
+    let state = caller.data_mut();
+    if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return Ok(0);
+    }
+    let by = state.object;
+    state.requests.push(Request::Cutscene { by, object, action });
     Ok(1)
 }
 
@@ -2434,6 +2535,13 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         })?;
         linker.func_wrap("bayleaf", "character_jump", |mut caller: Caller<'_, HostState>, handle: i32, speed: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_jump", handle, [speed, 0.0, 0.0], |by, object, v| Request::Jump { by, object, speed: v[0] })
+        })?;
+        linker.func_wrap("bayleaf", "character_drop_through", |mut caller: Caller<'_, HostState>, handle: i32, seconds: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "character_drop_through", handle, [seconds, 0.0, 0.0], |by, object, v| Request::DropThrough {
+                by,
+                object,
+                seconds: v[0],
+            })
         })?;
         linker.func_wrap("bayleaf", "character_velocity", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
             let Some((object, _)) = caller.data().world.object(handle) else {
@@ -3096,6 +3204,38 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let code = read_text(&mut caller, ptr, len, bayleaf_scene::text::MAX_LANGUAGE).map_err(|m| fault(&mut caller, format!("language_set: {m}")))?;
             Ok(i32::from(caller.data().text.set_language(&code)))
         })?;
+        linker.func_wrap(
+            "bayleaf",
+            "save_slot",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, label_ptr: i32, label_len: i32, flags: i32| -> Result<i32, Error> {
+                let label = read_text(&mut caller, label_ptr, label_len, bayleaf_scene::save_game::MAX_LABEL)
+                    .map_err(|m| fault(&mut caller, format!("save_slot: {m}")))?;
+                if !bayleaf_scene::save_game::valid_label(&label) {
+                    return Ok(0);
+                }
+                slot_request(&mut caller, "save_slot", (ptr, len), false, |by, name| Request::SaveSlot { by, name, label, picture: flags & 1 != 0 })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "load_slot", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            slot_request(&mut caller, "load_slot", (ptr, len), true, |by, name| Request::LoadSlot { by, name })
+        })?;
+        linker.func_wrap("bayleaf", "delete_slot", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            slot_request(&mut caller, "delete_slot", (ptr, len), true, |by, name| Request::DeleteSlot { by, name })
+        })?;
+        linker.func_wrap("bayleaf", "list_slots", |mut caller: Caller<'_, HostState>, index: i32, field: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let slots = Arc::clone(&caller.data().slots);
+            if index < 0 {
+                return Ok(i32::try_from(slots.list().len()).unwrap_or(i32::MAX));
+            }
+            let Some(slot) = usize::try_from(index).ok().and_then(|i| slots.get(i)) else { return Ok(-1) };
+            let text = match field {
+                0 => slot.name,
+                1 => slot.label,
+                2 => slot.saved_at,
+                _ => return Err(fault(&mut caller, format!("list_slots: field {field} is not 0 (name), 1 (label) or 2 (time)"))),
+            };
+            write_text_out(&mut caller, out, cap, &text, "list_slots")
+        })?;
         linker.func_wrap("bayleaf", "ui_value", |mut caller: Caller<'_, HostState>, handle: i32, name_ptr: i32, name_len: i32| -> Result<f64, Error> {
             let name = read_text(&mut caller, name_ptr, name_len, 64).map_err(|m| fault(&mut caller, format!("ui_value: {m}")))?;
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
@@ -3159,6 +3299,27 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(1)
             })?;
         }
+        for name in ["cutscene_play", "cutscene_stop"] {
+            linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+                let action = if name == "cutscene_play" { crate::CutsceneAction::Play } else { crate::CutsceneAction::Stop };
+                cutscene_request(&mut caller, name, handle, action)
+            })?;
+        }
+        linker.func_wrap("bayleaf", "cutscene_pause", |mut caller: Caller<'_, HostState>, handle: i32, paused: i32| -> Result<i32, Error> {
+            cutscene_request(&mut caller, "cutscene_pause", handle, crate::CutsceneAction::Pause(paused != 0))
+        })?;
+        linker.func_wrap("bayleaf", "cutscene_seek", |mut caller: Caller<'_, HostState>, handle: i32, seconds: f32| -> Result<i32, Error> {
+            if !seconds.is_finite() {
+                return Err(fault(&mut caller, "cutscene_seek: give a finite number of seconds".to_owned()));
+            }
+            cutscene_request(&mut caller, "cutscene_seek", handle, crate::CutsceneAction::Seek(seconds.max(0.0)))
+        })?;
+        linker.func_wrap("bayleaf", "cutscene_playing", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("cutscene_playing: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().cutscenes.contains(&object)))
+        })?;
         for (name, play) in [("timeline_play", true), ("timeline_stop", false)] {
             linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
                 let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

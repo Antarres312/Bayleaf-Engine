@@ -1,0 +1,122 @@
+{
+  "format": "bayleaf.timeline",
+  "version": 3,
+  "length": 6.0,
+  "looping": false,
+  "frameRate": 24,
+  "parts": [
+    {
+      "id": "00000000000000000000000000000020",
+      "tracks": [
+        {
+          "target": {
+            "component": "transform",
+            "field": "position"
+          },
+          "keys": [
+            {
+              "time": 0.0,
+              "value": [
+                0,
+                0,
+                0
+              ],
+              "ease": "linear"
+            },
+            {
+              "time": 3.0,
+              "value": [
+                4,
+                0,
+                -2
+              ],
+              "ease": "smooth"
+            }
+          ]
+        }
+      ],
+      "active": [
+        {
+          "time": 0.0,
+          "on": false
+        },
+        {
+          "time": 1.5,
+          "on": true
+        }
+      ],
+      "clips": [
+        {
+          "time": 1.5,
+          "clip": "Wave",
+          "fade": 0.25,
+          "looping": true
+        },
+        {
+          "time": 4.0,
+          "state": "Idle",
+          "fade": 0.0,
+          "looping": false
+        }
+      ]
+    },
+    {
+      "id": "00000000000000000000000000000021",
+      "tracks": [],
+      "active": []
+    }
+  ],
+  "cutscene": {
+    "cuts": [
+      {
+        "time": 0.0,
+        "camera": "00000000000000000000000000000030",
+        "blend": 0.0
+      },
+      {
+        "time": 2.0,
+        "camera": "00000000000000000000000000000031",
+        "blend": 1.5
+      },
+      {
+        "time": 5.5,
+        "camera": "00000000000000000000000000000030",
+        "blend": 0.0
+      }
+    ],
+    "sounds": [
+      {
+        "name": "Music",
+        "keys": [
+          {
+            "time": 0.0,
+            "sound": "sounds/theme.ogg",
+            "volume": 0.6
+          }
+        ]
+      },
+      {
+        "name": "Steps",
+        "keys": []
+      }
+    ],
+    "events": [
+      {
+        "name": "Story",
+        "keys": [
+          {
+            "time": 1.0,
+            "target": "00000000000000000000000000000020",
+            "message": "doorOpens",
+            "value": 2.0
+          },
+          {
+            "time": 4.5,
+            "function": "endScene",
+            "value": 0.0
+          }
+        ]
+      }
+    ]
+  }
+}

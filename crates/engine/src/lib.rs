@@ -13,10 +13,13 @@ mod behaviour;
 mod builtin;
 pub mod code_scripts;
 pub mod confine;
+pub mod cutscene_cmds;
+mod cutscene_play;
 mod data_cmds;
 mod enum_cmds;
 pub mod export;
 pub mod folder_styles;
+mod frame_target;
 pub mod game_text;
 mod graph_cmds;
 pub mod import;
@@ -38,6 +41,7 @@ pub mod player;
 pub mod prefab_cmds;
 pub mod profiler;
 pub mod project_cmds;
+mod save_games;
 pub mod saved;
 mod scene_cmds;
 pub mod sequence_cmds;
@@ -849,6 +853,7 @@ impl CommandRegistry {
         commands.extend(scene_cmds::commands());
         commands.extend(play::commands());
         commands.extend(play_lighting::commands());
+        commands.extend(save_games::commands());
         commands.extend(sound::commands());
         commands.extend(stream::commands());
         commands.extend(export::commands());
@@ -873,6 +878,8 @@ impl CommandRegistry {
         commands.extend(input_cmds::commands());
         commands.extend(timeline_cmds::commands());
         commands.extend(timeline_play::commands());
+        commands.extend(cutscene_play::commands());
+        commands.extend(cutscene_cmds::commands());
         commands.extend(tile_cmds::commands());
         commands.extend(sequence_cmds::commands());
         commands.extend(animation::commands());
@@ -1037,6 +1044,9 @@ mod tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(test)]
+mod cutscene_tests;
 
 #[cfg(test)]
 #[cfg(feature = "terrain")]

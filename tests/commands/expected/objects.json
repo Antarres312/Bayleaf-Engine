@@ -365,6 +365,16 @@
         "removable": true
       },
       {
+        "label": "Cutscene Player",
+        "name": "cutscenePlayer",
+        "removable": true
+      },
+      {
+        "label": "Frame Target",
+        "name": "frameTarget",
+        "removable": true
+      },
+      {
         "label": "Follow Joint",
         "name": "followJoint",
         "removable": true
@@ -472,6 +482,11 @@
       {
         "label": "Behaviour Tree",
         "name": "behaviourTree",
+        "removable": true
+      },
+      {
+        "label": "Saved Object",
+        "name": "savedObject",
         "removable": true
       },
       {

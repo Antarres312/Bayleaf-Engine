@@ -107,6 +107,7 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `textAlign` | `start`, `center` or `end` |
 | `visible` | `true` or `false`; a hidden element takes no room |
 | `opacity` | 0 to 1 |
+| `slices` | an image's borders in its own pixels, one, two or four as `padding` (layout and style version 3): the image is cut in nine, its corners drawn that many pixels wide (scaled with the layout) and its edges and middle stretched between them; borders wider than the box shrink alike. A file that uses it is written as version 3 |
 | `pointer` | `block` or `pass`: whether it takes the pointer, so a click on it does not also reach the game. By default controls, elements with `onClick` and boxes with a background take it; text, images and empty boxes let it through |
 
 Layout is flexible boxes only, one line each, so a layout reads the same way every time: a box lays

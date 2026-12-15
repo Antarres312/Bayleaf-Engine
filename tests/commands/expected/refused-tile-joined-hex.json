@@ -1,5 +1,5 @@
 {
-  "error": "invalid params: joined groups paint on square and isometric grids",
+  "error": "invalid params: the group Grass paints on square and isometric grids",
   "failedStep": 1,
   "results": [
     {

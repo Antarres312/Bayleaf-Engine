@@ -1,0 +1,89 @@
+{
+  "format": "bayleaf.scene",
+  "version": 66,
+  "objects": [
+    {
+      "id": "00000000000000000000000000000b01",
+      "parent": null,
+      "components": {
+        "name": "Staggered Map",
+        "shadowCaster2d": {
+          "opacity": 0.5
+        },
+        "tileMap": {
+          "cellSize": [
+            2.0,
+            1.0
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "grid": "isometricStaggered",
+          "layer": 0,
+          "order": 0,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  0,
+                  1,
+                  2
+                ],
+                [
+                  1,
+                  1,
+                  3
+                ],
+                [
+                  0,
+                  2,
+                  4
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Layer 1",
+              "visible": true
+            }
+          ],
+          "tileSet": "tiles.btileset"
+        },
+        "transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

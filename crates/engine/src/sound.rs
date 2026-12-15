@@ -71,7 +71,7 @@ fn stop_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     Ok(json!({ "stopped": stopped }))
 }
 
-pub(crate) use imp::{play_at, play_object, start_sources, stop_object, update};
+pub(crate) use imp::{play_at, play_flat, play_object, start_sources, stop_object, update};
 
 #[cfg(feature = "audio")]
 mod imp {
@@ -135,6 +135,15 @@ mod imp {
             .ok_or_else(|| format!("{} sounds already play", bayleaf_audio::MAX_VOICES))
     }
 
+    /// Plays a sound file once, heard the same everywhere (a cutscene's sound), as `owner`'s: it
+    /// stops with the sounds `owner` plays.
+    pub(crate) fn play_flat(session: &mut Session, relative: &str, volume: f32, owner: StableId) -> Result<u64, String> {
+        let clip = clip(session, relative)?;
+        audio(session)?
+            .with(|mixer| mixer.play_sound(&clip, relative, Some(owner), volume, false, None))?
+            .ok_or_else(|| format!("{} sounds already play", bayleaf_audio::MAX_VOICES))
+    }
+
     /// Starts the Audio Sources that play on start: the whole scene's (`roots` `None`), or those of
     /// objects under `roots`. Returns what could not play.
     pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
@@ -166,10 +175,11 @@ mod imp {
         let Some(audio) = play.audio.as_ref() else { return };
         let scene = &session.scene;
         let matrices = scene.world_matrices();
-        let listener = matrices
-            .iter()
-            .find(|(id, _)| scene.get::<Camera>(*id).is_some())
-            .map_or_else(Listener::default, |(_, m)| Listener { at: m.w_axis.truncate(), right: m.x_axis.truncate() });
+        // The camera the game shows hears: a cutscene's, else the first.
+        let live = bayleaf_render::camera_object(scene).and_then(|id| scene.world_matrix(id));
+        let listener = live
+            .or_else(|| matrices.iter().find(|(id, _)| scene.get::<Camera>(*id).is_some()).map(|(_, m)| *m))
+            .map_or_else(Listener::default, |m| Listener { at: m.w_axis.truncate(), right: m.x_axis.truncate() });
         let owners: Vec<StableId> = audio.with(|mixer| mixer.voices().iter().filter_map(|v| v.owner).collect());
         let places: HashMap<StableId, DVec3> = matrices.iter().filter(|(id, _)| owners.contains(id)).map(|(id, m)| (*id, m.w_axis.truncate())).collect();
         audio.with(|mixer| mixer.place(listener, &places, |id| !scene.contains(id)));
@@ -208,6 +218,10 @@ mod imp {
     }
 
     pub(crate) fn play_at(_: &mut Session, _: &str, _: [f32; 3], _: f32) -> Result<u64, String> {
+        Err(NO_SOUND.to_owned())
+    }
+
+    pub(crate) fn play_flat(_: &mut Session, _: &str, _: f32, _: StableId) -> Result<u64, String> {
         Err(NO_SOUND.to_owned())
     }
 

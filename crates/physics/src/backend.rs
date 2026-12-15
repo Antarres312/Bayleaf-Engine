@@ -453,6 +453,11 @@ impl World {
         true
     }
 
+    /// The 3D world has no one-way colliders to drop through.
+    pub(crate) fn drop_through(&mut self, _id: StableId, _seconds: f32) -> bool {
+        false
+    }
+
     /// Moves a body to a world place at once, stopping it (a character also stops falling).
     pub(crate) fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
         let Some(body) = self.bodies.get_mut(&id) else { return false };

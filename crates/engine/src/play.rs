@@ -33,7 +33,10 @@ pub(crate) struct Play {
     /// Input Map assets read in this session, by path: their maps, or why they could not be read.
     input_assets: InputAssets,
     /// Whether the end of the game was already announced.
-    told_outcome: bool,
+    pub(crate) told_outcome: bool,
+    /// What save games need to know of the scene playing: its file, the copies of prefabs placed
+    /// and the kept objects it started with.
+    pub(crate) saves: crate::save_games::PlayRecord,
     /// The saved values as the project holds them; `None` when its file could not be read, so it
     /// is not written over.
     saved_on_disk: Option<std::collections::BTreeMap<String, f64>>,
@@ -59,6 +62,8 @@ pub(crate) struct Play {
     pub(crate) interface_roots: std::collections::HashMap<bayleaf_core::StableId, (String, Option<bayleaf_interface::Element>)>,
     /// The Keyframe Animations playing.
     pub(crate) timelines: crate::timeline_play::Players,
+    /// The Cutscene Players and where their cutscenes are.
+    pub(crate) cutscenes: crate::cutscene_play::Players,
     /// The scene's splines as curves, and how far each Follow Spline went.
     #[cfg(feature = "splines")]
     pub(crate) splines: crate::spline_play::PlaySplines,
@@ -389,8 +394,10 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let mut particles = bayleaf_particles::Particles::new();
     particles.set_base(session.script_dir());
     let lighting_file = crate::play_lighting::from_file(session);
+    let saves = crate::save_games::PlayRecord::of(session, crate::save_games::scene_file(session));
     session.play = Some(Play {
         lighting_file,
+        saves,
         lighting: None,
         #[cfg(any(feature = "physics", feature = "physics2d"))]
         physics,
@@ -407,6 +414,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         interfaces: std::collections::HashMap::new(),
         interface_roots: std::collections::HashMap::new(),
         timelines: crate::timeline_play::Players::default(),
+        cutscenes: crate::cutscene_play::Players::default(),
         #[cfg(feature = "splines")]
         splines: crate::spline_play::PlaySplines::default(),
         behaviours: crate::behaviour::Behaviours::default(),
@@ -432,6 +440,9 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, None, true) {
         session.say(Level::Error, problem);
     }
     session.say(Level::Info, crate::msg!("Play mode started: {running} of {scripts} scripts running.", running = running, scripts = scripts));
@@ -510,6 +521,8 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     let (text, text_problems) = crate::game_text::for_play(session);
     host.set_game_text(text);
     problems.extend(text_problems);
+    // The save slots scripts list, load and delete.
+    host.save_slots().set(crate::save_games::slots_for_scripts(session));
     problems.extend(data_problems);
     // Rays from scripts meet Tile Maps' solid tiles, as 2D physics does.
     if crate::modules::is_on(session, "tilemap") {
@@ -593,6 +606,20 @@ fn build_physics(session: &Session, models: ColliderModels) -> Option<bayleaf_ph
     let extras = bayleaf_physics::Extras { tile_sets, layers, models, heightfields, uprights, surfaces: surfaces(session, worlds.three) };
     (settings.enabled && (worlds.three || worlds.two))
         .then(|| bayleaf_physics::Physics::build_with(&session.scene, settings.gravity.map(f64::from), precision, worlds, extras))
+}
+
+/// Builds the playing scene's physics again from where its objects are now (a save game loaded
+/// into it), with no velocities; nothing when no physics world runs.
+#[cfg(any(feature = "physics", feature = "physics2d"))]
+pub(crate) fn rebuild_physics(session: &mut Session) {
+    if session.play.as_ref().is_none_or(|p| p.physics.is_none()) {
+        return;
+    }
+    let models = collider_models(session);
+    let physics = build_physics(session, models.0);
+    if let Some(play) = session.play.as_mut() {
+        play.physics = physics;
+    }
 }
 
 /// The height fields of the scene's Terrains that collide, and the upright colliders of its
@@ -681,6 +708,9 @@ pub(crate) fn add_scene(session: &mut Session, loaded: &Scene, parent: Option<ba
     for problem in crate::timeline_play::start_under(session, Some(&roots)) {
         session.say(Level::Error, problem);
     }
+    for problem in crate::cutscene_play::start_under(session, Some(&roots), true) {
+        session.say(Level::Error, problem);
+    }
     drain(session);
     Ok(roots)
 }
@@ -707,6 +737,17 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         session.say(Level::Info, crate::msg!("Added the scene {relative}.", relative = relative));
         return Ok(roots);
     }
+    replace_scene(session, relative, loaded)
+}
+
+/// The scene play mode started from, as it was then (with edits not yet saved to its file).
+pub(crate) fn started_scene(session: &Session) -> Option<Scene> {
+    session.play.as_ref().and_then(|play| Scene::from_doc(&play.snapshot).ok())
+}
+
+/// Plays `loaded` (read from `relative`) in place of the playing scene: scripts restart, the game
+/// state stays.
+pub(crate) fn replace_scene(session: &mut Session, relative: &str, loaded: Scene) -> Result<Vec<bayleaf_core::StableId>, String> {
     // What the scripts said so far reaches the console before their host goes.
     drain(session);
     // The scenes it takes the place of let their packs go.
@@ -723,10 +764,12 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
     host.load_scene(&mut session.scene, &dir, time, &input);
     #[cfg(any(feature = "physics", feature = "physics2d"))]
     let physics = build_physics(session, models.0);
+    let saves = crate::save_games::PlayRecord::of(session, Some(relative.to_owned()));
     if let Some(play) = session.play.as_mut() {
         play.host = host;
         play.input_assets = input_assets;
         play.loaded.clear();
+        play.saves = crate::save_games::PlayRecord { started: play.saves.started.take(), ..saves };
         crate::behaviour::reset(&mut play.behaviours);
         crate::stream::clear(play);
         #[cfg(feature = "gameplay")]
@@ -748,6 +791,9 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, None, true) {
         session.say(Level::Error, problem);
     }
     #[cfg(feature = "gameplay")]
@@ -1043,6 +1089,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         crate::spline_play::follow(session, dt);
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.
         crate::timeline_play::step(session, dt);
+        // Cutscenes after them, so what a cutscene poses wins in its moments.
+        crate::cutscene_play::step(session, dt);
         crate::animation::step(session, dt);
         timed(session, Part::Particles, |session| {
             if let Some(play) = session.play.as_mut() {
@@ -1076,6 +1124,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         {
             let _ = session.scene.set(camera, placed);
         }
+        // Frame Targets turn last, toward where their targets ended up.
+        crate::frame_target::aim_all(&mut session.scene, Some(dt));
         timed(session, Part::Sound, |session| crate::sound::update(session, f64::from(dt)));
         timed(session, Part::Streaming, crate::stream::update);
         #[cfg(feature = "gameplay")]
@@ -1179,6 +1229,15 @@ fn apply_requests(session: &mut Session) {
                     None
                 };
             }),
+            Request::DropThrough { by, object, seconds } => physics_request(session, by, object, "has no Character 2D to drop through", |_p| {
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
+                return _p.physics.as_mut().map(|p| p.drop_through(object, seconds));
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
+                return {
+                    let _ = seconds;
+                    None
+                };
+            }),
             Request::MoveTo { by, object, to } => crate::navigation::request(session, by, object, Some(to)),
             Request::StopMoving { by, object } => crate::navigation::request(session, by, object, None),
             Request::PointerLock { on, .. } => {
@@ -1207,6 +1266,14 @@ fn apply_requests(session: &mut Session) {
             Request::StopSound { by, object } => {
                 if let Err(error) = crate::sound::stop_object(session, object) {
                     sound_problem(session, by, object, &error);
+                }
+            }
+            Request::Cutscene { by, object, action } => {
+                if let Err(error) = crate::cutscene_play::act(session, object, action) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+                    session
+                        .say(Level::Error, crate::msg!("[{who}] cannot change the cutscene of {target}: {error}", who = who, target = target, error = error));
                 }
             }
             Request::KeyframeAnimation { by, object, play } => {
@@ -1261,6 +1328,7 @@ fn apply_requests(session: &mut Session) {
                 }
             }
             Request::SetLighting { by, field, value } => crate::play_lighting::apply(session, by, &field, value),
+            asked @ (Request::SaveSlot { .. } | Request::LoadSlot { .. } | Request::DeleteSlot { .. }) => crate::save_games::script_request(session, asked),
             Request::SetField { by, object, component, field, value } => {
                 // The field keeps its shape (a colour keeps its alpha); the component checks the value.
                 let updated = session.scene.component(object, component).ok().and_then(|mut current| {
@@ -1706,7 +1774,7 @@ fn spawn_player(session: &mut Session) {
         return;
     }
     let start = bayleaf_gameplay::rules::start(&session.scene);
-    let placed = spawn_with(session, &rules.player_prefab, |transform| {
+    let placed = spawn_with(session, &rules.player_prefab, (None, &[]), |transform| {
         let scale = transform.scale;
         *transform = bayleaf_scene::components::Transform::from_matrix(start);
         transform.scale = scale;
@@ -1893,16 +1961,36 @@ fn contact_name(kind: bayleaf_physics::ContactKind) -> &'static str {
 
 /// Places a linked copy of a prefab at a world position and starts its scripts.
 pub(crate) fn spawn(session: &mut Session, prefab: &str, position: [f32; 3]) -> Result<bayleaf_core::StableId, String> {
-    spawn_with(session, prefab, |transform| transform.position = position.map(f64::from))
+    spawn_with(session, prefab, (None, &[]), |transform| transform.position = position.map(f64::from))
 }
 
-/// Places a linked copy of a prefab, `place` setting its transform, and starts its scripts.
-fn spawn_with(session: &mut Session, prefab: &str, place: impl FnOnce(&mut bayleaf_scene::components::Transform)) -> Result<bayleaf_core::StableId, String> {
+/// Places a linked copy of a prefab again, as a save game kept it: under `parent`, its objects
+/// taking `ids` in order; then starts its scripts.
+pub(crate) fn spawn_again(
+    session: &mut Session,
+    prefab: &str,
+    parent: Option<bayleaf_core::StableId>,
+    ids: &[bayleaf_core::StableId],
+) -> Result<bayleaf_core::StableId, String> {
+    spawn_with(session, prefab, (parent, ids), |_| {})
+}
+
+/// Places a linked copy of a prefab (under a parent, its objects taking the ids given), `place`
+/// setting its transform, and starts its scripts.
+fn spawn_with(
+    session: &mut Session,
+    prefab: &str,
+    (parent, ids): (Option<bayleaf_core::StableId>, &[bayleaf_core::StableId]),
+    place: impl FnOnce(&mut bayleaf_scene::components::Transform),
+) -> Result<bayleaf_core::StableId, String> {
     if session.scene.object_count() >= MAX_OBJECTS {
         return Err(format!("the scene already has {MAX_OBJECTS} objects"));
     }
     let objects = crate::prefab_cmds::read_prefab(session, prefab).map_err(|e| e.to_string())?;
-    let id = *session.scene.import(&objects, None, None).map_err(|e| e.to_string())?.first().ok_or("the prefab is empty")?;
+    let id = *session.scene.import_as(&objects, parent, None, ids).map_err(|e| e.to_string())?.first().ok_or("the prefab is empty")?;
+    if let Some(play) = session.play.as_mut() {
+        play.saves.spawned.push((id, prefab.to_owned()));
+    }
     let mut transform = session.scene.get::<bayleaf_scene::components::Transform>(id).cloned().unwrap_or_default();
     place(&mut transform);
     session.scene.set(id, transform).map_err(|e| e.to_string())?;
@@ -1912,6 +2000,9 @@ fn spawn_with(session: &mut Session, prefab: &str, place: impl FnOnce(&mut bayle
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, Some(&[id])) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, Some(&[id]), true) {
         session.say(Level::Error, problem);
     }
     Ok(id)

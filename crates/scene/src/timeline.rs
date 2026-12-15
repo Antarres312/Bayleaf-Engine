@@ -9,6 +9,11 @@
 //! states) is small: [`Timeline::local_time`] maps a clock to a moment of the timeline,
 //! [`Timeline::sample`] gives every track's value at that moment, and [`apply`] writes those values
 //! to the objects a [`Binding`] names.
+//!
+//! A cutscene is a timeline for a whole scene ([`Timeline::cutscene`]): its parts are the scene's
+//! own objects, by their ids, and it adds tracks of its own: the camera cuts, sounds and events
+//! ([`Cutscene`]), and, per part, when the object is on or off and which animation clip or state
+//! it plays.
 
 use std::collections::BTreeMap;
 
@@ -22,8 +27,8 @@ use crate::components::{PropertyValue, Scripts};
 /// `format` of timeline files.
 pub const FORMAT: &str = "bayleaf.timeline";
 /// Version of the timeline file format. 2 adds the frame rate keys snap to and keys whose easing
-/// follows a curve of their own.
-pub const VERSION: u32 = 2;
+/// follows a curve of their own; 3 adds cutscenes (`cutscene`, and a part's `active` and `clips`).
+pub const VERSION: u32 = 3;
 /// File extension of timeline files.
 pub const EXTENSION: &str = "btimeline";
 
@@ -49,6 +54,17 @@ pub const MAX_FRAME_RATE: u32 = 240;
 pub const CURVE: [f32; 4] = [0.33, 0.0, 0.67, 1.0];
 /// How far beyond the two keys' values a curve's handles may reach, as a share of the change.
 pub const CURVE_REACH: f32 = 2.0;
+/// Most sound tracks, and most event tracks, one cutscene has.
+pub const MAX_SCENE_TRACKS: usize = 64;
+/// Longest blend between two cameras, and longest fade between two clips, in seconds.
+pub const MAX_BLEND: f32 = 60.0;
+/// Longest track name, message or function name, in bytes. A function is called by the message
+/// `call:` and its name, which is at most 64 bytes too.
+pub const MAX_NAME: usize = 59;
+/// Longest clip or state name, in bytes.
+pub const MAX_CLIP_NAME: usize = 256;
+/// Loudest a cutscene's sound plays (1 as recorded).
+pub const MAX_VOLUME: f32 = 4.0;
 
 /// How a key's value changes towards the next key's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,13 +250,36 @@ impl Track {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
-    /// The object's id in the prefab file.
+    /// The object's id in the prefab file (in a cutscene, in the scene).
     pub id: StableId,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// A cutscene's On/Off track: from each key on, the object is shown or not (version 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<Vec<ActiveKey>>,
+    /// A cutscene's Animation track: from each key on, the object's model plays that clip or goes
+    /// to that state of its animation states (version 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clips: Option<Vec<ClipKey>>,
 }
 
 impl Part {
+    /// A part with no tracks.
+    pub fn new(id: StableId) -> Self {
+        Self { id, tracks: Vec::new(), active: None, clips: None }
+    }
+
+    /// Whether the object is on at `time`, by its On/Off track; `None` before its first key or
+    /// without one.
+    pub fn active_at(&self, time: f32) -> Option<bool> {
+        self.active.as_deref().and_then(|keys| last_at(keys, time)).map(|k| k.on)
+    }
+
+    /// The clip key in force at `time`, by its Animation track.
+    pub fn clip_at(&self, time: f32) -> Option<&ClipKey> {
+        self.clips.as_deref().and_then(|keys| last_at(keys, time))
+    }
+
     pub fn track(&self, target: &Target) -> Option<&Track> {
         self.tracks.iter().find(|t| &t.target == target)
     }
@@ -256,7 +295,9 @@ impl Part {
 pub struct Timeline {
     pub format: String,
     pub version: u32,
-    /// The prefab it animates, as prefab links name it (relative to the project folder).
+    /// The prefab it animates, as prefab links name it (relative to the project folder); empty
+    /// for a cutscene.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefab: String,
     /// Seconds, more than 0.
     pub length: f32,
@@ -268,10 +309,320 @@ pub struct Timeline {
     pub frame_rate: u32,
     #[serde(default)]
     pub parts: Vec<Part>,
+    /// Present in a cutscene, a timeline for a whole scene: its parts are the scene's objects and
+    /// `prefab` is empty (version 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutscene: Option<Cutscene>,
 }
 
 fn frame_rate() -> u32 {
     FRAME_RATE
+}
+
+fn full_volume() -> f32 {
+    1.0
+}
+
+/// Something at a moment of a track.
+pub trait Timed {
+    fn time(&self) -> f32;
+}
+
+/// The last of time-ordered `keys` at or before `time`.
+pub fn last_at<T: Timed>(keys: &[T], time: f32) -> Option<&T> {
+    let after = keys.partition_point(|k| k.time() <= time + SAME_TIME * 0.5);
+    after.checked_sub(1).map(|i| &keys[i])
+}
+
+/// The index of the key at `time` (within [`SAME_TIME`]).
+pub fn index_at<T: Timed>(keys: &[T], time: f32) -> Option<usize> {
+    keys.iter().position(|k| (k.time() - time).abs() <= SAME_TIME)
+}
+
+/// Puts a key in time order; one already at its moment is replaced. Returns its index.
+pub fn place_at<T: Timed>(keys: &mut Vec<T>, key: T) -> usize {
+    if let Some(at) = index_at(keys, key.time()) {
+        keys[at] = key;
+        return at;
+    }
+    let at = keys.partition_point(|k| k.time() < key.time());
+    keys.insert(at, key);
+    at
+}
+
+/// The keys a playhead passes going from `from` to `to`: after `from` and up to `to`, and also at
+/// `from` itself when `from_inclusive` (the start of a play).
+pub fn passed<T: Timed>(keys: &[T], from: f32, to: f32, from_inclusive: bool) -> &[T] {
+    let first = if from_inclusive { keys.partition_point(|k| k.time() < from) } else { keys.partition_point(|k| k.time() <= from) };
+    let last = keys.partition_point(|k| k.time() <= to);
+    if first < last { &keys[first..last] } else { &[] }
+}
+
+/// A camera cut: from `time` the cutscene shows what `camera` sees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cut {
+    pub time: f32,
+    /// The scene object with the Camera.
+    pub camera: StableId,
+    /// Seconds over which the view goes from the camera before to this one; 0 cuts at once.
+    #[serde(default)]
+    pub blend: f32,
+}
+
+/// A sound the cutscene plays at a moment, heard the same everywhere.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundKey {
+    pub time: f32,
+    /// A sound file, relative to the project folder.
+    pub sound: String,
+    /// 0 silent, 1 as recorded, up to [`MAX_VOLUME`].
+    #[serde(default = "full_volume")]
+    pub volume: f32,
+}
+
+/// A message the cutscene sends at a moment, or a visual script's function it calls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventKey {
+    pub time: f32,
+    /// The scene object whose scripts get it; every object's when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<StableId>,
+    /// The message's name; empty when the key calls a function.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// A visual script's function to call (the message `call:` and its name); empty for a message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub function: String,
+    /// The message's number.
+    #[serde(default)]
+    pub value: f32,
+}
+
+impl EventKey {
+    /// The message the scripts get: the message, or `call:` and the function.
+    pub fn message_name(&self) -> String {
+        if self.function.is_empty() { self.message.clone() } else { format!("call:{}", self.function) }
+    }
+}
+
+/// From `time` on the object is shown (`on`) or not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveKey {
+    pub time: f32,
+    pub on: bool,
+}
+
+/// From `time` on the object's model plays a clip, or goes to a state of its animation states.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipKey {
+    pub time: f32,
+    /// The clip, by its name in the model; empty when the key names a state.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub clip: String,
+    /// The state of the object's animation states; empty when the key names a clip.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    /// Seconds over which it fades from what played.
+    #[serde(default)]
+    pub fade: f32,
+    /// A clip starts over at its end.
+    #[serde(default)]
+    pub looping: bool,
+}
+
+impl Timed for Key {
+    fn time(&self) -> f32 {
+        self.time
+    }
+}
+
+impl Timed for Cut {
+    fn time(&self) -> f32 {
+        self.time
+    }
+}
+
+impl Timed for SoundKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+}
+
+impl Timed for EventKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+}
+
+impl Timed for ActiveKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+}
+
+impl Timed for ClipKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+}
+
+/// A named track of sounds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundTrack {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub keys: Vec<SoundKey>,
+}
+
+/// A named track of messages and function calls.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventTrack {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub keys: Vec<EventKey>,
+}
+
+/// The tracks a cutscene has beside its parts' own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cutscene {
+    /// The camera cuts, in time order: which camera is live.
+    #[serde(default)]
+    pub cuts: Vec<Cut>,
+    #[serde(default)]
+    pub sounds: Vec<SoundTrack>,
+    #[serde(default)]
+    pub events: Vec<EventTrack>,
+}
+
+/// Which camera a cutscene shows at a moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    /// The camera cut to.
+    pub camera: StableId,
+    /// While a blend runs, the camera it comes from.
+    pub from: Option<StableId>,
+    /// How far the blend went, 0 to 1 (1 without one).
+    pub blend: f32,
+}
+
+impl Cutscene {
+    /// The camera live at `time`: none before the first cut (the scene's own camera shows); a cut
+    /// with a blend goes from the camera of the cut before it over its seconds. The first cut has
+    /// none to blend from, so it cuts.
+    pub fn shot_at(&self, time: f32) -> Option<Shot> {
+        let after = self.cuts.partition_point(|c| c.time <= time + SAME_TIME * 0.5);
+        let cut = self.cuts.get(after.checked_sub(1)?)?;
+        let before = after.checked_sub(2).and_then(|i| self.cuts.get(i)).map(|c| c.camera).filter(|c| *c != cut.camera);
+        let blend = if cut.blend > 0.0 { ((time - cut.time) / cut.blend).clamp(0.0, 1.0) } else { 1.0 };
+        let from = before.filter(|_| blend < 1.0);
+        Some(Shot { camera: cut.camera, from, blend: if from.is_some() { blend } else { 1.0 } })
+    }
+
+    fn validate(&self, length: f32) -> Result<(), String> {
+        if self.cuts.len() > MAX_KEYS {
+            return Err(format!("a cutscene has at most {MAX_KEYS} camera cuts"));
+        }
+        check_order(&self.cuts, length, "the camera cuts")?;
+        for cut in &self.cuts {
+            if !(cut.blend.is_finite() && (0.0..=MAX_BLEND).contains(&cut.blend)) {
+                return Err(format!("a cut's blend is 0 to {MAX_BLEND} seconds"));
+            }
+        }
+        if self.sounds.len() > MAX_SCENE_TRACKS || self.events.len() > MAX_SCENE_TRACKS {
+            return Err(format!("a cutscene has at most {MAX_SCENE_TRACKS} sound tracks and {MAX_SCENE_TRACKS} event tracks"));
+        }
+        for track in &self.sounds {
+            check_name(&track.name, "a track's name", true)?;
+            check_count(track.keys.len())?;
+            check_order(&track.keys, length, "a sound track's keys")?;
+            for key in &track.keys {
+                check_sound(&key.sound)?;
+                if !(key.volume.is_finite() && (0.0..=MAX_VOLUME).contains(&key.volume)) {
+                    return Err(format!("a sound's volume is 0 to {MAX_VOLUME}"));
+                }
+            }
+        }
+        for track in &self.events {
+            check_name(&track.name, "a track's name", true)?;
+            check_count(track.keys.len())?;
+            check_order(&track.keys, length, "an event track's keys")?;
+            for key in &track.keys {
+                check_event(key)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks a key's sound file: a path of a sound's kind.
+pub fn check_sound(sound: &str) -> Result<(), String> {
+    let lower = sound.to_ascii_lowercase();
+    if sound.is_empty() || sound.len() > 1024 || sound.contains('\0') || !crate::components::SOUND_EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}")))
+    {
+        return Err(format!("a sound key plays a sound file (.{}) of at most 1024 bytes", crate::components::SOUND_EXTENSIONS.join(", .")));
+    }
+    Ok(())
+}
+
+/// Checks an event key: a message or a function, named in 1 to [`MAX_NAME`] bytes, and a finite number.
+pub fn check_event(key: &EventKey) -> Result<(), String> {
+    if key.message.is_empty() == key.function.is_empty() {
+        return Err("an event key sends a message or calls a function: one of them".to_owned());
+    }
+    check_name(&key.message, "a message's name", true)?;
+    check_name(&key.function, "a function's name", true)?;
+    if !key.value.is_finite() {
+        return Err("an event's value is a finite number".to_owned());
+    }
+    Ok(())
+}
+
+/// Checks a clip key: a clip or a state, named in 1 to [`MAX_CLIP_NAME`] bytes, and a fade.
+pub fn check_clip(key: &ClipKey) -> Result<(), String> {
+    if key.clip.is_empty() == key.state.is_empty() {
+        return Err("an animation key names a clip or a state: one of them".to_owned());
+    }
+    for name in [&key.clip, &key.state] {
+        if name.len() > MAX_CLIP_NAME || name.chars().any(char::is_control) {
+            return Err(format!("a clip's or state's name is at most {MAX_CLIP_NAME} bytes, without control characters"));
+        }
+    }
+    if !(key.fade.is_finite() && (0.0..=MAX_BLEND).contains(&key.fade)) {
+        return Err(format!("a fade is 0 to {MAX_BLEND} seconds"));
+    }
+    Ok(())
+}
+
+fn check_name(name: &str, what: &str, may_be_empty: bool) -> Result<(), String> {
+    if (name.is_empty() && !may_be_empty) || name.len() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(format!("{what} is at most {MAX_NAME} bytes, without control characters"));
+    }
+    Ok(())
+}
+
+fn check_count(count: usize) -> Result<(), String> {
+    if count > MAX_KEYS { Err(format!("a track has at most {MAX_KEYS} keys")) } else { Ok(()) }
+}
+
+/// Checks that keys are inside the length and in time order, none two at one moment.
+fn check_order<T: Timed>(keys: &[T], length: f32, what: &str) -> Result<(), String> {
+    for (k, key) in keys.iter().enumerate() {
+        check_time(key.time(), length)?;
+        if k > 0 && key.time() - keys[k - 1].time() <= SAME_TIME {
+            return Err(format!("{what} are not in time order, or two share a moment"));
+        }
+    }
+    Ok(())
 }
 
 /// One track's value at a moment.
@@ -285,7 +636,26 @@ pub struct Sample<'a> {
 impl Timeline {
     /// An empty timeline for `prefab`, `length` seconds long.
     pub fn new(prefab: &str, length: f32) -> Self {
-        Self { format: FORMAT.to_owned(), version: VERSION, prefab: prefab.to_owned(), length, looping: false, frame_rate: FRAME_RATE, parts: Vec::new() }
+        Self {
+            format: FORMAT.to_owned(),
+            version: VERSION,
+            prefab: prefab.to_owned(),
+            length,
+            looping: false,
+            frame_rate: FRAME_RATE,
+            parts: Vec::new(),
+            cutscene: None,
+        }
+    }
+
+    /// An empty cutscene, `length` seconds long.
+    pub fn new_cutscene(length: f32) -> Self {
+        Self { cutscene: Some(Cutscene::default()), ..Self::new("", length) }
+    }
+
+    /// Whether it is a cutscene: a timeline for a whole scene.
+    pub fn is_cutscene(&self) -> bool {
+        self.cutscene.is_some()
     }
 
     /// Reads a timeline file's text.
@@ -312,8 +682,21 @@ impl Timeline {
     pub fn validate(&self) -> Result<(), String> {
         check_length(self.length)?;
         check_frame_rate(self.frame_rate)?;
-        if self.prefab.is_empty() || self.prefab.len() > 1024 || self.prefab.contains('\0') {
-            return Err("a timeline names its prefab, in 1 to 1024 bytes".to_owned());
+        match &self.cutscene {
+            Some(cutscene) => {
+                if !self.prefab.is_empty() {
+                    return Err("a cutscene is made for a scene, not a prefab: it names none".to_owned());
+                }
+                if self.version < 3 {
+                    return Err("cutscenes are in timeline files from version 3".to_owned());
+                }
+                cutscene.validate(self.length)?;
+            }
+            None => {
+                if self.prefab.is_empty() || self.prefab.len() > 1024 || self.prefab.contains('\0') {
+                    return Err("a timeline names its prefab, in 1 to 1024 bytes".to_owned());
+                }
+            }
         }
         if self.parts.len() > MAX_PARTS {
             return Err(format!("a timeline animates at most {MAX_PARTS} parts"));
@@ -342,6 +725,20 @@ impl Timeline {
                     if k > 0 && key.time - track.keys[k - 1].time <= SAME_TIME {
                         return Err(format!("the keys of {} are not in time order, or two share a moment", track.target.describe()));
                     }
+                }
+            }
+            if (part.active.is_some() || part.clips.is_some()) && !self.is_cutscene() {
+                return Err("only a cutscene's parts have On/Off and Animation tracks".to_owned());
+            }
+            if let Some(keys) = &part.active {
+                check_count(keys.len())?;
+                check_order(keys, self.length, "the On/Off keys")?;
+            }
+            if let Some(keys) = &part.clips {
+                check_count(keys.len())?;
+                check_order(keys, self.length, "the Animation keys")?;
+                for key in keys {
+                    check_clip(key)?;
                 }
             }
         }
@@ -672,8 +1069,8 @@ mod tests {
         let good = || {
             let mut timeline = Timeline::new("door.bprefab", 2.0);
             timeline.parts.push(Part {
-                id: StableId::from_u128(1),
                 tracks: vec![track(Target::field("transform", "position"), &[(0.0, json!([0, 0, 0]), Ease::Smooth)])],
+                ..Part::new(StableId::from_u128(1))
             });
             timeline
         };
@@ -700,7 +1097,7 @@ mod tests {
             assert!(broken.validate().is_err(), "{broken:?}");
         }
         assert!(Timeline::from_json(&good().to_json().replace(FORMAT, "bayleaf.scene")).is_err());
-        let first = good().to_json().replace("\"version\": 2", "\"version\": 1").replace(
+        let first = good().to_json().replace(&format!("\"version\": {VERSION}"), "\"version\": 1").replace(
             "  \"frameRate\": 30,
 ",
             "",
@@ -719,14 +1116,16 @@ mod tests {
         // The prefab file's ids differ from the copy's: the copy is found by hierarchy order.
         let (file_root, file_bulb) = (StableId::from_u128(10), StableId::from_u128(11));
         let mut timeline = Timeline::new("lamp.bprefab", 1.0);
-        timeline.parts.push(Part { id: file_root, tracks: vec![track(Target::field("transform", "position"), &[(0.0, json!([0, 5, 0]), Ease::Step)])] });
+        timeline
+            .parts
+            .push(Part { tracks: vec![track(Target::field("transform", "position"), &[(0.0, json!([0, 5, 0]), Ease::Step)])], ..Part::new(file_root) });
         timeline.parts.push(Part {
-            id: file_bulb,
             tracks: vec![
                 track(Target::field("pointLight", "color"), &[(0.0, json!([1, 0, 0]), Ease::Step)]),
                 track(Target::property("flicker.wasm", "rate"), &[(0.0, json!(3.0), Ease::Step)]),
                 track(Target::field("mesh", "color"), &[(0.0, json!([1, 0, 0]), Ease::Step)]),
             ],
+            ..Part::new(file_bulb)
         });
         let binding = Binding::by_order(&scene, root, &[file_root, file_bulb], &timeline);
         let problems = apply(&mut scene, &binding, &timeline.sample(0.5));
@@ -734,5 +1133,83 @@ mod tests {
         assert_eq!(read(&scene, bulb, &Target::field("pointLight", "color")), Some(json!([1.0, 0.0, 0.0])));
         assert_eq!(read(&scene, bulb, &Target::property("flicker.wasm", "rate")), Some(json!(3.0)));
         assert_eq!(problems.len(), 1, "the missing mesh is reported and the rest still applies: {problems:?}");
+    }
+
+    fn cut(time: f32, camera: u128, blend: f32) -> Cut {
+        Cut { time, camera: StableId::from_u128(camera), blend }
+    }
+
+    #[test]
+    fn a_cutscene_shows_each_cut_s_camera_from_its_moment_and_blends_from_the_one_before() {
+        let cutscene = Cutscene { cuts: vec![cut(1.0, 1, 0.5), cut(2.0, 2, 1.0), cut(4.0, 3, 0.0)], ..Cutscene::default() };
+        assert_eq!(cutscene.shot_at(0.5), None, "before the first cut the scene's own camera shows");
+        let first = cutscene.shot_at(1.1).map(|s| (s.camera, s.from));
+        assert_eq!(first, Some((StableId::from_u128(1), None)), "the first cut has nothing to blend from");
+        let blending = cutscene.shot_at(2.5).unwrap_or_else(|| panic!("a shot"));
+        assert_eq!((blending.camera, blending.from), (StableId::from_u128(2), Some(StableId::from_u128(1))));
+        assert!(blending.blend > 0.0 && blending.blend < 1.0, "halfway through its blend: {}", blending.blend);
+        let done = cutscene.shot_at(3.5).map(|s| (s.camera, s.from));
+        assert_eq!(done, Some((StableId::from_u128(2), None)), "after its blend the camera alone");
+        assert_eq!(cutscene.shot_at(4.0).map(|s| s.camera), Some(StableId::from_u128(3)), "a cut shows from its own moment");
+    }
+
+    #[test]
+    fn the_playhead_passes_each_key_once_going_forward() {
+        let keys = vec![ActiveKey { time: 0.0, on: false }, ActiveKey { time: 1.0, on: true }, ActiveKey { time: 2.0, on: false }];
+        let times = |from: f32, to: f32, inclusive: bool| passed(&keys, from, to, inclusive).iter().map(|k| k.time).collect::<Vec<_>>();
+        assert_eq!(times(0.0, 1.0, true), [0.0, 1.0], "a play that starts at 0 passes the key at 0");
+        assert_eq!(times(1.0, 2.5, false), [2.0], "the key at the step's start was passed by the step before");
+        assert!(times(2.0, 1.0, false).is_empty(), "going back passes nothing");
+        let part = Part { active: Some(keys.clone()), ..Part::new(StableId::from_u128(9)) };
+        assert_eq!(part.active_at(1.5), Some(true));
+        assert_eq!(part.active_at(2.0), Some(false));
+        assert_eq!(Part::new(StableId::from_u128(9)).active_at(1.0), None, "without an On/Off track the object stays as it is");
+    }
+
+    fn good_cutscene() -> Timeline {
+        let mut timeline = Timeline::new_cutscene(5.0);
+        let mut part = Part::new(StableId::from_u128(7));
+        part.active = Some(vec![ActiveKey { time: 0.0, on: true }]);
+        part.clips = Some(vec![ClipKey { time: 1.0, clip: "Wave".to_owned(), state: String::new(), fade: 0.2, looping: true }]);
+        timeline.parts.push(part);
+        if let Some(cutscene) = timeline.cutscene.as_mut() {
+            cutscene.cuts.push(cut(0.0, 1, 0.0));
+            cutscene
+                .sounds
+                .push(SoundTrack { name: "Music".to_owned(), keys: vec![SoundKey { time: 0.5, sound: "sounds/theme.ogg".to_owned(), volume: 0.8 }] });
+            let event = EventKey { time: 2.0, target: Some(StableId::from_u128(7)), message: "open".to_owned(), function: String::new(), value: 1.0 };
+            cutscene.events.push(EventTrack { name: "Story".to_owned(), keys: vec![event] });
+        }
+        timeline
+    }
+
+    #[test]
+    fn a_cutscene_reads_back_as_written_and_broken_ones_are_refused() {
+        let good = good_cutscene();
+        assert!(Timeline::from_json(&good.to_json()).is_ok_and(|t| t == good), "a cutscene reads back as written");
+        assert!(!good.to_json().contains("prefab"), "a cutscene names no prefab");
+        type Break = Box<dyn Fn(&mut Timeline)>;
+        let broken: Vec<(&str, Break)> = vec![
+            ("a prefab", Box::new(|t| t.prefab = "door.bprefab".to_owned())),
+            ("an older version", Box::new(|t| t.version = 2)),
+            ("cuts out of order", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.cuts.push(cut(0.0, 2, 0.0))))),
+            ("a cut after the end", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.cuts[0].time = 9.0))),
+            ("a blend too long", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.cuts[0].blend = f32::NAN))),
+            ("a sound that is not one", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.sounds[0].keys[0].sound = "notes.txt".to_owned()))),
+            ("too loud", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.sounds[0].keys[0].volume = 5.0))),
+            ("an event both", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.events[0].keys[0].function = "go".to_owned()))),
+            ("an event neither", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.events[0].keys[0].message.clear()))),
+            ("a long name", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.events[0].name = "x".repeat(MAX_NAME + 1)))),
+            ("a clip and a state", Box::new(|t| t.parts[0].clips.iter_mut().for_each(|k| k[0].state = "Idle".to_owned()))),
+            ("a fade below 0", Box::new(|t| t.parts[0].clips.iter_mut().for_each(|k| k[0].fade = -1.0))),
+        ];
+        for (what, change) in broken {
+            let mut timeline = good_cutscene();
+            change(&mut timeline);
+            assert!(timeline.validate().is_err(), "{what} is refused");
+        }
+        let mut prefab_timeline = Timeline::new("door.bprefab", 1.0);
+        prefab_timeline.parts.push(Part { active: Some(Vec::new()), ..Part::new(StableId::from_u128(1)) });
+        assert!(prefab_timeline.validate().is_err(), "a prefab's keyframe animation has no On/Off tracks");
     }
 }

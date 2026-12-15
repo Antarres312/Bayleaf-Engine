@@ -132,7 +132,8 @@ mod memory {
     #[derive(Default)]
     pub struct Store {
         files: BTreeMap<PathBuf, Held>,
-        /// Files written since [`Store::take_written`] was last asked.
+        /// Files written or removed since [`Store::take_written`] was last asked: a browser game
+        /// keeps those that are there and forgets those that are not.
         #[cfg(any(target_arch = "wasm32", test))]
         written: Vec<PathBuf>,
     }
@@ -214,7 +215,12 @@ mod memory {
 
         #[cfg(any(target_arch = "wasm32", test))]
         pub fn remove_file(&mut self, path: &Path) -> io::Result<()> {
-            self.files.remove(&plain(path)).map(|_| ()).ok_or_else(|| missing(path))
+            let path = plain(path);
+            self.files.remove(&path).ok_or_else(|| missing(&path))?;
+            if !self.written.contains(&path) {
+                self.written.push(path);
+            }
+            Ok(())
         }
     }
 }
@@ -493,5 +499,6 @@ mod tests {
         assert_eq!(store.len(saves).unwrap(), 1);
         store.remove_file(saves).unwrap();
         assert!(store.read(saves).is_err() && store.remove_file(saves).is_err(), "a removed file is gone");
+        assert_eq!(store.take_written(), [saves.to_path_buf()], "and its removal is reported, so a browser forgets it too");
     }
 }

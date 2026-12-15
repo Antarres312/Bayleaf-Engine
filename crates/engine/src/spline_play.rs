@@ -11,7 +11,7 @@
 
 #[cfg(feature = "splines")]
 pub(crate) use imp::{PlaySplines, Splines, draw, spread_to_objects};
-pub(crate) use imp::{before_scripts, follow};
+pub(crate) use imp::{before_scripts, follow, place_at_start};
 
 #[cfg(feature = "splines")]
 mod imp {
@@ -79,6 +79,8 @@ mod imp {
         travel: HashMap<StableId, f64>,
         /// Followers already told why they cannot move.
         told: HashSet<StableId>,
+        /// Each follower's Start as last seen: a changed one (a cutscene's key) puts it there.
+        starts: HashMap<StableId, f32>,
     }
 
     /// The scene's splines for scripts, as the step begins.
@@ -130,6 +132,7 @@ mod imp {
         let followers: Vec<(StableId, FollowSpline)> =
             session.scene.world_matrices().into_iter().filter_map(|(id, _)| Some((id, session.scene.get::<FollowSpline>(id)?.clone()))).collect();
         state.travel.retain(|id, _| followers.iter().any(|(f, _)| f == id));
+        state.starts.retain(|id, _| followers.iter().any(|(f, _)| f == id));
         let mut problems = Vec::new();
         for (id, settings) in followers {
             let target = if settings.spline.trim().is_empty() { session.scene.parent(id) } else { named(&session.scene, &settings.spline) };
@@ -148,7 +151,11 @@ mod imp {
                 }
             };
             let length = curve.length();
+            let moved = state.starts.insert(id, settings.start).is_some_and(|before| before != settings.start);
             let travel = state.travel.entry(id).or_insert(f64::from(settings.start));
+            if moved {
+                *travel = f64::from(settings.start);
+            }
             *travel += f64::from(settings.speed) * f64::from(dt);
             let (at, ahead) = fold(settings.repeat, *travel, length);
             if settings.repeat == SplineRepeat::Once {
@@ -161,6 +168,28 @@ mod imp {
         for (id, why) in problems {
             let who = session.scene.name(id).unwrap_or("Object").to_owned();
             session.say(Level::Error, crate::msg!("[{who}] Follow Spline does not move: {why}", who = who, why = why));
+        }
+    }
+
+    /// Puts the Follow Spline objects among `ids` where their Start says along their splines, at
+    /// once: a cutscene's pose in the editor, where nothing follows. Those that find no spline
+    /// stay put.
+    pub(crate) fn place_at_start(session: &mut Session, ids: &[StableId]) {
+        if !crate::modules::is_on(session, "splines") {
+            return;
+        }
+        let followers: Vec<(StableId, FollowSpline)> = ids.iter().filter_map(|id| Some((*id, session.scene.get::<FollowSpline>(*id)?.clone()))).collect();
+        if followers.is_empty() {
+            return;
+        }
+        let mut curves = Curves::default();
+        curves.refresh(&session.scene);
+        for (id, settings) in followers {
+            let target = if settings.spline.trim().is_empty() { session.scene.parent(id) } else { named(&session.scene, &settings.spline) };
+            let Some(curve) = target.filter(|t| *t != id && !session.scene.is_inside(*t, id)).and_then(|t| curves.get(t).cloned()) else { continue };
+            let (at, ahead) = fold(settings.repeat, f64::from(settings.start), curve.length());
+            let Some(sample) = curve.sample(at) else { continue };
+            place(&mut session.scene, id, &sample, ahead == (settings.speed >= 0.0), settings.facing);
         }
     }
 
@@ -484,4 +513,6 @@ mod imp {
     pub(crate) fn before_scripts(_: &mut crate::Session) {}
 
     pub(crate) fn follow(_: &mut crate::Session, _: f32) {}
+
+    pub(crate) fn place_at_start(_: &mut crate::Session, _: &[bayleaf_core::StableId]) {}
 }

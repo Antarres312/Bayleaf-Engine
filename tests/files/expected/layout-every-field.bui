@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.interface",
-  "version": 2,
+  "version": 3,
   "styles": [
     "ui/base.bstyle",
     "UI/Upper.BSTYLE"
@@ -37,7 +37,8 @@
         "image": "assets/Logo.PNG",
         "style": {
           "maxWidth": "400px",
-          "minHeight": "0px"
+          "minHeight": "0px",
+          "slices": "6px 8px"
         }
       },
       {
