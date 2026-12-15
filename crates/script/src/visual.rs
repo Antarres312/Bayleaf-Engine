@@ -878,7 +878,7 @@ pub const CATALOG: Catalog = Catalog {
         },
         NodeDef {
             kind: "setComponent",
-            label: "Set Component",
+            label: "Set Component Values",
             category: "Actions",
             description: fields::SET,
             inputs: &[RUN, TARGET],

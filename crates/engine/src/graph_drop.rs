@@ -168,7 +168,7 @@ pub fn takes(domain: &str, dropped: &Dropped) -> Result<(), String> {
     }
     match (domain, FileKind::of(path)) {
         ("script", FileKind::Material | FileKind::Model | FileKind::TileSet) => {
-            Err("No visual script node takes this file yet: Set Component sets only number, vector, colour and true/false fields".to_owned())
+            Err("No visual script node takes this file yet: Set Component Values sets only number, vector, colour and true/false fields".to_owned())
         }
         ("script", FileKind::Other) => Err("No visual script node uses this kind of file".to_owned()),
         ("script", _) | ("material", FileKind::Image) | ("animation", FileKind::Model) => Ok(()),
@@ -255,7 +255,7 @@ pub fn component_fields(properties: &[bayleaf_scene::components::DeclaredPropert
         .collect()
 }
 
-/// A script: Get Component naming it (its properties as pins), Try Get Component, Set Component,
+/// A script: Get Component naming it (its properties as pins), Try Get Component, Set Component Values,
 /// and for each event it declares a Trigger Component Event and a Subscribe to Event, each fed by a
 /// Get Component. A script that cannot be read yet (not built) gives the first three, without pins.
 fn script_choices(module: &str, full: &Path) -> Vec<DropChoice> {
@@ -274,7 +274,7 @@ fn script_choices(module: &str, full: &Path) -> Vec<DropChoice> {
     };
     let get = Planned { kind: "getComponent", offset: FEEDER_OFFSET, values: vec![("fields", json!(fields)), ("component", json!(name))] };
     let mut out =
-        vec![component("Get Component", "getComponent"), component("Try Get Component", "tryGetComponent"), component("Set Component", "setComponent")];
+        vec![component("Get Component", "getComponent"), component("Try Get Component", "tryGetComponent"), component("Set Component Values", "setComponent")];
     for event in &events {
         let values = |kind: &'static str, row: f32| Planned {
             kind,

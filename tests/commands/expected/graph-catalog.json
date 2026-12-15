@@ -3407,7 +3407,7 @@
         },
         {
           "category": "Actions",
-          "description": "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.",
+          "description": "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.",
           "inputs": [
             {
               "label": "Run",
@@ -3421,7 +3421,7 @@
             }
           ],
           "kind": "setComponent",
-          "label": "Set Component",
+          "label": "Set Component Values",
           "outputs": [
             {
               "label": "Then",

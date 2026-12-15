@@ -295,7 +295,7 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   direction at length 1 (a vector of length 0 stays 0), so a move made of two keys is as fast
   diagonally as straight. **Lerp** goes from A (factor 0) to B (factor 1) on a straight line, for
   numbers or each part of vectors, and **Inverse Lerp** says where a value lies from A to B (0 when
-  they are equal). Get and Set Component read and set another script's number,
+  they are equal). Get Component and Set Component Values read and set another script's number,
   whole-number, true/false, vector and colour properties as pins of those types.
 - **Set Variable** keeps a value under a name and **Variable** reads it: one node for every type,
   whose Value takes the type of the variable it names (a number, whole number, true/false, vector,
@@ -384,12 +384,12 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   have no pin.
 - **Get Component** shows the fields of the component named in Component (Point Light: Color,
   Intensity, Range, Shadows) as outputs, read from the linked object (else this object) as the step
-  began; a missing component reads as zeros. **Try Get Component** adds Found. **Set Component**
-  sets the fields that have a link, after the step; the others are left unchanged. Changing
+  began; a missing component reads as zeros. **Try Get Component** adds Found. **Set Component
+  Values** sets the values of the fields that have a link (the component itself stays), after the step; the others are left unchanged. Changing
   Component changes the pins and drops links to fields the node no longer has. The components are
   Transform, Mesh, Sprite, Camera, the lights, Environment, Rigid Body, Collider, Character, Player
   Control, Game Rules and Joint (its motor and limits), with their number, vector, colour and true/false fields. Physics reads
-  Rigid Body, Collider and Character when play starts, so Set Component refuses them.
+  Rigid Body, Collider and Character when play starts, so Set Component Values refuses them.
   A script is a component too: pick it from the Scripts in the list, or drag it from the Project
   panel onto Component, and its properties become number pins (the node keeps their names in its
   `fields`, so the graph compiles on its own). While the graph is open, the editor updates those
@@ -408,7 +408,7 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
 - Position Of, Set Position Of, Send Message, Walk, Jump, Add Impulse, Set Velocity and **Destroy
   Object** take an Object input. Unlinked, they use the first object named in Object Name, else
   their own default (this object, or for Send Message every object).
-  So do Get Component, Try Get Component, Set Component and the other nodes with an Object input:
+  So do Get Component, Try Get Component, Set Component Values and the other nodes with an Object input:
   with nothing linked they work on this object (Position Of and Set Position Of need one). The
   pin's tooltip, and its name for screen readers, say so ("Not linked: works on This Object"). An
   object linked in that holds none, such as an empty object variable, stays none: Try Get
@@ -575,7 +575,7 @@ the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.
 
 | Dropped | In a visual script | In a material | In animation states |
 |---|---|---|---|
-| A script (Rust or visual) | Get Component naming it, with its properties as pins; Try Get Component; Set Component; for each of its events, Trigger Component Event and Subscribe to Event (with On Component Event), each fed by a Get Component | | |
+| A script (Rust or visual) | Get Component naming it, with its properties as pins; Try Get Component; Set Component Values; for each of its events, Trigger Component Event and Subscribe to Event (with On Component Event), each fed by a Get Component | | |
 | A prefab | Spawn Prefab | | |
 | A sound | Play Sound At | | |
 | A data file, a data shape | Data File, of the file and its shape, or of the shape | | |
@@ -589,7 +589,7 @@ the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.
 | A model | | | a State playing each of its clips (a Clip linked into it) |
 | An object from the hierarchy | Find Object Named with its name | | |
 
-A material, a model or a tile set makes no node of a visual script yet: Set Component sets only
+A material, a model or a tile set makes no node of a visual script yet: Set Component Values sets only
 number, vector, colour and true/false fields, so the editor says so and does nothing. Behaviour trees
 take no files.
 

@@ -173,8 +173,10 @@ const SEARCH_KINDS: [&str; 3] = ["findWith", "countWith", "forEachWith"];
 
 /// Renamed nodes' earlier labels, by kind: the Add Node search still finds a node by them, but they
 /// are never shown (docs/feature-names.md).
-const FORMER_LABELS: [(&str, &str); 29] = [
+const FORMER_LABELS: [(&str, &str); 30] = [
     ("blend", "Blend"),
+    // It sets the values of a component's fields; it does not put a new component in place.
+    ("setComponent", "Set Component"),
     ("numberToText", "Number to Text"),
     ("raycast", "Raycast"),
     // Before one node per job, each type had its own variable and property nodes.
