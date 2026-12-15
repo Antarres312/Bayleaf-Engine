@@ -287,6 +287,56 @@ fn material_object_nodes_read_the_drawn_object() {
     assert!(b[0] > a[0] + 100, "object position: {a:?} and {b:?}");
 }
 
+/// Gives each material path its own compiled material.
+struct ByPath(Vec<(&'static str, Arc<bayleaf_render::CompiledMaterial>)>);
+
+impl bayleaf_render::AssetSource for ByPath {
+    fn material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        self.0.iter().find(|(p, _)| *p == path).map(|(_, m)| Arc::clone(m))
+    }
+    fn image(&mut self, _: &str) -> Option<Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+}
+
+/// Two materials that differ only in a colour share a shader, and each object still shows its
+/// own colour: the values are bound per material, not written into the shader.
+#[test]
+fn materials_differing_only_in_values_share_a_shader_and_keep_their_colours() {
+    let Some(gpu) = gpu() else { return };
+    let glowing = |color: [f32; 3]| {
+        let mut g = Graph::new(&CATALOG);
+        let out = g.nodes[0].id;
+        g.set_value(&CATALOG, out, "baseColor", json!([0.0, 0.0, 0.0])).unwrap();
+        g.set_value(&CATALOG, out, "emissive", json!(color)).unwrap();
+        Arc::new(compile(&g).unwrap())
+    };
+    let (red, blue) = (glowing([1.0, 0.0, 0.0]), glowing([0.0, 0.0, 1.0]));
+    assert_eq!(red.key, blue.key, "one shader for both");
+    let mut scene = Scene::new();
+    for (x, path) in [(-1.2, "red.bmaterial"), (1.2, "blue.bmaterial")] {
+        let id = mesh(&mut scene, "cube", [x, 0.0, 0.0]);
+        let model = bayleaf_scene::components::Shape::named("cube").unwrap().model();
+        scene.set_component(id, "mesh", json!({"model": model, "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": path})).unwrap();
+    }
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let frame = extract_with(&scene, camera, OPTIONS, &mut ByPath(vec![("red.bmaterial", red), ("blue.bmaterial", blue)]));
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    let at = |x: f32| {
+        let (px, py) = camera_pixel(&frame.camera, Vec3::new(x, 0.0, 0.5), 64);
+        image.pixel(px, py).unwrap()
+    };
+    let (left, right) = (at(-1.2), at(1.2));
+    assert!(left[0] > left[2] + 100, "the left cube is red: {left:?}");
+    assert!(right[2] > right[0] + 100, "the right cube is blue: {right:?}");
+}
+
 /// A wide floor seen from above at an angle, with the given lights.
 fn floor_scene(lights: &[(&str, serde_json::Value, [f32; 3], [f32; 3])]) -> Scene {
     let mut scene = Scene::new();

@@ -398,8 +398,13 @@ pub struct Renderer {
     sharp_sampler: wgpu::Sampler,
     /// Uploaded images by id; 0 is a white pixel.
     textures: HashMap<u64, GpuImage>,
-    /// Texture bind groups by the images in their slots and which slots read plain numbers.
+    /// Texture bind groups by the images in their slots, which slots read plain numbers, and the
+    /// material values they bind.
     texture_groups: HashMap<TextureKey, wgpu::BindGroup>,
+    /// The values bound where an item's material has none.
+    no_values: wgpu::Buffer,
+    /// Material values on the GPU, by [`crate::material::values_key`].
+    value_buffers: HashMap<u64, wgpu::Buffer>,
     /// Large images whose GPU copies hold only the sizes the frames need (see
     /// [`crate::image_stream`]), by image id.
     streamed: HashMap<u64, crate::image_stream::Streamed>,
@@ -600,8 +605,16 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // A material graph's numbers and colours (`material_values`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
+        let no_values = values_buffer(device, &[]);
         let texture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("bayleaf texture sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -681,6 +694,8 @@ impl Renderer {
             sharp_sampler,
             textures: HashMap::new(),
             texture_groups: HashMap::new(),
+            no_values,
+            value_buffers: HashMap::new(),
             streamed: HashMap::new(),
             merger: crate::merge::Merger::new(),
             occlusion: crate::occlusion::Occlusion::new(),
@@ -867,7 +882,7 @@ impl Renderer {
             pass.set_bind_group(1, self.paths.iter().find_map(|p| p.light_group()).unwrap_or(&self.light_group), &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // Every pipeline takes the image group; start with white images.
-            if let Some(group) = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0)) {
+            if let Some(group) = self.texture_groups.get(&([0; TEXTURE_SLOTS], 0, 0)) {
                 pass.set_bind_group(2, group, &[]);
             }
             for stage in Stage::ALL {
@@ -955,7 +970,9 @@ impl Renderer {
         });
         let needed = crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed);
         self.stream_images(device, queue, &needed);
-        let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
+        let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8, 0u64)];
+        // The values each material in the frame binds, by their key.
+        let mut values: HashMap<u64, &[[f32; 4]]> = HashMap::new();
         // Merged meshes no item draws any more (their shapes moved, or see-through ones were joined
         // in another order) are let go, and so are light-mapped copies no item draws.
         let made = |id: u64| crate::merge::is_merged(id) || crate::light_map::is_light_mapped(id);
@@ -997,12 +1014,23 @@ impl Renderer {
                     }
                 }
             }
+            if let Some(material) = item.material.as_ref().filter(|m| m.values_key != 0) {
+                values.entry(material.values_key).or_insert(&material.values);
+            }
             keys.push(texture_key(item));
+        }
+        // Values no item binds any more (a value dragged through many numbers) are let go, with
+        // their groups.
+        self.value_buffers.retain(|key, _| values.contains_key(key));
+        self.texture_groups.retain(|key, _| key.2 == 0 || values.contains_key(&key.2));
+        for (key, numbers) in &values {
+            self.value_buffers.entry(*key).or_insert_with(|| values_buffer(device, numbers));
         }
         for key in keys {
             if self.texture_groups.contains_key(&key) {
                 continue;
             }
+            let Some(numbers) = (if key.2 == 0 { Some(&self.no_values) } else { self.value_buffers.get(&key.2) }) else { continue };
             let view = |slot: usize| {
                 let image = self.textures.get(&key.0[slot]).or_else(|| self.textures.get(&0))?;
                 Some(if key.1 & (1 << slot) == 0 { &image.color } else { &image.raw })
@@ -1021,6 +1049,7 @@ impl Renderer {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(if key.1 & SHARP != 0 { &self.sharp_sampler } else { &self.texture_sampler }),
                     },
+                    wgpu::BindGroupEntry { binding: 6, resource: numbers.as_entire_binding() },
                 ],
             });
             self.texture_groups.insert(key, group);
@@ -1731,6 +1760,19 @@ pub fn with_common(shader: &str) -> String {
     )
 }
 
+/// A uniform buffer of a material's values, the size the shaders declare (unused slots 0).
+fn values_buffer(device: &wgpu::Device, values: &[[f32; 4]]) -> wgpu::Buffer {
+    let mut all = vec![[0.0f32; 4]; crate::material::MAX_VALUES];
+    for (slot, value) in all.iter_mut().zip(values) {
+        *slot = *value;
+    }
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("bayleaf material values"),
+        contents: bytemuck::cast_slice(&all),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -1896,12 +1938,12 @@ pub fn texture_key(item: &DrawItem) -> TextureKey {
     if first.is_some_and(|image| image.sharp) {
         raw |= SHARP;
     }
-    (ids, raw)
+    (ids, raw, item.material.as_ref().map_or(0, |m| m.values_key))
 }
 
-/// The images in a bind group's slots, and a bit for each slot read as plain numbers, and
-/// [`SHARP`].
-pub type TextureKey = ([u64; TEXTURE_SLOTS], u8);
+/// The images in a bind group's slots, a bit for each slot read as plain numbers and [`SHARP`],
+/// and the key of the material values it binds (0: none).
+pub type TextureKey = ([u64; TEXTURE_SLOTS], u8, u64);
 
 /// Texture slots each item binds: a material graph's four images, or a model's base colour,
 /// metallic and roughness, normal, occlusion and emission images.
