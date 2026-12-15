@@ -573,8 +573,13 @@ What a larger 3D scene needs to stay fast and look finished.
   mirrored object mirrors it). Bodies coming from the other side pass through and land on the solid
   side, and one halfway through goes on through, by a contact hook in the 2D world; a Character 2D
   passes a one-way collider while it moves out through the solid side or stands inside it, and
-  stands on it otherwise. Rays and shape casts still meet them from every side. Still to come:
-  one-way tiles in Tile Maps, and dropping down through a one-way collider on purpose.)
+  stands on it otherwise. Rays and shape casts still meet them from every side. One-way tiles too
+  (tile set format 5): a solid tile of a tile set may be One Way, with an Angle as a collider's
+  (`tileset.oneWay.set`, the tile set's Inspector); a Tile Map's one-way cells are their own runs
+  or outlines, held by the same contact rule, and side-view navigation stands on those facing up.
+  A Character 2D drops down through the one-way colliders and tiles it stands on when a script asks
+  (`character_drop_through`, the Rust SDK's `Object::drop_through`, the Drop Through node), for a
+  short time it gives (at most 5 seconds; once inside one it goes on through).)
 - **2D tile maps, further.** Tiles that pick their look from their neighbours (rules for edges and
   corners), several layers in one map, isometric and hexagonal grids, animated tiles.
   (Done: a Tile Map holds Tile Layers (scene format 56): each with a name, Visible, a Tint whose
@@ -594,10 +599,16 @@ What a larger 3D scene needs to stay fast and look finished.
   back, one undo step a stroke; a pattern a group lacks takes the nearest it has. Animated tiles
   list frames (a tile and its seconds each), shown in turn by the play clock and in the editor's
   view. The commands `tilemap.layer.add`/`remove`/`move`/`set`, `tilemap.locate`,
-  `tileset.group.set`/`remove` and `tileset.animation.set`. Still to come: joined painting on
-  hexagonal grids (six neighbours); groups that join other groups (grass meeting water); random
-  variations among a pattern's tiles; staggered isometric maps; a layer's own draw depth apart from
-  the map's.)
+  `tileset.group.set`/`remove` and `tileset.animation.set`. One-way tiles: see More collider
+  shapes above. Further (tile set format 5): Hexagon groups (64 tiles, one for each set of the six
+  sides that meet a cell) paint on both hexagonal grids, each other kind staying on square and
+  isometric ones; a group's Variants show now and then in place of a pattern's tile, by weight, the
+  same at a cell each time it is painted (picked by a hash of its place); and a group Joins others
+  whose tiles count as its own around it (grass running on into water, the water keeping its edge).
+  Staggered isometric maps (scene format 63): diamonds in rows half a cell apart, odd rows half a
+  cell right, so a map fills a rectangle; painting, joined groups (the isometric neighbours),
+  colliders, shadows and draw order work as on the isometric grid. Still to come: a layer's own
+  draw depth apart from the map's.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
   (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels
@@ -605,8 +616,11 @@ What a larger 3D scene needs to stay fast and look finished.
   scene unit there; the corners keep that size however the sprite is sized or scaled, and the edges
   and middle stretch between them, or with Tile repeat at their own size. Borders wider than the
   sprite shrink alike. The 2D path cuts the image in the sprite shader, so a cut sprite is still one
-  quad and draws in the same call as other sprites of its image. Still to come: game interfaces'
-  images cut in nine (interfaces draw images, not sprites), and a Scene view handle for the borders.
+  quad and draws in the same call as other sprites of its image. Game interfaces' images cut in
+  nine too (interface format 3): the `slices` style property gives an image's borders in its own
+  pixels (one, two or four, as `padding`), drawn that many interface pixels wide and scaled with
+  the layout; borders wider than the box shrink alike, and a file using it is written as version
+  3. Still to come: a Scene view handle for a sprite's borders.
   Shadows from 2D shapes: a Shadow Caster 2D (part of 2D Lights) makes its object's Collider 2D
   shape, else its Sprite's rectangle, stop the light of point and spot Lights 2D whose Shadows are
   Hard or Soft (scene format 57). The outlines' edges go to the sprite shader with the frame (at
@@ -614,8 +628,12 @@ What a larger 3D scene needs to stay fast and look finished.
   is in shadow where an edge facing away from the light stands between them, so a caster's own
   sprite stays lit and what lies behind it is dark. A soft shadow is the share of four points across
   a light a tenth of its radius wide that reach the pixel, so its edge blurs wider away from the
-  caster. Still to come: Tile Maps' solid tiles casting shadows, shadows that let some light through,
-  and lights that cast from a shape of their own rather than a point.
+  caster. Further (scene format 63): a Shadow Caster 2D on a Tile Map casts from the outline of its
+  solid tiles on the layers that collide (sides two solid cells share left out, straight runs
+  joined, on every grid); a caster's Opacity (0 to 1) lets the rest of the light through, each
+  edge between a pixel and the light taking its share; and a Light 2D's Size makes its soft shadows
+  blur as from a disc that wide (eight points across it), rather than a tenth of its radius. Still
+  to come: lights shaped other than a disc, and shadows coloured by what they pass through.
   Images packed into sheets at export: an exported game's sprites' images go side by side into a few
   larger images (`sheets/`, at most 2048 pixels a side, each image ringed by copies of its edge
   pixels), images with the same import settings together, and each sprite in the game's scenes and

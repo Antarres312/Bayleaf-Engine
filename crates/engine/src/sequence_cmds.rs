@@ -188,6 +188,7 @@ fn sequence_import(session: &mut Session, params: &Value) -> Result<Value, Comma
         columns: sheet.columns,
         rows: sheet.rows,
         solid: earlier.as_ref().map(|e| e.solid.iter().copied().filter(|t| *t < count).collect()).unwrap_or_default(),
+        one_way: earlier.as_ref().map(|e| e.one_way.iter().copied().filter(|o| o.tile < count).collect()).unwrap_or_default(),
         clips,
         pivot: sequence::pivot_in_tile(sheet.frame_size, sheet.trim, pivot),
         pixels_per_unit,

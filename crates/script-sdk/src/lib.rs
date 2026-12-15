@@ -768,6 +768,12 @@ impl Object {
         abi::character_jump(self.0, speed)
     }
 
+    /// Lets its 2D character drop down through the one-way colliders and tiles it stands on, for
+    /// `seconds` after this step (at most 5; a quarter of a second is usually enough).
+    pub fn drop_through(self, seconds: f32) -> bool {
+        abi::character_drop_through(self.0, seconds)
+    }
+
     /// True while its character stands on something (as the step began).
     pub fn on_ground(self) -> bool {
         abi::character_grounded(self.0)

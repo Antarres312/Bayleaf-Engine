@@ -518,6 +518,54 @@ fn shadow_casters_2d_give_their_outline_s_edges_counter_clockwise_once_a_light_c
     assert!(area(&boxed) > 0.0, "{boxed:?}");
 }
 
+/// One tile set, whose tile 1 is solid.
+struct SolidTiles;
+
+impl crate::AssetSource for SolidTiles {
+    fn material(&mut self, _: &str) -> Option<std::sync::Arc<crate::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<std::sync::Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn tile_set(&mut self, _: &str) -> Option<std::sync::Arc<bayleaf_scene::tiles::TileSet>> {
+        let set = bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).ok()?;
+        Some(std::sync::Arc::new(bayleaf_scene::tiles::TileSet { solid: vec![1], ..set }))
+    }
+}
+
+#[test]
+fn a_tile_map_casts_from_the_outline_of_its_solid_tiles_and_each_edge_stops_its_caster_s_share_of_light() {
+    let mut scene = Scene::new();
+    // A row of three solid cells and a cell that is not solid, at x = 1 to 5.
+    let map = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": [[0, 0, 1], [1, 0, 1], [2, 0, 1], [3, 0, 0]]});
+    let ground = object(&mut scene, "tileMap", map, [1.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(ground, "shadowCaster2d").unwrap();
+    let glass = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1]}), [-3.0, 0.0, 0.0], [0.0; 3]);
+    scene.add_component(glass, "shadowCaster2d").unwrap();
+    scene.set_component(glass, "shadowCaster2d", json!({"opacity": 0.25})).unwrap();
+    let light = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3, "shadows": "hard"});
+    object(&mut scene, "light2d", light, [0.0, 3.0, 0.0], [0.0; 3]);
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let frame = crate::extract_with(&scene, camera, OPTIONS, &mut SolidTiles);
+    let tiles: Vec<([Vec2; 2], f32)> =
+        frame.shadow_edges2d.iter().copied().zip(frame.shadow_opacity2d.iter().copied()).filter(|([a, _], _)| a.x > 0.0).collect();
+    assert_eq!(tiles.len(), 4, "the row's solid cells are one box, the other cell none: {tiles:?}");
+    assert!(tiles.iter().any(|([a, b], _)| (*a - Vec2::new(1.0, 0.0)).length() < 1e-4 && (*b - Vec2::new(4.0, 0.0)).length() < 1e-4), "{tiles:?}");
+    assert!(tiles.iter().all(|(_, opacity)| *opacity == 1.0), "a caster stops all light unless it says otherwise");
+    let sprite: Vec<f32> = frame.shadow_edges2d.iter().zip(&frame.shadow_opacity2d).filter(|([a, _], _)| a.x < 0.0).map(|(_, o)| *o).collect();
+    assert!(sprite.len() == 4 && sprite.iter().all(|o| *o == 0.25), "the sprite's edges let three quarters through: {sprite:?}");
+    // Without its tile set a map casts nothing.
+    let bare = extract(&scene, camera, OPTIONS);
+    assert!(bare.shadow_edges2d.iter().all(|[a, _]| a.x < 0.0));
+}
+
 #[test]
 fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
     let mut rocks = Rocks::new();

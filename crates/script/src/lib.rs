@@ -287,6 +287,8 @@ pub enum Request {
     Walk { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Make a character on the ground jump with an upward speed.
     Jump { by: StableId, object: StableId, speed: f32 },
+    /// Let a 2D character drop through the one-way colliders under it, for some seconds.
+    DropThrough { by: StableId, object: StableId, seconds: f32 },
     /// Set a character's carried velocity (jumps, falls, pushes), or add to it.
     CharacterVelocity { by: StableId, object: StableId, velocity: [f32; 3], add: bool },
     /// Send the object's Navigation Agent to a point (world space) along a path.

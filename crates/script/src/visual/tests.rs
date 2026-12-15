@@ -438,8 +438,10 @@ fn every_node_kind_compiles_and_runs() {
     b.link(halt_gate, "false", jump_gate, "run");
     b.link(standing, "grounded", jump_gate, "condition");
     b.link(jump_gate, "true", jump, "run");
+    let drop_down = b.node("dropThrough", json!({ "object": "Scripted" }));
+    b.link(jump, "then", drop_down, "run");
     let lock = b.node("lockPointer", json!({}));
-    b.link(jump, "then", lock, "run");
+    b.link(drop_down, "then", lock, "run");
     let looked = b.node("mouseMotion", json!({}));
     b.link(looked, "locked", lock, "locked");
     let look_push = b.node("pushCharacter", json!({}));

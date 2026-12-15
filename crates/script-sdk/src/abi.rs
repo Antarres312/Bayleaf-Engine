@@ -86,6 +86,7 @@ mod raw {
         pub fn action(name_ptr: *const u8, name_len: usize) -> f32;
         pub fn action_state(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn character_jump(handle: i32, speed: f32) -> i32;
+        pub fn character_drop_through(handle: i32, seconds: f32) -> i32;
         pub fn character_grounded(handle: i32) -> i32;
         pub fn character_velocity(handle: i32, out: *mut f32) -> i32;
         pub fn character_set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
@@ -793,6 +794,9 @@ mod raw {
     }
     pub unsafe fn character_jump(handle: i32, speed: f32) -> i32 {
         plain("character_jump", &[I32(handle), F32(speed)])
+    }
+    pub unsafe fn character_drop_through(handle: i32, seconds: f32) -> i32 {
+        plain("character_drop_through", &[I32(handle), F32(seconds)])
     }
     pub unsafe fn character_grounded(handle: i32) -> i32 {
         plain("character_grounded", &[I32(handle)])
@@ -2064,6 +2068,12 @@ pub(crate) fn character_jump(handle: i32, speed: f32) -> bool {
     crate::batch::sync();
     // SAFETY: plain numbers in and out.
     unsafe { raw::character_jump(handle, speed) != 0 }
+}
+
+pub(crate) fn character_drop_through(handle: i32, seconds: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::character_drop_through(handle, seconds) != 0 }
 }
 
 pub(crate) fn character_grounded(handle: i32) -> bool {

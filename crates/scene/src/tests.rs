@@ -873,3 +873,19 @@ fn text_tables_go_to_translators_and_back_as_csv_and_tsv() {
     assert!(from_delimited("key,en\nintro,\"Hi\n", ',').is_err(), "an open quote");
     assert!(from_delimited("key,en\nintro,a,b\n", ',').is_err(), "more cells than languages");
 }
+
+#[test]
+fn a_shadow_caster_2d_s_opacity_and_a_light_2d_s_size_read_from_older_files_and_are_checked() {
+    use crate::components::{Light2d, SceneComponent, ShadowCaster2d};
+    let older: ShadowCaster2d = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(older.opacity, 1.0, "a caster from before opacity stops all light");
+    let lamp: Light2d =
+        serde_json::from_value(json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3})).unwrap();
+    assert_eq!(lamp.size, 0.0, "a light from before size takes a tenth of its radius");
+    for bad in [-0.1, 1.5, f32::NAN] {
+        assert!(ShadowCaster2d { opacity: bad }.validate().is_err(), "opacity {bad}");
+    }
+    for bad in [-1.0, f32::INFINITY, 1e9] {
+        assert!(Light2d { size: bad, ..Light2d::default() }.validate().is_err(), "size {bad}");
+    }
+}

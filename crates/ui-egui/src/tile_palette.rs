@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use bayleaf_core::math::{DMat4, Vec3};
 use bayleaf_engine::scene::components::TileMap;
-use bayleaf_engine::scene::tiles::{JoinKind, TileFrame, TileSet};
+use bayleaf_engine::scene::tiles::{JoinKind, MAX_WEIGHT, TileFrame, TileGroup, TileSet, TileVariant};
 use serde_json::{Value, json};
 
 use crate::gizmo::Projector;
@@ -289,8 +289,13 @@ pub(crate) fn map_card(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk>
             });
             response.response.labelled_by(label.id).on_hover_text(tl("A joined group picks each cell's tile by which of its neighbours are of the group"));
         });
-        if brush.group.is_some() && !bayleaf_engine::scene::tile_grid::joins_on(card.map.grid) {
-            let note = tl("Joined groups paint on square and isometric grids, not hexagonal ones.");
+        let chosen = brush.group.as_deref().and_then(|name| shown.set.group(name));
+        if let Some(group) = chosen.filter(|g| !g.kind.fits(card.map.grid)) {
+            let note = if group.kind == JoinKind::Hex {
+                tl("Hexagon groups paint on hexagonal grids only.")
+            } else {
+                tl("This group paints on square and isometric grids, not hexagonal ones: make a Hexagon group for those.")
+            };
             ui.add(egui::Label::new(egui::RichText::new(note).small().color(t.warning)).wrap());
         }
     }
@@ -440,11 +445,14 @@ pub(crate) struct RulesForm {
     /// The tile a frame Add Frame adds shows, and for how long.
     pub frame_tile: u32,
     pub frame_seconds: f32,
+    /// The tile the chosen tile becomes a variant of, and how often it shows against it.
+    pub variant_of: u32,
+    pub variant_weight: f32,
 }
 
 impl Default for RulesForm {
     fn default() -> Self {
-        Self { group_name: String::new(), kind: JoinKind::Sides, frame_tile: 0, frame_seconds: 0.25 }
+        Self { group_name: String::new(), kind: JoinKind::Sides, frame_tile: 0, frame_seconds: 0.25, variant_of: 0, variant_weight: 1.0 }
     }
 }
 
@@ -453,7 +461,13 @@ fn kind_label(kind: JoinKind) -> &'static str {
     match kind {
         JoinKind::Sides => tl("Sides (16 tiles)"),
         JoinKind::SidesAndCorners => tl("Sides and Corners (47 tiles)"),
+        JoinKind::Hex => tl("Hexagon (64 tiles)"),
     }
+}
+
+/// `group` as `tileset.group.set` takes it, with its variants and joins as given.
+fn group_params(group: &TileGroup, variants: &[TileVariant], joins: &[String]) -> Value {
+    json!({ "name": group.name, "kind": group.kind, "tiles": group.tiles, "variants": variants, "joins": joins })
 }
 
 /// A tile set's joined groups, with a group made from the chosen tile on, and the chosen tile's
@@ -478,6 +492,62 @@ pub(crate) fn rules_rows(ui: &mut egui::Ui, set: &TileSet, tile: u32, form: &mut
                 ask = Some(("tileset.group.remove", json!({ "name": group.name })));
             }
         });
+        // The other groups it runs on into without an edge.
+        let others: Vec<&TileGroup> = set.groups.iter().filter(|g| g.name != group.name && g.kind == group.kind).collect();
+        if !others.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(tl("Joins")).small().color(t.text_muted));
+                for other in others {
+                    let mut joined = group.joins.contains(&other.name);
+                    let hint = tf("{group} runs on into {other} without an edge", &[("group", &group.name), ("other", &other.name)]);
+                    let name = tf("{other}, joined by {group}", &[("other", &other.name), ("group", &group.name)]);
+                    let check = ui.checkbox(&mut joined, &other.name).on_hover_text(hint);
+                    check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, joined, &name));
+                    if check.changed() {
+                        let mut joins: Vec<String> = group.joins.iter().filter(|n| **n != other.name).cloned().collect();
+                        if joined {
+                            joins.push(other.name.clone());
+                        }
+                        ask = Some(("tileset.group.set", group_params(group, &group.variants, &joins)));
+                    }
+                }
+            });
+        }
+    }
+    // The chosen tile as a variant: shown now and then in place of a group's tile.
+    if let Some(group) = set.groups.iter().find(|g| g.variants.iter().any(|v| v.tile == tile)) {
+        ui.horizontal_wrapped(|ui| {
+            let of: Vec<String> = group.variants.iter().filter(|v| v.tile == tile).map(|v| v.pattern.to_string()).collect();
+            ui.label(tf(
+                "Tile {tile} is a variant in {group} (pattern {patterns})",
+                &[("tile", &tile.to_string()), ("group", &group.name), ("patterns", &of.join(", "))],
+            ));
+            let remove = ui.button(tl("Remove Variant")).on_hover_text(tl("The group stops showing this tile in place of its own"));
+            if remove.clicked() {
+                let left: Vec<TileVariant> = group.variants.iter().filter(|v| v.tile != tile).copied().collect();
+                ask = Some(("tileset.group.set", group_params(group, &left, &group.joins)));
+            }
+        });
+    } else if !set.groups.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            let of = ui.label(tl("Variant of tile"));
+            ui.add(crate::number::whole(&mut form.variant_of, |d| d.range(0..=set.count().saturating_sub(1)))).labelled_by(of.id);
+            let weight = ui.label(tl("Weight"));
+            ui.add(egui::DragValue::new(&mut form.variant_weight).range(0.01..=MAX_WEIGHT).speed(0.05).max_decimals(2))
+                .labelled_by(weight.id)
+                .on_hover_text(tl("How often it shows against that tile, which weighs 1"));
+            let target = set.groups.iter().find_map(|g| g.tiles.iter().find(|[_, own]| *own == form.variant_of).map(|[pattern, _]| (g, *pattern)));
+            let text = tf("Add Tile {tile} as Variant", &[("tile", &tile.to_string())]);
+            let add = ui
+                .add_enabled(target.is_some() && form.variant_of != tile, egui::Button::new(text))
+                .on_hover_text(tl("Cells that would show that tile sometimes show this one, by weight, the same each time"))
+                .on_disabled_hover_text(tl("Name a tile that is a joined group's own"));
+            if let (true, Some((group, pattern))) = (add.clicked(), target) {
+                let mut variants = group.variants.clone();
+                variants.push(TileVariant { pattern, tile, weight: form.variant_weight });
+                ask = Some(("tileset.group.set", group_params(group, &variants, &group.joins)));
+            }
+        });
     }
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(tl("Group name"));
@@ -486,7 +556,7 @@ pub(crate) fn rules_rows(ui: &mut egui::Ui, set: &TileSet, tile: u32, form: &mut
         craft_ui::ComboBox::from_id_salt("joined group kind")
             .selected_text(kind_label(form.kind))
             .show_ui(ui, |ui| {
-                for choice in [JoinKind::Sides, JoinKind::SidesAndCorners] {
+                for choice in [JoinKind::Sides, JoinKind::SidesAndCorners, JoinKind::Hex] {
                     ui.selectable_value(&mut form.kind, choice, kind_label(choice));
                 }
             })

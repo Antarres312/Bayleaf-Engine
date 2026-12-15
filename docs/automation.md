@@ -530,7 +530,7 @@ map, occlusion, cutting out by alpha, hidden back faces, unlit, the second textu
 the console says the same.
 
 Tile maps (the `tilemap` module) paint tiles cut from an image onto a grid. A tile set (`.btileset`,
-version 4: `{format, version, image, normal?, tileSize, columns, rows, solid, clips?, pivot?, pixelsPerUnit?,
+version 5: `{format, version, image, normal?, tileSize, columns, rows, solid, oneWay?, clips?, pivot?, pixelsPerUnit?,
 sequence?, groups?, animated?}`; older versions read as before) cuts its image, relative to
 the project folder, into tiles of `tileSize` pixels, numbered across and then down from 0, leaving
 out a part tile at the right or bottom edge. `tileset.create` (`{image, tileSize?, path?}`, 16 by 16
@@ -539,19 +539,34 @@ over a file; an image of the same size beside it named like it with `_normal` (`
 `walk.png`) becomes its normal map. It returns `{path, relative, columns, rows, normal}`.
 `tileset.get` (`{path}`) reads one, `tileset.solid.set` (`{path, tiles, solid}`) marks tiles solid
 or not, refusing a tile past the last, and `tileset.normal.set` (`{path, normal}`, `""` for none)
-gives it a normal map, refusing one of another size than its image.
+gives it a normal map, refusing one of another size than its image. `tileset.oneWay.set` (`{path,
+tiles, oneWay, angle?}`) makes solid tiles solid from one side only (`oneWay`, each `{tile, angle}`
+by tile, tile set version 5), as a one-way Collider 2D: bodies land on the side `angle` turns the
+tile's top to (degrees counter-clockwise) and pass through from the others, and a Character 2D
+drops down through them when a script asks (`character_drop_through`, the Drop Through node). It
+makes the tiles solid too; `oneWay: false` leaves them solid from every side, and a tile made not
+solid by `tileset.solid.set` stops being one-way. It returns `{oneWay, solid}`.
 
 A tile set's joined groups (`groups`, each `{name, kind, tiles}`) choose a cell's tile by which of
 its neighbours are of the same group. `kind` is `sides` (16 patterns: which of the four sides meet
 a cell of the group) or `sidesAndCorners` (47 patterns: a corner counts only when both its sides
 do); `tiles` lists `[pattern, tile]` sorted by pattern, where a pattern adds 1 for the neighbour
 above, 2 above right, 4 right, 8 below right, 16 below, 32 below left, 64 left and 128 above left
-(up being +y). A pattern without a tile takes the tile of the nearest one the group has (fewest
-neighbours different, then the lowest pattern). `tileset.group.set` (`{path, name, kind, first?,
-tiles?}`) makes or replaces the group `name`: with `first` the kind's patterns take the tiles in
-order from it (the order `JoinKind::patterns` lists, rising), then each `[pattern, tile]` in `tiles`
-replaces or adds one; it returns `{group}`. `tileset.group.remove` (`{path, name}`) returns the
-names left (`{groups}`). Animated tiles (`animated`, each `{tile, frames}` with `frames` a list of
+(up being +y). `hex` (64 patterns, tile set version 5) is for hexagonal grids: its six bits go
+counter-clockwise from the first side right of the cell's middle, on a pointy-top grid 1 east, 2
+north-east, 4 north-west, 8 west, 16 south-west, 32 south-east, on a flat-top grid 1 north-east, 2
+north, 4 north-west, 8 south-west, 16 south, 32 south-east. A pattern without a tile takes the tile
+of the nearest one the group has (fewest neighbours different, then the lowest pattern). A group's
+`variants` (`{pattern, tile, weight}` sorted by pattern, each for a pattern with a tile of its own,
+weight above 0 and at most 1000) are shown now and then in place of the pattern's tile, by weight
+against its 1; a cell picks by a hash of its place, so it shows the same one whenever it is painted.
+A group's `joins` names other groups of the set whose tiles count as its own around its cells, so
+grass runs on into water without an edge while the water keeps its own. `tileset.group.set`
+(`{path, name, kind, first?, tiles?, variants?, joins?}`) makes or replaces the group `name`: with
+`first` the kind's patterns take the tiles in order from it (the order `JoinKind::patterns` lists,
+rising), then each `[pattern, tile]` in `tiles` replaces or adds one, and a group replaced without
+`variants` or `joins` keeps its own; it returns `{group}`. `tileset.group.remove` (`{path, name}`)
+also takes the group out of the others' `joins`, and returns the names left (`{groups}`). Animated tiles (`animated`, each `{tile, frames}` with `frames` a list of
 `{tile, seconds}`, at most 256, each at most an hour) show their frames in turn wherever the tile is
 painted, by the play clock in play and by the editor's clock in the Scene view.
 `tileset.animation.set` (`{path, tile, frames}`; empty `frames` makes the tile still) returns the
@@ -596,7 +611,9 @@ nothing, and only layers that collide make colliders; at most 262,144 cells in a
 older scene (formats 33 to 55, `cells` in place of `tileLayers`) opens with one layer, "Layer 1".
 `grid` is `square` (cell (x, y) spans x to x + 1 cells across and y to y + 1 up from the object),
 `isometric` (diamonds `cellSize` wide and tall; x goes up and right, y up and left, cell (0, 0)'s
-bottom corner on the object), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
+bottom corner on the object), `isometricStaggered` (the same diamonds in rows half a cell apart,
+odd rows shifted right by half a cell, so a rectangle of cells fills a rectangle; neighbours lie as
+on `isometric`, north up and left; scene format 63), `hexPointyTop` (odd rows shifted right by half a cell; rows ¾ of a
 cell apart) or `hexFlatTop` (odd columns shifted up by half a cell; columns ¾ of a cell apart). On
 grids other than square a tile is as wide as the cell and stands on the bottom of the cell's box, so
 a tile taller than the cell reaches over the ones behind it. Without a tile set cells draw in the
@@ -606,8 +623,10 @@ the corners `from` and `to`, at most 65,536 a call, refusing a tile past the til
 one undo step and returns how many cells it painted. `tilemap.joined.paint` (`{id, group, cells?,
 from?, to?, tileLayer?}`) paints the cells with the joined group `group` of the map's tile set, or
 empties them when `group` is null, and turns their neighbours: painted cells and the neighbours of
-the group take the tile their pattern picks, and erasing turns the neighbours of any group. It
-returns how many cells changed (`{changed}`) and refuses hexagonal grids. `tilemap.cells` (`{id,
+the group (and of groups joining it) take the tile their pattern picks, or one of its variants, and
+erasing turns the neighbours of any group. It returns how many cells changed (`{changed}`) and
+refuses a group whose kind does not fit the grid (`hex` on hexagonal grids, the others on square
+and isometric ones). `tilemap.cells` (`{id,
 from?, to?, tileLayer?}`) lists one layer's painted cells, inside the rectangle when given, with the
 map's `grid` and its layers' names. `tilemap.locate` (`{id, at?, cell?}`) gives the cell under the
 world point `at` (`{cell}`) and the world centre of `cell` (`{centre}`). `tilemap.layer.add` (`{id,

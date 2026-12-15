@@ -23,11 +23,12 @@ use bayleaf_render::{DrawItem, Frame, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
 use bayleaf_scene::components::Shadows2d;
 
 /// A light's shadows as the sprite shader reads them.
-fn shadow_mode(shadows: Shadows2d) -> f32 {
+fn shadow_mode(shadows: Shadows2d, size: f32) -> f32 {
     match shadows {
         Shadows2d::None => 0.0,
         Shadows2d::Hard => 1.0,
-        Shadows2d::Soft => 2.0,
+        // Past 2, half the light's own width.
+        Shadows2d::Soft => 2.0 + if size.is_finite() { size.max(0.0) * 0.5 } else { 0.0 },
     }
 }
 
@@ -183,11 +184,14 @@ impl DrawPath for Path2d {
             *slot = Light2dRaw {
                 place: [light.position.x, light.position.y, light.radius, light.falloff],
                 aim: [light.direction.x, light.direction.y, light.cos_outer, light.cos_inner],
-                radiance: light.radiance.extend(shadow_mode(light.shadows)).to_array(),
+                radiance: light.radiance.extend(shadow_mode(light.shadows, light.size)).to_array(),
             };
         }
         for (slot, [from, to]) in globals.shadow_edges2d.iter_mut().zip(&frame.shadow_edges2d) {
             *slot = [from.x, from.y, to.x, to.y];
+        }
+        for (i, opacity) in frame.shadow_opacity2d.iter().take(MAX_SHADOW_EDGES_2D).enumerate() {
+            globals.shadow_opacity2d[i / 4][i % 4] = opacity.clamp(0.0, 1.0);
         }
         let edges = frame.shadow_edges2d.len().min(MAX_SHADOW_EDGES_2D);
         globals.lights2d_count = [frame.lights2d.len().min(MAX_LIGHTS_2D) as f32, edges as f32, 0.0, 0.0];

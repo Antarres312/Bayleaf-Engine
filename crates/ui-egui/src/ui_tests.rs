@@ -7648,6 +7648,81 @@ fn with_a_gpu_styled_folders_are_drawn_in_their_colours_with_their_badges() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn a_solid_tile_is_made_one_way_in_the_inspector_and_its_angle_is_set_there() {
+    let (mut harness, dir) = project_harness("one-way-tile");
+    bayleaf_render::Image { width: 32, height: 16, pixels: vec![180; 32 * 16 * 4] }.write_png(&dir.join("ledges.png")).unwrap();
+    let path = dir.join("ledges.btileset");
+    let set = bayleaf_engine::scene::tiles::TileSet::cut("ledges.png", 32, 16, [16, 16]).unwrap();
+    set.save(&path).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("ledges, Tile Set").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("One Way").is_none(), "only a solid tile can be one-way");
+    harness.get_by_label("Solid").click();
+    harness.run_steps(2);
+    harness.get_by_label("One Way").click();
+    harness.run_steps(2);
+    let read = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert!(read.one_way(0).is_some(), "the chosen tile is one-way: {:?}", read.one_way);
+    let angle = harness.get_by_label("Angle");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&angle).numeric_value().is_some(), "its angle is a number to edit");
+    angle.focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    let turned = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert!(turned.one_way(0).is_some_and(|o| o.angle > 0.0), "the arrow keys turn it: {:?}", turned.one_way);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_set_card_makes_the_chosen_tile_a_variant_and_a_group_join_another_by_keyboard() {
+    use bayleaf_engine::scene::tiles::{TileSet, TileVariant};
+    use egui_kittest::kittest::NodeT as _;
+    let (mut harness, dir) = project_harness("tile-variants");
+    // 24 tiles: Grass on 0 to 15, Water's one tile 17, tile 20 free.
+    bayleaf_render::Image { width: 64, height: 24, pixels: vec![120; 64 * 24 * 4] }.write_png(&dir.join("meadow.png")).unwrap();
+    harness.state_mut().dispatch("tileset.create", &json!({ "image": "meadow.png", "tileSize": [8, 8] }), None).unwrap();
+    let path = dir.join("meadow.btileset");
+    harness.state_mut().dispatch("tileset.group.set", &json!({ "path": path, "name": "Grass", "kind": "sides", "first": 0 }), None).unwrap();
+    harness.state_mut().dispatch("tileset.group.set", &json!({ "path": path, "name": "Water", "kind": "sides", "tiles": [[0, 17]] }), None).unwrap();
+    harness.state_mut().inspect_file(path.clone());
+    harness.run_steps(2);
+    harness.get_by_label_contains("Tiles: tile 0 of 24").focus();
+    harness.run();
+    // Two rows down and four along: tile 20 of the eight-wide sheet.
+    for key in [egui::Key::ArrowDown, egui::Key::ArrowDown, egui::Key::ArrowRight, egui::Key::ArrowRight, egui::Key::ArrowRight, egui::Key::ArrowRight] {
+        harness.key_press(key);
+        harness.run();
+    }
+    // Tile 20 shows now and then in place of Grass's tile 0, the field's first tile.
+    harness.get_by_label("Add Tile 20 as Variant").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let set = TileSet::load(&path).unwrap();
+    assert_eq!(set.groups[0].variants, [TileVariant { pattern: 0, tile: 20, weight: 1.0 }], "{}", harness.state().status);
+    assert!(harness.query_by_label_contains("Tile 20 is a variant in Grass").is_some(), "the card says what the tile is");
+    harness.get_by_label("Remove Variant").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(TileSet::load(&path).unwrap().groups[0].variants.is_empty());
+
+    let joins = harness.get_by_label("Water, joined by Grass");
+    assert_eq!(joins.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    joins.focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    let set = TileSet::load(&path).unwrap();
+    assert_eq!((set.groups[0].joins.as_slice(), set.groups[1].joins.as_slice()), (&["Water".to_owned()][..], &[][..]), "Grass joins Water, not the other way");
+    assert_eq!(harness.get_by_label("Water, joined by Grass").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "and says so");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A Saved Object that keeps only some components lists the object's components as check boxes,
 /// each switched from the keyboard.
 #[test]
