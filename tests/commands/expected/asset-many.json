@@ -1,0 +1,48 @@
+{
+  "results": [
+    {
+      "name": "a",
+      "path": "$out/a",
+      "scene": "$out/a/scenes/main.bscene"
+    },
+    {
+      "path": "$out/a/parts"
+    },
+    {
+      "paths": [
+        "$out/a/materials/ground 2.bmaterial",
+        "$out/a/scripts/spin 2.bscript"
+      ]
+    },
+    {
+      "paths": [
+        "$out/a/parts/ground 2.bmaterial",
+        "$out/a/parts/spin 2.bscript"
+      ]
+    },
+    {
+      "entries": [
+        {
+          "kind": "Material",
+          "path": "parts/ground 2.bmaterial"
+        },
+        {
+          "kind": "Visual Script",
+          "path": "parts/spin 2.bscript"
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "paths": [
+        "$out/a/parts/ground 2.bmaterial",
+        "$out/a/parts/spin 2.bscript"
+      ],
+      "recycled": false
+    },
+    {
+      "entries": [],
+      "truncated": false
+    }
+  ]
+}
