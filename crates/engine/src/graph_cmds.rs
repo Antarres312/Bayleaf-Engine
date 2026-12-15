@@ -63,7 +63,7 @@ fn has_graph(session: &Session) -> Result<(), crate::Message> {
     if session.graph.is_some() { Ok(()) } else { Err(crate::msg!("open or create a graph first")) }
 }
 
-fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
+pub(crate) fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
     let enabled: crate::EnabledFn =
         if id.starts_with("graph.node.") || id.starts_with("graph.link.") || id.starts_with("graph.comment.") || matches!(id, "graph.save") {
             has_graph
