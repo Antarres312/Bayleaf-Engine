@@ -87,6 +87,9 @@ pub(crate) struct Play {
     /// The following camera's heading (Player Control), degrees about Y; `None` while nothing follows.
     #[cfg(feature = "gameplay")]
     follow_heading: Option<f32>,
+    /// An exported game's packed images (`crate::sheets::INDEX_FILE`), read when a script first
+    /// changes a sprite's image.
+    pub(crate) sheet_index: Option<crate::sheets::Index>,
 }
 
 /// A gamepad vibration the game asked for: the strong (low) and weak (high) motors, each 0 to 1,
@@ -456,6 +459,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         vibration_wanted: None,
         #[cfg(feature = "gameplay")]
         follow_heading: None,
+        sheet_index: None,
     });
     #[cfg(feature = "audio")]
     if let Some(why) = sound_open.1 {
@@ -1475,6 +1479,22 @@ fn apply_requests(session: &mut Session) {
                 }
             }
             Request::SetLighting { by, field, value } => crate::play_lighting::apply(session, by, &field, value),
+            Request::SpriteImage { by, object, image } => {
+                if let Err(error) = crate::sheets::show_image(session, object, &image) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+                    session.say(
+                        Level::Error,
+                        crate::msg!(
+                            "[{who}] could not show {image} on the Sprite of {target}: {error}",
+                            who = who,
+                            image = image,
+                            target = target,
+                            error = error
+                        ),
+                    );
+                }
+            }
             asked @ (Request::SaveSlot { .. } | Request::LoadSlot { .. } | Request::DeleteSlot { .. }) => crate::save_games::script_request(session, asked),
             Request::SetField { by, object, component, field, value } => {
                 // The field keeps its shape (a colour keeps its alpha); the component checks the value.

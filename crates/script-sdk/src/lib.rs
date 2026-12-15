@@ -532,6 +532,14 @@ impl Object {
         abi::layer_set(self.0, layer)
     }
 
+    /// Shows another image on the object's Sprite after the step, all of it: a PNG or JPEG
+    /// relative to the project folder, or `""` for none. In an exported game whose images went
+    /// into sheets, the sprite shows the image's part of its sheet. False when there were too many
+    /// requests.
+    pub fn set_sprite_image(self, image: &str) -> bool {
+        abi::sprite_image(self.0, image)
+    }
+
     /// The first object with this name, in hierarchy order.
     pub fn find(name: &str) -> Option<Self> {
         Some(abi::find(name)).filter(|h| *h != 0).map(Self)

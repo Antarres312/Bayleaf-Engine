@@ -556,3 +556,37 @@ fn a_mirrored_layout_starts_rows_on_the_right_and_keeps_every_box_on_screen() {
     let style = &placed(&all, "Bar").style;
     assert!(style.padding[1] > style.padding[3], "and drawing insets it on the right");
 }
+
+/// A pointing image marked `mirrorInRtl` is drawn as in a mirror: its parts change sides and each
+/// reads its picture from the other edge, so the picture's left border is drawn on the right.
+#[test]
+fn a_pointing_image_mirrors_its_parts_and_the_style_writes_version_6() {
+    let rect = Rect { x: 10.0, y: 20.0, w: 200.0, h: 100.0 };
+    let plain = nine_slices(rect, [32.0, 32.0], [8.0, 4.0, 8.0, 12.0], [16.0, 8.0, 16.0, 24.0]);
+    let mut mirrored = plain.clone();
+    mirror_slices(&mut mirrored, rect);
+    for ((place, shows), (turned, read)) in plain.iter().zip(&mirrored) {
+        assert_eq!(turned.w, place.w, "each part keeps its size");
+        assert!(((turned.x - rect.x) - (rect.right() - place.right())).abs() < 1e-4, "on the other side: {place:?} {turned:?}");
+        assert!(read.w < 0.0 && (read.x + read.w - shows.x).abs() < 1e-6, "read from its other edge: {shows:?} {read:?}");
+    }
+    // The picture's left border (12 pixels, drawn 24 wide) now lies along the right edge.
+    let left_border = mirrored.iter().find(|(_, read)| read.x + read.w == 0.0).unwrap().0;
+    assert!((left_border.right() - rect.right()).abs() < 1e-4 && left_border.w == 24.0, "{left_border:?}");
+    let covered: f32 = mirrored.iter().map(|(r, _)| r.w * r.h).sum();
+    assert!((covered - rect.w * rect.h).abs() < 1e-3, "the parts still fill the box");
+
+    assert!(Style::defaults(Kind::Image).apply("mirrorInRtl", "true").is_ok());
+    assert!(Style::defaults(Kind::Image).apply("mirrorInRtl", "yes").is_err());
+    let mut sheet: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 5, "rules": [{"class": "arrow", "set": {"width": "20px"}}]}"#).unwrap();
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 5, "nothing new in it");
+    sheet.rules[0].set.insert("mirrorInRtl".to_owned(), "true".to_owned());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 6, "an editor without it says the file is newer");
+    let mut layout = Layout::starter();
+    layout.version = 5;
+    let mut arrow = Element::new(Kind::Image);
+    arrow.style.insert("mirrorInRtl".to_owned(), "true".to_owned());
+    layout.root.children.push(arrow);
+    assert_eq!(Layout::from_text(&layout.to_text()).unwrap().version, 6);
+}

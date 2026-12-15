@@ -111,7 +111,8 @@ Items earlier milestones left open, and gaps found while building the sample gam
   unavailable, console lines, play's problems) is an English template with its values, which the
   editor shows in its language, counts in the language's own forms; agents, the CLI and log files
   read the English. Game interfaces mirror for right-to-left languages, which the game's language
-  menu offers ([interface](interface.md)). Left: mirroring the editor for right-to-left languages,
+  menu offers ([interface](interface.md)); an image that points one way says so with the style
+  property `mirrorInRtl` and is drawn as in a mirror (layout and style version 6). Left: mirroring the editor for right-to-left languages,
   which it does not offer until then: the docked panels, toolbars, inspector rows and status bar
   each name a side today.)
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
@@ -674,8 +675,9 @@ What a larger 3D scene needs to stay fast and look finished.
   part of its image a sprite shows, in pixels; scene format 57). A test exports a project and draws
   its scene before and after. Left as they are: sprites with a normal map or a Sprite Animation,
   images over 512 pixels a side, and an image alone in its group; the images themselves still go
-  along. Still to come: a script that switches a packed sprite to another image sets its Region too
-  (the export does not change scripts), normal maps packed into matching sheets, Sprite Animations'
+  along. A script that shows another image on a sprite (`sprite_image`, `Object::set_sprite_image`,
+  the Set Sprite Image node) sets its Region too: the export writes `sheets/index.json`, which
+  names each packed image's sheet and place, and an image not in it is shown whole. Still to come: normal maps packed into matching sheets, Sprite Animations'
   and Tile Sets' images packed with the rest, and game interfaces' images.
   2D materials (scene format 60): a Sprite's Material names a `.bmaterial` whose graph works out the
   sprite's colour in the 2D path. The graph is compiled as for meshes and put into the sprite shader
@@ -688,8 +690,9 @@ What a larger 3D scene needs to stay fast and look finished.
   one instanced call. Main Light and Other Lights read 3D lights, which sprites do not take: a
   sprite whose material uses them draws without it, and the Inspector and `scene.render`'s
   warnings say so. A GPU test draws sprites through materials and counts the calls,
-  and every node kind is drawn in the sprite shader. Still to come: a material's normal map or
-  normal turning a sprite toward 2D lights (a sprite with a material keeps no normal map), an
+  and every node kind is drawn in the sprite shader. The Material Output's Normal (tangent space;
+  a Normal Map node reads it from an image) bends meshes' normals and turns a sprite toward or away
+  from 2D lights. Still to come: an
   outline round a sprite (a material's outline is not drawn in 2D), and materials on Tile Maps.)
 
 ## M16 Gameplay systems
@@ -842,8 +845,10 @@ What a larger 3D scene needs to stay fast and look finished.
   the bone's name (the spine turning least, then the head and neck, hands and feet, knees and
   elbows, legs, and shoulders and arms most; 40 degrees for a bone it cannot tell), keeps the
   limits a joint was given through a remake, and the Skeleton Bodies card's Joint Limits and
-  `skeleton.bodies.limit.set` change them. Still to come: a limp model's root object does not
-  follow its bodies, so it gets up where it fell only as far as its animation moves it.)
+  `skeleton.bodies.limit.set` change them. A limp model's object follows its bodies: across the
+  ground to where the topmost joint's body (the hips) lies, less where its rest pose stands it, and
+  to the ground found under it, keeping its turn, while the bodies stay where they lie; back from
+  limp it gets up where it fell.)
 - **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
   Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
   another group with an amount, attack and release (Voices lower Music by default); Audio Sources
@@ -874,8 +879,9 @@ What a larger 3D scene needs to stay fast and look finished.
   `saves/input.json` (its format 2) and applies to every object with that file from its start.
   Decisions: listening takes the first input pressed after
   what was held is let go, Esc cancels, and no action reads meanwhile; a conflict is allowed and
-  told, not refused; fingers that start on an on-screen control are not the game's. Still to come:
-  touch gestures over world interfaces.)
+  told, not refused; fingers that start on an on-screen control are not the game's, nor fingers
+  that touch down where a world panel's element takes the pointer (the first finger presses the
+  panel as the pointer does).)
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
   (Done: a variant's `.bprefab` names its base and keeps only its changes (scene format 69): changed
   fields of the base's components, components and objects it removes, base objects it moves and

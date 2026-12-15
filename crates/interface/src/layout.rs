@@ -54,6 +54,16 @@ pub fn mirror(placed: &mut [Placed<'_>], width: f32) {
     }
 }
 
+/// The parts [`nine_slices`] gives for `rect`, drawn as in a mirror: each part on the other side
+/// of `rect`, its picture read from its right edge to its left (its `shows` width below 0).
+pub fn mirror_slices(parts: &mut [(Rect, Rect)], rect: Rect) {
+    for (place, shows) in parts {
+        place.x = rect.x + rect.right() - place.right();
+        shows.x += shows.w;
+        shows.w = -shows.w;
+    }
+}
+
 /// How far from a stick's middle, over its reach, a finger must be before it leans the stick.
 pub const STICK_DEAD_ZONE: f32 = 0.15;
 

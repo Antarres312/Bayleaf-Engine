@@ -9103,3 +9103,102 @@ fn unused_files_shows_only_the_files_nothing_names_and_is_reached_by_keyboard() 
     assert!(harness.query_by_label("stone, Image").is_some(), "off again, the folder shows all its files");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A game interface's image drawn as in a mirror (marked `mirrorInRtl`, while the game plays in a
+/// language read from right to left) reads its picture from the right; otherwise from the left.
+#[test]
+fn a_pointing_image_in_a_game_interface_is_drawn_as_in_a_mirror() {
+    let ctx = egui::Context::default();
+    let texture = ctx.load_texture("arrow", egui::ColorImage::filled([8, 4], egui::Color32::WHITE), egui::TextureOptions::default());
+    let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 20.0));
+    let style = bayleaf_interface::Style::defaults(bayleaf_interface::Kind::Image);
+    // The picture's x where the drawn image's left edge is.
+    let read_at_left = |mirrored: bool| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::game_interface::draw_image(ui.painter(), &texture, rect, &style, mirrored);
+        });
+        // No renderer takes the pictures here.
+        output.textures_delta.clear();
+        let mut left = None;
+        for clipped in &output.shapes {
+            if let egui::Shape::Mesh(mesh) = &clipped.shape {
+                for vertex in &mesh.vertices {
+                    if (vertex.pos.x - rect.left()).abs() < 1e-3 {
+                        left = Some(vertex.uv.x);
+                    }
+                }
+            }
+        }
+        left.expect("the image is drawn")
+    };
+    assert!(read_at_left(false) < 0.01, "as it is: the picture's left at the left");
+    assert!(read_at_left(true) > 0.99, "as in a mirror: the picture's right at the left");
+}
+
+/// A finger that touches down on a world panel's toggle flips it (the first finger drives the
+/// pointer, as a touch screen's system does) and is the panel's, not the game's; a finger on the
+/// game away from the panel is the game's.
+#[test]
+fn with_a_gpu_a_finger_on_a_world_panel_is_the_panel_s_and_not_the_game_s() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-world-touch-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None);
+    let layout = json!({
+        "format": "bayleaf.interface", "version": 1,
+        "root": { "kind": "column", "style": { "width": "100%", "height": "100%", "background": "#203040ff", "alignItems": "stretch", "justify": "center" },
+            "children": [ { "kind": "toggle", "name": "Lamp", "text": "Lamp", "style": { "height": "100%", "fontSize": "28px" } } ] }
+    });
+    editor.dispatch("ui.layout.set", &json!({ "path": "lamp.bui", "layout": layout }), None);
+    let components = json!({
+        "transform": { "position": [0.0, 1.6, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] },
+        "interface": { "layout": "lamp.bui", "visible": true, "order": 0, "space": "world", "size": [1.6, 0.8], "pointsPerUnit": 200, "faceCamera": true }
+    });
+    let panel = editor.dispatch("scene.object.create", &json!({ "name": "Switch", "components": components }), None).unwrap()["id"].clone();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let view = harness.get_by_label("Game view, playing").rect();
+    let on_panel = {
+        let scene = harness.state().session.scene();
+        let camera = bayleaf_render::game_camera(scene, bayleaf_render::Viewport::shape(view.width() / view.height()));
+        let world = scene.world_matrix(bayleaf_core::StableId::parse_hex(panel.as_str().unwrap()).unwrap()).unwrap().w_axis.truncate();
+        let clip = camera.view_proj() * camera.relative_point(world).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let lamp = |harness: &mut Harness<'static, Editor>| {
+        let state = harness.state_mut().dispatch("play.ui.state", &json!({ "id": panel }), None).unwrap();
+        state["elements"].as_array().unwrap().iter().find(|e| e["name"] == "Lamp").unwrap()["value"].clone()
+    };
+    // A finger as a touch screen gives it: the touch, and the pointer the system drives with it.
+    let finger = |harness: &mut Harness<'static, Editor>, id: u64, phase: egui::TouchPhase, at: egui::Pos2| {
+        let events = &mut harness.input_mut().events;
+        events.push(egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: at, force: None });
+        events.push(egui::Event::PointerMoved(at));
+        let pressed = match phase {
+            egui::TouchPhase::Start => Some(true),
+            egui::TouchPhase::End => Some(false),
+            _ => None,
+        };
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        harness.run_steps(2);
+    };
+    let before = lamp(&mut harness);
+    finger(&mut harness, 3, egui::TouchPhase::Start, on_panel);
+    assert!(!harness.state().session.touches_down().contains_key(&3), "the panel's finger is not the game's");
+    finger(&mut harness, 3, egui::TouchPhase::End, on_panel);
+    assert_ne!(lamp(&mut harness), before, "the finger flipped the toggle ({})", harness.state().status);
+
+    // Away from the panel, a finger is the game's.
+    let open = egui::pos2(view.left() + 20.0, view.bottom() - 20.0);
+    finger(&mut harness, 4, egui::TouchPhase::Start, open);
+    assert!(harness.state().session.touches_down().contains_key(&4), "the game has the finger off the panel");
+    finger(&mut harness, 4, egui::TouchPhase::End, open);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(2);
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}

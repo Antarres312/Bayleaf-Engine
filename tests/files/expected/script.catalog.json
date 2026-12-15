@@ -5935,6 +5935,50 @@
         "unique": false
       },
       {
+        "category": "Actions",
+        "description": "Shows another image (PNG or JPEG) on the linked object's (else this object's) Sprite after this step, all of it: a file linked into File, else the one chosen here. In an exported game whose images went into sheets, the sprite shows the image's part of its sheet. An object without a Sprite says so in the console.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": null,
+            "label": "File",
+            "name": "file",
+            "type": "text"
+          }
+        ],
+        "kind": "setSpriteImage",
+        "label": "Set Sprite Image",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Image File",
+            "name": "image"
+          }
+        ],
+        "unique": false
+      },
+      {
         "category": "Find",
         "description": "The scene's lighting as the step began: the sky, the light around everything, fog and the sun (its rotation in degrees, as an object's).",
         "inputs": [],

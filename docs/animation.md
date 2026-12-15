@@ -167,8 +167,12 @@ change applies at once.
 
 While the component is not **Limp** the bodies are kinematic and follow the animated pose, pushing
 what they meet. Limp (a script's `set_limp`, the **Set Limp** node or `skeleton.bodies.limp`), they
-fall as bodies held by their joints and the model takes its pose from them; back from limp, they
-follow the animation again from wherever the object stands.
+fall as bodies held by their joints and the model takes its pose from them. Meanwhile the object
+follows its bodies: it moves across the ground to where the body of the topmost joint (the hips)
+lies, less how far the rest pose stands that joint from the object, and up or down to the ground
+found under it (within 4 units, colliders other than its own), keeping its turn; the bodies stay
+where they lie, and the object's other children go with it. Back from limp, they follow the
+animation again from where the object now stands, so it gets up where it fell.
 
 ## Scripts
 

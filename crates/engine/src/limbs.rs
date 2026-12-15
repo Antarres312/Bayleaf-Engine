@@ -153,6 +153,7 @@ pub(crate) fn after_step(session: &mut Session, id: StableId) {
     let bodies = if limp.is_some() { bone_bodies(&session.scene, id, &skeleton) } else { Vec::new() };
     let limp = limp.unwrap_or(false) && !bodies.is_empty();
     let changed = if limp {
+        follow_bodies(session, id, &skeleton, &bodies);
         pose_from_bodies(&session.scene, &skeleton, &mut pose, &bodies)
     } else {
         match session.scene.get::<InverseKinematics>(id).cloned() {
@@ -187,6 +188,76 @@ pub(crate) fn after_step(session: &mut Session, id: StableId) {
         }
     }
 }
+
+/// Moves object `id` along with its limp bodies: across the ground to where its root body (that
+/// of the joint nearest the top of the skeleton, the hips) lies, less how far the rest pose stands
+/// that joint from the object, and up or down to the ground found under it; its turn stays. The
+/// bodies keep their places in the world, so the object and what else it holds follow them, and
+/// when it follows its animation again it stands where it fell.
+fn follow_bodies(session: &mut Session, id: StableId, skeleton: &Skeleton, bodies: &[(StableId, usize)]) {
+    let rank = |node: usize| skeleton.order.iter().position(|n| *n == node).unwrap_or(usize::MAX);
+    let Some(&(root, node)) = bodies.iter().min_by_key(|(_, n)| rank(*n)) else { return };
+    let scene = &session.scene;
+    let (Some(object), Some(lying)) = (scene.world_matrix(id), scene.world_matrix(root)) else { return };
+    let rest = skeleton.world(&skeleton.rest_pose());
+    let stands = (skeleton.root * rest.get(node).copied().unwrap_or(Mat4::IDENTITY)).w_axis.truncate().as_dvec3();
+    // Where the root joint would stand at rest, with the object where it is.
+    let standing = object.transform_point3(stands);
+    let hips = lying.w_axis.truncate();
+    let mut moved = DVec3::new(hips.x - standing.x, 0.0, hips.z - standing.z);
+    if let Some(ground) = ground_below(session, id, hips) {
+        moved.y = ground - object.w_axis.y;
+    }
+    // Less than a centimetre is left for later, so bodies coming to rest are not moved again.
+    if !moved.is_finite() || moved.length_squared() < 1e-4 {
+        return;
+    }
+    let held: Vec<(StableId, DMat4)> =
+        scene.children(Some(id)).iter().filter(|c| scene.get::<BoneBody>(**c).is_some()).filter_map(|c| Some((*c, scene.world_matrix(*c)?))).collect();
+    let into_parent = scene.parent(id).and_then(|p| scene.world_matrix(p)).map_or(DMat4::IDENTITY, |p| p.inverse());
+    let Some(mut own) = scene.get::<Transform>(id).cloned() else { return };
+    let by = into_parent.transform_vector3(moved);
+    if !by.is_finite() {
+        return;
+    }
+    for (place, step) in own.position.iter_mut().zip(by.to_array()) {
+        *place += step;
+    }
+    if session.scene.set(id, own).is_err() {
+        return;
+    }
+    let Some(into_object) = session.scene.world_matrix(id).map(|w| w.inverse()).filter(DMat4::is_finite) else { return };
+    for (body, world) in held {
+        let Some(scale) = session.scene.get::<Transform>(body).map(|t| t.scale) else { continue };
+        let mut placed = Transform::from_matrix(into_object * world);
+        placed.scale = scale;
+        if placed.position.iter().all(|p| p.is_finite()) {
+            let _ = session.scene.set(body, placed);
+        }
+    }
+}
+
+/// The height of the ground under `point`: where a ray down from it meets a collider (not object
+/// `id`'s own, nor its children's) within `GROUND_BELOW`.
+#[cfg(feature = "physics")]
+fn ground_below(session: &Session, id: StableId, point: DVec3) -> Option<f64> {
+    let physics = session.play.as_ref()?.physics.as_ref()?;
+    physics
+        .raycast_all(point, -DVec3::Y, GROUND_BELOW, bayleaf_physics::Filter::ALL, 8)
+        .into_iter()
+        .find(|h| h.object != id && !session.scene.is_inside(h.object, id))
+        .map(|h| h.point.y)
+}
+
+/// Without physics there is no ground to find.
+#[cfg(not(feature = "physics"))]
+fn ground_below(_: &Session, _: StableId, _: DVec3) -> Option<f64> {
+    None
+}
+
+/// How far below a limp model's root body its object looks for the ground, in world units.
+#[cfg(feature = "physics")]
+const GROUND_BELOW: f64 = 4.0;
 
 /// Poses the model as its limp bodies lie: each body's joint where the body is, the joints
 /// without bodies following their parents. True when any body was found.
@@ -746,6 +817,40 @@ mod tests {
         assert!((up.y - 1.4).abs() < 0.02, "back from limp it follows its animation again: {up}");
         registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
         assert!(registry.execute(&mut session, "skeleton.bodies.limp", &json!({"id": id, "limp": true})).is_err(), "limp only in play mode");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "physics")]
+    #[test]
+    fn a_limp_model_s_object_follows_its_bodies_and_it_gets_up_where_it_fell() {
+        let (registry, mut session, id, dir) = figure_scene("follow", json!({}));
+        let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+        let floor = json!({"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [40, 1, 40]});
+        registry.execute(&mut session, "scene.object.create", &json!({"name": "Floor", "components": {"collider": collider, "transform": floor}})).unwrap();
+        let made = registry.execute(&mut session, "skeleton.bodies.make", &json!({"id": id})).unwrap();
+        let figure = bayleaf_core::StableId::parse_hex(&id).unwrap();
+        let bodies: Vec<_> = made["ids"].as_array().unwrap().iter().map(|b| bayleaf_core::StableId::parse_hex(b.as_str().unwrap()).unwrap()).collect();
+        registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 4})).unwrap();
+        registry.execute(&mut session, "skeleton.bodies.limp", &json!({"id": id, "limp": true})).unwrap();
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+        // Thrown along +X as it goes limp.
+        let physics = session.play.as_mut().unwrap().physics.as_mut().unwrap();
+        for body in &bodies {
+            physics.set_velocity(*body, [6.0, 1.0, 0.0]);
+        }
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();
+        let hips = joint(&registry, &mut session, &id, "Hips");
+        let object = session.scene().world_matrix(figure).unwrap().w_axis.truncate();
+        assert!(hips.x > 1.0, "the bodies were thrown: {hips}");
+        assert!((object.x - hips.x).abs() < 0.2 && (object.z - hips.z).abs() < 0.2, "the object lies under its hips: {object} {hips}");
+        assert!(object.y.abs() < 0.05, "on the ground it fell on: {object}");
+        registry.execute(&mut session, "skeleton.bodies.limp", &json!({"id": id, "limp": false})).unwrap();
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 2})).unwrap();
+        let up = joint(&registry, &mut session, &id, "Spine");
+        assert!((up.x - object.x).abs() < 0.05 && (up.y - 1.4).abs() < 0.02, "it gets up where it fell: {up}");
+        registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+        assert!(session.scene().world_matrix(figure).unwrap().w_axis.truncate().length() < 1e-6, "stopping puts it back");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 mod layout;
 mod style;
 
-pub use layout::{Placed, Rect, STICK_DEAD_ZONE, TextMeasure, layout, mirror, nine_slices, stick_value};
+pub use layout::{Placed, Rect, STICK_DEAD_ZONE, TextMeasure, layout, mirror, mirror_slices, nine_slices, stick_value};
 pub use style::{Align, Color, Direction, Justify, Length, PROPERTIES, Rule, STYLE_EXTENSION, STYLE_FORMAT, Style, StyleSheet, TextAlign};
 
 pub const LAYOUT_FORMAT: &str = "bayleaf.interface";
@@ -24,14 +24,17 @@ pub const LAYOUT_EXTENSION: &str = "bui";
 /// `slices` style property (images cut in nine), and a file using it is written as version 3;
 /// version 4 adds on-screen controls (`stick`, `screenButton`, and when they show, `shown`), and a
 /// file holding one is written as version 4; version 5 adds choosing a font (`fontFamily`,
-/// `fontWeight`, `italic`), and a file that chooses one is written as version 5.
-pub const VERSION: u32 = 5;
+/// `fontWeight`, `italic`), and a file that chooses one is written as version 5; version 6 adds
+/// `mirrorInRtl`, and a file that sets it is written as version 6.
+pub const VERSION: u32 = 6;
 /// The first version with the `slices` style property.
 pub(crate) const SLICES_VERSION: u32 = 3;
 /// The first version with on-screen controls.
 pub(crate) const SCREEN_CONTROLS_VERSION: u32 = 4;
 /// The first version with the font style properties.
 pub(crate) const FONTS_VERSION: u32 = 5;
+/// The first version with the `mirrorInRtl` style property.
+pub(crate) const MIRROR_VERSION: u32 = 6;
 /// Most elements in one layout.
 pub const MAX_ELEMENTS: usize = 4096;
 /// Deepest nesting.
@@ -283,12 +286,14 @@ impl Layout {
     }
 
     /// The file's text; a layout whose elements use `slices` is written as at least version 3, one
-    /// holding an on-screen control as at least version 4, and one whose elements choose a font as
-    /// at least version 5, so an editor that cannot read them
-    /// says the file is newer.
+    /// holding an on-screen control as at least version 4, one whose elements choose a font as
+    /// at least version 5, and one whose elements set `mirrorInRtl` as at least version 6, so an
+    /// editor that cannot read them says the file is newer.
     pub fn to_text(&self) -> String {
         let elements = self.root.walk();
-        let needed = if elements.iter().any(|e| e.style.keys().any(|p| style::is_font_property(p))) {
+        let needed = if elements.iter().any(|e| e.style.contains_key(style::MIRROR_PROPERTY)) {
+            MIRROR_VERSION
+        } else if elements.iter().any(|e| e.style.keys().any(|p| style::is_font_property(p))) {
             FONTS_VERSION
         } else if elements.iter().any(|e| e.kind.is_on_screen()) {
             SCREEN_CONTROLS_VERSION

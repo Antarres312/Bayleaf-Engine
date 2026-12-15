@@ -1066,6 +1066,8 @@ fn every_node_kind_compiles_and_runs() {
     let listening_gate = b.node("branch", json!({}));
     b.link(shared, "then", listening_gate, "run");
     b.link(bound, "listening", listening_gate, "condition");
+    let sprite_image = b.node("setSpriteImage", json!({ "image": "art/hero.png" }));
+    b.link(listening_gate, "false", sprite_image, "run");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -3459,4 +3461,44 @@ fn an_enum_value_gives_a_names_place_or_its_flags_bits() {
         let problems = compile(&b.0).unwrap_err();
         assert_eq!(problems[0].node, Some(bad), "{values}");
     }
+}
+
+#[test]
+fn set_sprite_image_asks_for_the_image_chosen_or_linked_and_a_path_that_is_no_image_stops_the_script() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let chosen = b.node("setSpriteImage", json!({ "image": "art/hero.png" }));
+    b.link(update, "then", chosen, "run");
+    let path = b.node("text", json!({ "value": "art\\walk.PNG" }));
+    let linked = b.node("setSpriteImage", json!({}));
+    b.link(chosen, "then", linked, "run");
+    b.link(path, "result", linked, "file");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    assert_eq!(
+        host.take_requests(),
+        [
+            crate::Request::SpriteImage { by: id, object: id, image: "art/hero.png".to_owned() },
+            crate::Request::SpriteImage { by: id, object: id, image: "art/walk.PNG".to_owned() },
+        ]
+    );
+
+    // Chosen here, a file that is no image is a problem on the node; linked, it stops the script.
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let wrong = b.node("setSpriteImage", json!({ "image": "notes.txt" }));
+    b.link(update, "then", wrong, "run");
+    assert_eq!(compile(&b.0).unwrap_err()[0].node, Some(wrong));
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let path = b.node("text", json!({ "value": "notes.txt" }));
+    let linked = b.node("setSpriteImage", json!({}));
+    b.link(update, "then", linked, "run");
+    b.link(path, "result", linked, "file");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_requests().is_empty());
+    let faults = host.take_faults();
+    assert!(faults.iter().any(|f| f.error.to_string().contains("notes.txt")), "{faults:?}");
 }
