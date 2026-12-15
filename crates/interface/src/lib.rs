@@ -23,12 +23,15 @@ pub const LAYOUT_EXTENSION: &str = "bui";
 /// Version 2 lets a part change the text of named elements inside it (`texts`); version 3 adds the
 /// `slices` style property (images cut in nine), and a file using it is written as version 3;
 /// version 4 adds on-screen controls (`stick`, `screenButton`, and when they show, `shown`), and a
-/// file holding one is written as version 4.
-pub const VERSION: u32 = 4;
+/// file holding one is written as version 4; version 5 adds choosing a font (`fontFamily`,
+/// `fontWeight`, `italic`), and a file that chooses one is written as version 5.
+pub const VERSION: u32 = 5;
 /// The first version with the `slices` style property.
 pub(crate) const SLICES_VERSION: u32 = 3;
 /// The first version with on-screen controls.
 pub(crate) const SCREEN_CONTROLS_VERSION: u32 = 4;
+/// The first version with the font style properties.
+pub(crate) const FONTS_VERSION: u32 = 5;
 /// Most elements in one layout.
 pub const MAX_ELEMENTS: usize = 4096;
 /// Deepest nesting.
@@ -278,12 +281,15 @@ impl Layout {
         Ok(layout)
     }
 
-    /// The file's text; a layout whose elements use `slices` is written as at least version 3, and
-    /// one holding an on-screen control as at least version 4, so an editor that cannot read them
+    /// The file's text; a layout whose elements use `slices` is written as at least version 3, one
+    /// holding an on-screen control as at least version 4, and one whose elements choose a font as
+    /// at least version 5, so an editor that cannot read them
     /// says the file is newer.
     pub fn to_text(&self) -> String {
         let elements = self.root.walk();
-        let needed = if elements.iter().any(|e| e.kind.is_on_screen()) {
+        let needed = if elements.iter().any(|e| e.style.keys().any(|p| style::is_font_property(p))) {
+            FONTS_VERSION
+        } else if elements.iter().any(|e| e.kind.is_on_screen()) {
             SCREEN_CONTROLS_VERSION
         } else if elements.iter().any(|e| e.style.contains_key("slices")) {
             SLICES_VERSION

@@ -16,7 +16,7 @@ pub const STYLE_EXTENSION: &str = "bstyle";
 pub const MAX_RULES: usize = 1024;
 
 /// Every style property, with a value to start from when one is added.
-pub const PROPERTIES: [(&str, &str); 26] = [
+pub const PROPERTIES: [(&str, &str); 29] = [
     ("direction", "row"),
     ("gap", "8px"),
     ("padding", "8px"),
@@ -37,6 +37,9 @@ pub const PROPERTIES: [(&str, &str); 26] = [
     ("borderWidth", "1px"),
     ("radius", "6px"),
     ("fontSize", "18px"),
+    ("fontFamily", "default"),
+    ("fontWeight", "bold"),
+    ("italic", "true"),
     ("textAlign", "center"),
     ("visible", "true"),
     ("opacity", "1"),
@@ -77,10 +80,12 @@ impl StyleSheet {
         Ok(sheet)
     }
 
-    /// The file's text; rules that set `slices` make it at least version 3, and rules picking an
-    /// on-screen control's kind at least version 4.
+    /// The file's text; rules that set `slices` make it at least version 3, rules picking an
+    /// on-screen control's kind at least version 4, and rules choosing a font at least version 5.
     pub fn to_text(&self) -> String {
-        let needed = if self.rules.iter().any(|r| r.kind.is_some_and(Kind::is_on_screen)) {
+        let needed = if self.rules.iter().any(|r| r.set.keys().any(|p| is_font_property(p))) {
+            crate::FONTS_VERSION
+        } else if self.rules.iter().any(|r| r.kind.is_some_and(Kind::is_on_screen)) {
             crate::SCREEN_CONTROLS_VERSION
         } else if self.rules.iter().any(|r| r.set.contains_key("slices")) {
             crate::SLICES_VERSION
@@ -206,6 +211,14 @@ pub struct Style {
     pub border_width: f32,
     pub radius: f32,
     pub font_size: f32,
+    /// A font file of the project (`.ttf`, `.otf`), relative to the project folder; empty for the
+    /// game's font (Project Settings > Game Text), else the built-in face.
+    pub font_family: String,
+    /// 100 (thin) to 900 (black); 400 is regular, 700 bold. A weight or slant the named file lacks
+    /// takes the file of its family beside it that has it, when there is one.
+    pub font_weight: u16,
+    /// Slanted letters: the italic file of the family, when there is one.
+    pub italic: bool,
     pub text_align: TextAlign,
     pub visible: bool,
     pub opacity: f32,
@@ -248,6 +261,9 @@ impl Style {
             border_width: 0.0,
             radius: 0.0,
             font_size: 18.0,
+            font_family: String::new(),
+            font_weight: 400,
+            italic: false,
             text_align: TextAlign::Start,
             visible: true,
             opacity: 1.0,
@@ -366,6 +382,9 @@ impl Style {
                 }
                 self.font_size = size;
             }
+            "fontFamily" => self.font_family = font_family(value)?,
+            "fontWeight" => self.font_weight = font_weight(value)?,
+            "italic" => self.italic = keyword(value, &[("true", true), ("false", false)])?,
             "textAlign" => self.text_align = keyword(value, &[("start", TextAlign::Start), ("center", TextAlign::Center), ("end", TextAlign::End)])?,
             "visible" => self.visible = keyword(value, &[("true", true), ("false", false)])?,
             "opacity" => {
@@ -396,6 +415,40 @@ pub(crate) fn check_property(property: &str, value: &str) -> Result<(), String> 
         return Err(format!("{property}: a value is at most 128 characters"));
     }
     Style::defaults(Kind::Panel).apply(property, value).map_err(|e| if e.starts_with(property) || e.starts_with('"') { e } else { format!("{property}: {e}") })
+}
+
+/// Whether a style property chooses the font (version 5).
+pub(crate) fn is_font_property(property: &str) -> bool {
+    matches!(property, "fontFamily" | "fontWeight" | "italic")
+}
+
+/// `default`, or a font file inside the project: a relative path ending in `.ttf` or `.otf`.
+fn font_family(value: &str) -> Result<String, String> {
+    if value == "default" {
+        return Ok(String::new());
+    }
+    let lower = value.to_ascii_lowercase();
+    let path = std::path::Path::new(value);
+    // Relative on every system: no drive, no root, no step up.
+    let inside = !value.contains(':')
+        && !value.starts_with(['/', '\\'])
+        && !value.split(['/', '\\']).any(|part| part == "..")
+        && path.is_relative()
+        && value.len() <= 512;
+    if inside && (lower.ends_with(".ttf") || lower.ends_with(".otf")) {
+        Ok(value.replace('\\', "/"))
+    } else {
+        Err(format!("{value:?} is default, or a .ttf or .otf file of the project, like fonts/Title.ttf"))
+    }
+}
+
+/// `normal` (400), `bold` (700), or a weight from 100 to 900.
+fn font_weight(value: &str) -> Result<u16, String> {
+    match value {
+        "normal" => Ok(400),
+        "bold" => Ok(700),
+        _ => value.parse::<u16>().ok().filter(|w| (100..=900).contains(w)).ok_or_else(|| format!("{value:?} is normal, bold, or a weight from 100 to 900")),
+    }
 }
 
 fn keyword<T: Copy>(value: &str, words: &[(&str, T)]) -> Result<T, String> {

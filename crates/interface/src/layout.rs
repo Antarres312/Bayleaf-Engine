@@ -103,8 +103,9 @@ pub fn nine_slices(rect: Rect, image: [f32; 2], slices: [f32; 4], size: [f32; 4]
 
 /// How big text and images are, from whoever draws them (the fonts live there).
 pub trait TextMeasure {
-    /// Width and height of `text` at `font_size` points, wrapped at `wrap` points when given.
-    fn text(&self, text: &str, font_size: f32, wrap: Option<f32>) -> [f32; 2];
+    /// Width and height of `text` in `style`'s font at its font size (points, already scaled),
+    /// wrapped at `wrap` points when given.
+    fn text(&self, text: &str, style: &crate::Style, wrap: Option<f32>) -> [f32; 2];
     /// An image's size in points, when it can be read.
     fn image(&self, path: &str) -> Option<[f32; 2]>;
 }
@@ -211,13 +212,13 @@ fn content_size(node: &Node<'_>, width: Option<f32>, measure: &dyn TextMeasure) 
     let inner_width = width.map(|w| (w - pad_w(style)).max(0.0));
     let line = style.font_size * 1.25;
     let inner = match e.kind {
-        Kind::Text => measure.text(&e.text, style.font_size, inner_width),
+        Kind::Text => measure.text(&e.text, style, inner_width),
         Kind::Button | Kind::TextField => {
-            let [w, h] = measure.text(&e.text, style.font_size, inner_width);
+            let [w, h] = measure.text(&e.text, style, inner_width);
             [w, h.max(line)]
         }
         Kind::Toggle => {
-            let [w, h] = measure.text(&e.text, style.font_size, inner_width.map(|w| (w - line - style.gap).max(0.0)));
+            let [w, h] = measure.text(&e.text, style, inner_width.map(|w| (w - line - style.gap).max(0.0)));
             [line + style.gap + w, h.max(line)]
         }
         Kind::Image => measure.image(&e.image).unwrap_or([0.0, 0.0]),
