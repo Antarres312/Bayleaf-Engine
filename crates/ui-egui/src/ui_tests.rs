@@ -5979,10 +5979,25 @@ fn a_baked_light_area_s_card_bakes_its_light_into_a_file_it_then_names() {
     harness.state_mut().select_only(Some(id));
     harness.run();
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Light").click();
-    harness.run();
+    // It bakes on a thread of its own (the status bar shows how far, drawn again as it goes); the
+    // area names the file once that is done.
+    harness.step();
+    wait_for_bake(&mut harness);
     let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::BakedLightArea>(id).unwrap().baked.clone();
     assert!(baked.ends_with(".bbake") && dir.join(&baked).is_file(), "the area names the light it baked: {baked:?}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Runs the editor until the light it bakes in the background is done (a minute at most).
+fn wait_for_bake(harness: &mut Harness<'static, Editor>) {
+    for _ in 0..1200 {
+        if harness.state().bakes.running.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        harness.step();
+    }
+    panic!("the bake did not finish");
 }
 
 #[test]
@@ -8599,6 +8614,67 @@ fn delete_and_duplicate_act_on_every_file_selected_and_say_how_many() {
     harness.run_steps(3);
     assert!(!dir.join("art/a 2.png").exists() && !dir.join("art/b 2.png").exists() && dir.join("art/a.png").is_file());
     assert_eq!(harness.state().status, "Moved 2 items to the Recycle Bin.");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn light_bakes_in_the_background_with_its_progress_in_the_status_bar_and_cancel_stops_it() {
+    use egui_kittest::kittest::NodeT;
+    let (mut harness, dir) = project_harness("bake-cancel");
+    // A large area of many points, each looking many ways at a cube: long enough to cancel.
+    let area = json!({"size": [60, 16, 60], "spacing": 0.25, "bounces": 4, "rays": 1024, "baked": ""});
+    let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Area", "components": { "bakedLightArea": area } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness
+        .state_mut()
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Box", "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 } } }),
+            None,
+        )
+        .unwrap();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("yard.bscene") }), None).unwrap();
+    harness.state_mut().dispatch("light.bake", &json!({ "id": id }), None);
+    harness.step();
+    harness.step();
+    // The editor goes on while it bakes: the status bar shows how far it is, with Cancel.
+    assert!(harness.state().bakes.running.is_some(), "the bake runs in the background: {}", harness.state().status);
+    assert!(harness.query_all_by_label_contains("Baking light:").next().is_some(), "its progress shows");
+    harness.check_accessibility();
+    let cancel = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel Bake");
+    assert!(!cancel.accesskit_node().is_disabled());
+    cancel.click();
+    harness.step();
+    wait_for_bake(&mut harness);
+    harness.step();
+    let status = harness.state().status.clone();
+    assert!(status.starts_with("Bake cancelled"), "the status bar says it was cancelled: {status}");
+    let said = harness.query_all_by_label_contains("Bake cancelled").next().unwrap();
+    assert!(said.accesskit_node().live() != egui::accesskit::Live::Off, "and it is read out");
+    let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::BakedLightArea>(id).unwrap().baked.clone();
+    assert!(baked.is_empty(), "the area stopped halfway names no file: {baked:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn hide_covered_shapes_is_on_unless_turned_off_in_graphics_and_the_views_follow_it() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-hide-covered-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Graphics").click();
+    harness.run();
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Hide Covered Shapes");
+    assert_eq!(switch.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "on in a new project");
+    harness.check_accessibility();
+    switch.click();
+    harness.run();
+    let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
+    assert_eq!(settings["settings"]["graphics"]["hideCovered"], false, "turning it off went through project.settings.set into the file");
+    assert!(!crate::project_settings::current(harness.state_mut()).graphics.hide_covered, "the views draw everything at once");
     std::fs::remove_dir_all(&dir).ok();
 }
 

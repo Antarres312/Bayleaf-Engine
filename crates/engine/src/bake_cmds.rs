@@ -1,7 +1,13 @@
 //! Baking light (`light.bake`): each Baked Light Area's light from all around, worked out on the
 //! CPU from the scene as it stands and written to its `.bbake` file, which its component then names.
+//!
+//! A program that stays in use while it bakes (the editor) splits the command in three: [`prepare`]
+//! takes what the bake needs from the session, [`run`] bakes and writes the files on another thread,
+//! counting in a [`BakeProgress`] and stopping when asked, and [`Baked::names`] says which areas to
+//! point at their new files, as `scene.component.set` does.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bayleaf_core::StableId;
 use bayleaf_scene::components::BakedLightArea;
@@ -33,6 +39,90 @@ struct BakeParams {
 }
 
 fn bake(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let job = prepare(session, params)?;
+    let baked = run(&job, &BakeProgress::default())?;
+    for (id, value) in baked.names() {
+        session.scene.set_component(id, "bakedLightArea", value)?;
+    }
+    Ok(baked.result())
+}
+
+pub use bayleaf_render::bake::BakeProgress;
+
+/// A bake checked and ready to run: each area's frame of the scene, settings and file, taken from
+/// the session, so [`run`] needs no session and can go on another thread.
+pub struct BakeJob {
+    areas: Vec<PlannedArea>,
+}
+
+/// One area to bake: the scene as the bake sees it, where the area's box is in it, and its file.
+struct PlannedArea {
+    id: StableId,
+    area: BakedLightArea,
+    /// The file, relative to the project (as the component names it) and in full.
+    relative: String,
+    path: PathBuf,
+    frame: Arc<bayleaf_render::Frame>,
+    to_frame: bayleaf_core::math::Mat4,
+    settings: bayleaf_render::bake::BakeSettings,
+}
+
+impl BakeJob {
+    /// The steps the whole bake takes, which its [`BakeProgress`] counts up to.
+    pub fn steps(&self) -> usize {
+        self.areas.iter().map(|a| a.settings.steps()).sum()
+    }
+
+    /// How many areas it bakes.
+    pub fn areas(&self) -> usize {
+        self.areas.len()
+    }
+}
+
+/// What a finished bake made: each area's file and how long it took.
+pub struct Baked {
+    done: Vec<BakedArea>,
+    /// Asked to stop, it left the areas after these.
+    stopped: bool,
+}
+
+struct BakedArea {
+    id: StableId,
+    /// The area as it should be: naming its file.
+    area: BakedLightArea,
+    renamed: bool,
+    relative: String,
+    points: usize,
+    seconds: f64,
+}
+
+impl Baked {
+    /// Whether it was asked to stop before it baked every area.
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// How many areas it baked.
+    pub fn areas(&self) -> usize {
+        self.done.len()
+    }
+
+    /// The areas to point at the files baked for them (they named none before), with each one's
+    /// new value for `scene.component.set` (component `bakedLightArea`).
+    pub fn names(&self) -> Vec<(StableId, Value)> {
+        self.done.iter().filter(|a| a.renamed).filter_map(|a| serde_json::to_value(&a.area).ok().map(|value| (a.id, value))).collect()
+    }
+
+    /// What `light.bake` returns.
+    pub fn result(&self) -> Value {
+        let baked: Vec<Value> = self.done.iter().map(|a| json!({ "id": a.id, "path": a.relative, "points": a.points, "seconds": a.seconds })).collect();
+        json!({ "baked": baked })
+    }
+}
+
+/// Checks a bake as `light.bake` takes its params and takes what it needs from the session,
+/// writing nothing: refused as the command is, when there is no area or a file is not allowed.
+pub fn prepare(session: &Session, params: &Value) -> Result<BakeJob, CommandError> {
     let p: BakeParams = parse(params)?;
     let areas: Vec<(StableId, BakedLightArea)> = session
         .scene
@@ -56,9 +146,8 @@ fn bake(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         taken.push(relative.clone());
         planned.push((id, area, relative, path));
     }
-    let mut results = Vec::new();
-    for (id, mut area, relative, path) in planned {
-        let started = bayleaf_core::time::Instant::now();
+    let mut areas = Vec::new();
+    for (id, area, relative, path) in planned {
         let world = session.scene.world_matrix(id).ok_or_else(|| CommandError::Failed(format!("object {id} has no place")))?;
         let size = [0, 1, 2].map(|axis| (world.col(axis).truncate().length() * f64::from(area.size[axis])) as f32);
         let counts = area.counts(size);
@@ -67,16 +156,28 @@ fn bake(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         let frame = scene_frame(session, camera);
         let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(world), area.size);
         let settings = bayleaf_render::bake::BakeSettings { counts, bounces: area.bounces, rays: area.rays };
-        let baked = bayleaf_render::bake::bake(&frame, to_frame, settings);
-        baked.save(&path)?;
-        if area.baked != relative {
-            area.baked = relative.clone();
-            let value = serde_json::to_value(&area).map_err(|e| CommandError::Failed(e.to_string()))?;
-            session.scene.set_component(id, "bakedLightArea", value)?;
-        }
-        results.push(json!({ "id": id, "path": relative, "points": baked.points(), "seconds": started.elapsed().as_secs_f64() }));
+        areas.push(PlannedArea { id, area, relative, path, frame: Arc::new(frame), to_frame, settings });
     }
-    Ok(json!({ "baked": results }))
+    Ok(BakeJob { areas })
+}
+
+/// Bakes what [`prepare`] took, area by area, counting in `progress`, and writes each area's file.
+/// Asked to stop (by `progress`), it stops before its next point: the areas finished before then
+/// keep their new files ([`Baked::stopped`]), the one it was baking keeps the light it had.
+pub fn run(job: &BakeJob, progress: &BakeProgress) -> Result<Baked, CommandError> {
+    let mut done = Vec::new();
+    for planned in &job.areas {
+        let started = bayleaf_core::time::Instant::now();
+        let Some(baked) = bayleaf_render::bake::bake_watched(&planned.frame, planned.to_frame, planned.settings, progress) else {
+            return Ok(Baked { done, stopped: true });
+        };
+        baked.save(&planned.path)?;
+        let renamed = planned.area.baked != planned.relative;
+        let area = BakedLightArea { baked: planned.relative.clone(), ..planned.area.clone() };
+        let (points, seconds) = (baked.points(), started.elapsed().as_secs_f64());
+        done.push(BakedArea { id: planned.id, area, renamed, relative: planned.relative.clone(), points, seconds });
+    }
+    Ok(Baked { done, stopped: false })
 }
 
 /// A baked light file beside the open scene, relative to the project, that no area names yet.

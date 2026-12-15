@@ -8,7 +8,7 @@
 pub mod animation;
 pub mod asset_cmds;
 pub mod asset_info;
-mod bake_cmds;
+pub mod bake_cmds;
 mod behaviour;
 mod builtin;
 pub mod code_scripts;

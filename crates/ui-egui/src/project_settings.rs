@@ -436,6 +436,13 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
                 ui.checkbox(on, tl(label));
             }
         });
+    ui.add_space(theme::SECTION_GAP);
+    theme::headed(t, "Large Scenes")
+        .about(tl("Shapes hidden behind large solid ones (closed, convex shapes such as boxes and walls) are left out of the picture, which looks the same; they still cast shadows. The profiler shows how many as Hidden Shapes."))
+        .show(ui, |ui| {
+            ui.checkbox(&mut graphics.hide_covered, tl("Hide Covered Shapes"))
+                .on_hover_text(tl("Leave out shapes wholly hidden behind others, so fewer are drawn"));
+        });
 }
 
 /// What files brought into the project start with: each kind's import settings, as a file's own are

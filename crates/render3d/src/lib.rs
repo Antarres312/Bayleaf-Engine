@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod particles;
 
@@ -51,6 +52,11 @@ struct Path3d {
     views: Vec<ShadowView>,
     /// Particle systems the GPU moves.
     particles: particles::ParticlePath,
+    /// This frame's items hidden behind others, by their place in its items.
+    hidden: Vec<bool>,
+    /// How many of this frame's opaque items the camera sees (they come first; the rest only cast
+    /// shadows), as [`DrawPath::items`] ordered them.
+    seen: AtomicUsize,
 }
 
 impl Path3d {
@@ -124,7 +130,14 @@ impl Path3d {
             shadow_pipeline,
             views: Vec::new(),
             particles: particles::ParticlePath::new(device, layouts),
+            hidden: Vec::new(),
+            seen: AtomicUsize::new(0),
         }
+    }
+
+    /// Whether the camera sees the frame's item at `index`: in its view and not hidden behind others.
+    fn sees(&self, index: usize, item: &DrawItem, view_proj: Mat4) -> bool {
+        !self.hidden.get(index).copied().unwrap_or(false) && in_view(item, view_proj)
     }
 
     /// Builds the pipelines of a material the first time it is drawn. A shader the GPU refuses
@@ -235,6 +248,11 @@ impl DrawPath for Path3d {
         self.settle_checks();
     }
 
+    fn hide(&mut self, hidden: &[bool]) {
+        self.hidden.clear();
+        self.hidden.extend_from_slice(hidden);
+    }
+
     fn globals(&self, frame: &Frame, globals: &mut Globals) {
         let mut lights = [LightRaw { direction: [0.0; 4], position: [0.0; 4], radiance: [0.0; 4], extra: [0.0; 4] }; MAX_LIGHTS];
         for (slot, light) in lights.iter_mut().zip(&frame.lights) {
@@ -275,26 +293,32 @@ impl DrawPath for Path3d {
     }
 
     /// Opaque shapes grouped by material, mesh and images, those the camera sees first and then,
-    /// while a light casts shadows, the rest (which only cast shadows); transparent ones the camera
-    /// sees, back to front.
+    /// while a light casts shadows, the rest (out of view or hidden behind others, which only cast
+    /// shadows); transparent ones the camera sees, back to front.
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
-        let shapes = || frame.items.iter().filter(|i| i.sprite.is_none() && i.text.is_none());
+        let shapes = || frame.items.iter().enumerate().filter(|(_, i)| i.sprite.is_none() && i.text.is_none());
         let view_proj = frame.camera.view_proj();
         match stage {
             Stage::Opaque => {
                 let key = |i: &&DrawItem| (material_key(i), mesh_key(i), i.part, texture_key(i));
-                let (mut seen, mut unseen): (Vec<&DrawItem>, Vec<&DrawItem>) = shapes().filter(|i| !i.is_transparent()).partition(|i| in_view(i, view_proj));
-                seen.sort_by_key(key);
-                if self.views.is_empty() {
-                    unseen.clear();
+                let (mut seen, mut unseen) = (Vec::new(), Vec::new());
+                for (index, item) in shapes().filter(|(_, i)| !i.is_transparent()) {
+                    if self.sees(index, item, view_proj) {
+                        seen.push(item);
+                    } else if !self.views.is_empty() {
+                        unseen.push(item);
+                    }
                 }
+                seen.sort_by_key(key);
+                self.seen.store(seen.len(), Ordering::Relaxed);
                 unseen.sort_by_key(key);
                 seen.extend(unseen);
                 seen
             }
             Stage::Transparent => {
                 let eye = frame.camera.position;
-                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent() && in_view(i, view_proj)).collect();
+                let mut transparent: Vec<&DrawItem> =
+                    shapes().filter(|(index, i)| i.is_transparent() && self.sees(*index, i, view_proj)).map(|(_, i)| i).collect();
                 transparent.sort_by(|a, b| distance(b.model, eye).total_cmp(&distance(a.model, eye)));
                 transparent
             }
@@ -362,8 +386,7 @@ impl DrawPath for Path3d {
             }
             Stage::Opaque => {
                 // The shapes the camera sees come first; the rest only cast shadows.
-                let view_proj = shared.frame.camera.view_proj();
-                let items = &items[..items.partition_point(|i| in_view(i, view_proj))];
+                let items = &items[..self.seen.load(Ordering::Relaxed).min(items.len())];
                 // Runs of opaque items that share a material, a mesh and images are drawn as one instanced call.
                 self.draw_runs(pass, shared, items, first, drawn, |path, key| path.pipeline(key, false));
                 // Outlines of the opaque shapes whose material has one: their back faces, grown.

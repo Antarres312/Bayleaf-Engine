@@ -158,7 +158,7 @@ pub struct InstanceRaw {
     uv_rect: [f32; 4],
     // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there, or minus
     // how much the wind sways it when not; z and w: the distance from the eye where it starts to
-    // fade and where it is gone (w 0: it never fades).
+    // fade and where it is gone (w 0: it never fades; below 0, a level of detail fading in or out).
     skin: [f32; 4],
 }
 
@@ -216,6 +216,10 @@ pub struct RenderStats {
     pub gpu_ms: Option<f32>,
     /// Whether the device measures GPU time at all (it needs timestamp queries).
     pub gpu_timed: bool,
+    /// Shapes in view the last frame left out, hidden behind others (see [`crate::occlusion`]).
+    pub hidden: u32,
+    /// The CPU's time finding them, in milliseconds.
+    pub hiding_ms: f32,
 }
 
 /// Offscreen colour, multisample and depth textures of one size.
@@ -383,6 +387,11 @@ pub struct Renderer {
     streamed: HashMap<u64, crate::image_stream::Streamed>,
     /// Still shapes' merged meshes (see [`crate::merge`]).
     merger: crate::merge::Merger,
+    /// Which meshes hide what is behind them (see [`crate::occlusion`]), and what the last frame
+    /// hid and how long finding it took.
+    occlusion: crate::occlusion::Occlusion,
+    hidden: u32,
+    hiding_ms: f32,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -642,6 +651,9 @@ impl Renderer {
             texture_groups: HashMap::new(),
             streamed: HashMap::new(),
             merger: crate::merge::Merger::new(),
+            occlusion: crate::occlusion::Occlusion::new(),
+            hidden: 0,
+            hiding_ms: 0.0,
             joints,
             joint_rows: 1,
             cluster_textures,
@@ -690,6 +702,11 @@ impl Renderer {
         } else {
             frame
         };
+        // What the solid shapes cover, from each shape on its own (merged shapes are no longer
+        // convex), then which of the drawn ones it hides.
+        let started = bayleaf_core::time::Instant::now();
+        let cover = frame.hide_covered.then(|| self.occlusion.cover(frame));
+        let mut hiding = started.elapsed();
         let merged;
         let frame = match self.merger.merge(frame) {
             Some(made) => {
@@ -698,9 +715,15 @@ impl Renderer {
             }
             None => frame,
         };
+        let started = bayleaf_core::time::Instant::now();
+        let hidden: Vec<bool> = cover.map(|cover| frame.items.iter().map(|item| cover.hides(item)).collect()).unwrap_or_default();
+        hiding += started.elapsed();
+        self.hidden = hidden.iter().filter(|h| **h).count() as u32;
+        self.hiding_ms = hiding.as_secs_f32() * 1000.0;
         let layouts = Layouts { scene: &self.layout, globals: &self.globals_layout, light: &self.light_layout, samples: self.samples };
         for path in &mut self.paths {
             path.prepare(device, queue, &layouts, frame);
+            path.hide(&hidden);
         }
         let mut globals = globals_for(frame);
         for path in &self.paths {
@@ -859,6 +882,8 @@ impl Renderer {
             image_bytes,
             gpu_ms: timer.and_then(crate::timing::GpuTimer::last),
             gpu_timed: timer.is_some_and(crate::timing::GpuTimer::works),
+            hidden: self.hidden,
+            hiding_ms: self.hiding_ms,
         }
     }
 
@@ -882,6 +907,11 @@ impl Renderer {
         let needed = crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed);
         self.stream_images(device, queue, &needed);
         let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
+        // Merged meshes no item draws any more (their shapes moved, or see-through ones were joined
+        // in another order) are let go.
+        let merged: std::collections::HashSet<u64> =
+            frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| crate::merge::is_merged(*id)).collect();
+        self.meshes.models.retain(|id, _| !crate::merge::is_merged(*id) || merged.contains(id));
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
                 if self.textures.contains_key(&image.id) {

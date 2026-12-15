@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod asset_picker;
+mod bake_progress;
 mod behaviour_panel;
 pub mod brand;
 mod console;
@@ -196,6 +197,8 @@ pub struct Editor {
     pub(crate) gpu_samples: Option<Vec<u32>>,
     /// The export running in the background, from Export Game, and how the last one went.
     pub(crate) exports: export_progress::Exports,
+    /// Light baking in the background (Bake Light).
+    pub(crate) bakes: bake_progress::Bakes,
     /// The interface language setting (Window > Language).
     language: String,
     /// How the editor looks to the person using it (Project Settings > Preferences).
@@ -285,6 +288,7 @@ impl Default for Editor {
             modules_window: None,
             gpu_samples: None,
             exports: export_progress::Exports::default(),
+            bakes: bake_progress::Bakes::default(),
             language: "en".to_owned(),
             personalization: personalization::Personalization::default(),
             fonts_language: "en",
@@ -354,7 +358,12 @@ impl Editor {
                     theme::tag(ui, &crate::i18n::tf("Open to agents: {note}", &[("note", &note.to_string())]), t.accent, t.on_accent);
                 }
                 export_progress::status_indicator(self, ui);
-                ui.label(egui::RichText::new(&self.status).color(t.text_muted));
+                bake_progress::status_indicator(self, ui);
+                let status = ui.label(egui::RichText::new(&self.status).color(t.text_muted));
+                // How a bake went is read out, as it ends away from where the person works.
+                if self.bakes.said.as_ref() == Some(&self.status) {
+                    ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                }
             });
         });
         self.follow_prefab_levels();
@@ -400,6 +409,7 @@ impl Editor {
         }
         self.show_form(ui.ctx());
         export_progress::poll(self, ui.ctx());
+        bake_progress::poll(self, ui.ctx());
         export_window::show(self, ui.ctx());
         export_progress::toast(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
@@ -1383,6 +1393,11 @@ impl Editor {
 
     /// Runs a command and reports the outcome in the status bar. Returns the result on success.
     pub(crate) fn dispatch(&mut self, id: &str, params: &Value, merge_key: Option<&str>) -> Option<Value> {
+        // Light bakes on a thread of its own while the editor stays in use; it answers when done.
+        if id == "light.bake" && self.registry.get(id).is_some_and(|c| (c.enabled)(&self.session).is_ok()) {
+            bake_progress::start(self, params);
+            return None;
+        }
         let label = self.registry.get(id).map_or(id, |c| crate::i18n::tid(c.id, c.label)).trim_end_matches(['…', '.']);
         match self.registry.execute_merging(&mut self.session, id, params, merge_key) {
             Ok(result) => {

@@ -2144,3 +2144,107 @@ fn a_text_label_draws_its_letters_and_an_outline_widens_them() {
     assert!(outlined > 10, "an outline round them: {outlined} red pixels");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn shapes_behind_a_wall_are_left_out_and_the_picture_stays_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    // A floor, a wall across the middle, boxes of many colours behind it and two beside it.
+    let floor = mesh(&mut scene, "plane", [0.0, -1.0, 0.0]);
+    scene.set_component(floor, "transform", json!({"position": [0, -1, 0], "rotation": [0, 0, 0], "scale": [40, 1, 40]})).unwrap();
+    let wall = mesh(&mut scene, "cube", [0.0, 1.0, 0.0]);
+    scene.set_component(wall, "transform", json!({"position": [0, 1, 0], "rotation": [0, 20, 0], "scale": [8, 4, 0.5]})).unwrap();
+    for i in 0..12 {
+        let colour = [(i % 3) as f32 * 0.4 + 0.1, (i % 4) as f32 * 0.25, 0.9 - (i % 5) as f32 * 0.2, 1.0];
+        let at = [(i % 4) as f32 * 1.2 - 1.8, (i / 4) as f32 * 0.8, -2.0 - (i % 3) as f32];
+        object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": colour, "metallic": 0, "roughness": 0.5}), at, [0.0, i as f32 * 15.0, 0.0]);
+    }
+    mesh(&mut scene, "cube", [6.5, 0.0, -2.0]);
+    mesh(&mut scene, "sphere", [-6.5, 0.0, -2.0]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 160.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(1.0, 1.5, 9.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.5);
+    let render = |hide: bool| {
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.hide_covered = hide;
+        gpu.render_counted(&frame, 96, 64, 1).unwrap()
+    };
+    let (shown, all) = render(false);
+    let (hid, some) = render(true);
+    assert_eq!(all.hidden, 0, "with hiding off nothing is hidden");
+    assert!(some.hidden >= 8, "most boxes behind the wall are left out: {}", some.hidden);
+    assert!(some.triangles < all.triangles, "fewer triangles are drawn: {} against {}", some.triangles, all.triangles);
+    assert!(hid.pixels == shown.pixels, "and the picture is the same: nothing that shows was left out");
+}
+
+#[test]
+fn see_through_still_shapes_draw_merged_in_fewer_calls_and_look_the_same_from_any_side() {
+    let Some(gpu) = gpu() else { return };
+    let scene_with = |still: bool| {
+        let mut scene = Scene::new();
+        mesh(&mut scene, "cube", [11.5, -0.5, 0.0]);
+        for i in 0..6u8 {
+            let (x, z) = (10.0 + f32::from(i % 3) * 1.5, f32::from(i / 3) * 1.5 - 0.75);
+            let id = mesh(&mut scene, "cube", [x, 0.6, z]);
+            let value = json!({"model": "shapes/Cube.glb", "color": [0.3, 0.6, 1.0, 0.45], "metallic": 0, "roughness": 0.5, "still": still});
+            scene.set_component(id, "mesh", value).unwrap();
+        }
+        object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+        scene
+    };
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let mut apart_renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 96, 96);
+    let (merged_scene, apart_scene) = (scene_with(true), scene_with(false));
+    let mut bytes = Vec::new();
+    for eye in [Vec3::new(11.5, 4.0, 7.0), Vec3::new(11.5, 4.0, -7.0), Vec3::new(18.0, 3.0, 0.5), Vec3::new(11.5, 4.0, 7.0)] {
+        let camera = CameraView::look_at(eye, Vec3::new(11.5, 0.3, 0.0), 50.0, 1.0);
+        let draw = |renderer: &mut bayleaf_render::Renderer, scene: &Scene| {
+            renderer.render(&gpu.device, &gpu.queue, &target, &extract(scene, camera, OPTIONS));
+            (gpu.read_back(&target).unwrap(), renderer.stats())
+        };
+        let (apart, apart_stats) = draw(&mut apart_renderer, &apart_scene);
+        let (merged, merged_stats) = draw(&mut renderer, &merged_scene);
+        assert!(merged_stats.draw_calls < apart_stats.draw_calls, "merged in fewer calls from {eye}");
+        let differing = (0..96)
+            .flat_map(|y| (0..96).map(move |x| (x, y)))
+            .filter(|(x, y)| brightness(apart.pixel(*x, *y).unwrap()).abs_diff(brightness(merged.pixel(*x, *y).unwrap())) > 24)
+            .count();
+        assert!(differing < 96 * 96 / 100, "the same picture from {eye}: {differing} pixels differ");
+        bytes.push(merged_stats.mesh_bytes);
+    }
+    assert!(bytes[3] <= bytes[0], "meshes joined in another order are let go: {bytes:?}");
+}
+
+#[test]
+fn two_levels_of_detail_fading_into_each_other_leave_no_holes_between_them() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let id = mesh(&mut scene, "cube", [0.0; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(1.5, 1.5, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let whole = extract(&scene, camera, OPTIONS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let draw = |frame: &bayleaf_render::Frame| {
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        renderer.render(&gpu.device, &gpu.queue, &target, frame);
+        let image = gpu.read_back(&target).unwrap();
+        (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).map(|(x, y)| brightness(image.pixel(x, y).unwrap())).collect::<Vec<_>>()
+    };
+    // The same cube as both levels, 0.4 of the way through the switch.
+    let mut fading = whole.clone();
+    let cube = fading.items.iter().position(|i| i.object == id).unwrap();
+    let mut leaving = fading.items[cube].clone();
+    fading.items[cube].fade = Some(bayleaf_render::detail_fade(0.4, true));
+    leaving.fade = Some(bayleaf_render::detail_fade(0.4, false));
+    let mut alone = fading.clone();
+    fading.items.push(leaving);
+    let (before, during, half) = (draw(&whole), draw(&fading), draw(&alone.clone()));
+    let differing = before.iter().zip(&during).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    assert!(differing < 64 * 64 / 200, "together they draw the cube whole: {differing} pixels differ");
+    let lost = before.iter().zip(&half).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    assert!(lost > 64 * 64 / 20, "the level fading in alone leaves pixels out: {lost} differ");
+    alone.items[cube].fade = Some(bayleaf_render::detail_fade(0.4, false));
+    let other = draw(&alone);
+    let both_lost = half.iter().zip(&other).zip(&before).filter(|((a, b), c)| a.abs_diff(**c) > 12 && b.abs_diff(**c) > 12).count();
+    assert!(both_lost < 64 * 64 / 200, "a pixel one leaves out the other keeps: {both_lost} lost by both");
+}

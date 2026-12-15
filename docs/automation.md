@@ -224,7 +224,10 @@ points. `light.bake` (`{id?}`, while not playing) works it out on the CPU from t
 stands (its shapes, their colours, lights and sky) for the area on object `id`, or for every one,
 and writes each file: the one the area names, else `<scene> light.bbake` beside the saved scene,
 which the area then names as an undo step. It returns `{baked: [{id, path, points, seconds}]}`;
-files outside the write roots are refused before any work. A `.bbake` file is JSON:
+files outside the write roots are refused before any work. Light bounced off a shape with an image
+takes the image's colour where the ray met it. In the editor the command runs on a thread of its
+own, with its progress in the status bar and Cancel Bake; cancelled, the areas it finished keep
+their new light and the others the light they had. A `.bbake` file is JSON:
 `{format: "bayleaf.bakedLight", version: 1, baked: {counts: [x, y, z], light}}`, twelve numbers a
 point (x fastest), red's four, then green's, then blue's: constant, up, ahead, right, the light a
 matte surface there gives back facing each way, over pi. Bake again after moving shapes or lights.
@@ -401,11 +404,19 @@ and says so: in `scene.render`'s `warnings`, in play's problems for a Collider s
 the Inspector. A model that cannot be read otherwise draws a cube, as before.
 
 A Mesh's `still` (scene format 48) says it never moves: the renderer joins the still shapes that
-look the same (no `material`, the same colour, metallic, roughness and the model's own look) within
-one 32-unit cell of the world into one mesh and draws them in one call. The merged mesh is made
-again only when one of its shapes moves or changes. Selected shapes, models with levels of detail,
-morphs or a skeleton, and see-through shapes draw on their own. Picking and the frame's objects are
-unchanged.
+look the same (the same material graph or none, the same colour, metallic, roughness and the
+model's own look) within one 32-unit cell of the world into one mesh and draws them in one call.
+The merged mesh is made again only when one of its shapes moves or changes. See-through shapes merge
+with each other, farthest from the camera first, made again when the camera's move changes that
+order. Selected shapes and models with levels of detail, morphs or a skeleton draw on their own.
+Picking and the frame's objects are unchanged.
+
+Shapes covered by others are left out of the camera's view (they still cast shadows): each frame
+the largest solid, closed and convex shapes in view, as their model's triangles say (up to 32),
+cover a 128 by 72 picture of the screen, and a shape whose box is behind that picture wherever it
+shows is not drawn. `settings.graphics.hideCovered` (true unless set; written to the project only
+when false) turns it off for the editor's views, `scene.render` and the exported game, and
+`profile.frames` gives `hidden`, how many were left out.
 
 A Particle Emitter component (`particleEmitter`, scene format 19) starts particles while the game
 plays: its cycle (`playing`, `looping`, `duration`, `rate`, `burst`, `maxParticles`), where they start
@@ -481,7 +492,7 @@ when physics starts (also for `physics.raycast` outside play), at most 50 000 in
 The profiler records while asked: `profile.start` and `profile.stop`, `profile.clear`, and
 `profile.frames` (`{last?}`) returning each play step's milliseconds by part (`scripts` with
 `byScript`, slowest first, `physics`, `streaming`, `sound`, `particles`), what the Game view or the
-player drew (`extract`, `draw`, `drawCalls`, `triangles`, `meshBytes`, `imageBytes`), and the
+player drew (`extract`, `draw`, `drawCalls`, `triangles`, `meshBytes`, `imageBytes`, `hidden`), and the
 average. It keeps the last 3000 frames. The player's `--profile <file>` records and writes them
 when the game closes. `gpu` is the GPU's own time for a frame, measured with timestamp queries a frame
 or two behind; `gpuMeasured` is false where the graphics device gives none (some drivers offer
@@ -511,8 +522,9 @@ sharp when drawn larger, for pixel art. A glTF model whose nodes are named for l
 detail (`Rock_LOD0`, `Rock_LOD1`, …; a node without such a name is in every level) draws a simpler
 level when it covers less of the screen's height than `detailSize` (0.4 unless given), and each
 further level below half the size of the one before; placed as objects, a node's simpler levels come
-with its object instead of being objects of their own. A model with animations or skins draws its
-full level and says so. A data image is read as stored numbers, not as
+with its object instead of being objects of their own; animated and skinned models have levels
+too, posed alike. Over the last fifth of a level's sizes the fuller level before it still draws,
+the two dithered into each other, so the switch is not seen. A data image is read as stored numbers, not as
 sRGB colour (a model's normal and metallic-roughness images always are). BC1 and BC3 keep the image in
 4 x 4 blocks on the GPU (half a byte or a byte a pixel) where the device reads them, else as it is;
 they need sides in multiples of 4, which the command checks. A streamed sound is read from its file as

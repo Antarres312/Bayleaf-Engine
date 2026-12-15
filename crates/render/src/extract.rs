@@ -436,7 +436,8 @@ pub struct DrawItem {
     /// What a model's own material adds; [`Look::PLAIN`] for everything else.
     pub look: Look,
     /// From how far from the eye it starts to fade, and where it is gone (dithered away, so it
-    /// stays opaque); `None` never fades.
+    /// stays opaque); `None` never fades. A second number below 0 is a level of detail fading
+    /// in or out instead (see [`detail_fade`]).
     pub fade: Option<[f32; 2]>,
     /// A glyph of text in the world (a Text Label's): drawn by the text path from its font's atlas
     /// in texture slot 0; `None` for everything else.
@@ -776,6 +777,9 @@ pub struct Frame {
     /// Objects whose shapes never move, with their places in the world: the renderer draws them
     /// merged (see [`crate::merge`]).
     pub still: std::collections::HashMap<StableId, DMat4>,
+    /// Leaves out the shapes hidden behind others (see [`crate::occlusion`]): Hide Covered Shapes in
+    /// Project Settings > Graphics, on unless turned off.
+    pub hide_covered: bool,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -1098,8 +1102,14 @@ fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn Ass
 /// `model`, or the simpler level of it (see [`bayleaf_assets::detail`]) its share of the screen's
 /// height calls for, placed by `world` (relative to `camera`).
 pub fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
+    at_detail_fading(model, world, camera).0
+}
+
+/// Like [`at_detail`], with the fuller level it is switching from while that fades out (see
+/// [`bayleaf_assets::detail::fading`]) and how far the switch has come.
+pub fn at_detail_fading(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> (Arc<MeshData>, Option<(Arc<MeshData>, f32)>) {
     if model.levels.is_empty() {
-        return model;
+        return (model, None);
     }
     let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
     let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
@@ -1108,10 +1118,42 @@ pub fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<
     // Through a lens it shrinks with distance; seen straight on (orthographic) it does not.
     let size =
         if camera.proj.w_axis.w == 0.0 { radius * focal / world.transform_point3((lo + hi) * 0.5).distance(camera.position).max(1e-4) } else { radius * focal };
-    match bayleaf_assets::detail::level_for(size, model.detail_size, model.levels.len() + 1) {
-        0 => model,
-        level => model.levels[level - 1].clone(),
+    let count = model.levels.len() + 1;
+    let level = bayleaf_assets::detail::level_for(size, model.detail_size, count);
+    let at = |level: usize| if level == 0 { Arc::clone(&model) } else { Arc::clone(&model.levels[level - 1]) };
+    let leaving = bayleaf_assets::detail::fading(size, model.detail_size, count).map(|done| (at(level - 1), done));
+    (at(level), leaving)
+}
+
+/// An item's [`DrawItem::fade`] while its level of detail fades in, `done` of the way, as the
+/// fuller level it replaces fades out: each keeps the pixels the other leaves out.
+pub fn detail_fade(done: f32, coming: bool) -> [f32; 2] {
+    [done, if coming { -2.0 } else { -1.0 }]
+}
+
+/// A level of detail to draw (no model for a basic shape), with its [`DrawItem::fade`].
+type DetailLevel = (Option<Arc<MeshData>>, Option<[f32; 2]>);
+
+/// The levels of detail of `model` to draw, placed by `world`, each with its [`DrawItem::fade`]:
+/// the one `camera` sees it at, and just past a switch the fuller one fading out.
+fn detail_levels(model: Option<Arc<MeshData>>, world: Mat4, camera: &CameraView) -> Vec<DetailLevel> {
+    let Some(model) = model else { return vec![(None, None)] };
+    match at_detail_fading(model, world, camera) {
+        (model, None) => vec![(Some(model), None)],
+        (model, Some((fuller, done))) => vec![(Some(model), Some(detail_fade(done, true))), (Some(fuller), Some(detail_fade(done, false)))],
     }
+}
+
+/// Smooth or flat as `mesh` asks: `model`, or the shape standing in for it, with its normals made
+/// again; as made, `model` itself.
+fn shaded_as(mesh: &Mesh, model: Option<Arc<MeshData>>, assets: &mut dyn AssetSource) -> Option<Arc<MeshData>> {
+    let normals = match mesh.shading {
+        Shading::AsMade => return model,
+        Shading::Smooth => Normals::Smooth,
+        Shading::Flat => Normals::Flat,
+    };
+    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.stand_in()));
+    Some(assets.shaded(&made, normals))
 }
 
 /// Collects the draw items and lights of `scene` as seen by `camera`, without the files it names.
@@ -1187,40 +1229,35 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             if merges(mesh, model.as_ref()) {
                 still.insert(id, scene_world);
             }
-            // Far away, a simpler level of the model.
-            let model = model.map(|model| at_detail(model, world, &camera));
-            // Smooth or flat: the model, or the shape standing in for it, with its normals made again.
-            let model = match mesh.shading {
-                Shading::AsMade => model,
-                Shading::Smooth | Shading::Flat => {
-                    let normals = if mesh.shading == Shading::Smooth { Normals::Smooth } else { Normals::Flat };
-                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.stand_in()));
-                    Some(assets.shaded(&made, normals))
-                }
-            };
-            let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
-            let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
-            let item = DrawItem {
-                object: id,
-                shape: mesh.stand_in(),
-                model: world,
-                color: Vec4::from(mesh.color),
-                metallic: mesh.metallic,
-                roughness: mesh.roughness,
-                unlit: false,
-                textures: material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default(),
-                material,
-                mesh: model.clone(),
-                part: None,
-                additive: false,
-                look: Look::PLAIN,
-                uv_rect: WHOLE_IMAGE,
-                skin,
-                sprite: None,
-                fade: None,
-                text: None,
-            };
-            push_parts(&mut items, item, model.as_ref());
+            // Far away, a simpler level of the model; just past a switch, the fuller one too, the
+            // two dithered so each shows where the other does not.
+            let textures: Vec<_> = material.as_ref().map(|m| m.textures.iter().map(|path| assets.image(path)).collect()).unwrap_or_default();
+            for (model, fade) in detail_levels(model, world, &camera) {
+                let model = shaded_as(mesh, model, assets);
+                let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
+                let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
+                let item = DrawItem {
+                    object: id,
+                    shape: mesh.stand_in(),
+                    model: world,
+                    color: Vec4::from(mesh.color),
+                    metallic: mesh.metallic,
+                    roughness: mesh.roughness,
+                    unlit: false,
+                    textures: textures.clone(),
+                    material: material.clone(),
+                    mesh: model.clone(),
+                    part: None,
+                    additive: false,
+                    look: Look::PLAIN,
+                    uv_rect: WHOLE_IMAGE,
+                    skin,
+                    sprite: None,
+                    fade,
+                    text: None,
+                };
+                push_parts(&mut items, item, model.as_ref());
+            }
         }
         if let Some(sprite) = scene.get::<Sprite>(id) {
             let model = world * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.0));
@@ -1411,6 +1448,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         baked_light,
         particle_systems: Vec::new(),
         still,
+        hide_covered: true,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1494,6 +1532,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         baked_light: None,
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
+        hide_covered: true,
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,

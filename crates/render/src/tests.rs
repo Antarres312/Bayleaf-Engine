@@ -624,6 +624,34 @@ fn a_model_far_away_or_small_on_screen_draws_a_simpler_level() {
 }
 
 #[test]
+fn just_past_a_switch_the_fuller_level_fades_out_where_the_simpler_one_fades_in() {
+    let mut rocks = Rocks::new();
+    let mut scene = Scene::new();
+    let id = object(&mut scene, "mesh", json!({"model": "rock.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [0.0; 3], [0.0; 3]);
+    let (full, simpler) = (rocks.0.id, rocks.0.levels[0].id);
+    let drawn = |rocks: &mut Rocks, distance: f32| {
+        let camera = CameraView::look_at(Vec3::new(0.0, 0.0, distance), Vec3::ZERO, 60.0, 1.0);
+        let frame = crate::extract_with(&scene, camera, OPTIONS, rocks);
+        frame.items.iter().filter(|i| i.object == id).map(|i| (i.mesh.as_ref().unwrap().id, i.fade)).collect::<Vec<_>>()
+    };
+    // Walk the camera away until the simpler level first shows.
+    let mut distance = 1.0;
+    while !drawn(&mut rocks, distance).iter().any(|(mesh, _)| *mesh == simpler) {
+        distance *= 1.01;
+        assert!(distance < 1000.0, "the rock never gets simpler");
+    }
+    let both = drawn(&mut rocks, distance);
+    assert_eq!(both.iter().map(|(mesh, _)| *mesh).collect::<Vec<_>>(), [simpler, full], "both levels, the one switched to first: {both:?}");
+    let ([done, coming], [same, leaving]) = (both[0].1.unwrap(), both[1].1.unwrap());
+    assert!(coming < 0.0 && leaving < 0.0 && coming != leaving, "one fades in and the other out: {both:?}");
+    assert!(done == same && done < 0.5, "at the same point, just begun: {both:?}");
+    // Further away the switch is further along, and then done.
+    let further = drawn(&mut rocks, distance * 1.1);
+    assert!(further.len() == 2 && further[0].1.unwrap()[0] > done, "further along: {further:?}");
+    assert_eq!(drawn(&mut rocks, distance * 1.5), [(simpler, None)], "the switch is done");
+}
+
+#[test]
 fn a_sprite_with_a_region_shows_only_that_part_of_its_image() {
     let mut scene = Scene::new();
     let whole = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "image": "a.png"}), [0.0; 3], [0.0; 3]);

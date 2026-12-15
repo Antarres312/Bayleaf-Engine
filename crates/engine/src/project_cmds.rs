@@ -199,6 +199,15 @@ pub struct GraphicsSettings {
     /// `true` (4) or `false` (1).
     #[serde(default = "default_samples", deserialize_with = "samples_or_switch")]
     pub multisampling: u32,
+    /// Hide Covered Shapes: shapes hidden behind large solid ones are left out of the picture (they
+    /// still cast shadows); on unless turned off. Written only when off, so projects that keep it on
+    /// read in earlier versions.
+    #[serde(default = "yes", skip_serializing_if = "is_on")]
+    pub hide_covered: bool,
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 fn default_samples() -> u32 {
@@ -293,6 +302,7 @@ impl Default for GraphicsSettings {
             shadow_lights: shadows.lights,
             effects: EffectsAllowed::default(),
             multisampling: bayleaf_render::DEFAULT_SAMPLES,
+            hide_covered: true,
         }
     }
 }
