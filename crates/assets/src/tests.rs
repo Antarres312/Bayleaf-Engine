@@ -594,3 +594,30 @@ fn nodes_named_for_levels_of_detail_give_a_model_simpler_copies_and_are_not_obje
     assert!(animated.warnings.iter().any(|w| w.contains("levels of detail")), "{:?}", animated.warnings);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A picture with a stand-in (in the language the game plays in) loads as the stand-in, and one
+/// already in the cache follows when the stand-in comes or goes, even when both files have the
+/// same time.
+#[test]
+fn a_picture_with_a_stand_in_loads_as_it_and_the_cache_follows_a_change() {
+    use super::AssetCache;
+    let dir = temp_dir("stand-in");
+    let (title, polish) = (dir.join("title.png"), dir.join("title.pl.png"));
+    std::fs::write(&title, png_bytes()).unwrap();
+    std::fs::write(&polish, super::encode_png(1, 1, &[0, 255, 0, 255]).unwrap()).unwrap();
+    let same = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for file in [&title, &polish] {
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(same).unwrap();
+    }
+    let mut cache = AssetCache::new();
+    let english = cache.image(&title).unwrap();
+    assert_eq!(english.width, 2);
+    bayleaf_core::files::set_stand_ins(&dir, [(title.clone(), polish.clone())].into_iter().collect());
+    let shown = cache.image(&title).unwrap();
+    assert_eq!((shown.width, &shown.rgba[..]), (1, &[0, 255, 0, 255][..]), "the stand-in's pixels");
+    assert_ne!(shown.id, english.id, "a picture of its own, so what drew the other one draws it anew");
+    assert_eq!(load_image(&title).unwrap().width, 1, "loading it outright reads the stand-in too");
+    bayleaf_core::files::set_stand_ins(&dir, std::collections::BTreeMap::new());
+    assert_eq!(cache.image(&title).unwrap().width, 2, "back to the file itself");
+    std::fs::remove_dir_all(&dir).ok();
+}

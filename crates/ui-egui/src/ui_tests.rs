@@ -8233,3 +8233,44 @@ fn the_interface_panel_adds_on_screen_controls_and_says_when_they_show() {
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The Game Text panel's pictures and sounds per language: a picture is added and given a Polish
+/// stand-in by choosing among the project's pictures, a stand-in that is not there says so in
+/// words, and Remove takes the stand-ins away.
+#[test]
+fn the_game_text_panel_gives_a_picture_a_stand_in_per_language() {
+    let mut harness = harness();
+    let (dir, _) = game_text(&mut harness, "game-text-files", &["pl"], &[("menu.start", "en", "Start")]);
+    let png = |width| bayleaf_render::assets::encode_png(width, 1, &vec![90; width as usize * 4]).unwrap();
+    std::fs::write(dir.join("sign.png"), png(2)).unwrap();
+    std::fs::write(dir.join("sign-pl.png"), png(1)).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    let files = |harness: &Harness<'static, Editor>| bayleaf_engine::project_cmds::settings_of(&harness.state().session).text.files;
+
+    harness.get_by_label("Add File: a picture or sound of the project").click();
+    harness.run_steps(2);
+    harness.get_by_label("Search the project").type_text("sign.png");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(files(&harness).contains_key("sign.png"), "{}", harness.state().status);
+
+    harness.get_by_label("sign.png in pl").click();
+    harness.run_steps(2);
+    harness.get_by_label("Search the project").type_text("sign-pl");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(files(&harness)["sign.png"].get("pl").map(String::as_str), Some("sign-pl.png"), "{}", harness.state().status);
+
+    harness.state_mut().dispatch("text.file.set", &json!({ "file": "sign.png", "language": "en", "standIn": "gone.png" }), None);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("sign.png in en, not there").is_some(), "a stand-in that is not there says so");
+    harness.check_accessibility();
+
+    harness.get_by_label("Remove the stand-ins of sign.png").click();
+    harness.run_steps(3);
+    assert!(files(&harness).is_empty(), "{}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}

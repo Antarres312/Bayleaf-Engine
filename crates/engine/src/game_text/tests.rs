@@ -391,3 +391,41 @@ fn the_language_menu_lists_the_languages_and_a_press_plays_in_one() {
     assert_eq!(crate::game_text::starting_language(&session).0, "pl", "and the choice is kept for the next play");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An element bound to a counted text and a game value (`text:<key>#<value>`) shows the form the
+/// language uses for the value's number, and follows when the value or the language changes.
+#[test]
+fn an_element_bound_to_a_counted_text_follows_its_value_and_the_language() {
+    let (registry, mut session, dir) = project("counted-bind");
+    set_languages(&registry, &mut session, &["en", "pl"], "en").unwrap();
+    crate::game_text::write_language(&session, "en").unwrap();
+    let path = new_table(&registry, &mut session, &dir);
+    let table = json!({"texts": {"coins.one": {"en": "{count} coin of {total}", "pl": "{count} moneta z {total}"},
+        "coins.other": {"en": "{count} coins of {total}"}, "coins.few": {"pl": "{count} monety z {total}"}, "coins.many": {"pl": "{count} monet z {total}"}}});
+    registry.execute(&mut session, "text.table.set", &json!({"path": path, "table": table})).unwrap();
+    let mut layout = bayleaf_interface::Layout::starter();
+    layout.root.children[0].bind = "text:coins#coins".to_owned();
+    std::fs::write(dir.join("text/hud.bui"), layout.to_text()).unwrap();
+    let id = registry.execute(&mut session, "scene.object.create", &json!({"name": "Hud"})).unwrap()["id"].as_str().unwrap().to_owned();
+    registry.execute(&mut session, "scene.component.add", &json!({"id": id, "component": "interface"})).unwrap();
+    let interface = json!({"layout": "text/hud.bui", "visible": true, "order": 0});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "interface", "value": interface})).unwrap();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "game.state.set", &json!({"name": "total", "value": 9})).unwrap();
+    let shown = |session: &mut Session| {
+        let state = registry.execute(session, "play.ui.state", &json!({"id": id})).unwrap();
+        state["elements"].as_array().unwrap().iter().find(|e| e["name"] == "Title").unwrap()["text"].clone()
+    };
+    assert_eq!(shown(&mut session), "0 coins of 9", "a value not set yet counts as 0");
+    registry.execute(&mut session, "game.state.set", &json!({"name": "coins", "value": 1})).unwrap();
+    assert_eq!(shown(&mut session), "1 coin of 9", "the value picks the form");
+    registry.execute(&mut session, "play.language.set", &json!({"language": "pl"})).unwrap();
+    assert_eq!(shown(&mut session), "1 moneta z 9", "and the language");
+    for (coins, text) in [(3, "3 monety z 9"), (5, "5 monet z 9")] {
+        registry.execute(&mut session, "game.state.set", &json!({"name": "coins", "value": coins})).unwrap();
+        assert_eq!(shown(&mut session), text);
+    }
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}

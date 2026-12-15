@@ -415,8 +415,11 @@ impl Audio {
         self.output.is_some()
     }
 
-    /// The clip in the file at `path`, read and decoded the first time.
+    /// The clip in the file at `path`, read and decoded the first time. A file with a stand-in (a
+    /// sound in the language the game plays in, `bayleaf_core::files::stand_in`) plays the
+    /// stand-in, from the time it is given; sounds already playing go on as they are.
     pub fn clip(&mut self, path: &Path) -> Result<Arc<Clip>, String> {
+        let path = &*bayleaf_core::files::stand_in(path);
         if let Some(clip) = self.clips.get(path) {
             return Ok(Arc::clone(clip));
         }
@@ -436,11 +439,13 @@ impl Audio {
 
     /// The sound in the file at `path`: decoded whole the first time, or, with `stream`, checked
     /// once and read from the file each time it plays. A browser has no threads to read a file as it
-    /// plays, so there every sound is loaded whole.
+    /// plays, so there every sound is loaded whole. A file with a stand-in plays the stand-in, as
+    /// [`clip`](Self::clip) does.
     pub fn sound(&mut self, path: &Path, stream: bool) -> Result<Sound, String> {
         if !stream || cfg!(target_arch = "wasm32") {
             return self.clip(path).map(Sound::Loaded);
         }
+        let path = &*bayleaf_core::files::stand_in(path);
         if let Some(file) = self.streams.get(path) {
             return Ok(Sound::Streamed(Arc::clone(file)));
         }

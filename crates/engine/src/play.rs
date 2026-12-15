@@ -388,6 +388,8 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     // cannot be read is reported, and play runs without it.
     let models = collider_models(session);
     let (mut host, input_assets, input_problems) = fresh_host(session, p.scripts, &models);
+    // Pictures and sounds in the language play starts in, before anything is loaded.
+    crate::language_files::follow(session, &host.game_text().language());
     // Saved values from earlier plays, before any script starts.
     let (saved_on_disk, saved_problem) = match crate::saved::read_saved(session) {
         Ok(values) => (Some(values), None),
@@ -920,6 +922,8 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
     keep_saved(session);
     let play = session.play.take().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
+    // The editor shows each file itself again.
+    crate::language_files::forget(session);
     // Fingers down now are no one's in the next play.
     session.touch_events.clear();
     session.touch_down.clear();
