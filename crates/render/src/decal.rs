@@ -111,6 +111,7 @@ pub fn items(decals: &[Placed<'_>], items: &[DrawItem], worlds: &HashMap<StableI
             skin: None,
             sprite: None,
             fade: None,
+            text: None,
         });
     }
     out
@@ -118,7 +119,7 @@ pub fn items(decals: &[Placed<'_>], items: &[DrawItem], worlds: &HashMap<StableI
 
 /// Whether a decal lies on `item`: a still, solid 3D shape.
 fn receives(item: &DrawItem) -> bool {
-    item.sprite.is_none() && item.skin.is_none() && !item.additive && !item.is_transparent()
+    item.sprite.is_none() && item.text.is_none() && item.skin.is_none() && !item.additive && !item.is_transparent()
 }
 
 /// Whether `mesh`'s bounds, placed by `relative`, meet the box of half-size `half` about the origin.
@@ -281,6 +282,7 @@ mod tests {
             skin: None,
             sprite: None,
             fade: None,
+            text: None,
         };
         let pitch = if turned_down { -std::f64::consts::FRAC_PI_2 } else { std::f64::consts::FRAC_PI_2 };
         let decal = DMat4::from_rotation_translation(bayleaf_core::math::DQuat::from_rotation_x(pitch), decal_at.into());

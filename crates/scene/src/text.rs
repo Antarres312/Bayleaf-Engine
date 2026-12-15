@@ -361,6 +361,19 @@ impl GameTexts {
         clashes
     }
 
+    /// Every text written in `language`, one after another: the letters the language's font needs.
+    pub fn written_in(&self, language: &str) -> String {
+        let mut keys: Vec<&String> = self.texts.keys().collect();
+        keys.sort();
+        let mut all = String::new();
+        for texts in keys.into_iter().filter_map(|k| self.texts.get(k)) {
+            if let Some((_, text)) = texts.iter().find(|(code, _)| code.eq_ignore_ascii_case(language)) {
+                all.push_str(text);
+            }
+        }
+        all
+    }
+
     /// How many keys there are.
     pub fn len(&self) -> usize {
         self.texts.len()

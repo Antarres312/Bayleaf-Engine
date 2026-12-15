@@ -235,6 +235,7 @@ impl DrawCache {
                 skin: None,
                 sprite: None,
                 fade: None,
+                text: None,
             });
         }
     }
@@ -349,6 +350,7 @@ impl DrawCache {
                 skin: None,
                 sprite: None,
                 fade: Some(settings.fade),
+                text: None,
             };
             bayleaf_render::push_parts(items, item, mesh.as_ref());
             true
@@ -443,6 +445,7 @@ fn card(
         skin: None,
         sprite: None,
         fade: Some(settings.fade),
+        text: None,
     }
 }
 

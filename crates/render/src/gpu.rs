@@ -175,7 +175,9 @@ impl InstanceRaw {
         let wind = look.wind.max(0.0);
         // A sprite cut in nine has no material of its own: its glow and look carry the cut (its
         // borders, then its pixels per unit and whether it repeats).
+        // A glyph of text carries its outline and how its atlas reads instead.
         let (glow, look) = match item.sprite.and_then(|s| s.slices) {
+            _ if item.text.is_some() => item.text.map(|t| t.raw()).unwrap_or_default(),
             Some(s) => ([s.left, s.right, s.top, s.bottom], [s.pixels_per_unit, f32::from(u8::from(s.tile)), 0.0, 0.0]),
             None => (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides]),
         };
@@ -594,7 +596,9 @@ impl Renderer {
         let post = crate::post::Post::new(device, &globals_layout, with_common(include_str!("shaders/post.wgsl")), samples);
         let layouts = Layouts { scene: &layout, globals: &globals_layout, light: &light_layout, samples };
         let makers = paths.to_vec();
-        let paths: Vec<Box<dyn DrawPath>> = makers.iter().map(|make| make(device, &layouts)).collect();
+        // Text in the world draws with every renderer, after the paths it is given.
+        let paths: Vec<Box<dyn DrawPath>> =
+            makers.iter().map(|make| make(device, &layouts)).chain(std::iter::once(crate::text::path(device, &layouts))).collect();
 
         let shapes = Shape::ALL
             .iter()

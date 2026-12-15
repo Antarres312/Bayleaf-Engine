@@ -385,6 +385,7 @@ mod imp {
                     skin: None,
                     sprite: None,
                     fade: None,
+                    text: None,
                 };
                 bayleaf_render::push_parts(items, item, detail.as_ref());
             }

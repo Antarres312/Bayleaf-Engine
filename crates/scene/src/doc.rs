@@ -46,9 +46,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// version 67 sound groups and areas: the group an Audio Source plays into (`audioSource.group`,
 /// Effects in older scenes) and the Sound Area (`soundArea`); version 68 not used; version 69
 /// prefab variants: a prefab file (`.bprefab`, written in this format) may name the `base` it is
-/// made from and keep only its `changes` instead of `objects`.
+/// made from and keep only its `changes` instead of `objects`; version 70 text in the world: the
+/// Text Label (`textLabel`).
 /// Older files still load.
-pub const VERSION: u32 = 69;
+pub const VERSION: u32 = 70;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

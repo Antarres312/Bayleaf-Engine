@@ -727,6 +727,114 @@ impl SceneComponent for Sprite {
     }
 }
 
+/// Text standing in the world (version 70), for 2D and 3D scenes: a sign's words, a name over a
+/// character, a score that floats up. It draws from its font's atlas, sharp at any size, in the
+/// object's XY plane, the text block's middle on the object (its left or right edge, aligned so).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextLabel {
+    /// The words shown; `{name}` is filled in from the game's values while it plays, as in
+    /// interfaces. A line break starts a new line.
+    #[serde(default)]
+    pub text: String,
+    /// A game text key (`sign.welcome`): its text in the language the game plays in is shown
+    /// instead of `text`. Empty: `text`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// A font file of the project (`.ttf`, `.otf`). Empty: the game's font for the language
+    /// (Project Settings > Game Text), else the built-in face.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// The height of an em, in scene units.
+    pub size: f32,
+    /// Linear RGBA, each 0 to 1.
+    pub color: [f32; 4],
+    /// How far the outline reaches out from the letters, as a share of the size (0 to 0.1); 0 for none.
+    #[serde(default)]
+    pub outline: f32,
+    /// The outline's colour, linear RGBA.
+    #[serde(default = "black")]
+    pub outline_color: [f32; 4],
+    /// Where lines line up: `left`, `center` or `right`.
+    #[serde(default)]
+    pub align: LabelAlign,
+    /// Lines break at spaces before growing wider than this, in scene units; 0 never.
+    #[serde(default)]
+    pub wrap: f32,
+    /// Turns to face the camera, as a sign held up to it; else stays in the object's XY plane.
+    #[serde(default)]
+    pub face_camera: bool,
+}
+
+fn black() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+impl Default for TextLabel {
+    fn default() -> Self {
+        Self {
+            text: "Text".to_owned(),
+            key: String::new(),
+            font: String::new(),
+            size: 1.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            outline: 0.0,
+            outline_color: black(),
+            align: LabelAlign::Center,
+            wrap: 0.0,
+            face_camera: false,
+        }
+    }
+}
+
+/// Where a Text Label's lines line up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Longest text of a Text Label, in bytes.
+pub const MAX_LABEL_TEXT: usize = 4096;
+/// Largest share of the size a Text Label's outline reaches.
+pub const MAX_LABEL_OUTLINE: f32 = 0.1;
+
+impl SceneComponent for TextLabel {
+    const NAME: &'static str = "textLabel";
+    const LABEL: &'static str = "Text Label";
+    const MENU: &'static str = "Rendering/Text Label";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        unit_range("color", &self.color)?;
+        unit_range("outlineColor", &self.outline_color)?;
+        file_field("font", &self.font, &["ttf", "otf"])?;
+        if self.text.len() > MAX_LABEL_TEXT {
+            return Err(format!("text is at most {MAX_LABEL_TEXT} bytes"));
+        }
+        if !(self.key.is_empty() || crate::text::valid_key(&self.key)) {
+            return Err(format!("{:?} is not a game text key: ASCII letters, digits, ., _, - and /", self.key));
+        }
+        if !(self.size.is_finite() && self.size > 0.0 && self.size <= 10_000.0) {
+            return Err("size must be more than 0 and at most 10000".to_owned());
+        }
+        if !(self.outline.is_finite() && (0.0..=MAX_LABEL_OUTLINE).contains(&self.outline)) {
+            return Err(format!("outline must be from 0 to {MAX_LABEL_OUTLINE}"));
+        }
+        if !(self.wrap.is_finite() && (0.0..=1_000_000.0).contains(&self.wrap)) {
+            return Err("wrap must be from 0 (never) to 1000000".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "align" { &["left", "center", "right"] } else { &[] }
+    }
+}
+
 /// How a Light 2D shines on the XY plane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 69,
+  "version": 70,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -274,6 +274,28 @@
           "sheet": "tiles/hero.btileset",
           "speed": 1.5,
           "states": "hero.banim"
+        },
+        "textLabel": {
+          "align": "left",
+          "color": [
+            1.0,
+            0.8999999761581421,
+            0.20000000298023224,
+            1.0
+          ],
+          "faceCamera": true,
+          "font": "fonts/Title.ttf",
+          "key": "hud.score",
+          "outline": 0.05000000074505806,
+          "outlineColor": [
+            0.0,
+            0.0,
+            0.0,
+            0.800000011920929
+          ],
+          "size": 0.5,
+          "text": "Score: {score}",
+          "wrap": 4.0
         },
         "tileMap": {
           "cellSize": [

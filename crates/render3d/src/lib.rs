@@ -229,7 +229,7 @@ impl DrawPath for Path3d {
             self.shadow_size = settings.resolution;
         }
         // Sprites' materials are the 2D path's.
-        for material in frame.items.iter().filter(|i| i.sprite.is_none()).filter_map(|i| i.material.as_deref()) {
+        for material in frame.items.iter().filter(|i| i.sprite.is_none() && i.text.is_none()).filter_map(|i| i.material.as_deref()) {
             self.prepare_material(device, material);
         }
         self.settle_checks();
@@ -278,7 +278,7 @@ impl DrawPath for Path3d {
     /// while a light casts shadows, the rest (which only cast shadows); transparent ones the camera
     /// sees, back to front.
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
-        let shapes = || frame.items.iter().filter(|i| i.sprite.is_none());
+        let shapes = || frame.items.iter().filter(|i| i.sprite.is_none() && i.text.is_none());
         let view_proj = frame.camera.view_proj();
         match stage {
             Stage::Opaque => {
