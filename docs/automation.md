@@ -699,7 +699,7 @@ Behaviour trees (`docs/graphs.md`) are `.bbehaviour` graphs edited with the `gra
 Tree component (`behaviourTree`, scene format 50: `{tree, rate}`; rate 0 to 240 times a second, 0
 every step). In play mode `behaviour.get` (`{id?}`) gives what an object's tree does: each node it
 reached by its graph id with its last result and whether it runs now, and its values (without `id`,
-every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value, refused when
+every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value (a list as an array, a map as an object of values by key), refused when
 the tree has none of that name or the value does not fit its type, and `behaviour.finish` (`{id,
 succeeded}`) finishes the Run Function task waiting for a script.
 

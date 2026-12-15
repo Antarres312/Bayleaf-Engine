@@ -134,7 +134,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.variable.add",
             "Add Variable",
-            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector or object",
+            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
             Mutates::Graph,
             variable_add,
         ),
@@ -216,11 +216,16 @@ fn is_behaviour(catalog: &Catalog) -> bool {
 }
 
 /// A tree value holds one number, whole number, true/false, vector, object, text or file, or a
-/// list of them.
-fn check_tree_value(ty: bayleaf_graph::VariableType, shape: Option<bayleaf_graph::Shape>) -> Result<(), CommandError> {
-    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !bayleaf_behaviour::catalog::VALUE_SHAPES.contains(&s)) {
+/// list of them, or a map of them by text.
+fn check_tree_value(
+    ty: bayleaf_graph::VariableType,
+    shape: Option<bayleaf_graph::Shape>,
+    key: Option<bayleaf_graph::VariableType>,
+) -> Result<(), CommandError> {
+    let by_other = shape == Some(bayleaf_graph::Shape::Map) && key.is_some_and(|k| k != bayleaf_graph::VariableType::Text);
+    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !bayleaf_behaviour::catalog::VALUE_SHAPES.contains(&s)) || by_other {
         return Err(CommandError::Said(crate::msg!(
-            "a tree value holds one number, whole number, true/false, vector, object, text or file, or a list of them"
+            "a tree value holds one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text"
         )));
     }
     Ok(())
@@ -228,13 +233,21 @@ fn check_tree_value(ty: bayleaf_graph::VariableType, shape: Option<bayleaf_graph
 
 /// The behaviour tree node kinds that name a tree value by their `name` setting.
 fn tree_value_kinds() -> Vec<&'static str> {
-    bayleaf_behaviour::catalog::VALUE_KINDS.into_iter().chain(bayleaf_behaviour::catalog::LIST_KINDS).collect()
+    let catalog = &bayleaf_behaviour::catalog::VALUE_KINDS;
+    catalog.iter().chain(&bayleaf_behaviour::catalog::LIST_KINDS).chain(&bayleaf_behaviour::catalog::MAP_KINDS).copied().collect()
 }
 
 /// The `item` a behaviour tree node of `kind` naming a value of `ty` and `shape` keeps: a list
-/// node always works on a list (and names a single value only by mistake, which the tree says).
+/// node always works on a list, a map node on a map (and names another value only by mistake,
+/// which the tree says).
 fn tree_item(kind: &str, ty: bayleaf_graph::VariableType, shape: bayleaf_graph::Shape) -> Value {
-    let shape = if bayleaf_behaviour::catalog::LIST_KINDS.contains(&kind) { bayleaf_graph::Shape::List } else { shape };
+    let shape = if bayleaf_behaviour::catalog::LIST_KINDS.contains(&kind) {
+        bayleaf_graph::Shape::List
+    } else if bayleaf_behaviour::catalog::MAP_KINDS.contains(&kind) {
+        bayleaf_graph::Shape::Map
+    } else {
+        shape
+    };
     bayleaf_behaviour::catalog::shaped_item_value(ty, shape)
 }
 
@@ -284,7 +297,7 @@ fn variable_add(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let p: VariableAddParams = parse(params)?;
     let (graph, catalog) = open_values(session)?;
     if is_behaviour(catalog) {
-        check_tree_value(p.ty, p.shape)?;
+        check_tree_value(p.ty, p.shape, p.key)?;
     }
     let mut trial = graph.clone();
     trial.add_variable(&p.name, p.ty, None).map_err(failed)?;
@@ -356,8 +369,8 @@ fn variable_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let new = (p.ty.unwrap_or(ty), p.shape.unwrap_or(shape), p.key.unwrap_or(key));
     let mut trial = graph.clone();
     if is_behaviour(catalog) {
-        check_tree_value(new.0, Some(new.1))?;
-        if new.0 != ty || new.1 != shape {
+        check_tree_value(new.0, Some(new.1), Some(new.2))?;
+        if new.0 != ty || new.1 != shape || new.2 != key {
             trial.retype_variable(&p.name, new.0, new.1, new.2).map_err(failed)?;
             follow_tree_value(&mut trial, &p.name, new.0, new.1)?;
         }

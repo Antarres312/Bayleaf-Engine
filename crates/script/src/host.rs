@@ -2023,6 +2023,21 @@ fn tree_item(caller: &mut Caller<'_, HostState>, what: &str, (handle, ptr, len):
     })
 }
 
+/// The key and value at `index` (in the keys' order) of the map tree value named by `(handle,
+/// ptr, len)`, if it has one.
+fn tree_entry(caller: &mut Caller<'_, HostState>, what: &str, (handle, ptr, len): (i32, i32, i32), index: i32) -> Result<Option<(String, EventArg)>, Error> {
+    let (object, name) = tree_target(caller, what, handle, ptr, len)?;
+    Ok(match (caller.data().behaviour.value(object, &name), usize::try_from(index)) {
+        (Some(crate::TreeValue::Map(entries)), Ok(i)) => entries.get(i).cloned(),
+        _ => None,
+    })
+}
+
+/// The key at `(ptr, len)` of a map tree value, as trees hold their maps' keys.
+fn tree_map_key(caller: &mut Caller<'_, HostState>, what: &str, ptr: i32, len: i32) -> Result<String, Error> {
+    read_text(caller, ptr, len, MAX_TREE_TEXT).map_err(|m| fault(caller, format!("{what}: {m}")))
+}
+
 /// Records a behaviour tree change for `object`, done after the step.
 fn behaviour_request(caller: &mut Caller<'_, HostState>, object: StableId, request: crate::BehaviourRequest) -> i32 {
     let state = caller.data_mut();
@@ -3354,6 +3369,100 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let (object, name) = tree_target(&mut caller, "tree_list_clear", handle, ptr, len)?;
             Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::List { name, change: crate::TreeListChange::Clear }))
         })?;
+        linker.func_wrap("bayleaf", "tree_map_count", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_map_count", handle, ptr, len)?;
+            Ok(match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::Map(entries)) => i32::try_from(entries.len()).unwrap_or(i32::MAX),
+                _ => -1,
+            })
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_key",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let Some((key, _)) = tree_entry(&mut caller, "tree_map_key", (handle, ptr, len), index)? else { return Ok(-1) };
+                write_text_out(&mut caller, out, cap, &key, "tree_map_key")
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_get",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32| -> Result<i32, Error> {
+                match tree_entry(&mut caller, "tree_map_get", (handle, ptr, len), index)? {
+                    Some((_, value)) => write_value(&mut caller, out, &value, "tree_map_get").map(|()| 1),
+                    None => Ok(0),
+                }
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_text",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+                let value = tree_entry(&mut caller, "tree_map_text", (handle, ptr, len), index)?.map(|(_, v)| v);
+                write_text(&mut caller, value, out, cap, "tree_map_text")
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_put",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, key_ptr: i32, key_len: i32, value: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_map_put", handle, ptr, len)?;
+                let key = tree_map_key(&mut caller, "tree_map_put", key_ptr, key_len)?;
+                let value = read_value(&mut caller, value, "tree_map_put")?;
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Map { name, change: crate::TreeMapChange::Set(key, value) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_map_remove",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, key_ptr: i32, key_len: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_map_remove", handle, ptr, len)?;
+                let key = tree_map_key(&mut caller, "tree_map_remove", key_ptr, key_len)?;
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Map { name, change: crate::TreeMapChange::Remove(key) }))
+            },
+        )?;
+        linker.func_wrap("bayleaf", "tree_map_clear", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_map_clear", handle, ptr, len)?;
+            Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Map { name, change: crate::TreeMapChange::Clear }))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_load",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, into_ptr: i32, into_len: i32, map: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_load", handle, ptr, len)?;
+                let held = caller.data().behaviour.value(object, &name).cloned();
+                let (loaded, count) = match held {
+                    Some(crate::TreeValue::List(items)) if map == 0 => (Stored::List(items.to_vec()), items.len()),
+                    Some(crate::TreeValue::Map(entries)) if map != 0 => {
+                        (Stored::Map(entries.iter().map(|(k, v)| (MapKey::Text(k.clone()), v.clone())).collect()), entries.len())
+                    }
+                    // No such list (or map): the script's starts empty.
+                    _ => (if map == 0 { Stored::List(Vec::new()) } else { Stored::Map(Default::default()) }, usize::MAX),
+                };
+                with_stored(&mut caller, into_ptr, into_len, map == 0, "tree_load", |stored| *stored = loaded)?;
+                Ok(i32::try_from(count).unwrap_or(-1))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_store",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, from_ptr: i32, from_len: i32, map: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_store", handle, ptr, len)?;
+                let value = with_stored(&mut caller, from_ptr, from_len, map == 0, "tree_store", |stored| match stored {
+                    Stored::List(items) => Ok(crate::TreeValue::List(items.as_slice().into())),
+                    Stored::Map(entries) => entries
+                        .iter()
+                        .map(|(k, v)| match k {
+                            MapKey::Text(k) => Ok((k.clone(), v.clone())),
+                            _ => Err(()),
+                        })
+                        .collect::<Result<Vec<_>, ()>>()
+                        .map(|entries| crate::TreeValue::Map(entries.into())),
+                })?;
+                let Ok(value) = value else { return Err(fault(&mut caller, "tree_store: a tree's maps have text keys".to_owned())) };
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value }))
+            },
+        )?;
         linker.func_wrap("bayleaf", "tree_finish", |mut caller: Caller<'_, HostState>, handle: i32, succeeded: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
                 return Err(fault(&mut caller, format!("tree_finish: there is no object with handle {handle}")));

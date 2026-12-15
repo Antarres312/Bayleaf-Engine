@@ -2786,8 +2786,9 @@ fn a_plain_message_such_as_an_interface_click_runs_on_event_with_its_values_at_z
 #[test]
 fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it_gives_back() {
     let mut b = Builder::new();
-    // dig() logs; say(t) gives back echo = t + "!"; count(items) takes a list, which a tree's call
-    // does not pass, so no tree calls it; aim(x, spot) gives back y = 2x and back = spot.
+    // dig() logs; say(t) gives back echo = t + "!"; count(items) takes a list and gives it back as
+    // kept, and grade(scores) a map by text as graded; ranks(m) takes a map by whole numbers,
+    // which a tree does not hold, so no tree calls it; aim(x, spot) gives back y = 2x and back = spot.
     declare(&mut b, "dig", &[], &[]);
     let dig = function_node(&mut b, "functionStart", "dig");
     let log = b.node("log", json!({ "message": "digging" }));
@@ -2801,12 +2802,36 @@ fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it
     let echo = function_node(&mut b, "functionReturn", "say");
     b.link(said, "then", echo, "run");
     b.link(join, "result", echo, "echo");
-    b.0.add_function("count").unwrap();
-    let items = bayleaf_graph::Param { shape: bayleaf_graph::Shape::List, ..bayleaf_graph::Param::new("items".to_owned(), VariableType::Number) };
-    b.0.set_function(&CATALOG, "count", None, Some(vec![items]), Some(Vec::new()), &FUNCTION_KINDS).unwrap();
-    let count = function_node(&mut b, "functionStart", "count");
-    let counting = b.node("log", json!({ "message": "counting" }));
-    b.link(count, "then", counting, "run");
+    let shaped = |name: &str, ty: VariableType, shape: bayleaf_graph::Shape, key: VariableType| bayleaf_graph::Param {
+        shape,
+        key,
+        ..bayleaf_graph::Param::new(name.to_owned(), ty)
+    };
+    let (list, map) = (bayleaf_graph::Shape::List, bayleaf_graph::Shape::Map);
+    let pass_through = |b: &mut Builder, function: &str, input: bayleaf_graph::Param, output: bayleaf_graph::Param| {
+        let (from, to) = (input.name.clone(), output.name.clone());
+        b.0.add_function(function).unwrap();
+        b.0.set_function(&CATALOG, function, None, Some(vec![input]), Some(vec![output]), &FUNCTION_KINDS).unwrap();
+        let start = function_node(b, "functionStart", function);
+        let logged = b.node("log", json!({ "message": format!("running {function}") }));
+        b.link(start, "then", logged, "run");
+        let give = function_node(b, "functionReturn", function);
+        b.link(logged, "then", give, "run");
+        b.link(start, &from, give, &to);
+    };
+    pass_through(
+        &mut b,
+        "count",
+        shaped("items", VariableType::Number, list, VariableType::Text),
+        shaped("kept", VariableType::Number, list, VariableType::Text),
+    );
+    pass_through(&mut b, "grade", shaped("scores", VariableType::Text, map, VariableType::Text), shaped("graded", VariableType::Text, map, VariableType::Text));
+    pass_through(
+        &mut b,
+        "rank",
+        shaped("m", VariableType::Number, map, VariableType::WholeNumber),
+        shaped("n", VariableType::Number, map, VariableType::WholeNumber),
+    );
     declare(&mut b, "aim", &[("x", VariableType::Number), ("spot", VariableType::Vector)], &[("y", VariableType::Number), ("back", VariableType::Vector)]);
     let aim = function_node(&mut b, "functionStart", "aim");
     let twice = b.node("multiply", json!({ "b": 2.0 }));
@@ -2820,14 +2845,17 @@ fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it
         ("x".to_owned(), crate::TreeValue::Number(4.0)),
         ("spot".to_owned(), crate::TreeValue::Vector([1.0, 2.0, 3.0])),
         ("t".to_owned(), crate::TreeValue::Text("hi".into())),
+        ("items".to_owned(), crate::TreeValue::List(Arc::from([crate::EventArg::Number(1.5), crate::EventArg::Number(-2.0)]))),
+        ("scores".to_owned(), crate::TreeValue::Map(Arc::from([("ann".to_owned(), crate::EventArg::Text("A".to_owned()))]))),
     ];
     host.set_behaviour(crate::BehaviourView { objects: [(id, values)].into_iter().collect() });
     let input = Arc::new(Input::default());
-    for message in ["call:dig", "call:count", "dig", "call:say", "call:aim"] {
+    for message in ["call:dig", "call:rank", "dig", "call:say", "call:aim", "call:count", "call:grade"] {
         host.send(&mut scene, id, message, 0.0, 0.0, &input);
     }
+    assert!(host.take_faults().is_empty());
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
-    assert_eq!(logs, ["digging", "saying"], "call:dig and call:say run their functions; a function taking a list answers no call");
+    assert_eq!(logs, ["digging", "saying", "running count", "running grade"], "a function taking a map by whole numbers answers no call");
     let set: Vec<crate::BehaviourRequest> =
         host.take_requests().into_iter().filter_map(|r| if let crate::Request::Behaviour { request, .. } = r { Some(request) } else { None }).collect();
     assert_eq!(
@@ -2836,8 +2864,16 @@ fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it
             crate::BehaviourRequest::Set { name: "echo".to_owned(), value: crate::TreeValue::Text("hi!".into()) },
             crate::BehaviourRequest::Set { name: "y".to_owned(), value: crate::TreeValue::Number(8.0) },
             crate::BehaviourRequest::Set { name: "back".to_owned(), value: crate::TreeValue::Vector([1.0, 2.0, 3.0]) },
+            crate::BehaviourRequest::Set {
+                name: "kept".to_owned(),
+                value: crate::TreeValue::List(Arc::from([crate::EventArg::Number(1.5), crate::EventArg::Number(-2.0)]))
+            },
+            crate::BehaviourRequest::Set {
+                name: "graded".to_owned(),
+                value: crate::TreeValue::Map(Arc::from([("ann".to_owned(), crate::EventArg::Text("A".to_owned()))]))
+            },
         ],
-        "say read the tree's text and aim its x and spot, and what they gave back goes to the tree"
+        "say read the tree's text, aim its x and spot, count its list and grade its map, and what they gave back goes to the tree"
     );
 }
 

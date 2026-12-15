@@ -483,7 +483,8 @@ mod natives {
         bayleaf_script_sdk::script!(super::Panicky);
     }
 
-    /// Reads its object's tree: the text `label` and the list `stops`, and asks to change them.
+    /// Reads its object's tree: the text `label`, the list `stops` and the map `grades`, and asks
+    /// to change them.
     #[derive(Default)]
     pub struct TreeLists;
 
@@ -499,6 +500,11 @@ mod natives {
             me.tree_list_set("stops", 1, bayleaf_script_sdk::EventValue::Flag(true));
             me.tree_list_remove("stops", 2);
             me.tree_list_clear("stops");
+            let grades = me.tree_map("grades").map(|entries| format!("{entries:?}")).unwrap_or_else(|| "none".to_owned());
+            log(&format!("{grades} {}", me.tree_map("stops").is_none()));
+            me.tree_map_set("grades", "cy", bayleaf_script_sdk::EventValue::Text("C"));
+            me.tree_map_remove("grades", "ann");
+            me.tree_map_clear("grades");
         }
     }
 
@@ -510,8 +516,8 @@ mod natives {
 /// A native script reads a tree's text and list values through the SDK, and its changes reach the
 /// tree as requests, each with what it asked.
 #[test]
-fn a_native_script_reads_and_changes_a_trees_text_and_lists() {
-    use crate::{BehaviourRequest, EventArg, TreeListChange, TreeValue};
+fn a_native_script_reads_and_changes_a_trees_text_lists_and_maps() {
+    use crate::{BehaviourRequest, EventArg, TreeListChange, TreeMapChange, TreeValue};
     let mut host = super::test_host();
     host.set_natives(vec![(std::path::PathBuf::from("scripts/tree_lists.wasm"), natives::tree_lists::bayleaf_native())]);
     let mut scene = Scene::new();
@@ -519,17 +525,24 @@ fn a_native_script_reads_and_changes_a_trees_text_and_lists() {
     scene.set(guard, Scripts(vec![ScriptRef { module: "game/scripts/tree_lists.wasm".into(), properties: Default::default() }])).unwrap();
     load_native(&mut host, &mut scene, guard, "game/scripts/tree_lists.wasm").unwrap();
     let stops: Arc<[EventArg]> = Arc::from([EventArg::Text("door".to_owned()), EventArg::Object(Some(guard)), EventArg::Vector([1.0, 2.0, 3.0])]);
-    let values = vec![("label".to_owned(), TreeValue::Text("Guard".into())), ("stops".to_owned(), TreeValue::List(stops))];
+    let grades: Arc<[(String, EventArg)]> = Arc::from([("ann".to_owned(), EventArg::Text("A".to_owned())), ("bo".to_owned(), EventArg::Whole(2))]);
+    let values = vec![
+        ("label".to_owned(), TreeValue::Text("Guard".into())),
+        ("stops".to_owned(), TreeValue::List(stops)),
+        ("grades".to_owned(), TreeValue::Map(grades)),
+    ];
     host.set_behaviour(crate::BehaviourView { objects: [(guard, values)].into_iter().collect() });
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     assert!(host.take_faults().is_empty());
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
-    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert_eq!(logs[1], "[(\"ann\", Text(\"A\")), (\"bo\", Whole(2))] true", "a map's keys and values in order; a list is no map");
     assert!(logs[0].starts_with("Guard [Text(\"door\"), Object(Some("), "the text and the list's items: {}", logs[0]);
     assert!(logs[0].ends_with("Vector([1.0, 2.0, 3.0])] true"), "an object item reads as its handle; a value it lacks is none: {}", logs[0]);
     let asked: Vec<BehaviourRequest> =
         host.take_requests().into_iter().filter_map(|r| if let crate::Request::Behaviour { request, .. } = r { Some(request) } else { None }).collect();
     let list = |change| BehaviourRequest::List { name: "stops".to_owned(), change };
+    let map = |change| BehaviourRequest::Map { name: "grades".to_owned(), change };
     assert_eq!(
         asked,
         [
@@ -539,6 +552,9 @@ fn a_native_script_reads_and_changes_a_trees_text_and_lists() {
             list(TreeListChange::Replace(1, EventArg::Flag(true))),
             list(TreeListChange::Remove(2)),
             list(TreeListChange::Clear),
+            map(TreeMapChange::Set("cy".to_owned(), EventArg::Text("C".to_owned()))),
+            map(TreeMapChange::Remove("ann".to_owned())),
+            map(TreeMapChange::Clear),
         ]
     );
 }

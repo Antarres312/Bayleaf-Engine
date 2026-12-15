@@ -10,7 +10,9 @@ use bayleaf_core::StableId;
 use bayleaf_graph::VariableType;
 use serde_json::{Value, json};
 
-use crate::tree::{Data, Expr, Find, HearingSpec, Kind, ListChange, MAX_ITEMS, SightSpec, Test, TextTest, Tree, TreeNode, Val, close, start_values};
+use crate::tree::{
+    Data, Expr, Find, HearingSpec, Kind, ListChange, MAX_ITEMS, MAX_TEXT, MapChange, SightSpec, Test, TextTest, Tree, TreeNode, Val, close, start_values,
+};
 
 /// What a node gave the last time it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +86,8 @@ pub enum Answer {
     Set(String, Val),
     /// Change a list tree value.
     List(String, ListChange),
+    /// Change a map tree value.
+    Map(String, MapChange),
     /// Finish the Run Function waiting for it, with success or failure.
     Finish(bool),
 }
@@ -280,6 +284,48 @@ impl Runner {
             ListChange::Clear => {
                 if len > 0 {
                     *items = Arc::new(Vec::new());
+                }
+            }
+        }
+        kept.revision = revision;
+        Ok(())
+    }
+
+    /// Changes the map tree value `name`: a key's value set or taken out, or every key out. A map
+    /// that is not shared changes in place.
+    pub fn change_map(&mut self, name: &str, change: MapChange) -> Result<(), String> {
+        let decl = self.tree.value(name).ok_or_else(|| format!("the tree has no value {name}"))?;
+        let (ty, shape) = (decl.ty, decl.shape);
+        if shape != bayleaf_graph::Shape::Map {
+            return Err(format!("{name} is a {} value, not a map", decl_label(ty, shape)));
+        }
+        let fit = |value: &Val| value.fit(ty).map_err(|why| format!("{name} holds a {}: {why}", decl_label(ty, shape)));
+        if let MapChange::Set(key, _) = &change
+            && key.len() > MAX_TEXT
+        {
+            return Err(format!("a key of {name} is at most {MAX_TEXT} bytes"));
+        }
+        self.forget_reads();
+        let revision = self.bump();
+        let Some(kept) = self.values.get_mut(name) else { return Err(format!("the tree has no value {name}")) };
+        let Val::Map(entries) = &mut kept.value else { return Err(format!("{name} is not a map")) };
+        match change {
+            MapChange::Set(key, value) => {
+                let value = fit(&value)?;
+                if entries.len() >= MAX_ITEMS && !entries.contains_key(&key) {
+                    return Err(format!("{name} is full: a map holds at most {MAX_ITEMS} keys"));
+                }
+                Arc::make_mut(entries).insert(key, value);
+            }
+            MapChange::Remove(key) => {
+                if !entries.contains_key(&key) {
+                    return Err(format!("{name} has no key {key}"));
+                }
+                Arc::make_mut(entries).remove(&key);
+            }
+            MapChange::Clear => {
+                if !entries.is_empty() {
+                    *entries = Arc::new(BTreeMap::new());
                 }
             }
         }
@@ -648,9 +694,13 @@ impl Runner {
             Kind::PlayAnimation { state, name, fade, looping } => {
                 self.task(cx, Action::Animation { state: *state, name: name.clone(), fade: *fade, looping: *looping })
             }
-            Kind::PlaySound { sound, volume, heard } => {
+            Kind::PlaySound { sound, from, volume, heard } => {
                 let volume = self.eval(volume, cx).number().clamp(0.0, 10.0) as f32;
-                self.task(cx, Action::Sound { sound: sound.clone(), volume, heard: *heard })
+                let sound = match from {
+                    Expr::Unset => sound.clone(),
+                    other => self.eval(other, cx).text().to_owned(),
+                };
+                self.task(cx, Action::Sound { sound, volume, heard: *heard })
             }
             Kind::SetValue { name, value } => {
                 let value = self.eval(value, cx);
@@ -686,6 +736,26 @@ impl Runner {
                 let done = self.change_list(name, ListChange::Clear);
                 self.done(done)
             }
+            Kind::MapSet { name, key, value } => {
+                let key = self.eval(key, cx).text().to_owned();
+                let value = self.eval(value, cx);
+                let done = self.change_map(name, MapChange::Set(key, value));
+                self.done(done)
+            }
+            Kind::MapRemove { name, key } => {
+                let key = self.eval(key, cx).text().to_owned();
+                let held = matches!(self.values.get(name).map(|k| &k.value), Some(Val::Map(entries)) if entries.contains_key(&key));
+                // A key the map does not hold fails, as a normal outcome: nothing to say.
+                if !held {
+                    return Status::Failed;
+                }
+                let done = self.change_map(name, MapChange::Remove(key));
+                self.done(done)
+            }
+            Kind::MapClear(name) => {
+                let done = self.change_map(name, MapChange::Clear);
+                self.done(done)
+            }
             Kind::SendEvent { event, to, value, heard } => {
                 let to = match to {
                     Expr::Unset => Some(cx.me),
@@ -695,12 +765,20 @@ impl Runner {
                 let value = self.eval(value, cx).number() as f32;
                 self.task(cx, Action::Event { to, name: event.clone(), value, heard: *heard })
             }
-            Kind::Spawn { prefab, position, keep } => {
+            Kind::Spawn { prefab, from, position, keep } => {
                 let position = match position {
                     Expr::Unset => cx.world.position(cx.me).unwrap_or([0.0; 3]),
                     other => self.eval(other, cx).vector(),
                 };
-                match cx.world.act(cx.me, Action::Spawn { prefab: prefab.clone(), position }) {
+                let prefab = match from {
+                    Expr::Unset => prefab.clone(),
+                    other => self.eval(other, cx).text().to_owned(),
+                };
+                if prefab.is_empty() {
+                    self.messages.push("Spawn has no prefab: its Prefab Value is empty".to_owned());
+                    return Status::Failed;
+                }
+                match cx.world.act(cx.me, Action::Spawn { prefab, position }) {
                     Ok(made) => {
                         if let Some(keep) = keep {
                             let _ = self.set_value(keep, Val::Object(made));
@@ -731,6 +809,11 @@ impl Runner {
                                     }
                                     Answer::List(name, change) => {
                                         if let Err(error) = self.change_list(&name, change) {
+                                            self.messages.push(error);
+                                        }
+                                    }
+                                    Answer::Map(name, change) => {
+                                        if let Err(error) = self.change_map(&name, change) {
                                             self.messages.push(error);
                                         }
                                     }
@@ -867,6 +950,30 @@ impl Runner {
                 let at = self.find_in(name, &value);
                 vec![("result", Val::Bool(at.is_some())), ("index", Val::Whole(at.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)))]
             }
+            Data::MapValue { name, key } => {
+                let key = self.eval(key, cx);
+                let empty = self.tree.value(name).map_or(Val::Number(0.0), |d| Val::zero(d.ty));
+                let found = match self.values.get(name).map(|k| &k.value) {
+                    Some(Val::Map(entries)) => entries.get(key.text()).cloned(),
+                    _ => None,
+                };
+                let held = Val::Bool(found.is_some());
+                vec![("value", found.unwrap_or(empty)), ("found", held)]
+            }
+            Data::MapCount(name) => {
+                let count = match self.values.get(name).map(|k| &k.value) {
+                    Some(Val::Map(entries)) => entries.len(),
+                    _ => 0,
+                };
+                vec![("count", Val::Whole(i32::try_from(count).unwrap_or(i32::MAX)))]
+            }
+            Data::MapKeys(name) => {
+                let keys = match self.values.get(name).map(|k| &k.value) {
+                    Some(Val::Map(entries)) => entries.keys().map(|k| Val::Text(k.as_str().into())).collect(),
+                    _ => Vec::new(),
+                };
+                vec![("keys", Val::List(Arc::new(keys)))]
+            }
             Data::CompareText { a, test, b, fold } => {
                 let (a, b) = (self.eval(a, cx), self.eval(b, cx));
                 let (a, b) = if *fold { (a.text().to_lowercase(), b.text().to_lowercase()) } else { (a.text().to_owned(), b.text().to_owned()) };
@@ -952,14 +1059,37 @@ impl Runner {
 fn reads_values(tree: &Tree) -> Vec<bool> {
     let inputs = |data: &Data| -> Vec<usize> {
         let exprs: Vec<&Expr> = match data {
-            Data::PositionOf(a) | Data::Not(a) | Data::ListItem { index: a, .. } | Data::ListContains { value: a, .. } => vec![a],
+            Data::PositionOf(a) | Data::Not(a) | Data::ListItem { index: a, .. } | Data::ListContains { value: a, .. } | Data::MapValue { key: a, .. } => {
+                vec![a]
+            }
             Data::Distance(a, b) | Data::Compare(a, _, b) | Data::And(a, b) | Data::Or(a, b) | Data::CompareText { a, b, .. } => vec![a, b],
-            Data::Value(_) | Data::ListLength(_) | Data::ThisObject | Data::Find(_) | Data::Sight { .. } | Data::Hearing { .. } => Vec::new(),
+            Data::Value(_)
+            | Data::ListLength(_)
+            | Data::MapCount(_)
+            | Data::MapKeys(_)
+            | Data::ThisObject
+            | Data::Find(_)
+            | Data::Sight { .. }
+            | Data::Hearing { .. } => Vec::new(),
         };
         exprs.into_iter().filter_map(|e| if let Expr::Out { node, .. } = e { Some(*node) } else { None }).collect()
     };
-    let mut reads: Vec<bool> =
-        tree.data.iter().map(|d| matches!(d.data, Data::Value(_) | Data::ListItem { .. } | Data::ListLength(_) | Data::ListContains { .. })).collect();
+    let mut reads: Vec<bool> = tree
+        .data
+        .iter()
+        .map(|d| {
+            matches!(
+                d.data,
+                Data::Value(_)
+                    | Data::ListItem { .. }
+                    | Data::ListLength(_)
+                    | Data::ListContains { .. }
+                    | Data::MapValue { .. }
+                    | Data::MapCount(_)
+                    | Data::MapKeys(_)
+            )
+        })
+        .collect();
     // Spreads to the nodes that read them until nothing changes; each pass marks one more level.
     for _ in 0..tree.data.len() {
         let mut changed = false;
@@ -978,9 +1108,9 @@ fn reads_values(tree: &Tree) -> Vec<bool> {
     reads
 }
 
-/// A type and shape as messages name it: `number`, `list of text`.
+/// A type and shape as messages name it: `number`, `list of text`, `map from text to number`.
 fn decl_label(ty: VariableType, shape: bayleaf_graph::Shape) -> String {
-    if shape == bayleaf_graph::Shape::List { ty.list_label().to_lowercase() } else { ty.label().to_lowercase() }
+    crate::tree::shaped_label((ty, shape))
 }
 
 /// The shortest turn from `from` to `to`, in degrees (-180 to 180).

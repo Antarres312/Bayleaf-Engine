@@ -685,19 +685,32 @@ impl Object {
     /// them; `None` when it has no such list.
     pub fn tree_list(self, name: &str) -> Option<Vec<TreeItem>> {
         let items = abi::tree_list(self.0, name)?;
-        Some(
-            items
-                .into_iter()
-                .map(|item| match item {
-                    abi::TreeSlot::Number(v) => TreeItem::Number(v),
-                    abi::TreeSlot::Whole(v) => TreeItem::Whole(v),
-                    abi::TreeSlot::Flag(v) => TreeItem::Flag(v),
-                    abi::TreeSlot::Vector(v) => TreeItem::Vector(v),
-                    abi::TreeSlot::Text(t) => TreeItem::Text(t),
-                    abi::TreeSlot::Object(h) => TreeItem::Object(Some(h).filter(|h| *h != 0).map(Object)),
-                })
-                .collect(),
-        )
+        Some(items.into_iter().map(tree_item).collect())
+    }
+
+    /// The keys and values of the map value `name` of the object's behaviour tree, in the keys'
+    /// order, as the last step left them; `None` when it has no such map.
+    pub fn tree_map(self, name: &str) -> Option<Vec<(String, TreeItem)>> {
+        let entries = abi::tree_map(self.0, name)?;
+        Some(entries.into_iter().map(|(key, value)| (key, tree_item(value))).collect())
+    }
+
+    /// Keeps `value` under `key` in the map value `name` of the object's behaviour tree, in place
+    /// of what it held there, after this step (as the map's type holds it; a value of another kind
+    /// is an error in the console).
+    pub fn tree_map_set(self, name: &str, key: &str, value: EventValue<'_>) -> bool {
+        let slot = event_slots(&[value]).pop();
+        slot.is_some_and(|slot| abi::tree_map_put(self.0, name, key, &slot))
+    }
+
+    /// Takes `key` and its value out of the map value `name`, after this step.
+    pub fn tree_map_remove(self, name: &str, key: &str) -> bool {
+        abi::tree_map_remove(self.0, name, key)
+    }
+
+    /// Takes every key out of the map value `name`, after this step.
+    pub fn tree_map_clear(self, name: &str) -> bool {
+        abi::tree_map_clear(self.0, name)
     }
 
     /// Adds `value` at the end of the list value `name` of the object's behaviour tree, after this
@@ -1086,14 +1099,27 @@ fn event_slots<'a>(values: &[EventValue<'a>]) -> Vec<abi::EventSlot<'a>> {
         .collect()
 }
 
+/// An item of a tree's list or a value of its map, as scripts read it.
+fn tree_item(slot: abi::TreeSlot) -> TreeItem {
+    match slot {
+        abi::TreeSlot::Number(v) => TreeItem::Number(v),
+        abi::TreeSlot::Whole(v) => TreeItem::Whole(v),
+        abi::TreeSlot::Flag(v) => TreeItem::Flag(v),
+        abi::TreeSlot::Vector(v) => TreeItem::Vector(v),
+        abi::TreeSlot::Text(t) => TreeItem::Text(t),
+        abi::TreeSlot::Object(h) => TreeItem::Object(Some(h).filter(|h| *h != 0).map(Object)),
+    }
+}
+
 /// Asks to change a tree's list value with `tree_list_put`.
 fn tree_list_put(object: Object, name: &str, op: i32, index: usize, value: EventValue<'_>) -> bool {
     let slot = event_slots(&[value]).pop();
     slot.is_some_and(|slot| abi::tree_list_put(object.0, name, op, i32::try_from(index).unwrap_or(i32::MAX), &slot))
 }
 
-/// An item of a behaviour tree's list value, as [`Object::tree_list`] reads it: a number list's
-/// items are numbers, a text or file list's text, and so on.
+/// An item of a behaviour tree's list value, or a value of its map, as [`Object::tree_list`] and
+/// [`Object::tree_map`] read them: a number list's items are numbers, a text or file list's text,
+/// and so on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TreeItem {
     Number(f32),

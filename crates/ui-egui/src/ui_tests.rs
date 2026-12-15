@@ -8639,3 +8639,41 @@ fn skeleton_bodies_in_the_inspector_change_each_joint_s_limits_by_keyboard() {
     harness.check_accessibility();
 }
 
+/// A tree value turns into a map by text from its type button, with no choice of its keys' type;
+/// its start gets keys, and Place Node puts a map node naming it.
+#[test]
+fn a_tree_value_becomes_a_map_by_text_with_its_own_nodes() {
+    let mut harness = graph_harness("behaviour");
+    harness.get_by_label("Add Value").click();
+    harness.run();
+    harness.get_by_label("Whole Number").click();
+    harness.run();
+    harness.get_by_label("Type of wholeNumber: Whole Number").click();
+    harness.run();
+    harness.query_all_by_label("Map").last().unwrap().click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Keys:").is_none(), "a tree's maps have text keys, so the menu offers no other");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let declared = graph(&harness).variables[0].clone();
+    assert_eq!(
+        (declared.shape, declared.key),
+        (bayleaf_engine::graph::Shape::Map, bayleaf_engine::graph::VariableType::Text),
+        "the type button makes it a map by text"
+    );
+    assert!(harness.query_by_label("Type of wholeNumber: Map from Text to Whole Number").is_some(), "the button says what it holds now");
+    harness.get_by_label("Add a key to wholeNumber").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables[0].start.as_object().map(|m| m.len()), Some(1), "the start takes a key");
+    harness.get_by_label("Place a node for wholeNumber").click();
+    harness.run();
+    harness.get_by_label("Set Map Value").click();
+    harness.run();
+    let set = graph(&harness).nodes.iter().find(|n| n.kind == "mapSet").cloned();
+    assert_eq!(
+        set.map(|n| (n.values["name"].clone(), n.values["item"].clone())),
+        Some((json!("wholeNumber"), json!(["map:text:whole"]))),
+        "Place Node puts a map node of it"
+    );
+    harness.check_accessibility();
+}

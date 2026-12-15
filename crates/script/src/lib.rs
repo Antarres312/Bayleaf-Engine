@@ -190,6 +190,19 @@ pub enum TreeValue {
     Text(Arc<str>),
     /// A list: its items as `tree_list_get` gives them, each of the list's type (never a list).
     List(Arc<[EventArg]>),
+    /// A map by text: its keys in order, each with its value as `tree_map_get` gives it (never a
+    /// list or map).
+    Map(Arc<[(String, EventArg)]>),
+}
+
+/// How a script changes a map tree value (`tree_map_put`, `tree_map_remove`, `tree_map_clear`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeMapChange {
+    /// The value under the key, in place of what was there.
+    Set(String, EventArg),
+    /// The key and its value out.
+    Remove(String),
+    Clear,
 }
 
 /// How a script changes a list tree value (`tree_list_put`, `tree_list_remove`, `tree_list_clear`).
@@ -213,6 +226,8 @@ pub enum BehaviourRequest {
     Set { name: String, value: TreeValue },
     /// Change a list tree value.
     List { name: String, change: TreeListChange },
+    /// Change a map tree value.
+    Map { name: String, change: TreeMapChange },
     /// Finish the Run Function task the tree waits on, as succeeded or failed.
     Finish { succeeded: bool },
 }
