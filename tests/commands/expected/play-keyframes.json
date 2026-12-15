@@ -30,7 +30,7 @@
         "looping": false,
         "parts": [],
         "prefab": "prefabs/cube.bprefab",
-        "version": 2
+        "version": 3
       }
     },
     {},

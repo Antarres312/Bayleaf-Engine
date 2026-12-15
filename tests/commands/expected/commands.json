@@ -1749,7 +1749,7 @@
     "label": "New Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{prefab, length?, path?}: opens a new timeline for the .bprefab file (length in seconds, 2 if left out); with path it is written there at once",
+    "params": "{prefab, length?, path?} or {cutscene: true, length?, path?}: opens a new timeline for the .bprefab file (length in seconds, 2 if left out), or a cutscene for the open scene (10 seconds if left out); with path it is written there at once",
     "prompt": "none",
     "enabled": true
   },
@@ -1951,6 +1951,116 @@
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.play",
+    "label": "Play Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: in play mode, plays the cutscene of the object's Cutscene Player from its start",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.stop",
+    "label": "Stop Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: in play mode, stops the object's cutscene where it is; the scene's own camera shows again",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.pause",
+    "label": "Pause Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, paused?}: in play mode, pauses the object's cutscene where it is (paused true, the default) or goes on with it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.seek",
+    "label": "Move Cutscene To",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, time}: in play mode, moves the object's cutscene to time seconds; going forward sends the messages it passes, in order, and plays no sounds",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.skip",
+    "label": "Skip Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: in play mode, skips the object's cutscene to its end when its Cutscene Player lets it (Skippable): sends the messages it passes, stops its sounds",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.status",
+    "label": "Cutscene Status",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: in play mode, returns {cutscenes: [{id, cutscene, state, time, length, camera}]}: the object's, or every Cutscene Player's",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.track.add",
+    "label": "Add Cutscene Track",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, name?, part?}: kind \"sound\" or \"event\" (a track of the cutscene, with name) or \"active\" or \"clips\" (a part's On/Off or clip track, for the scene object part, added too); returns {track}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.track.remove",
+    "label": "Remove Cutscene Track",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track}: with its keys; track is {kind: \"sound\" or \"event\", index} or {kind: \"active\" or \"clips\", part}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.key.set",
+    "label": "Set Cutscene Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, time?, ...}: places a key (at the playhead when time is left out) or changes the one there, keeping what is left out; track {kind: \"cuts\"} takes camera (a scene object) and blend (seconds); \"sound\" sound (a file) and volume (0 to 4); \"event\" message or function (a visual script's), target (a scene object; every object's scripts when left out) and value; \"active\" on; \"clips\" clip or state, fade and looping; returns {time}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.key.remove",
+    "label": "Delete Cutscene Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, time}: the key at that moment",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.key.move",
+    "label": "Move Cutscene Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, time, to}: moves the key at time to the moment to; one already there is replaced; returns {time}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
   },
   {
     "id": "tileset.create",

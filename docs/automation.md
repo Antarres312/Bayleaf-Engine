@@ -32,6 +32,10 @@ scripts must be inside the readable folders. Scripts that `play.start` would loa
 be inside a readable folder. `play.start` takes `{scripts?}`: `interpreted` (the default) or
 `compiled` (machine code, in programs built with the `compiled-scripts` feature, as the player is);
 a program without it interprets them and says so in the console. Its result names the `runtime` used.
+While playing, `cutscene.play`, `cutscene.stop`, `cutscene.pause`, `cutscene.seek`, `cutscene.skip` and
+`cutscene.status` drive a Cutscene Player; its cutscene file must be inside the readable folders, or it
+does not play and the command says why. The `cutscene.track.*` and `cutscene.key.*` edits change the open
+cutscene in memory; `timeline.save` writes it, inside the write roots.
 
 The limits apply only to the agent's requests: in the editor, your own commands are not limited.
 

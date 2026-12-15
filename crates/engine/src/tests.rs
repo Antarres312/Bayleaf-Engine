@@ -27,6 +27,8 @@ fn hostile_params_are_refused_for_every_command() {
     // A spline, so the spline commands reach their checks of points, handles and numbers.
     let curve = json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [1, 0, 0]}, {"position": [5, 0, 0], "in": [-1, 0, 0], "out": [0, 0, 0]}]});
     let road = create(&registry, &mut session, json!({"name": "Road", "components": {"spline": curve}}));
+    // A cutscene open, so the cutscene edits reach their checks.
+    registry.execute(&mut session, "timeline.new", &json!({"cutscene": true})).unwrap();
     let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).collect();
     for id in &ids {
         for bad in [json!(1), json!("x"), json!([1, 2]), json!(true)] {
@@ -90,6 +92,15 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
         json!({"id": road, "indices": "all", "offset": 1e300}),
         json!({"id": road, "collider": "sideways"}),
+        json!({"track": {"kind": "cuts"}, "time": f64::MAX, "camera": "0".repeat(32), "blend": 1e30}),
+        json!({"track": {"kind": "cuts"}, "time": 0, "camera": real, "blend": -1}),
+        json!({"track": {"kind": "sound", "index": usize::MAX}, "sound": "../../etc/passwd.wav", "volume": -1}),
+        json!({"kind": "sound", "name": "\u{0}".repeat(100)}),
+        json!({"kind": "clips", "part": real, "name": "x"}),
+        json!({"kind": "teleport"}),
+        json!({"track": {"kind": "event", "index": 0}, "time": 1e30, "to": f64::MIN}),
+        json!({"track": {"kind": "active", "part": "0".repeat(32)}, "time": 0, "on": "yes"}),
+        json!({"id": real, "time": f64::MAX, "paused": "yes"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

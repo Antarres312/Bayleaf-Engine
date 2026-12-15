@@ -59,6 +59,8 @@ pub(crate) struct Play {
     pub(crate) interface_roots: std::collections::HashMap<bayleaf_core::StableId, (String, Option<bayleaf_interface::Element>)>,
     /// The Keyframe Animations playing.
     pub(crate) timelines: crate::timeline_play::Players,
+    /// The Cutscene Players and where their cutscenes are.
+    pub(crate) cutscenes: crate::cutscene_play::Players,
     /// The scene's splines as curves, and how far each Follow Spline went.
     #[cfg(feature = "splines")]
     pub(crate) splines: crate::spline_play::PlaySplines,
@@ -407,6 +409,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         interfaces: std::collections::HashMap::new(),
         interface_roots: std::collections::HashMap::new(),
         timelines: crate::timeline_play::Players::default(),
+        cutscenes: crate::cutscene_play::Players::default(),
         #[cfg(feature = "splines")]
         splines: crate::spline_play::PlaySplines::default(),
         behaviours: crate::behaviour::Behaviours::default(),
@@ -432,6 +435,9 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, None, true) {
         session.say(Level::Error, problem);
     }
     session.say(Level::Info, crate::msg!("Play mode started: {running} of {scripts} scripts running.", running = running, scripts = scripts));
@@ -681,6 +687,9 @@ pub(crate) fn add_scene(session: &mut Session, loaded: &Scene, parent: Option<ba
     for problem in crate::timeline_play::start_under(session, Some(&roots)) {
         session.say(Level::Error, problem);
     }
+    for problem in crate::cutscene_play::start_under(session, Some(&roots), true) {
+        session.say(Level::Error, problem);
+    }
     drain(session);
     Ok(roots)
 }
@@ -748,6 +757,9 @@ pub(crate) fn load_scene(session: &mut Session, relative: &str, additive: bool) 
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, None) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, None, true) {
         session.say(Level::Error, problem);
     }
     #[cfg(feature = "gameplay")]
@@ -1043,6 +1055,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         crate::spline_play::follow(session, dt);
         // Keyframe Animations pose their parts after the scripts asked to play or stop them.
         crate::timeline_play::step(session, dt);
+        // Cutscenes after them, so what a cutscene poses wins in its moments.
+        crate::cutscene_play::step(session, dt);
         crate::animation::step(session, dt);
         timed(session, Part::Particles, |session| {
             if let Some(play) = session.play.as_mut() {
@@ -1076,6 +1090,8 @@ fn step_parts(session: &mut Session, dt: f32) {
         {
             let _ = session.scene.set(camera, placed);
         }
+        // Frame Targets turn last, toward where their targets ended up.
+        crate::frame_target::aim_all(&mut session.scene, Some(dt));
         timed(session, Part::Sound, |session| crate::sound::update(session, f64::from(dt)));
         timed(session, Part::Streaming, crate::stream::update);
         #[cfg(feature = "gameplay")]
@@ -1207,6 +1223,14 @@ fn apply_requests(session: &mut Session) {
             Request::StopSound { by, object } => {
                 if let Err(error) = crate::sound::stop_object(session, object) {
                     sound_problem(session, by, object, &error);
+                }
+            }
+            Request::Cutscene { by, object, action } => {
+                if let Err(error) = crate::cutscene_play::act(session, object, action) {
+                    let who = session.scene.name(by).unwrap_or("Object").to_owned();
+                    let target = session.scene.name(object).unwrap_or("Object").to_owned();
+                    session
+                        .say(Level::Error, crate::msg!("[{who}] cannot change the cutscene of {target}: {error}", who = who, target = target, error = error));
                 }
             }
             Request::KeyframeAnimation { by, object, play } => {
@@ -1912,6 +1936,9 @@ fn spawn_with(session: &mut Session, prefab: &str, place: impl FnOnce(&mut bayle
         session.say(Level::Error, problem);
     }
     for problem in crate::timeline_play::start_under(session, Some(&[id])) {
+        session.say(Level::Error, problem);
+    }
+    for problem in crate::cutscene_play::start_under(session, Some(&[id]), true) {
         session.say(Level::Error, problem);
     }
     Ok(id)

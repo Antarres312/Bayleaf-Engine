@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 62
+      "version": 65
     },
     {
       "ids": [
@@ -362,6 +362,16 @@
       {
         "label": "Keyframe Animation",
         "name": "keyframeAnimation",
+        "removable": true
+      },
+      {
+        "label": "Cutscene Player",
+        "name": "cutscenePlayer",
+        "removable": true
+      },
+      {
+        "label": "Frame Target",
+        "name": "frameTarget",
         "removable": true
       },
       {
@@ -571,7 +581,7 @@
             "parent": null
           }
         ],
-        "version": 62
+        "version": 65
       }
     }
   ]

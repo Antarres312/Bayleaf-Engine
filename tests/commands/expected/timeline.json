@@ -29,7 +29,7 @@
         "looping": false,
         "parts": [],
         "prefab": "prefabs/cube.bprefab",
-        "version": 2
+        "version": 3
       }
     },
     {},
@@ -116,7 +116,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 2
+        "version": 3
       }
     },
     {
@@ -340,7 +340,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 2
+        "version": 3
       }
     },
     {
@@ -447,7 +447,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 2
+        "version": 3
       }
     },
     {},
@@ -608,7 +608,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 62
+        "version": 65
       }
     }
   ]
