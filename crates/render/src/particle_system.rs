@@ -94,6 +94,44 @@ pub struct ParticleSystem {
     pub stretched: bool,
 }
 
+/// Most particles a blended system may keep for them to be sorted back to front, on the CPU, every
+/// frame; a system with room for more draws them in the order they started (the profiler counts
+/// such systems). Particles that add their light need no order.
+pub const SORT_MOST: usize = 4096;
+
+impl ParticleSystem {
+    /// Whether its particles are drawn farthest first: blended, with room for no more than
+    /// [`SORT_MOST`].
+    pub fn sorts(&self) -> bool {
+        !self.additive && self.ring.slots.len() <= SORT_MOST
+    }
+
+    /// Whether it is blended but has too many particles to sort.
+    pub fn unsorted(&self) -> bool {
+        !self.additive && !self.sorts()
+    }
+
+    /// Its particles alive now, the farthest from a camera with `view` (from the frame's space)
+    /// first, as they are to be drawn when it [`sorts`](Self::sorts).
+    pub fn back_to_front(&self, view: Mat4) -> Vec<GpuParticle> {
+        let to_view = view * self.model;
+        let mut alive: Vec<(f32, GpuParticle)> = self
+            .ring
+            .slots
+            .iter()
+            .filter(|p| p.alive(self.time))
+            .map(|p| {
+                let (at, _) = self.motion.at(Vec3::from(p.position), Vec3::from(p.velocity), self.time - p.born);
+                // The camera looks down -z: the farther, the lower.
+                let depth = to_view.transform_point3(at).z;
+                (if depth.is_finite() { depth } else { 0.0 }, *p)
+            })
+            .collect();
+        alive.sort_by(|a, b| a.0.total_cmp(&b.0));
+        alive.into_iter().map(|(_, p)| p).collect()
+    }
+}
+
 /// The colour and size `t` (0 to 1) through a life, from [`ParticleSystem::over_life`].
 pub fn over_life_at(over_life: &[[f32; 4]], t: f32) -> (Vec4, f32) {
     let steps = over_life.len() / 2;

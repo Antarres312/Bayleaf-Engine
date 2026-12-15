@@ -231,6 +231,18 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.assets.tile_set(path)
     }
+    fn baked_light(&mut self, path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
+        self.assets.baked_light(path)
+    }
+    fn light_mapped(
+        &mut self,
+        mesh: &Arc<bayleaf_render::assets::MeshData>,
+        object: StableId,
+        area: &Arc<bayleaf_scene::baked::BakedLight>,
+        index: usize,
+    ) -> Option<Arc<bayleaf_render::assets::MeshData>> {
+        self.assets.light_mapped(mesh, object, area, index)
+    }
     fn font(&mut self, path: &str) -> Option<bayleaf_render::assets::SharedFace> {
         self.assets.font(path)
     }

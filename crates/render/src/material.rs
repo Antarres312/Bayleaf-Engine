@@ -779,6 +779,9 @@ impl Compiler<'_> {
     }
 }
 
+/// A light-mapped copy of a mesh and the baked light it was made from.
+type LightMappedEntry = (Arc<bayleaf_scene::baked::BakedLight>, Arc<bayleaf_assets::MeshData>);
+
 /// Material files, compiled once and again when the file changes.
 #[derive(Default)]
 pub struct MaterialLibrary {
@@ -794,6 +797,11 @@ pub struct MaterialLibrary {
     tile_sets: HashMap<PathBuf, TileSetEntry>,
     /// Baked light files, read once and again when the file changes.
     baked: HashMap<PathBuf, BakedEntry>,
+    /// Meshes with their places in a light map, by mesh, its version and object: each with the
+    /// baked light it was made from.
+    light_mapped: HashMap<(u64, u64, bayleaf_core::StableId), LightMappedEntry>,
+    /// Shapes draw without light maps (for a bake, which lays out the shapes' own meshes).
+    no_light_maps: bool,
 }
 
 /// A baked light file as last read: when it changed, and what it held or why it did not read.
@@ -818,6 +826,11 @@ impl MaterialLibrary {
         Self::default()
     }
 
+    /// Shapes in frames made with this library draw without light maps, with their own meshes.
+    pub fn set_no_light_maps(&mut self) {
+        self.no_light_maps = true;
+    }
+
     /// A lighting file (`.blight`), read again when it changes on disk.
     pub fn lighting(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::lighting::Lighting>, String> {
         let key = normalize(path);
@@ -834,6 +847,34 @@ impl MaterialLibrary {
     }
 
     /// A baked light file (`.bbake`), read again when it changes on disk.
+    /// `mesh` of `object` with its place in `area`'s light map (its shape `index` there) as its
+    /// second texture coordinates, made once for each bake.
+    pub fn light_mapped(
+        &mut self,
+        mesh: &Arc<bayleaf_assets::MeshData>,
+        object: bayleaf_core::StableId,
+        area: &Arc<bayleaf_scene::baked::BakedLight>,
+        index: usize,
+    ) -> Option<Arc<bayleaf_assets::MeshData>> {
+        if self.no_light_maps {
+            return None;
+        }
+        let key = (mesh.id, mesh.version, object);
+        if let Some((from, made)) = self.light_mapped.get(&key)
+            && Arc::ptr_eq(from, area)
+        {
+            return Some(made.clone());
+        }
+        // Copies no longer drawn are let go now and then, not kept for good.
+        if self.light_mapped.len() >= 4096 {
+            self.light_mapped.clear();
+        }
+        let shape = area.light_map.as_ref()?.objects.get(index)?;
+        let made = Arc::new(crate::light_map::copy_for(mesh, object, shape)?);
+        self.light_mapped.insert(key, (area.clone(), made.clone()));
+        Some(made)
+    }
+
     pub fn baked_light(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::baked::BakedLight>, String> {
         let key = normalize(path);
         let modified = bayleaf_core::files::modified(&key);
