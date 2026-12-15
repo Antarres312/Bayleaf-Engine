@@ -42,6 +42,11 @@ pub struct GameInterfaces {
     held: HashMap<u64, (String, egui::Pos2)>,
     /// Fingers the game has (they started on the game view, not on a control).
     game_fingers: HashSet<u64>,
+    /// Fingers that started on a world panel where an element takes the pointer: the panel's,
+    /// not the game's.
+    pub(crate) world_fingers: HashSet<u64>,
+    /// While a world panel is drawn: the boxes of its elements that take the pointer.
+    pub(crate) taking: Option<Vec<egui::Rect>>,
     /// The mouse stands in for a finger now (the Input Map's `touchFromMouse`).
     mouse_finger: bool,
     /// The on-screen controls drawn in the last frame and this one: name and box.
@@ -207,7 +212,11 @@ pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cach
         match phase {
             egui::TouchPhase::Start => {
                 if let Some((name, _)) = cache.screen_rects.iter().find(|(_, r)| r.contains(*pos)) {
+                    // The screen's controls are over the world's panels.
+                    cache.world_fingers.remove(&finger);
                     cache.held.insert(finger, (name.clone(), *pos));
+                } else if cache.world_fingers.contains(&finger) {
+                    // A world panel has it (see `WorldInterfaces::prepare`).
                 } else if area.contains(*pos) {
                     cache.game_fingers.insert(finger);
                     events.push(TouchEvent { finger, phase: Phase::Start, position: at(*pos) });
@@ -222,6 +231,7 @@ pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cach
             }
             egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                 cache.held.remove(&finger);
+                cache.world_fingers.remove(&finger);
                 if cache.game_fingers.remove(&finger) {
                     let phase = if *phase == egui::TouchPhase::End { Phase::End } else { Phase::Cancel };
                     events.push(TouchEvent { finger, phase, position: at(*pos) });
@@ -265,6 +275,7 @@ pub fn show(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &
     } else {
         cache.held.clear();
         cache.game_fingers.clear();
+        cache.world_fingers.clear();
         cache.screen_rects.clear();
         cache.screen_rects_next.clear();
         cache.screen_next.clear();
@@ -359,12 +370,18 @@ pub(crate) fn show_list(
             if item.element.kind.is_on_screen() && item.element.shown == bayleaf_interface::Shown::Touch && !touch_device {
                 continue;
             }
+            let takes = bayleaf_interface::blocks_pointer(item.element, &item.style);
             if let Some(p) = pointer
                 && !blocked
                 && to_screen(item.clip, area).contains(p)
-                && bayleaf_interface::blocks_pointer(item.element, &item.style)
+                && takes
             {
                 blocked = true;
+            }
+            if let Some(taking) = cache.taking.as_mut()
+                && takes
+            {
+                taking.push(to_screen(item.clip, area));
             }
             let drawing = Drawing { painter: &painter, area, object, base: &base, interactive, language: &language, right_to_left };
             draw(ui, &drawing, index, item, cache, &mut inputs);
@@ -542,12 +559,17 @@ struct Drawing<'a> {
 }
 
 /// An image element's picture filling `inner`: cut in nine when its style gives slices, whole
-/// otherwise.
-fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle, inner: egui::Rect, style: &bayleaf_interface::Style) {
+/// otherwise; as in a mirror when `mirrored` (a pointing image, while the game plays in a language
+/// read from right to left).
+pub(crate) fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle, inner: egui::Rect, style: &bayleaf_interface::Style, mirrored: bool) {
     let tint = color32(Color([255, 255, 255, 255]), style.opacity);
     let size = texture.size_vec2();
     let into = bayleaf_interface::Rect { x: inner.left(), y: inner.top(), w: inner.width(), h: inner.height() };
-    for (place, shows) in bayleaf_interface::nine_slices(into, [size.x, size.y], style.slices, style.slice_size) {
+    let mut parts = bayleaf_interface::nine_slices(into, [size.x, size.y], style.slices, style.slice_size);
+    if mirrored {
+        bayleaf_interface::mirror_slices(&mut parts, into);
+    }
+    for (place, shows) in parts {
         let place = egui::Rect::from_min_size(egui::pos2(place.x, place.y), egui::vec2(place.w, place.h));
         let uv = egui::Rect::from_min_size(egui::pos2(shows.x, shows.y), egui::vec2(shows.w, shows.h));
         painter.image(texture.id(), place, uv, tint);
@@ -794,7 +816,7 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         }
         Kind::Image => {
             if let Some((_, Some(texture))) = cache.images.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))) {
-                draw_image(&painter, texture, inner, style);
+                draw_image(&painter, texture, inner, style, right_to_left && style.mirror_in_rtl);
             }
         }
         Kind::TextField => {
