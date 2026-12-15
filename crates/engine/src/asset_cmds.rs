@@ -187,6 +187,7 @@ fn asset_kind(path: &Path) -> &'static str {
         Some("bproject") => "Project",
         Some(e) if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => "Model",
         Some(e) if bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&e) => "Image",
+        Some(e) if bayleaf_render::assets::font::FONT_EXTENSIONS.contains(&e) => "Font",
         _ => "File",
     }
 }

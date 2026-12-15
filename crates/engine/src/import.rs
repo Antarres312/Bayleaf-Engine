@@ -1,4 +1,4 @@
-//! Bringing files into a project: `asset.import` copies models, images and sounds from outside
+//! Bringing files into a project: `asset.import` copies models, images, sounds and fonts from outside
 //! (a drop from the system, or an agent) into a folder of the project, checking first that each
 //! can be read, so nothing half-imported stays behind. Models and images get import settings beside
 //! them, starting with the project's import defaults (`asset.importSettings.get`/`.set`,
@@ -25,6 +25,7 @@ pub enum Kind {
     Model,
     Image,
     Sound,
+    Font,
 }
 
 impl Kind {
@@ -34,6 +35,7 @@ impl Kind {
             e if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => Some(Kind::Model),
             e if bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&e) => Some(Kind::Image),
             e if SOUND_EXTENSIONS.contains(&e) => Some(Kind::Sound),
+            e if bayleaf_render::assets::font::FONT_EXTENSIONS.contains(&e) => Some(Kind::Font),
             _ => None,
         }
     }
@@ -43,6 +45,7 @@ impl Kind {
             Kind::Model => "model",
             Kind::Image => "image",
             Kind::Sound => "sound",
+            Kind::Font => "font",
         }
     }
 }
@@ -55,12 +58,15 @@ fn not_importable(path: &Path) -> String {
         "dae" | "blend" | "3ds" | "stl" | "ply" => {
             format!("{name}: .{extension} models are not read yet; export the model as glTF (.glb), OBJ or FBX and bring that in")
         }
+        "woff" | "woff2" | "ttc" | "otc" | "fon" | "fnt" | "pfb" => {
+            format!("{name}: .{extension} fonts are not read yet; bring in the font as TrueType (.ttf) or OpenType (.otf)")
+        }
         "ktx2" | "hdr" | "webp" | "tga" | "bmp" | "tif" | "tiff" | "gif" | "dds" | "psd" => {
             format!("{name}: .{extension} images are not read yet; save it as PNG, JPEG or OpenEXR")
         }
         "" => format!("{name}: a file without an extension cannot be brought in"),
         _ => format!(
-            "{name}: .{extension} files cannot be brought in; models are glTF (.glb, .gltf), OBJ or FBX, images PNG, JPEG or OpenEXR, sounds {}",
+            "{name}: .{extension} files cannot be brought in; models are glTF (.glb, .gltf), OBJ or FBX, images PNG, JPEG or OpenEXR, fonts TrueType (.ttf) or OpenType (.otf), sounds {}",
             SOUND_EXTENSIONS.iter().map(|e| e.to_ascii_uppercase()).collect::<Vec<_>>().join(", ")
         ),
     }
@@ -72,6 +78,7 @@ fn check_readable(path: &Path, kind: Kind) -> Result<(), String> {
         Kind::Model => bayleaf_render::assets::load_model(path).map(|_| ()),
         Kind::Image => bayleaf_render::assets::load_image(path).map(|_| ()),
         Kind::Sound => check_sound(path),
+        Kind::Font => bayleaf_render::assets::font::read_font(path).and_then(|bytes| bayleaf_render::assets::font::font_info(&bytes)).map(|_| ()),
     }
 }
 
@@ -114,35 +121,35 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "asset.import",
             "Import Files",
-            "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+            "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg), sounds and fonts (.ttf, .otf) into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models, images, sounds and fonts get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
             Mutates::No,
             asset_import,
         ),
         spec(
             "asset.importSettings.get",
             "Import Settings",
-            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
+            "{path}: how a model, image, sound or font of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}, sound?: {stream}, font?: {ranges: [\"digits\" | \"latin\" | \"latinExtended\" | \"greek\" | \"cyrillic\"], text?, atlasSize: 256 | 512 | 1024 | 2048 | 4096, atlas: \"distance\" | \"coverage\"}}, saved}; saved is false while it has only the defaults",
             Mutates::No,
             import_settings_get,
         ),
         spec(
             "asset.importSettings.set",
             "Set Import Settings",
-            "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+            "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}, sound?: {stream}, font?: {ranges?, text?, atlasSize?, atlas?}}}: saves how a model, image, sound or font is read, beside it; scenes using it read it again (a font's atlas is baked again when next drawn, or now with asset.font.rebuild). Returns {path} of the settings file",
             Mutates::No,
             import_settings_set,
         ),
         spec(
             "asset.importSettings.applyDefaults",
             "Apply Import Defaults",
-            "{folder?, kinds?: [\"image\" | \"model\" | \"sound\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model and sound in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
+            "{folder?, kinds?: [\"image\" | \"model\" | \"sound\" | \"font\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model, sound and font in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
             Mutates::No,
             apply_defaults,
         ),
         spec(
             "scene.file.place",
             "Place File",
-            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
+            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound, a font or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Text Label in the font, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
             Mutates::Scene,
             file_place,
         ),
@@ -327,7 +334,7 @@ fn settings_target(session: &Session, path: &Path, access: Access) -> Result<Pat
         return Err(CommandError::BadParams(format!("{} is not a file", file.display())));
     }
     if ImportSettings::defaults_for(&file).is_none() {
-        return Err(CommandError::BadParams(format!("{} has no import settings: only models and images do", file.display())));
+        return Err(CommandError::BadParams(format!("{} has no import settings: only models, images, sounds and fonts do", file.display())));
     }
     session.allowed(&settings_path(&file), access)?;
     Ok(file)
@@ -369,6 +376,11 @@ fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, C
                 let mut current = serde_json::to_value(&settings.sound).unwrap_or_default();
                 merge(&mut current, value)?;
                 settings.sound = Some(serde_json::from_value(current).map_err(|e| CommandError::BadParams(format!("sound: {e}")))?);
+            }
+            "font" if settings.font.is_some() => {
+                let mut current = serde_json::to_value(&settings.font).unwrap_or_default();
+                merge(&mut current, value)?;
+                settings.font = Some(serde_json::from_value(current).map_err(|e| CommandError::BadParams(format!("font: {e}")))?);
             }
             other => return Err(CommandError::BadParams(format!("{} has no {other:?} import settings", file.display()))),
         }
@@ -439,12 +451,12 @@ fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, Comman
         return Err(CommandError::Said(crate::msg!("open a project first: the defaults are the project's")));
     }
     let kinds: Vec<Kind> = match &p.kinds {
-        None => vec![Kind::Image, Kind::Model, Kind::Sound],
+        None => vec![Kind::Image, Kind::Model, Kind::Sound, Kind::Font],
         Some(words) => words
             .iter()
-            .map(|w| [Kind::Image, Kind::Model, Kind::Sound].into_iter().find(|k| k.word() == w))
+            .map(|w| [Kind::Image, Kind::Model, Kind::Sound, Kind::Font].into_iter().find(|k| k.word() == w))
             .collect::<Option<_>>()
-            .ok_or_else(|| CommandError::BadParams("kinds holds \"image\", \"model\" or \"sound\"".to_owned()))?,
+            .ok_or_else(|| CommandError::BadParams("kinds holds \"image\", \"model\", \"sound\" or \"font\"".to_owned()))?,
     };
     let base = session.script_dir();
     let folder = session.allowed(&p.folder.as_ref().map_or_else(|| base.clone(), |f| base.join(f)), Access::Read)?;
@@ -483,6 +495,7 @@ fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, Comman
             model: defaults.model.clone().or(current.model.clone()),
             image: defaults.image.clone().or(current.image.clone()),
             sound: defaults.sound.clone().or(current.sound.clone()),
+            font: defaults.font.clone().or(current.font.clone()),
             ..defaults
         };
         let path = settings_path(&file);
@@ -560,6 +573,7 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let parts: Vec<(&str, Value)> = match Kind::of(&file) {
         Some(Kind::Model) => vec![("mesh", json!({ "model": named }))],
         Some(Kind::Sound) => vec![("audioSource", json!({ "clip": named }))],
+        Some(Kind::Font) => vec![("textLabel", json!({ "text": "Text", "size": 1.0, "color": [1.0, 1.0, 1.0, 1.0], "font": named }))],
         Some(Kind::Image) => return Err(CommandError::BadParams("an image is not placed on its own: apply it to an object with scene.image.apply".to_owned())),
         None if file.extension().is_some_and(|e| e.eq_ignore_ascii_case(bayleaf_scene::tiles::EXTENSION)) => {
             let set = bayleaf_scene::tiles::TileSet::load(&file)?;

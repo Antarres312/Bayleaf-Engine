@@ -25,7 +25,7 @@ pub const GAME_FOLDER: &str = "game";
 
 /// File extensions a game uses: projects, scenes, prefabs, materials, scripts, input maps, models,
 /// interfaces, animation states, behaviour trees, timelines, tile sets, baked light, enums, navigation, terrain height maps,
-/// game text, images and sounds. Other files stay behind.
+/// game text, fonts, images and sounds. Other files stay behind. Fonts take their baked atlases along.
 const GAME_EXTENSIONS: &[&str] = &[
     crate::project_cmds::PROJECT_EXTENSION,
     bayleaf_scene::doc::EXTENSION,
@@ -56,6 +56,8 @@ const GAME_EXTENSIONS: &[&str] = &[
     "bnav",
     bayleaf_scene::terrain::EXTENSION,
     bayleaf_scene::text::TEXT_EXTENSION,
+    "ttf",
+    "otf",
 ];
 
 /// Folders whose files a game does not need: build output, saved values and version control.
@@ -718,6 +720,8 @@ fn packed_files(
     steps.at(Step::Sheets, 0, 0, "");
     steps.go_on()?;
     crate::sheets::pack_sprite_images(&mut packed);
+    // Each font's atlas beside it, so the game draws its text without baking it first.
+    crate::font_cmds::pack_atlases(project, &mut packed)?;
     Ok(packed)
 }
 
@@ -1409,6 +1413,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
         findings.push(Finding { severity, message: finding.message, file: finding.scene });
     }
     findings.extend(crate::game_text::export_findings(session));
+    findings.extend(crate::font_cmds::export_findings(session));
     if mode == ScriptMode::Native && !scripts.iter().any(|s| s.runs == ScriptMode::Native) {
         let message =
             "There is no Rust script with its source in the project, so Native builds a player that runs the scripts as Compiled to machine code does.";

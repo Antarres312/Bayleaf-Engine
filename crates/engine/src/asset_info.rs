@@ -83,6 +83,7 @@ pub fn describe(session: &Session, path: &Path) -> Info {
     let mut result = match extension.as_str() {
         e if bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&e) => image(path),
         e if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => model(path),
+        e if bayleaf_render::assets::font::FONT_EXTENSIONS.contains(&e) => font(session, path),
         "bscene" => scene(path),
         "bprefab" => prefab(session, path),
         "bmaterial" | "bscript" | "banim" | "bbehaviour" => graph(path, &extension),
@@ -119,6 +120,62 @@ fn folder(path: &Path) -> Info {
             info.row("Folders", folders);
         }
         Err(e) => info.problems.push(format!("cannot read the folder: {e}")),
+    }
+    info
+}
+
+/// A font: its names, weight and style, glyphs, what its maker allows, and its atlas when baked.
+fn font(session: &Session, path: &Path) -> Info {
+    use bayleaf_render::assets::font;
+    let mut info = Info { kind: "Font", ..Info::default() };
+    let bytes = match font::read_font(path) {
+        Ok(bytes) => bytes,
+        Err(why) => {
+            info.problems.push(why);
+            return info;
+        }
+    };
+    let described = match font::font_info(&bytes) {
+        Ok(described) => described,
+        Err(why) => {
+            info.problems.push(why);
+            return info;
+        }
+    };
+    info.row("Family", &described.family);
+    info.row("Style", &described.style);
+    info.row("Weight", described.weight);
+    info.row("Italic", if described.italic { "Yes" } else { "No" });
+    info.row("Glyphs", described.glyphs);
+    let allowed = match described.embedding {
+        font::Embedding::Installable => "Yes, installable",
+        font::Embedding::Editable => "Yes, editable",
+        font::Embedding::PreviewAndPrint => "No: only for showing and printing documents",
+        font::Embedding::Restricted => "No: restricted by its maker",
+        font::Embedding::BitmapOnly => "No: only its bitmaps may be carried",
+    };
+    info.row("Games May Carry It", allowed);
+    if !described.embedding.allows_games() {
+        info.problems.push("its maker does not let a game carry it (its embedding permissions); ask the maker, or pick another font".to_owned());
+    }
+    // The atlas, when it is baked and up to date.
+    let settings = bayleaf_render::assets::import::ImportSettings::read_for(path).ok().flatten().and_then(|s| s.font).unwrap_or_default();
+    let key = font::atlas_key(&bytes, &settings);
+    let cache = crate::font_cmds::cache_folder(session);
+    let kept = font::atlas_paths(path, &session.script_dir(), Some(&cache))
+        .into_iter()
+        .filter_map(|(json, _)| std::fs::read_to_string(json).ok())
+        .filter_map(|text| font::AtlasFile::from_text(&text).ok())
+        .find(|file| file.key == key);
+    match kept {
+        Some(file) => {
+            let kind = match file.kind {
+                bayleaf_render::assets::import::AtlasKind::Distance => "distance field",
+                bayleaf_render::assets::import::AtlasKind::Coverage => "coverage",
+            };
+            info.row("Atlas", format!("{} Ă— {} pixels, {kind}, {} glyphs at {} pixels per em", file.width, file.height, file.glyphs.len(), file.em));
+        }
+        None => info.row("Atlas", "Baked when text first draws with it"),
     }
     info
 }

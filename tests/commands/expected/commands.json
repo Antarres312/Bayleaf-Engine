@@ -903,6 +903,16 @@
     "disabledReason": "open a project first; the game's languages are its settings"
   },
   {
+    "id": "text.font.set",
+    "label": "Set Game Font",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language?, font}: the font file (.ttf or .otf, relative to the project; \"\" for none) the game's text draws in: with language, that language's own (used while the game plays in it, and for its name in a language menu; for a script the game's font lacks, such as a CJK face for ja, ko or zh), else the game's. Returns {font, fonts: {code: font}}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
     "id": "text.check",
     "label": "Check Game Text",
     "menu": "",
@@ -1363,7 +1373,7 @@
     "label": "Project Settings",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
+    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, font?: the font file game text draws in, fonts?: {code: font file}: a font for each language that needs its own}: the languages of the game's text tables and its fonts), or the defaults and project: false outside a project",
     "prompt": "none",
     "enabled": true
   },
@@ -1666,7 +1676,7 @@
     "label": "Import Files",
     "menu": "",
     "shortcut": "",
-    "params": "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+    "params": "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg), sounds and fonts (.ttf, .otf) into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models, images, sounds and fonts get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
     "prompt": "none",
     "enabled": true
   },
@@ -1675,7 +1685,7 @@
     "label": "Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
+    "params": "{path}: how a model, image, sound or font of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}, sound?: {stream}, font?: {ranges: [\"digits\" | \"latin\" | \"latinExtended\" | \"greek\" | \"cyrillic\"], text?, atlasSize: 256 | 512 | 1024 | 2048 | 4096, atlas: \"distance\" | \"coverage\"}}, saved}; saved is false while it has only the defaults",
     "prompt": "none",
     "enabled": true
   },
@@ -1684,7 +1694,7 @@
     "label": "Set Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+    "params": "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}, sound?: {stream}, font?: {ranges?, text?, atlasSize?, atlas?}}}: saves how a model, image, sound or font is read, beside it; scenes using it read it again (a font's atlas is baked again when next drawn, or now with asset.font.rebuild). Returns {path} of the settings file",
     "prompt": "none",
     "enabled": true
   },
@@ -1693,7 +1703,7 @@
     "label": "Apply Import Defaults",
     "menu": "",
     "shortcut": "",
-    "params": "{folder?, kinds?: [\"image\" | \"model\" | \"sound\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model and sound in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
+    "params": "{folder?, kinds?: [\"image\" | \"model\" | \"sound\" | \"font\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model, sound and font in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
     "prompt": "none",
     "enabled": true
   },
@@ -1702,7 +1712,7 @@
     "label": "Place File",
     "menu": "",
     "shortcut": "",
-    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
+    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound, a font or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Text Label in the font, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
     "prompt": "none",
     "enabled": true
   },
@@ -1721,6 +1731,33 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.font.list",
+    "label": "List Fonts",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {fonts: [{path, family, style, weight, italic, glyphs, embedding: installable | editable | previewAndPrint | restricted | bitmapOnly, allowed}], problems: [text]}: every font file (.ttf, .otf) of the open project (paths relative to the project folder); allowed is false when the font's maker does not let a game carry it",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.font.rebuild",
+    "label": "Bake Font Atlas",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: bakes the atlas of a font of the project now, as its import settings say, into the project's .build/fonts folder (it is otherwise baked when text first draws with it). Returns {path, atlas, glyphs, kerning, em, kind: distance | coverage, size}: atlas is the atlas file, relative to the project folder; em the pixels per em the glyphs were drawn at",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.font.covers",
+    "label": "Characters a Font Lacks",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, text}: which characters of text the font has no glyph for; returns {missing: [character]}, each once, spaces left out",
     "prompt": "none",
     "enabled": true
   },

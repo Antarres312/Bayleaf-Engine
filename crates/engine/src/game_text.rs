@@ -284,6 +284,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "{language}: the language a key without text in the player's language shows instead",
             language_set_default,
         ),
+        in_project(
+            "text.font.set",
+            "Set Game Font",
+            "{language?, font}: the font file (.ttf or .otf, relative to the project; \"\" for none) the game's text draws in: with language, that language's own (used while the game plays in it, and for its name in a language menu; for a script the game's font lacks, such as a CJK face for ja, ko or zh), else the game's. Returns {font, fonts: {code: font}}",
+            font_set,
+        ),
         spec(
             "text.check",
             "Check Game Text",
@@ -507,6 +513,39 @@ struct LanguageParams {
     language: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontSetParams {
+    #[serde(default)]
+    language: Option<String>,
+    font: String,
+}
+
+fn font_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: FontSetParams = parse(params)?;
+    let font = p.font.trim().replace('\\', "/");
+    let settings = change_languages(session, |text| {
+        match &p.language {
+            None => text.font.clone_from(&font),
+            Some(language) => {
+                let code = text
+                    .languages
+                    .iter()
+                    .find(|l| l.eq_ignore_ascii_case(language))
+                    .cloned()
+                    .ok_or_else(|| format!("the project has no language {language:?}"))?;
+                if font.is_empty() {
+                    text.fonts.remove(&code);
+                } else {
+                    text.fonts.insert(code, font.clone());
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "font": settings.font, "fonts": settings.fonts }))
+}
+
 fn languages_json(settings: &TextSettings) -> Value {
     json!({ "languages": settings.languages, "defaultLanguage": settings.default_language })
 }
@@ -531,7 +570,9 @@ fn language_remove(session: &mut Session, params: &Value) -> Result<Value, Comma
         if text.languages[at] == text.default_language {
             return Err(format!("{} is the default language; choose another default first", text.default_language));
         }
-        text.languages.remove(at);
+        let gone = text.languages.remove(at);
+        // Its own font goes with it.
+        text.fonts.retain(|code, _| !code.eq_ignore_ascii_case(&gone));
         Ok(())
     })?;
     Ok(languages_json(&settings))
@@ -633,6 +674,10 @@ fn language_rename(session: &mut Session, params: &Value) -> Result<Value, Comma
         }
         if text.default_language == from {
             text.default_language.clone_from(&p.to);
+        }
+        // Its own font follows it.
+        if let Some(font) = text.fonts.remove(&from) {
+            text.fonts.insert(p.to.clone(), font);
         }
         Ok(())
     });
