@@ -6,10 +6,16 @@
 //! surface there gives back facing each way (see `bayleaf_scene::baked`).
 //!
 //! Points inside shapes (most of their rays meet back faces) take the light of the points around
-//! them, so a wall through the grid does not darken what stands beside it.
+//! them, so a wall through the grid does not darken what stands beside it. Where a ray meets a
+//! shape with an image (or a model with colours on its vertices), the light it gives back takes the
+//! colour of the image where the ray met it, not the image's average.
+//!
+//! A bake can run on a thread of its own: [`bake_watched`] counts the points it has worked out in a
+//! [`BakeProgress`] and stops when asked to.
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_scene::baked::{BakedLight, PER_POINT};
@@ -22,6 +28,38 @@ pub struct BakeSettings {
     pub counts: [u32; 3],
     pub bounces: u32,
     pub rays: u32,
+}
+
+impl BakeSettings {
+    /// The steps a bake of these settings takes: each point once a bounce.
+    pub fn steps(&self) -> usize {
+        let counts = self.counts.map(|c| c.max(1) as usize);
+        counts[0] * counts[1] * counts[2] * self.bounces.max(1) as usize
+    }
+}
+
+/// How far a bake running elsewhere is, and a way to stop it: shared between the thread that bakes
+/// and the one that shows it.
+#[derive(Debug, Default)]
+pub struct BakeProgress {
+    done: AtomicUsize,
+    stop: AtomicBool,
+}
+
+impl BakeProgress {
+    /// The steps done (see [`BakeSettings::steps`]), over every bake this progress has watched.
+    pub fn done(&self) -> usize {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    /// Asks the bake to stop: it leaves the points it has not started.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
 /// From a box of `size` (in its object's space) placed by `world`, 0 to 1 along each side, to where
@@ -40,6 +78,17 @@ const FAR: f32 = 1.0e6;
 /// The light baked at the points of a box: `to_frame` takes a point of the box, 0 to 1 along
 /// each side, into `frame`'s space.
 pub fn bake(frame: &Frame, to_frame: Mat4, settings: BakeSettings) -> BakedLight {
+    bake_counting(frame, to_frame, settings, &BakeProgress::default())
+}
+
+/// As [`bake`], counting each point worked out in `progress`; `None` when `progress` was asked to
+/// stop before the bake finished.
+pub fn bake_watched(frame: &Frame, to_frame: Mat4, settings: BakeSettings, progress: &BakeProgress) -> Option<BakedLight> {
+    let baked = bake_counting(frame, to_frame, settings, progress);
+    (!progress.stopped()).then_some(baked)
+}
+
+fn bake_counting(frame: &Frame, to_frame: Mat4, settings: BakeSettings, progress: &BakeProgress) -> BakedLight {
     let counts = settings.counts.map(|c| c.max(1));
     let points: Vec<Vec3> = grid(counts).map(|cell| to_frame.transform_point3(cell)).collect();
     let world = World::new(frame);
@@ -47,7 +96,14 @@ pub fn bake(frame: &Frame, to_frame: Mat4, settings: BakeSettings) -> BakedLight
     let mut light: Vec<f32> = Vec::new();
     for _ in 0..settings.bounces.max(1) {
         let before = Grid { counts, light: &light, from_frame: to_frame.inverse() };
-        let results = in_parallel(&points, |p| world.gather(*p, &rays, &before));
+        let results = in_parallel(&points, |p| {
+            if progress.stopped() {
+                return ([0.0; PER_POINT], false);
+            }
+            let gathered = world.gather(*p, &rays, &before);
+            progress.done.fetch_add(1, Ordering::Relaxed);
+            gathered
+        });
         let inside: Vec<bool> = results.iter().map(|(_, inside)| *inside).collect();
         light = results.into_iter().flat_map(|(coefficients, _)| coefficients).collect();
         fill_inside(&mut light, &inside, counts);
@@ -229,10 +285,99 @@ struct World<'a> {
     frame: &'a Frame,
     mesh: Option<parry3d::shape::TriMesh>,
     corners: Vec<[Vec3; 3]>,
-    /// The colour each triangle gives light back in (white times its share not metal).
+    /// The colour each triangle gives light back in (its item's colour times its share not metal),
+    /// before its image's colour.
     colour: Vec<Vec3>,
+    /// Where each triangle's corners are on its image, with their own colours; `None` for a
+    /// triangle of one colour.
+    painted: Vec<Option<Painted>>,
+    /// The images triangles read, in linear light.
+    images: Vec<Linear>,
     glow: Vec<Vec3>,
     sky: Sky,
+}
+
+/// Where a triangle's corners read its image (an index into [`World::images`], `None` for no
+/// image), and their colours (white unless a model's vertices have their own).
+#[derive(Clone, Copy)]
+struct Painted {
+    image: Option<usize>,
+    uv: [[f32; 2]; 3],
+    tint: [Vec3; 3],
+}
+
+/// An image's colours as linear light, no more than 128 pixels a side, to look up where rays meet it.
+struct Linear {
+    width: u32,
+    height: u32,
+    light: Vec<Vec3>,
+}
+
+impl Linear {
+    /// `image`, made smaller by whole steps until it has no more than 128 pixels a side.
+    fn of(image: &bayleaf_assets::Image) -> Self {
+        let pixels = image.rgba.as_chunks::<4>().0;
+        if image.width == 0 || image.height == 0 || pixels.len() < image.width as usize * image.height as usize {
+            return Linear { width: 1, height: 1, light: vec![Vec3::ONE] };
+        }
+        let step = image.width.max(image.height).div_ceil(128).max(1);
+        let (width, height) = (image.width.div_ceil(step), image.height.div_ceil(step));
+        let mut light = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                // The average of the step's block of pixels.
+                let (mut sum, mut count) = (Vec3::ZERO, 0u32);
+                for sy in y * step..((y + 1) * step).min(image.height) {
+                    for sx in x * step..((x + 1) * step).min(image.width) {
+                        let p = pixels[(sy * image.width + sx) as usize];
+                        sum += Vec3::new(to_linear(image, p[0]), to_linear(image, p[1]), to_linear(image, p[2]));
+                        count += 1;
+                    }
+                }
+                light.push(sum / count.max(1) as f32);
+            }
+        }
+        Linear { width, height, light }
+    }
+
+    /// The colour at texture coordinates `uv`, repeating past 0 to 1 as the renderer's images do.
+    fn at(&self, uv: [f32; 2]) -> Vec3 {
+        let wrap = |t: f32, n: u32| (((t - t.floor()) * n as f32) as u32).min(n.saturating_sub(1));
+        let (x, y) = (wrap(uv[0], self.width), wrap(uv[1], self.height));
+        self.light.get((y * self.width + x) as usize).copied().unwrap_or(Vec3::ONE)
+    }
+
+    /// The average colour of the image.
+    fn average(&self) -> Vec3 {
+        self.light.iter().copied().sum::<Vec3>() / self.light.len().max(1) as f32
+    }
+}
+
+/// A pixel's channel `v` of `image` as linear light.
+fn to_linear(image: &bayleaf_assets::Image, v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if image.data || v <= 0.04045 { if image.data { v } else { v / 12.92 } } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Texture coordinates `uv` as an item with `uv_rect` and `turn` (radians) reads its image, as the
+/// mesh shader moves them.
+fn item_uv(uv: [f32; 2], uv_rect: [f32; 4], turn: f32) -> [f32; 2] {
+    let (c, s) = (turn.cos(), turn.sin());
+    let (u, v) = (uv[0] * uv_rect[2], uv[1] * uv_rect[3]);
+    [c * u - s * v + uv_rect[0], s * u + c * v + uv_rect[1]]
+}
+
+/// The weights of `triangle`'s corners at `p` (a point on it), each 0 to 1 and adding to 1.
+fn barycentric([a, b, c]: [Vec3; 3], p: Vec3) -> [f32; 3] {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d00, d01, d11, d20, d21) = (ab.dot(ab), ab.dot(ac), ac.dot(ac), ap.dot(ab), ap.dot(ac));
+    let denominator = d00 * d11 - d01 * d01;
+    if denominator.abs() < 1e-12 {
+        return [1.0, 0.0, 0.0];
+    }
+    let v = ((d11 * d20 - d01 * d21) / denominator).clamp(0.0, 1.0);
+    let w = ((d00 * d21 - d01 * d20) / denominator).clamp(0.0, 1.0 - v);
+    [1.0 - v - w, v, w]
 }
 
 impl<'a> World<'a> {
@@ -241,7 +386,9 @@ impl<'a> World<'a> {
         let mut triangles: Vec<[u32; 3]> = Vec::new();
         let (mut corners, mut colour, mut glow) = (Vec::new(), Vec::new(), Vec::new());
         let mut shapes = HashMap::new();
-        let mut averages: HashMap<u64, Vec3> = HashMap::new();
+        let mut painted: Vec<Option<Painted>> = Vec::new();
+        let mut images: Vec<Linear> = Vec::new();
+        let mut image_index: HashMap<u64, usize> = HashMap::new();
         for item in &frame.items {
             let see_through = item.sprite.is_some()
                 || item.additive
@@ -251,22 +398,40 @@ impl<'a> World<'a> {
             if see_through {
                 continue;
             }
-            let (points, indices): (Vec<Vec3>, &[u32]) = match item.mesh.as_deref() {
-                Some(mesh) => (mesh.positions.iter().map(|p| Vec3::from(*p)).collect(), &mesh.indices),
+            // Positions, texture coordinates (the second set when the base colour's image reads it)
+            // and the vertices' own colours.
+            let second = item.look.second_uvs & 1 == 1;
+            let (points, uvs, tints, indices) = match item.mesh.as_deref() {
+                Some(mesh) => {
+                    let uvs = if second && mesh.uvs2.len() == mesh.positions.len() { &mesh.uvs2 } else { &mesh.uvs };
+                    let tints = mesh.colors.iter().map(|c| Vec3::new(c[0], c[1], c[2])).collect::<Vec<Vec3>>();
+                    (mesh.positions.iter().map(|p| Vec3::from(*p)).collect::<Vec<Vec3>>(), uvs.clone(), tints, mesh.indices.as_slice())
+                }
                 None => {
                     let built = shapes.entry(item.shape).or_insert_with(|| crate::mesh::build(item.shape));
-                    (built.vertices.iter().map(|v| Vec3::from(v.position)).collect(), &built.indices)
+                    let uvs = built.vertices.iter().map(|v| if second { v.uv2 } else { v.uv }).collect::<Vec<[f32; 2]>>();
+                    (built.vertices.iter().map(|v| Vec3::from(v.position)).collect(), uvs, Vec::new(), built.indices.as_slice())
                 }
             };
             let indices = match item.part {
                 Some((first, count)) => indices.get(first as usize..(first + count) as usize).unwrap_or(&[]),
                 None => indices,
             };
-            let image = item.textures.first().cloned().flatten();
-            let tint = image.map_or(Vec3::ONE, |image| *averages.entry(image.id).or_insert_with(|| average(&image)));
+            let image = item.textures.first().cloned().flatten().map(|image| {
+                *image_index.entry(image.id).or_insert_with(|| {
+                    images.push(Linear::of(&image));
+                    images.len() - 1
+                })
+            });
+            // An unlit shape's image is averaged into its glow; a lit one's is read where rays meet it.
+            let tint = match (image, item.unlit) {
+                (Some(at), true) => images.get(at).map_or(Vec3::ONE, Linear::average),
+                _ => Vec3::ONE,
+            };
             let base = item.color.truncate() * tint;
             let own_colour = if item.unlit { Vec3::ZERO } else { base * (1.0 - item.metallic.clamp(0.0, 1.0)) };
             let own_glow = item.look.emissive + if item.unlit { base } else { Vec3::ZERO };
+            let paints = !item.unlit && (image.is_some() || !tints.is_empty());
             for triangle in indices.as_chunks::<3>().0 {
                 let Some(corner) = triangle.iter().map(|i| points.get(*i as usize).map(|p| item.model.transform_point3(*p))).collect::<Option<Vec<Vec3>>>()
                 else {
@@ -281,10 +446,33 @@ impl<'a> World<'a> {
                 corners.push([corner[0], corner[1], corner[2]]);
                 colour.push(own_colour);
                 glow.push(own_glow);
+                painted.push(paints.then(|| {
+                    let at = |i: &u32| item_uv(uvs.get(*i as usize).copied().unwrap_or([0.0; 2]), item.uv_rect, item.look.uv_rotation);
+                    let tint = |i: &u32| tints.get(*i as usize).copied().unwrap_or(Vec3::ONE);
+                    Painted {
+                        image,
+                        uv: [at(&triangle[0]), at(&triangle[1]), at(&triangle[2])],
+                        tint: [tint(&triangle[0]), tint(&triangle[1]), tint(&triangle[2])],
+                    }
+                }));
             }
         }
         let mesh = if triangles.is_empty() { None } else { parry3d::shape::TriMesh::new(positions, triangles).ok() };
-        World { frame, mesh, corners, colour, glow, sky: Sky::of(frame) }
+        World { frame, mesh, corners, colour, painted, images, glow, sky: Sky::of(frame) }
+    }
+
+    /// The colour `triangle` gives light back in at `at` (a point on it): its own, times its
+    /// image's and its vertices' colours there.
+    fn colour_at(&self, triangle: usize, at: Vec3) -> Vec3 {
+        let own = self.colour[triangle];
+        let Some(Some(painted)) = self.painted.get(triangle) else { return own };
+        let w = barycentric(self.corners[triangle], at);
+        let tint = painted.tint[0] * w[0] + painted.tint[1] * w[1] + painted.tint[2] * w[2];
+        let image = painted.image.and_then(|i| self.images.get(i)).map_or(Vec3::ONE, |image| {
+            let uv = [0, 1].map(|axis| painted.uv[0][axis] * w[0] + painted.uv[1][axis] * w[1] + painted.uv[2][axis] * w[2]);
+            image.at(uv)
+        });
+        own * tint * image
     }
 
     /// The nearest triangle along a ray within `max`, and how far.
@@ -352,7 +540,7 @@ impl<'a> World<'a> {
                         }
                     }
                     let at = p + *dir * t;
-                    self.colour[triangle] * (self.direct(at, n) / PI + before.at(at + n * NUDGE, n)) + self.glow[triangle]
+                    self.colour_at(triangle, at) * (self.direct(at, n) / PI + before.at(at + n * NUDGE, n)) + self.glow[triangle]
                 }
             };
             let b = bands(*dir);
@@ -373,22 +561,6 @@ impl<'a> World<'a> {
         }
         (out, backs as f32 > INSIDE * rays.len() as f32)
     }
-}
-
-/// The average colour of an image, as light.
-fn average(image: &bayleaf_assets::Image) -> Vec3 {
-    let to_linear = |v: u8| {
-        let v = f32::from(v) / 255.0;
-        if image.data || v <= 0.04045 { if image.data { v } else { v / 12.92 } } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let pixels = image.rgba.as_chunks::<4>().0;
-    if pixels.is_empty() {
-        return Vec3::ONE;
-    }
-    let step = (pixels.len() / 4096).max(1);
-    let (sum, count) =
-        pixels.iter().step_by(step).fold((Vec3::ZERO, 0u32), |(sum, n), p| (sum + Vec3::new(to_linear(p[0]), to_linear(p[1]), to_linear(p[2])), n + 1));
-    sum / count.max(1) as f32
 }
 
 #[cfg(test)]
@@ -465,6 +637,39 @@ mod tests {
         let below = |bounces| facing(&bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces, rays: 256 }), Vec3::new(0.75, 0.5, 0.5), Vec3::NEG_Y);
         let (once, twice) = (below(1), below(2));
         assert!(twice.x > once.x + 0.01, "a second bounce lights the floor from the wall: once {once}, twice {twice}");
+    }
+
+    #[test]
+    fn light_bounced_off_an_image_takes_its_colour_where_it_bounced_not_its_average() {
+        let mut scene = bayleaf_scene::Scene::new();
+        // A wide floor whose image is red on one half and blue on the other, lit from above.
+        place(&mut scene, "plane", [1.0; 3], [0.0, 0.0, 0.0], [20.0, 1.0, 20.0]);
+        let mut lit = frame(&scene, Vec3::ZERO);
+        lit.lights = vec![LightItem::directional(Vec3::NEG_Y, Vec3::splat(3.0), false)];
+        let image = bayleaf_assets::Image::new(7, 2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]);
+        for item in &mut lit.items {
+            item.textures = vec![Some(std::sync::Arc::new(image.clone()))];
+        }
+        // Two points low over the floor, one over each half, looking down at it.
+        let box_ = Mat4::from_scale_rotation_translation(Vec3::new(12.0, 0.2, 1.0), Default::default(), Vec3::new(-6.0, 0.1, -0.5));
+        let baked = bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces: 1, rays: 256 });
+        let (one, other) = (facing(&baked, Vec3::new(0.25, 0.5, 0.5), Vec3::NEG_Y), facing(&baked, Vec3::new(0.75, 0.5, 0.5), Vec3::NEG_Y));
+        assert!(one.x > 0.05 || one.z > 0.05, "the floor gives light back: {one}");
+        assert!((one.x - one.z) * (other.x - other.z) < 0.0, "one half's colour on one side, the other's on the other: {one} and {other}");
+    }
+
+    #[test]
+    fn a_watched_bake_counts_every_point_of_every_bounce_and_stops_when_asked() {
+        let scene = bayleaf_scene::Scene::new();
+        let open = frame(&scene, Vec3::ONE);
+        let settings = BakeSettings { counts: [3, 2, 2], bounces: 2, rays: 8 };
+        let progress = BakeProgress::default();
+        assert!(bake_watched(&open, Mat4::IDENTITY, settings, &progress).is_some());
+        assert_eq!(progress.done(), settings.steps(), "every point of every bounce is counted");
+        let stopped = BakeProgress::default();
+        stopped.stop();
+        assert!(bake_watched(&open, Mat4::IDENTITY, settings, &stopped).is_none(), "a stopped bake gives nothing");
+        assert!(stopped.done() < settings.steps(), "and leaves the points it had not started");
     }
 
     #[test]
