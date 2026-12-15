@@ -384,6 +384,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         ambient = mix(ambient, baked.rgb, baked.w);
         env = mix(env, bl_baked(in.world_pos, mirror).rgb, baked.w * roughness);
     }
+    // A still shape in a light map takes the light baked for its own surface, a texel at a time,
+    // in place of the points' (sharper shadows of the sky on large surfaces).
+    let mapped = bl_light_map(sides, in.uv2);
+    if (mapped.w > 0.0) {
+        ambient = mapped.rgb;
+    }
     let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
     let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
     // Occlusion darkens only the light from all around.

@@ -386,8 +386,13 @@ What a larger 3D scene needs to stay fast and look finished.
   Shapes inside it take that light in place of the sky's even light, and rough ones reflect it.
   In the editor the bake runs on a thread of its own, with its progress in the status bar and
   Cancel Bake, which keeps the light the unfinished areas had; light bounced off an image takes
-  its colour where the ray met it, not the image's average. Still to come: light maps for sharper
-  baked shadows on large surfaces, and several areas blended.)
+  its colour where the ray met it, not the image's average. Up to four areas light a frame, those
+  nearest the camera, each fading out half a cell past its sides and blended with the others where
+  they meet. An area's Light Map Detail also bakes a light map: the still shapes inside it are cut
+  into flat pieces where their faces turn (a second set of texture coordinates made for them;
+  shapes whose images read their own second set are left out), packed into one map of at most 1024 texels a side, and lit a
+  texel at a time on the same background thread; they draw with it in place of the points' light,
+  so the sky's shadows on large floors and walls are as sharp as its texels.)
 - **Decals.** Images projected onto surfaces (marks, dirt, signs).
   (Done: a Decal's box cuts the triangles of the still shapes inside it on the CPU and draws them
   again a hair above, with its image cast along the box's axis, so it is lit like the surface and
@@ -400,8 +405,14 @@ What a larger 3D scene needs to stay fast and look finished.
   a ring of slots the renderer writes to the GPU a few new ones at a time; the vertex shader works
   out where each is, its size, colour and flipbook frame from its start and age alone, as motion
   under gravity and drag has a closed form, so no compute shaders are needed (WebGL has none; not
-  yet tried in a browser). Still to come: sorting blended particles back to front, collisions with the
-  depth buffer, and shapes and material graphs as GPU particles.)
+  yet tried in a browser). Blended particles of an emitter with room for up to 4096 are sorted back
+  to front on the CPU each frame; larger ones are drawn in the order they started, and the
+  profiler counts them (`unsorted`). Still to come: collisions with the depth buffer (without
+  compute shaders a GPU particle keeps nothing from frame to frame, so it could only be stopped
+  where this frame's depth lies, never bounce, and would jump as the camera moves: left until
+  there is a compute path), and shapes and material graphs as GPU particles (they need a lit,
+  instanced shape path and material graphs compiled for the particle shader; such emitters stay on
+  the CPU meanwhile).)
 - **Image streaming.** Large images load their smaller mip levels first and the rest as the camera
   nears.
   (Done on the GPU's side: an image more than 1024 pixels on its longer side keeps on the GPU only
@@ -411,7 +422,9 @@ What a larger 3D scene needs to stay fast and look finished.
   frame), and lets sizes go 120 frames after nothing needs them; the profiler's `imageBytes` shows
   it. A single picture, as `scene.render` draws, starts with the sizes it needs. Still to come: the
   file itself is still read and decoded whole, and its sizes kept on the CPU; reading only the
-  small sizes from a prepared file first, off the main thread, would make loading faster too.)
+  small sizes from a prepared file first, off the main thread, would make loading faster too. Not
+  yet done because the asset cache, the GPU's sizes and the web player's loading all take an image
+  as whole: an image holding only some of its sizes, filled in later, is a change of its own.)
 
 ## M15 Building worlds
 

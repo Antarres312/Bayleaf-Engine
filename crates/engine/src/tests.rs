@@ -5340,6 +5340,51 @@ fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_insid
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn a_bake_with_a_light_map_lays_out_the_still_floor_counts_its_texels_and_the_views_draw_the_floor_with_it() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-light-map-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let floor = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "still": true});
+    let floor = create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": floor}}));
+    let floor = bayleaf_core::StableId::parse_hex(&floor).unwrap();
+    let area = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": "", "lightMapDetail": 8});
+    create(&registry, &mut session, json!({"name": "Area", "components": {"bakedLightArea": area}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+
+    let job = crate::bake_cmds::prepare(&session, &json!({})).unwrap();
+    let progress = bayleaf_render::bake::BakeProgress::default();
+    let baked = crate::bake_cmds::run(&job, &progress).unwrap();
+    assert_eq!(progress.done(), job.steps(), "the light map's texels are counted among the steps, to the last");
+    let path = baked.result()["baked"][0]["path"].as_str().unwrap().to_owned();
+    let file = bayleaf_scene::baked::BakedLight::load(&dir.join(&path)).unwrap();
+    let map = file.light_map.as_ref().expect("an area with light map detail bakes a light map");
+    assert!(map.objects.iter().any(|o| o.object == floor), "the still floor is in it");
+    assert!(job.steps() > file.points(), "more steps than the grid's points");
+    for (id, value) in baked.names() {
+        registry.execute(&mut session, "scene.component.set", &json!({"id": id, "component": "bakedLightArea", "value": value})).unwrap();
+    }
+
+    // The views' frames (through the session's posed assets) find the baked file and draw the
+    // floor with its light map.
+    let mut materials = session.material_library();
+    let mut cache = bayleaf_render::assets::AssetCache::new();
+    let allow = |path: &std::path::Path| Ok(path.to_path_buf());
+    let mut files =
+        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let graphics = crate::project_cmds::settings_of(&session).graphics;
+    let effects = bayleaf_render::Effects { show: false, allowed: graphics.effects.render(), camera: None };
+    let options = bayleaf_render::FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: graphics.shadows(), effects };
+    let camera = bayleaf_render::CameraView::framing(bayleaf_core::math::DVec3::ZERO, 2.0, 1.0);
+    let frame = bayleaf_render::extract_with(session.scene(), camera, options, &mut crate::animation::Posed::new(&mut files, &session));
+    assert_eq!(frame.baked_lights.len(), 1, "the area's baked light reaches the frame");
+    let item = frame.items.iter().find(|i| i.object == floor).expect("the floor is drawn");
+    assert_eq!(item.look.light_map, Some(0), "the floor draws with the area's light map");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A behaviour tree: while it sees the object named Player, it keeps it in `target` and walks to
 /// it; else it waits.
 fn chaser_tree() -> String {

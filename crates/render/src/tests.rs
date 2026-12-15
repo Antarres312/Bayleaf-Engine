@@ -808,6 +808,56 @@ fn a_text_label_facing_the_camera_turns_to_it_and_one_without_a_font_says_so() {
 }
 
 #[test]
+fn blended_particles_on_the_gpu_are_sorted_farthest_first_where_they_are_now_unless_too_many() {
+    use crate::particle_system::{GpuParticle, Motion, ParticleRing, ParticleSystem, SORT_MOST};
+    use std::sync::Arc;
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 60.0, 1.0);
+    let start = |z: f32, speed: f32, life: f32| GpuParticle { position: [0.0, 0.0, z], born: 0.0, velocity: [0.0, 0.0, speed], life, rotation: 0.0, spin: 0.0 };
+    // Started near, moving away fast: by now the farthest. One started far and still; one near
+    // whose life is over; one between.
+    let ring = ParticleRing { slots: vec![start(5.0, -20.0, 9.0), start(-3.0, 0.0, 9.0), start(8.0, 0.0, 0.5), start(1.0, 0.0, 9.0)], started: 4 };
+    let system = |ring: ParticleRing, additive: bool| ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::IDENTITY,
+        time: 1.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(Vec::new()),
+        over_life_key: 0,
+        image: Arc::new(crate::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive,
+        stretched: false,
+    };
+    let blended = system(ring.clone(), false);
+    assert!(blended.sorts());
+    let order: Vec<f32> = blended.back_to_front(camera.view).iter().map(|p| p.position[2]).collect();
+    assert_eq!(order, vec![5.0, -3.0, 1.0], "the one moved farthest first, the dead one left out");
+    assert!(!system(ring, true).sorts(), "added light needs no order");
+    let many = system(ParticleRing { slots: vec![GpuParticle::EMPTY; SORT_MOST + 1], started: 0 }, false);
+    assert!(!many.sorts() && many.unsorted(), "too many to sort: drawn as they started, and counted");
+}
+
+#[test]
+fn a_frame_lights_with_the_baked_areas_nearest_the_camera_the_one_it_is_in_first() {
+    use bayleaf_core::math::Mat4;
+    use std::sync::Arc;
+    let baked = Arc::new(bayleaf_scene::baked::BakedLight { counts: [1, 1, 1], light: vec![0.0; bayleaf_scene::baked::PER_POINT], light_map: None });
+    // Boxes 2 units wide along x, at x = 0, 10, 20, ...; a large one around x = 100 holds the eye.
+    let area = |x: f32, size: f32| crate::BakedLightItem {
+        to_box: crate::bake::box_to(Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), [size; 3]).inverse(),
+        baked: baked.clone(),
+    };
+    let areas = vec![area(40.0, 2.0), area(10.0, 2.0), area(100.0, 300.0), area(30.0, 2.0), area(20.0, 2.0), area(0.0, 2.0)];
+    let kept = crate::extract::nearest_baked(areas, Vec3::new(-3.0, 0.0, 0.0));
+    let at = |item: &crate::BakedLightItem| item.to_box.inverse().transform_point3(Vec3::splat(0.5)).x;
+    let places: Vec<f32> = kept.iter().map(at).collect();
+    assert_eq!(kept.len(), crate::MAX_BAKED_AREAS);
+    assert_eq!(places[0], 100.0, "the box the eye is in comes first: {places:?}");
+    assert!(places[1..].windows(2).all(|w| w[0] < w[1]) && !places.contains(&40.0), "then the nearest, the farthest left out: {places:?}");
+}
+
+#[test]
 fn a_tile_layer_with_a_depth_of_its_own_draws_there_among_sprites_and_the_others_at_the_maps() {
     let mut scene = Scene::new();
     let layers = json!([

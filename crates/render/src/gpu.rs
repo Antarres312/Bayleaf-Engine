@@ -7,7 +7,7 @@ use bayleaf_scene::components::Shape;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::extract::{DrawItem, Frame, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
+use crate::extract::{DrawItem, Frame, MAX_BAKED_AREAS, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D};
 use crate::material::CompiledMaterial;
 use crate::mesh::{self, Vertex};
 use crate::path::{DrawPath, Drawn, Layouts, Meshes, PathMaker, Placed, Shared, Stage};
@@ -126,10 +126,16 @@ pub struct Globals {
     // The light it gives a surface facing each way, over π: nine spherical harmonics (rgb), times
     // its strength and the lighting's ambient.
     pub sky_harmonics: [[f32; 4]; 9],
-    // Baked light: from the frame's space to its box, 0 to 1 along each side.
-    pub baked_box: [[f32; 4]; 4],
-    // x: 1 when there is baked light; y, z, w: its points along each side.
-    pub baked_view: [f32; 4],
+    // Baked light, for each Baked Light Area the frame lights with: from the frame's space to its
+    // box, 0 to 1 along each side.
+    pub baked_box: [[[f32; 4]; 4]; MAX_BAKED_AREAS],
+    // For each: x: its first layer in the baked light's images; y, z, w: its points along each side.
+    pub baked_view: [[f32; 4]; MAX_BAKED_AREAS],
+    // x, y, z: the size of the baked light's images; w: how many areas there are.
+    pub baked_images: [f32; 4],
+    // For each area: x, y: the share of the light maps' layer its light map fills; z: 1 when it
+    // has one.
+    pub baked_maps: [[f32; 4]; MAX_BAKED_AREAS],
     // The edges of Shadow Casters 2D: from x, y to z, w, counter-clockwise round each shape.
     pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
     // How much light each of those edges stops, 0 to 1, four to an entry in their order.
@@ -179,7 +185,11 @@ impl InstanceRaw {
         let (glow, look) = match item.sprite.and_then(|s| s.slices) {
             _ if item.text.is_some() => item.text.map(|t| t.raw()).unwrap_or_default(),
             Some(s) => ([s.left, s.right, s.top, s.bottom], [s.pixels_per_unit, f32::from(u8::from(s.tile)), 0.0, 0.0]),
-            None => (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides]),
+            None => {
+                // A light map's layer rides above the two bits of the sides: 4 for the first.
+                let light_map = look.light_map.map_or(0.0, |layer| 4.0 * f32::from(layer + 1));
+                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides + light_map])
+            }
         };
         Self {
             model: item.model.to_cols_array_2d(),
@@ -220,6 +230,9 @@ pub struct RenderStats {
     pub hidden: u32,
     /// The CPU's time finding them, in milliseconds.
     pub hiding_ms: f32,
+    /// Blended particle systems the last frame drew in the order their particles started, as
+    /// they have room for more than are sorted (see [`crate::particle_system::SORT_MOST`]).
+    pub unsorted: u32,
 }
 
 /// Offscreen colour, multisample and depth textures of one size.
@@ -392,6 +405,8 @@ pub struct Renderer {
     occlusion: crate::occlusion::Occlusion,
     hidden: u32,
     hiding_ms: f32,
+    /// Blended particle systems the last frame could not sort.
+    unsorted: u32,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -523,12 +538,22 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
         let cluster_textures = ClusterTextures::new(device);
         let sky_texture = SkyTexture::new(device, None, None);
-        let baked_textures = BakedTextures::new(device, None, None);
+        let baked_textures = BakedTextures::new(device, None, &[]);
         let globals_group = globals_group(device, &globals_layout, &globals, &joints, &cluster_textures, &sky_texture, &baked_textures);
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bayleaf shadow layout"),
@@ -654,6 +679,7 @@ impl Renderer {
             occlusion: crate::occlusion::Occlusion::new(),
             hidden: 0,
             hiding_ms: 0.0,
+            unsorted: 0,
             joints,
             joint_rows: 1,
             cluster_textures,
@@ -720,6 +746,7 @@ impl Renderer {
         hiding += started.elapsed();
         self.hidden = hidden.iter().filter(|h| **h).count() as u32;
         self.hiding_ms = hiding.as_secs_f32() * 1000.0;
+        self.unsorted = frame.particle_systems.iter().filter(|s| s.unsorted()).count() as u32;
         let layouts = Layouts { scene: &self.layout, globals: &self.globals_layout, light: &self.light_layout, samples: self.samples };
         for path in &mut self.paths {
             path.prepare(device, queue, &layouts, frame);
@@ -742,14 +769,22 @@ impl Renderer {
                 *out = c.map(|v| v * sky.strength * sky.ambient);
             }
         }
-        if let Some(baked) = &frame.baked_light {
-            if !self.baked_textures.source.as_ref().is_some_and(|s| std::sync::Arc::ptr_eq(s, &baked.baked)) {
-                self.baked_textures = BakedTextures::new(device, Some(queue), Some(&baked.baked));
+        if !frame.baked_lights.is_empty() {
+            let areas: Vec<_> = frame.baked_lights.iter().map(|b| b.baked.clone()).collect();
+            let same =
+                self.baked_textures.source.len() == areas.len() && self.baked_textures.source.iter().zip(&areas).all(|(a, b)| std::sync::Arc::ptr_eq(a, b));
+            if !same {
+                self.baked_textures = BakedTextures::new(device, Some(queue), &areas);
                 self.regroup(device);
             }
-            globals.baked_box = baked.to_box.to_cols_array_2d();
-            let [x, y, z] = baked.baked.counts;
-            globals.baked_view = [1.0, x as f32, y as f32, z as f32];
+            for (i, baked) in frame.baked_lights.iter().take(MAX_BAKED_AREAS).enumerate() {
+                globals.baked_box[i] = baked.to_box.to_cols_array_2d();
+                let [x, y, z] = baked.baked.counts;
+                globals.baked_view[i] = [self.baked_textures.first_layer[i] as f32, x as f32, y as f32, z as f32];
+            }
+            let [w, h, d] = self.baked_textures.size;
+            globals.baked_images = [w as f32, h as f32, d as f32, frame.baked_lights.len().min(MAX_BAKED_AREAS) as f32];
+            globals.baked_maps = self.baked_textures.map_shares;
         }
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame, target.size().1);
@@ -884,6 +919,7 @@ impl Renderer {
             gpu_timed: timer.is_some_and(crate::timing::GpuTimer::works),
             hidden: self.hidden,
             hiding_ms: self.hiding_ms,
+            unsorted: self.unsorted,
         }
     }
 
@@ -908,10 +944,10 @@ impl Renderer {
         self.stream_images(device, queue, &needed);
         let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
         // Merged meshes no item draws any more (their shapes moved, or see-through ones were joined
-        // in another order) are let go.
-        let merged: std::collections::HashSet<u64> =
-            frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| crate::merge::is_merged(*id)).collect();
-        self.meshes.models.retain(|id, _| !crate::merge::is_merged(*id) || merged.contains(id));
+        // in another order) are let go, and so are light-mapped copies no item draws.
+        let made = |id: u64| crate::merge::is_merged(id) || crate::light_map::is_light_mapped(id);
+        let merged: std::collections::HashSet<u64> = frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| made(*id)).collect();
+        self.meshes.models.retain(|id, _| !made(*id) || merged.contains(id));
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
                 if self.textures.contains_key(&image.id) {
@@ -1438,19 +1474,37 @@ impl ClusterTextures {
     }
 }
 
-/// Baked light on the GPU: for red, green and blue, a grid of its points' four numbers.
+/// Baked light on the GPU: for red, green and blue, the grids of the frame's areas, their points'
+/// four numbers each, one area's layers after another's.
 struct BakedTextures {
-    /// What they hold; `None` for the black point bound while there is none.
-    source: Option<std::sync::Arc<bayleaf_scene::baked::BakedLight>>,
+    /// The areas they hold, in order; empty for the black point bound while there are none.
+    source: Vec<std::sync::Arc<bayleaf_scene::baked::BakedLight>>,
+    /// Each area's first layer.
+    first_layer: [u32; MAX_BAKED_AREAS],
+    /// Width, height and layers: the widest and highest area's, and every area's layers.
+    size: [u32; 3],
     textures: [wgpu::Texture; 3],
     sampler: wgpu::Sampler,
+    /// The areas' light maps, a layer each (at least two layers, so every device takes it as a
+    /// list of images), each from the top left corner.
+    maps: wgpu::Texture,
+    /// For each area, as [`Globals::baked_maps`].
+    map_shares: [[f32; 4]; MAX_BAKED_AREAS],
 }
 
 impl BakedTextures {
-    /// `baked` uploaded, or one black point without it (or without a queue).
-    fn new(device: &wgpu::Device, queue: Option<&wgpu::Queue>, baked: Option<&std::sync::Arc<bayleaf_scene::baked::BakedLight>>) -> Self {
-        let source = baked.filter(|_| queue.is_some()).cloned();
-        let [width, height, depth] = source.as_ref().map_or([1; 3], |b| b.counts);
+    /// The first [`MAX_BAKED_AREAS`] of `areas` uploaded, or one black point without them (or
+    /// without a queue).
+    fn new(device: &wgpu::Device, queue: Option<&wgpu::Queue>, areas: &[std::sync::Arc<bayleaf_scene::baked::BakedLight>]) -> Self {
+        let source: Vec<_> = if queue.is_some() { areas.iter().take(MAX_BAKED_AREAS).cloned().collect() } else { Vec::new() };
+        let mut first_layer = [0u32; MAX_BAKED_AREAS];
+        let mut size = [1u32, 1, 0];
+        for (i, baked) in source.iter().enumerate() {
+            first_layer[i] = size[2];
+            size = [size[0].max(baked.counts[0]), size[1].max(baked.counts[1]), size[2] + baked.counts[2]];
+        }
+        size[2] = size[2].max(1);
+        let [width, height, depth] = size;
         let texture = |label| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -1464,21 +1518,27 @@ impl BakedTextures {
             })
         };
         let textures = [texture("bayleaf baked red"), texture("bayleaf baked green"), texture("bayleaf baked blue")];
-        if let (Some(queue), Some(baked)) = (queue, &source) {
-            for (channel, texture) in textures.iter().enumerate() {
-                let data: Vec<u16> = baked
-                    .light
-                    .as_chunks::<{ bayleaf_scene::baked::PER_POINT }>()
-                    .0
-                    .iter()
-                    .flat_map(|point| point[channel * 4..channel * 4 + 4].iter().map(|v| half::f16::from_f32(*v).to_bits()))
-                    .collect();
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                    bytemuck::cast_slice(&data),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
-                    wgpu::Extent3d { width, height, depth_or_array_layers: depth },
-                );
+        if let Some(queue) = queue {
+            for (baked, first) in source.iter().zip(first_layer) {
+                let [w, h, d] = baked.counts;
+                if baked.light.len() != baked.points() * bayleaf_scene::baked::PER_POINT {
+                    continue;
+                }
+                for (channel, texture) in textures.iter().enumerate() {
+                    let data: Vec<u16> = baked
+                        .light
+                        .as_chunks::<{ bayleaf_scene::baked::PER_POINT }>()
+                        .0
+                        .iter()
+                        .flat_map(|point| point[channel * 4..channel * 4 + 4].iter().map(|v| half::f16::from_f32(*v).to_bits()))
+                        .collect();
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: first }, aspect: wgpu::TextureAspect::All },
+                        bytemuck::cast_slice(&data),
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+                    );
+                }
             }
         }
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1487,7 +1547,39 @@ impl BakedTextures {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { source, textures, sampler }
+        let light_maps: Vec<Option<&bayleaf_scene::baked::LightMap>> = source.iter().map(|b| b.light_map.as_ref().filter(|m| m.validate_size())).collect();
+        let (map_width, map_height) = light_maps.iter().flatten().fold((1u32, 1u32), |(w, h), m| (w.max(m.width), h.max(m.height)));
+        let maps = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bayleaf light maps"),
+            size: wgpu::Extent3d { width: map_width, height: map_height, depth_or_array_layers: (source.len() as u32).max(2) },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut map_shares = [[0.0f32; 4]; MAX_BAKED_AREAS];
+        if let Some(queue) = queue {
+            for (layer, map) in light_maps.iter().enumerate().take(MAX_BAKED_AREAS) {
+                let Some(map) = map else { continue };
+                let one = half::f16::ONE.to_bits();
+                let data: Vec<u16> = map.texels.as_chunks::<3>().0.iter().flat_map(|rgb| [rgb[0], rgb[1], rgb[2], one]).collect();
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &maps,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&data),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(map.width * 8), rows_per_image: Some(map.height) },
+                    wgpu::Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 },
+                );
+                map_shares[layer] = [map.width as f32 / map_width as f32, map.height as f32 / map_height as f32, 1.0, 0.0];
+            }
+        }
+        Self { source, first_layer, size, textures, sampler, maps, map_shares }
     }
 }
 
@@ -1564,6 +1656,7 @@ fn globals_group(
     let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
     let sky_view = sky.texture.create_view(&wgpu::TextureViewDescriptor::default());
     let baked_views = baked.textures.each_ref().map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
+    let maps = baked.maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bayleaf globals group"),
         layout,
@@ -1578,6 +1671,7 @@ fn globals_group(
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&baked_views[1]) },
             wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&baked_views[2]) },
             wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&baked.sampler) },
+            wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps) },
         ],
     })
 }

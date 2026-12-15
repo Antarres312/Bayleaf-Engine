@@ -49,9 +49,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// made from and keep only its `changes` instead of `objects`; version 70 text in the world: the
 /// Text Label (`textLabel`); versions 71 and 72 not used here; version 73 a tile layer's own draw
 /// depth among sprites (`tileMap.tileLayers[].depth`, `{layer, order}`); version 74 a prefab variant's
-/// own order of a parent's children (`changes.order`).
+/// own order of a parent's children (`changes.order`); version 75 light maps: a Baked Light Area's
+/// light map detail (`bakedLightArea.lightMapDetail`, 0 in older scenes).
 /// Older files still load.
-pub const VERSION: u32 = 74;
+pub const VERSION: u32 = 75;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

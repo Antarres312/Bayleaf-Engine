@@ -2414,11 +2414,16 @@ pub struct BakedLightArea {
     /// The baked light (`.bbake`), relative to the project folder; Bake Light writes it. Empty
     /// until baked.
     pub baked: String,
+    /// Texels of a light map a world unit along the surfaces of the still shapes inside the box,
+    /// 0 to 32: their light is baked a texel at a time too, for sharper shadows of the sky on large
+    /// surfaces than the points give. 0 bakes none (and is what areas made before it have).
+    #[serde(default)]
+    pub light_map_detail: f32,
 }
 
 impl Default for BakedLightArea {
     fn default() -> Self {
-        Self { size: [10.0, 4.0, 10.0], spacing: 1.0, bounces: 2, rays: 128, baked: String::new() }
+        Self { size: [10.0, 4.0, 10.0], spacing: 1.0, bounces: 2, rays: 128, baked: String::new(), light_map_detail: 4.0 }
     }
 }
 
@@ -2457,6 +2462,9 @@ impl SceneComponent for BakedLightArea {
         }
         if !(16..=1024).contains(&self.rays) {
             return Err("rays must be between 16 and 1024".to_owned());
+        }
+        if !(self.light_map_detail.is_finite() && (0.0..=32.0).contains(&self.light_map_detail)) {
+            return Err("lightMapDetail must be between 0 and 32".to_owned());
         }
         Ok(())
     }

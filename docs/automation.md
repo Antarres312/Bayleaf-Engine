@@ -236,11 +236,13 @@ they reflect. `skyTurn` turns it around the up axis (degrees, -360 to 360) and `
 (0 to 100, 1 unless set) makes it brighter or darker; the fog keeps the horizon colour.
 
 A Baked Light Area (`bakedLightArea`: `size` [x, y, z] in the object's units, `spacing` between
-points (0.05 to 1000), `bounces` (1 to 4), `rays` from each point (16 to 1024), and `baked`, the
-`.bbake` file holding its light) lights what is inside its box with light worked out ahead: the
-sky past what hides it and light bounced off shapes, in place of the sky's even light. The first
-area in the scene whose file reads lights the frame; it fades out over the outer half of its edge
-points. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
+points (0.05 to 1000), `bounces` (1 to 4), `rays` from each point (16 to 1024), `baked`, the
+`.bbake` file holding its light, and `lightMapDetail`, texels of its light map a world unit, 0 to
+32, 0 for none and in areas from older scenes) lights what is inside its box with light worked out ahead: the
+sky past what hides it and light bounced off shapes, in place of the sky's even light. Up to four
+areas whose files read light a frame, those nearest the camera (the one it is in first); each
+fades out over half its points' spacing past its sides, and where areas meet or overlap their
+light is blended, so areas side by side light the seam between them with both. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
 stands (its shapes, their colours, lights and sky) for the area on object `id`, or for every one,
 and writes each file: the one the area names, else `<scene> light.bbake` beside the saved scene,
 which the area then names as an undo step. It returns `{baked: [{id, path, points, seconds}]}`;
@@ -251,6 +253,19 @@ their new light and the others the light they had. A `.bbake` file is JSON:
 `{format: "bayleaf.bakedLight", version: 1, baked: {counts: [x, y, z], light}}`, twelve numbers a
 point (x fastest), red's four, then green's, then blue's: constant, up, ahead, right, the light a
 matte surface there gives back facing each way, over pi. Bake again after moving shapes or lights.
+
+With `lightMapDetail` above 0 the bake also makes a light map, for sharper shadows of the sky on
+large surfaces: the still, solid, lit 3D shapes whose box's middle is inside the area (not skinned,
+morphed, see-through, unlit or using second texture coordinates for an image) are cut into flat
+pieces where their faces turn, laid out in one map of at most 1024 texels a side (with fewer texels
+a unit where they would not fit), and the light reaching their surfaces is worked out a texel at a
+time. Those shapes then take that light in place of the points'; a shape whose mesh has a
+different number of vertices than when it was baked keeps the points' light until the next bake.
+The texels count as steps of the bake's progress. The file is then version 2, with
+`baked.lightMap: {width, height, texels, objects: [{object, vertices, corners}]}`: `texels` the
+red, green and blue of each texel, rows from the top, and `corners` where each corner of the
+shape's triangles lies in the map, across then down as shares of 65535, both base64 text of
+little-endian 16-bit numbers (half floats for `texels`).
 
 A Decal (`decal`: `image`, a project PNG or JPEG, empty for the colour alone; `color` RGBA, which
 tints the image and whose alpha fades it; `size` [width, height, depth] in the object's units
@@ -449,7 +464,10 @@ and end when there are any; `shape: surface` starts them on the object's own mes
 `flipbookColumns`/`flipbookRows`, `material`, `blend`: `alpha` or `additive`; `space`: `world` or
 `local`). `onGpu` (scene version 47) moves and draws them on the GPU, so `maxParticles` and `burst`
 go up to 1,000,000 and `rate` to 1,000,000 a second; an emitter drawn as `mesh`, with a `material`,
-or in a game without 3D Drawing (as sprites) stays on the CPU. `play.status` counts the particles
+or in a game without 3D Drawing (as sprites) stays on the CPU. Blended (`alpha`) particles on the
+GPU are sorted on the CPU every frame, the farthest drawn first, when the emitter's `maxParticles`
+is at most 4096; an emitter with room for more draws them in the order they started, and
+`profile.frames` counts such emitters (`unsorted`). `play.status` counts the particles
 alive; scripts start, stop and burst emitters.
 
 A Spline component (`spline`, scene format 55: `{points: [{position, in, out, mode?, roll?}], closed}`;

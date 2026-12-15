@@ -1,6 +1,8 @@
 //! Particle systems on the GPU (see [`bayleaf_render::particle_system`]): each system's ring of
 //! started particles kept in a buffer, only its new ones written each frame, and drawn as one
 //! instanced call of six vertices a particle, which `particles.wgsl` moves, sizes and colours.
+//! A blended system small enough ([`ParticleSystem::sorts`]) has its living particles written
+//! farthest first every frame instead, so nearer ones blend over farther ones.
 
 use std::collections::HashMap;
 
@@ -28,8 +30,11 @@ const PARTICLE_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array!
 struct SystemGpu {
     particles: wgpu::Buffer,
     capacity: usize,
-    /// How many of its particles had started when it was last written.
+    /// How many of its particles had started when it was last written; 0 after a sorted write,
+    /// so an unsorted one writes them all again.
     seen: u64,
+    /// The particles to draw: its living ones when sorted, else every slot.
+    count: u32,
     uniform: wgpu::Buffer,
     over_life: wgpu::Texture,
     over_life_key: Option<u64>,
@@ -156,7 +161,17 @@ impl ParticlePath {
                 self.systems.insert(system.key, gpu);
             }
             let Some(gpu) = self.systems.get_mut(&system.key) else { continue };
-            write_particles(queue, gpu, system);
+            if system.sorts() {
+                let sorted = system.back_to_front(frame.camera.view);
+                if !sorted.is_empty() {
+                    queue.write_buffer(&gpu.particles, 0, bytemuck::cast_slice(&sorted));
+                }
+                gpu.count = sorted.len() as u32;
+                gpu.seen = 0;
+            } else {
+                write_particles(queue, gpu, system);
+                gpu.count = capacity as u32;
+            }
             if gpu.over_life_key != Some(system.over_life_key) {
                 let steps = system.over_life.len() as u32 / 2;
                 queue.write_texture(
@@ -230,19 +245,19 @@ impl ParticlePath {
                 ],
             })
         });
-        SystemGpu { particles, capacity, seen: 0, uniform, over_life, over_life_key: None, image: system.image.id, group }
+        SystemGpu { particles, capacity, seen: 0, count: 0, uniform, over_life, over_life_key: None, image: system.image.id, group }
     }
 
     /// Draws every system of the frame, each in one call.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame, drawn: &mut Drawn) {
         for system in &frame.particle_systems {
-            let Some(gpu) = self.systems.get(&system.key) else { continue };
+            let Some(gpu) = self.systems.get(&system.key).filter(|gpu| gpu.count > 0) else { continue };
             pass.set_pipeline(if system.additive { &self.additive } else { &self.blended });
             pass.set_bind_group(2, &gpu.group, &[]);
             pass.set_vertex_buffer(0, gpu.particles.slice(..));
-            pass.draw(0..6, 0..gpu.capacity as u32);
+            pass.draw(0..6, 0..gpu.count);
             drawn.0 += 1;
-            drawn.1 += gpu.capacity as u64 * 2;
+            drawn.1 += u64::from(gpu.count) * 2;
         }
     }
 }
