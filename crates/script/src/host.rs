@@ -3056,6 +3056,35 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let name = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("animation_trigger: {m}")))?;
             animation_request(&mut caller, "animation_trigger", handle, crate::AnimationAction::Trigger { name })
         })?;
+        linker.func_wrap(
+            "bayleaf",
+            "limb_weight",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, weight: f32| -> Result<i32, Error> {
+                let joint = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("limb_weight: {m}")))?;
+                if !(weight.is_finite() && (0.0..=1.0).contains(&weight)) {
+                    return Err(fault(&mut caller, "limb_weight: the weight must be a number from 0 to 1".to_owned()));
+                }
+                animation_request(&mut caller, "limb_weight", handle, crate::AnimationAction::LimbWeight { joint, weight })
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "limb_target",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, target: i32| -> Result<i32, Error> {
+                let joint = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("limb_target: {m}")))?;
+                let target = match target {
+                    0 => None,
+                    handle => match caller.data().world.get(handle).map(|(id, _)| id) {
+                        Some(id) => Some(id),
+                        None => return Err(fault(&mut caller, format!("limb_target: there is no object with handle {handle}"))),
+                    },
+                };
+                animation_request(&mut caller, "limb_target", handle, crate::AnimationAction::LimbTarget { joint, target })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "limp_set", |mut caller: Caller<'_, HostState>, handle: i32, limp: i32| -> Result<i32, Error> {
+            animation_request(&mut caller, "limp_set", handle, crate::AnimationAction::Limp { limp: limp != 0 })
+        })?;
         linker.func_wrap("bayleaf", "animation_state", |mut caller: Caller<'_, HostState>, handle: i32, out: i32, cap: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
                 return Err(fault(&mut caller, format!("animation_state: there is no object with handle {handle}")));

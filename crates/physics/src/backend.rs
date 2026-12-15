@@ -152,6 +152,7 @@ impl World {
         self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
         for (id, world) in scene.world_matrices() {
             if self.bodies.contains_key(&id) {
+                self.follow_kind(scene, id);
                 continue;
             }
             let Some((settings, pose, scale, shape, more)) = self.wanted(scene, id, world) else { continue };
@@ -176,6 +177,30 @@ impl World {
         }
         self.sync_joints(scene);
         self.sync_layers(scene);
+    }
+
+    /// Gives object `id`'s body the kind its Rigid Body asks for now, when that changed (a
+    /// skeleton's bodies going limp and back). Characters, Terrains and surfaces made for the
+    /// object keep theirs.
+    fn follow_kind(&mut self, scene: &Scene, id: StableId) {
+        if self.heightfields.contains_key(&id) || self.surfaces.contains_key(&id) {
+            return;
+        }
+        let Some(kind) = scene.get::<RigidBody>(id).map(|b| b.kind) else { return };
+        let Some(body) = self.bodies.get_mut(&id).filter(|b| b.character.is_none() && b.kind != kind) else { return };
+        let Some(rb) = self.world.bodies.get_mut(body.handle) else { return };
+        rb.set_body_type(
+            match kind {
+                BodyKind::Dynamic => rp::RigidBodyType::Dynamic,
+                BodyKind::Kinematic => rp::RigidBodyType::KinematicPositionBased,
+                BodyKind::Static => rp::RigidBodyType::Fixed,
+            },
+            true,
+        );
+        rb.enable_ccd(kind == BodyKind::Dynamic);
+        body.kind = kind;
+        body.placed = None;
+        body.before = None;
     }
 
     /// The body the object asks for in this world, if any: its settings, its pose, the scale the
@@ -691,8 +716,8 @@ fn joint_data(settings: &Joint, world1: DMat4, world2: Option<DMat4>) -> rp::Gen
         JointKind::Slider => rp::PrismaticJointBuilder::new(vector(axis2)).build().data,
     };
     match settings.kind {
-        JointKind::Fixed => {
-            // Held in the turn they have now, too.
+        // A fixed joint holds the turn they have now; a ball's limits count from it.
+        JointKind::Fixed | JointKind::Ball => {
             let turn = rotation2.inverse() * rotation1;
             let rotation = rp::Rotation::from_xyzw(real(turn.x), real(turn.y), real(turn.z), real(turn.w));
             data.set_local_frame1(rp::Pose::from_parts(vector(anchor2), rotation));
@@ -701,10 +726,6 @@ fn joint_data(settings: &Joint, world1: DMat4, world2: Option<DMat4>) -> rp::Gen
         JointKind::Hinge | JointKind::Slider => {
             data.set_local_axis1(vector(axis2));
             data.set_local_axis2(vector(axis1));
-            data.set_local_anchor1(vector(anchor2));
-            data.set_local_anchor2(vector(anchor1));
-        }
-        JointKind::Ball => {
             data.set_local_anchor1(vector(anchor2));
             data.set_local_anchor2(vector(anchor1));
         }
@@ -724,7 +745,19 @@ fn drive(data: &mut rp::GenericJoint, settings: &Joint) {
     let (axis, unit) = match settings.kind {
         JointKind::Hinge => (rp::JointAxis::AngX, std::f64::consts::PI / 180.0),
         JointKind::Slider => (rp::JointAxis::LinX, 1.0),
-        JointKind::Fixed | JointKind::Ball => return,
+        JointKind::Ball => {
+            // A ball turns as far as Lower and Upper (degrees) about each of its axes.
+            let unit = std::f64::consts::PI / 180.0;
+            for axis in [rp::JointAxis::AngX, rp::JointAxis::AngY, rp::JointAxis::AngZ] {
+                if settings.limited {
+                    data.set_limits(axis, [real(f64::from(settings.lower) * unit), real(f64::from(settings.upper) * unit)]);
+                } else {
+                    data.limit_axes.remove(axis.into());
+                }
+            }
+            return;
+        }
+        JointKind::Fixed => return,
     };
     // Without limits or a motor the axis is left free: Rapier counts a limit or motor once it is set.
     if settings.limited {
@@ -788,8 +821,16 @@ impl World {
             let (body2, world2) = if settings.connected.trim().is_empty() {
                 (self.ground(), None)
             } else {
-                // The first other object with that name, once it has a body.
-                let Some(&(other, world2)) = objects.iter().find(|(o, _)| *o != id && scene.name(*o) == Some(settings.connected.trim())) else { continue };
+                // The first other object with that name, once it has a body: one beside it under
+                // the same parent first (a bone of the same skeleton's bodies), then any.
+                let named = |o: &StableId| *o != id && scene.name(*o) == Some(settings.connected.trim());
+                let Some(&(other, world2)) = objects
+                    .iter()
+                    .find(|(o, _)| named(o) && scene.parent(*o) == scene.parent(id))
+                    .or_else(|| objects.iter().find(|(o, _)| named(o)))
+                else {
+                    continue;
+                };
                 let Some(body2) = self.bodies.get(&other).map(|b| b.handle) else { continue };
                 (body2, Some(world2))
             };

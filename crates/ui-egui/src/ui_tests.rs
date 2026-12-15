@@ -7896,6 +7896,52 @@ fn selected_objects_are_bound_to_a_cutscene_and_get_an_on_off_track_from_the_too
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn the_selected_mix_on_a_plane_shows_its_points_and_a_typed_point_is_one_undo_step() {
+    let mut harness = graph_harness("animation");
+    let editor = harness.state_mut();
+    let plane = editor.dispatch("graph.node.add", &json!({ "kind": "mixPlane", "position": [300, 40] }), None).unwrap()["node"].as_u64().unwrap();
+    for (i, clip) in ["Walk", "Run"].into_iter().enumerate() {
+        let node = editor.dispatch("graph.node.add", &json!({ "kind": "clip", "position": [0, 100 * i] }), None).unwrap()["node"].clone();
+        editor.dispatch("graph.node.set", &json!({ "node": node, "name": "clip", "value": clip }), None).unwrap();
+        let to = format!("m{}", i + 1);
+        editor.dispatch("graph.link.add", &json!({ "from": { "node": node, "pin": "motion" }, "to": { "node": plane, "pin": to } }), None).unwrap();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Motion 1 X").is_none(), "nothing selected, no points");
+    harness.get_by_label_contains(&format!("Mix on a Plane node {plane}")).click();
+    harness.run();
+    assert!(harness.query_by_label("Motion 3 X").is_none(), "only the linked motions have points");
+    assert!(harness.query_by_label_contains("Points on the plane: Motion 1 at").is_some(), "the picture says where the points are");
+    let steps = harness.state().session.history().len();
+    harness.get_by_label("Motion 2 Y").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let points = graph(&harness).value(plane as u32, "points").and_then(bayleaf_engine::graph::as_points).expect("the points were set");
+    let start = bayleaf_engine::anim::states::PLANE_POINTS[1];
+    assert!(points[1][1] > start[1] + 0.15, "two steps up from the keyboard: {points:?}");
+    assert_eq!(points[0], bayleaf_engine::anim::states::PLANE_POINTS[0], "the other points stay");
+    assert_eq!(harness.state().session.history().len(), steps + 1, "the steps merge into one undo step");
+    harness.check_accessibility();
+}
+
+#[test]
+fn skeleton_bodies_in_the_inspector_offer_to_make_the_bodies() {
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Figure", "components": { "skeletonBodies": { "limp": false } } }), None);
+    harness.run();
+    let make = harness.get_by_label("Make Bodies");
+    make.click();
+    harness.run_steps(2);
+    // The button goes through Make Skeleton Bodies, whose outcome the status bar reports.
+    let status = harness.state().status.clone();
+    assert!(status.starts_with("Make Skeleton Bodies:"), "{status}");
+    harness.check_accessibility();
+}
+
 /// The sound groups in Project Settings > Sound, read by their group's name.
 fn sound_groups(harness: &mut Harness<'static, Editor>) -> serde_json::Value {
     harness.state_mut().dispatch("sound.groups", &json!({}), None).unwrap()["groups"].clone()
@@ -7945,6 +7991,7 @@ fn sound_groups_are_muted_turned_down_added_and_removed_in_project_settings_thro
     harness.run_steps(2);
     assert_eq!(sound_groups(&mut harness).as_array().unwrap().len(), 4);
     assert!(harness.query_by_label("Remove Group of Master").is_none(), "Master cannot be removed");
+    harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -7976,6 +8023,7 @@ fn an_audio_source_and_a_sound_area_pick_their_group_from_the_projects_groups() 
         harness.run_steps(2);
         let group = harness.state().session.scene().component(id, component).unwrap()["group"].clone();
         assert_eq!(group, "Rain", "{component}: the choice went through scene.component.set ({})", harness.state().status);
+        harness.check_accessibility();
     }
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -27,6 +27,7 @@ pub mod input_cmds;
 pub mod interface;
 pub mod layers;
 mod lighting_cmds;
+mod limbs;
 mod model_material;
 mod model_objects;
 pub mod modules;
@@ -884,6 +885,7 @@ impl CommandRegistry {
         commands.extend(tile_cmds::commands());
         commands.extend(sequence_cmds::commands());
         commands.extend(animation::commands());
+        commands.extend(limbs::commands());
         commands.extend(behaviour::commands());
         commands.extend(modules::commands());
         commands.extend(layers::commands());

@@ -40,9 +40,11 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// from their solid tiles), a Light 2D's size for soft shadows (`light2d.size`) and staggered
 /// isometric Tile Maps (`tileMap.grid` `isometricStaggered`); version 64 save games: the Saved
 /// Object (`savedObject`), which marks what a save keeps of an object; version 65 cutscenes: the
-/// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`); version 66 animation
-/// (placeholder); version 67 sound groups and areas: the group an Audio Source plays into
-/// (`audioSource.group`, Effects in older scenes) and the Sound Area (`soundArea`).
+/// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`); version 66 animation,
+/// further: clips shared from other models (`modelAnimation.clipsFrom`), the Inverse Kinematics
+/// (`inverseKinematics`), and bodies for a model's skeleton (`skeletonBodies`, `boneBody`);
+/// version 67 sound groups and areas: the group an Audio Source plays into (`audioSource.group`,
+/// Effects in older scenes) and the Sound Area (`soundArea`).
 /// Older files still load.
 pub const VERSION: u32 = 67;
 pub const EXTENSION: &str = "bscene";

@@ -746,6 +746,17 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Animation, further.** Inverse kinematics (feet on uneven ground, hands on a target), ragdolls
   from a model's skeleton and the Joint component, clips shared by models with the same skeleton,
   mixes by two parameters (walk direction and speed).
+  (Done: Model Animation's Clips From shares clips by joint names, moves scaled to the model, with
+  `animation.clips.check` naming the joints that do not fit; Mix on a Plane in animation states and
+  `animation.play`, weights by our own bands between points, with its points edited in the
+  animation states editor; the Inverse Kinematics component, with limbs reaching the ground below
+  (hips going down, feet turned to the ground) or an object, by weights scripts change; Skeleton
+  Bodies, made from the model's bones by a command and the Inspector, following the animation
+  kinematic and falling limp by script and back. Script functions and visual nodes for limb
+  weights, targets and limp; docs/animation.md. Scene format 66, graph format 13.
+  Still to come: bodies under a model's bones keep their own limits per joint (all are 40 degrees
+  now), and a limp model's root object does not follow its bodies, so it gets up where it fell
+  only as far as its animation moves it.)
 - **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
   Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
   another group with an amount, attack and release (Voices lower Music by default); Audio Sources

@@ -1,5 +1,5 @@
 {
-  "error": "invalid params: by must be a number or a parameter's name",
+  "error": "invalid params: by, x and y must each be a number or a parameter's name",
   "failedStep": 1,
   "results": [
     {

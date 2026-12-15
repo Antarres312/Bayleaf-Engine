@@ -601,6 +601,23 @@ impl Object {
         abi::animation_trigger(self.0, name)
     }
 
+    /// Sets how much the limb of the object's Inverse Kinematics that ends at the joint `joint`
+    /// reaches, from 0 (as animated) to 1, after this step.
+    pub fn set_limb_weight(self, joint: &str, weight: f32) -> bool {
+        abi::limb_weight(self.0, joint, weight.clamp(0.0, 1.0))
+    }
+
+    /// Sets the object the limb ending at the joint `joint` reaches for (or none), after this step.
+    pub fn set_limb_target(self, joint: &str, target: Option<Object>) -> bool {
+        abi::limb_target(self.0, joint, target.map_or(0, |o| o.0))
+    }
+
+    /// Turns the object's skeleton bodies limp (they fall and the model follows them), or back to
+    /// following its animation, after this step.
+    pub fn set_limp(self, limp: bool) -> bool {
+        abi::limp_set(self.0, limp)
+    }
+
     /// The animation state the object is in, when it runs animation states (as of the last step).
     pub fn animation_state(self) -> Option<String> {
         abi::animation_state(self.0)
