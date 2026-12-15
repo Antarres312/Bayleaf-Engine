@@ -1847,7 +1847,8 @@ fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(Strin
     editor.session.scene().get::<bayleaf_engine::scene::components::BehaviourTree>(id).filter(|t| !t.tree.is_empty())?;
     let report = editor.session.behaviour_report(id);
     let values = report.as_ref().and_then(|r| r["values"].as_object());
-    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value))).collect())
+    let type_of = |name: &str| report.as_ref().and_then(|r| r["types"][name].as_str());
+    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value, type_of(name)))).collect())
 }
 
 /// The Behaviour Tree card's rows at play: the tree's values now, read only.
@@ -1862,7 +1863,7 @@ fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, Stri
     egui::Grid::new("tree values in the inspector").num_columns(2).striped(true).show(ui, |ui| {
         for (name, value) in values {
             ui.label(egui::RichText::new(name).color(t.text_muted));
-            ui.label(egui::RichText::new(value).color(t.text));
+            ui.add(egui::Label::new(egui::RichText::new(value).color(t.text)).wrap());
             ui.end_row();
         }
     });
