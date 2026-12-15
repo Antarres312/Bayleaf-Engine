@@ -219,8 +219,11 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
     }
 
     let every = Arc::new(compile(&every_node_material()).unwrap());
-    let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, Arc::clone(&every)));
+    let mut frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, Arc::clone(&every)));
     gpu.render(&frame, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the generated shader: {e}\n{}", every.surface));
+    // Screen reflections draw every material's surfaces once more, with the same shader.
+    frame.post.reflections = 1.0;
+    gpu.render(&frame, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the surface pass's shader: {e}\n{}", every.surface));
 }
 
 /// The object nodes read the object being drawn: its rotation and scale as its Transform gives
@@ -2603,4 +2606,101 @@ fn a_sprite_s_material_normal_turns_it_toward_or_away_from_2d_lights() {
     assert!(toward > plain + 30, "turned toward the light it takes more: {toward} {plain}");
     assert!(away + 30 < plain, "turned away it takes less: {away} {plain}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A mirror facing the camera, a red cube behind the camera that it should show, lit by a sun
+/// shining toward the mirror from above, under a blue sky, with a Reflection Volume around both when `volume`
+/// says so.
+fn mirror_scene(volume: Option<serde_json::Value>) -> (Scene, CameraView) {
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let mirror = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05}), [0.0; 3], [0.0; 3]);
+    scene.set_component(mirror, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [3, 3, 0.2]})).unwrap();
+    let red = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(red, "transform", json!({"position": [0, 0, 8], "rotation": [0, 0, 0], "scale": [6, 6, 1]})).unwrap();
+    // Slanting down, so the mirror's shadow falls below the cube.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-40.0, 180.0, 0.0]);
+    if let Some(volume) = volume {
+        object(&mut scene, "reflectionVolume", volume, [0.0, 0.0, 3.0], [0.0; 3]);
+    }
+    (scene, CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 30.0, 1.0))
+}
+
+fn volume_settings(intensity: f32, update: &str) -> serde_json::Value {
+    json!({"size": [20, 20, 20], "blendDistance": 1, "intensity": intensity, "resolution": 64, "update": update})
+}
+
+#[test]
+fn a_mirror_inside_a_reflection_volume_shows_the_shapes_around_it_not_only_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let centre = |volume: Option<serde_json::Value>| {
+        let (scene, camera) = mirror_scene(volume);
+        let frame = extract(&scene, camera, OPTIONS);
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        let target = bayleaf_render::RenderTarget::new(&gpu.device, 48, 48);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        (gpu.read_back(&target).unwrap().pixel(24, 24).unwrap(), renderer.stats().captured)
+    };
+    let (sky, none) = centre(None);
+    assert!(sky[2] > sky[0] + 60, "without a volume the mirror shows the blue sky: {sky:?}");
+    assert_eq!(none, 0, "with no volume nothing is drawn again");
+    let (room, captured) = centre(Some(volume_settings(1.0, "once")));
+    assert_eq!(captured, 1, "the volume drew the scene around it");
+    assert!(room[0] > room[2] + 60, "inside the volume it shows the red cube behind the camera: {room:?}");
+    let (dark, _) = centre(Some(volume_settings(0.0, "once")));
+    assert!(u32::from(dark[0]) + 60 < u32::from(room[0]), "at no intensity the volume shows nothing: {dark:?} {room:?}");
+}
+
+#[test]
+fn a_reflection_volume_whose_update_is_once_is_drawn_again_only_when_the_scene_asks() {
+    let Some(gpu) = gpu() else { return };
+    let (mut scene, camera) = mirror_scene(Some(volume_settings(1.0, "once")));
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    let mut captured = |scene: &Scene| {
+        renderer.render(&gpu.device, &gpu.queue, &target, &extract(scene, camera, OPTIONS));
+        renderer.stats().captured
+    };
+    assert_eq!(captured(&scene), 1, "drawn the first time it is seen");
+    assert_eq!(captured(&scene), 0, "not again while nothing changes");
+    scene.capture_reflections(None);
+    assert_eq!(captured(&scene), 1, "again when asked");
+    let volume =
+        scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<bayleaf_scene::components::ReflectionVolume>(*id).is_some()).unwrap();
+    scene.capture_reflections(Some(volume));
+    assert_eq!(captured(&scene), 1, "again when it alone is asked");
+    scene.set_component(volume, "reflectionVolume", volume_settings(1.0, "everyFrame")).unwrap();
+    assert_eq!(captured(&scene), 1, "every frame when its update says so");
+    assert_eq!(captured(&scene), 1, "every frame when its update says so");
+}
+
+#[test]
+fn screen_reflections_show_a_shape_above_a_mirror_floor_where_the_sky_was() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let env = json!({"skyColor": [0.0, 0.1, 1.0], "horizonColor": [0.0, 0.2, 1.0], "groundColor": [0.0, 0.1, 0.8], "ambient": 1, "showSky": true});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let floor = object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05}), [0.0; 3], [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
+    let cube = object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    scene.set_component(cube, "transform", json!({"position": [0, 1.5, 0], "rotation": [0, 0, 0], "scale": [2, 2, 2]})).unwrap();
+    // A sun from behind the camera, on the cube's front.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-20.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 2.0, 7.0), Vec3::new(0.0, 0.5, 0.0), 50.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    // Where the floor mirrors the cube's front face, seen from the camera.
+    let at = camera_pixel(&frame.camera, Vec3::new(0.0, 0.0, 2.2), 64);
+    let plain = gpu.render(&frame, 64, 64).unwrap();
+    frame.post.reflections = 1.0;
+    frame.post.reflection_distance = 20.0;
+    frame.post.reflection_steps = 64;
+    let reflected = gpu.render(&frame, 64, 64).unwrap();
+    let (before, after) = (plain.pixel(at.0, at.1).unwrap(), reflected.pixel(at.0, at.1).unwrap());
+    assert!(before[2] > before[0] + 60, "without screen reflections the floor mirrors the sky: {before:?}");
+    assert!(after[0] > after[2] + 30, "with them it mirrors the red cube: {after:?}");
+    // The cube itself, which is rough, stays as it was.
+    let top = camera_pixel(&frame.camera, Vec3::new(0.0, 1.5, 1.0), 64);
+    let (before, after) = (plain.pixel(top.0, top.1).unwrap(), reflected.pixel(top.0, top.1).unwrap());
+    assert!(brightness(before).abs_diff(brightness(after)) < 12, "a rough shape is left alone: {before:?} {after:?}");
 }

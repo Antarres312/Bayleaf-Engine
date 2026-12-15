@@ -17,6 +17,7 @@
             "color": true,
             "depthFog": true,
             "occlusion": true,
+            "reflections": true,
             "toneMapping": true,
             "vignette": true
           },
@@ -192,6 +193,7 @@
             "color": true,
             "depthFog": true,
             "occlusion": true,
+            "reflections": true,
             "toneMapping": true,
             "vignette": true
           },
@@ -488,7 +490,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 77
+        "version": 80
       }
     },
     {
@@ -677,6 +679,7 @@
             "color": true,
             "depthFog": true,
             "occlusion": true,
+            "reflections": true,
             "toneMapping": true,
             "vignette": true
           },
@@ -840,6 +843,7 @@
             "color": true,
             "depthFog": true,
             "occlusion": true,
+            "reflections": true,
             "toneMapping": true,
             "vignette": true
           },
@@ -1155,6 +1159,12 @@
           "radius": 0.5,
           "strength": 0.6000000238418579
         },
+        "reflections": {
+          "enabled": false,
+          "intensity": 1.0,
+          "maxDistance": 20.0,
+          "steps": 32
+        },
         "toneMapping": {
           "enabled": true,
           "exposure": 1.0
@@ -1408,7 +1418,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 77
+        "version": 80
       }
     },
     {
@@ -1644,7 +1654,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 77
+        "version": 80
       }
     }
   ]

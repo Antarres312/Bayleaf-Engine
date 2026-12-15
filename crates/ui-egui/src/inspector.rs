@@ -385,6 +385,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
                     }
                 }
+                if *name == "reflectionVolume" && value["update"] == "everyFrame" {
+                    let text = tl("Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low.");
+                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                }
                 if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
                     pending = Some(bake);
                 }
@@ -2069,6 +2073,9 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
     let (label, hover, command) = match component {
         "bakedLightArea" => {
             (tl("Bake Light"), tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"), "light.bake")
+        }
+        "reflectionVolume" => {
+            (tl("Capture Now"), tl("Draws the scene around the volume again now, for the shiny surfaces inside it to reflect"), "render.reflections.capture")
         }
         "navigationArea" => (
             tl("Bake Navigation"),

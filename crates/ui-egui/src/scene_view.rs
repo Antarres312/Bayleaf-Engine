@@ -1333,11 +1333,11 @@ fn camera_view_lines(
 /// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
 /// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
 /// Trigger switch says which they are without colour).
-/// The selected objects' Effects Areas, Sound Areas, Baked Light Areas and Decals as their boxes'
-/// edges, in the accent colour, with the edge where an Effects or Sound Area's fade ends as a
-/// dashed box around it.
+/// The selected objects' Effects Areas, Sound Areas, Baked Light Areas, Decals and Reflection
+/// Volumes as their boxes' edges, in the accent colour, with the edge where an Effects or Sound
+/// Area's fade ends as a dashed box around it, and where a Reflection Volume's starts inside it.
 fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea, SoundArea};
+    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea, ReflectionVolume, SoundArea};
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
@@ -1353,6 +1353,9 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
             (area.size, 0.0)
         } else if let Some(decal) = scene.get::<Decal>(id) {
             (decal.size, 0.0)
+        } else if let Some(volume) = scene.get::<ReflectionVolume>(id) {
+            // Its blend distance lies inside the box: the dashed box is where the fade starts.
+            (volume.size, -volume.blend_distance)
         } else {
             continue;
         };
@@ -1360,10 +1363,10 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
         let m = projector.relative(bayleaf_core::math::DMat4::from_rotation_translation(rotation, translation));
         let half = Vec3::from(size) * scale.abs().as_vec3() * 0.5;
         for (grow, dashed) in [(0.0, false), (fade, true)] {
-            if dashed && grow <= 0.0 {
+            if dashed && grow == 0.0 {
                 continue;
             }
-            let h = half + Vec3::splat(grow);
+            let h = (half + Vec3::splat(grow)).max(Vec3::ZERO);
             let corner = |i: usize| Vec3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z });
             for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
                 let (Some(a), Some(b)) = (projector.project(m.transform_point3(corner(a))), projector.project(m.transform_point3(corner(b)))) else { continue };

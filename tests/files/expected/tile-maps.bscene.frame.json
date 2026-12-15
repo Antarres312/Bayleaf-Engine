@@ -823,11 +823,17 @@
     "lookupStrength": 1.0,
     "occlusion": 0.0,
     "occlusionRadius": 0.5,
+    "reflections": [
+      0.0,
+      20.0,
+      32.0
+    ],
     "saturation": 1.0,
     "toneMapping": false,
     "vignette": 0.0,
     "vignetteSmoothness": 0.5
   },
+  "reflectionVolumes": [],
   "sky": null,
   "warnings": 0
 }

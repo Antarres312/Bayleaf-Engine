@@ -161,7 +161,9 @@ fn frame_summary(path: &Path) -> String {
             "contrast": p.contrast, "saturation": p.saturation, "lookup": p.lookup.as_ref().map(|i| [i.width, i.height]), "lookupStrength": p.lookup_strength,
             "vignette": p.vignette, "vignetteSmoothness": p.vignette_smoothness, "fog": p.fog.map(|(c, start, end)| [c[0], c[1], c[2], start, end]),
             "occlusion": p.occlusion, "occlusionRadius": p.occlusion_radius, "antialiasing": p.antialiasing,
+            "reflections": [p.reflections, p.reflection_distance, p.reflection_steps as f32],
         },
+        "reflectionVolumes": frame.reflection_volumes.iter().map(|v| json!({"extent": v.extent.to_array(), "capture": v.capture.to_array(), "blend": v.blend_distance, "intensity": v.intensity, "resolution": v.resolution, "everyFrame": v.every_frame})).collect::<Vec<_>>(),
         "warnings": assets.warnings.len(),
     });
     serde_json::to_string_pretty(&summary).unwrap_or_default() + "\n"

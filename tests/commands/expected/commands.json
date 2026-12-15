@@ -720,7 +720,7 @@
     "label": "Read Post-processing",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: a post-processing asset (.bpost); returns {post: {toneMapping, bloom, color (with lookup, lookupStrength), vignette, depthFog, occlusion, antialiasing}}",
+    "params": "{path}: a post-processing asset (.bpost); returns {post: {toneMapping, bloom, color (with lookup, lookupStrength), vignette, depthFog, occlusion, reflections (screen reflections: enabled, intensity, maxDistance, steps), antialiasing}}",
     "prompt": "none",
     "enabled": true
   },
@@ -748,6 +748,15 @@
     "menu": "Object/Bake Light",
     "shortcut": "",
     "params": "{id?}: bakes the light of the Baked Light Area on object id, or of every one in the scene, from the scene as it stands (its shapes, lights and sky), into each area's baked file (.bbake: the one it names, else one beside the scene, which it then names); returns {baked: [{id, path, points, seconds}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "render.reflections.capture",
+    "label": "Capture Reflections",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: asks the Reflection Volume on object id, or every one in the scene (each drawn again also when the scene is opened or edited, not while it plays), to draw the scene around it again; the pictures are drawn with the next frame a view or scene.render draws (volumes whose update is Every Frame are drawn every frame anyway). Returns {volumes: [id], everyFrame: [id]}",
     "prompt": "none",
     "enabled": true
   },

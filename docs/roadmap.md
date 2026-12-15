@@ -377,7 +377,14 @@ What a larger 3D scene needs to stay fast and look finished.
   or PNG or JPEG), turned and made stronger or weaker, is drawn as the sky, lights shapes from all
   around (nine spherical harmonics) and is what they reflect, rougher surfaces its more blurred
   copies. Still to come: Radiance `.hdr` files (they need a decoder in craft-libs), a cube of six
-  images, reflection volumes and screen-space reflections.)
+  images.)
+  (Reflection volumes and screen reflections are done: a Reflection Volume draws the scene from its
+  middle into six pictures, kept as one octahedral map a volume with blurred copies for rougher
+  surfaces, which shapes inside its box reflect corrected for the box; up to 8 a frame, the smaller
+  in front, fading out over their Blend Distance, drawn again on edits and Capture Now, or every
+  frame. Screen Reflections, a post-processing effect, follow each smooth pixel's reflected ray
+  across the picture's depth and show what it meets there, falling back to the volume's or the sky's
+  reflection; they draw the solid shapes once more a frame and work on the web too.)
 - **Baked light.** Indirect light computed in the editor and stored (light maps or light volumes),
   for scenes whose light does not move.
   (Done with volumes: a Baked Light Area's box holds a grid of points, each with the light arriving

@@ -40,7 +40,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "post.get",
             "Read Post-processing",
-            "{path}: a post-processing asset (.bpost); returns {post: {toneMapping, bloom, color (with lookup, lookupStrength), vignette, depthFog, occlusion, antialiasing}}",
+            "{path}: a post-processing asset (.bpost); returns {post: {toneMapping, bloom, color (with lookup, lookupStrength), vignette, depthFog, occlusion, reflections (screen reflections: enabled, intensity, maxDistance, steps), antialiasing}}",
             Mutates::No,
             post_get,
         ),
