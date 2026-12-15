@@ -103,6 +103,12 @@ impl Tiles {
         let loaded = &self.sets[&file];
         loaded.set.clone().map(|set| Shown { set, texture: loaded.texture.clone() })
     }
+
+    /// Reads every tile set again when next shown. The editor's own changes can land within the
+    /// same tick of the file clock as the read before them, so the file's time alone can miss them.
+    pub(crate) fn forget(&mut self) {
+        self.sets.clear();
+    }
 }
 
 /// What the palette was asked for.
