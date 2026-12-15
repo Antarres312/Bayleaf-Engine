@@ -335,6 +335,10 @@ pub(crate) struct ProjectView {
     pack_filter: Option<String>,
     /// The open project's packs, held here while the panel draws (in `Editor` otherwise).
     packs: crate::packs_view::PackCache,
+    /// Which project files name which, held here while the panel draws (in `Editor` otherwise).
+    usages: crate::usages_view::UsageCache,
+    /// Shows only the files no other file names (Unused Files).
+    show_unused: bool,
 }
 
 /// A data shape's entry in the Create menu: its menu path in parts, the shape's file (relative to
@@ -588,6 +592,11 @@ impl ProjectView {
         }
     }
 
+    /// Whether the Unused Files filter lets a file show: off, or no other file names it.
+    fn in_unused_filter(&self, entry: &Entry) -> bool {
+        !self.show_unused || self.usages.is_unused(&entry.path)
+    }
+
     /// Keeps `selection` holding `selected`: a file selected from elsewhere (made, renamed, brought
     /// in) becomes the only one; none selected clears it.
     fn sync_selection(&mut self) {
@@ -824,6 +833,8 @@ enum Action {
     Reveal(PathBuf),
     /// Read the folders again now.
     Refresh,
+    /// List the files that name this file or folder, in the Find Usages window.
+    FindUsages(PathBuf),
     /// Ask before deleting these files and folders.
     AskDelete(Vec<PathBuf>),
     /// Move these files and folders into this folder, in one `asset.move`.
@@ -898,6 +909,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     view.hide_extensions = hide_extensions;
     crate::packs_view::refresh(editor);
     view.packs = std::mem::take(&mut editor.packs);
+    crate::usages_view::refresh(editor);
+    view.usages = std::mem::take(&mut editor.usages);
     // A pack deleted or renamed elsewhere (or no pack at all) no longer filters the files.
     if view.pack_filter.as_deref().is_some_and(|pack| !view.packs.any() || (pack != BASE && view.packs.packs.list.iter().all(|p| p.name != pack))) {
         view.pack_filter = None;
@@ -975,6 +988,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         outcome.inspect = view.selected.clone();
     }
     editor.packs = std::mem::take(&mut view.packs);
+    editor.usages = std::mem::take(&mut view.usages);
     editor.project = view;
     crate::packs_view::apply(editor, std::mem::take(&mut outcome.pack_changes));
     if outcome.deselect {
@@ -1066,8 +1080,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             {
                 let full = format!("{name}{}", hidden.as_deref().unwrap_or_default());
                 match editor.dispatch("asset.rename", &json!({ "path": path, "name": full }), None) {
-                    Some(renamed) => {
-                        let renamed = PathBuf::from(renamed["path"].as_str().unwrap_or_default());
+                    Some(done) => {
+                        editor.status = crate::usages_view::with_mended(std::mem::take(&mut editor.status), &done);
+                        let renamed = PathBuf::from(done["path"].as_str().unwrap_or_default());
                         editor.project.scanned = None;
                         editor.project.selected = Some(renamed.clone());
                         if editor.inspected_file.as_ref().is_some_and(|f| f.path == *path) {
@@ -1104,6 +1119,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
         Some(Action::StyleFolder { path, color, badge, back_to }) => style_folder(editor, ui.ctx(), &path, color, badge, back_to),
         Some(Action::AskDelete(paths)) => editor.project.deleting = paths,
+        Some(Action::FindUsages(path)) => editor.usages.finding = Some(path),
         Some(Action::Move(paths, folder)) => move_files(editor, paths, &folder),
         Some(Action::Duplicate(paths)) => {
             if let Some(done) = editor.dispatch("asset.duplicate", &json!({ "paths": paths }), None) {
@@ -1122,6 +1138,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         None => {}
     }
     delete_dialog(editor, ui.ctx());
+    crate::usages_view::window(editor, ui.ctx());
 }
 
 /// Gives a folder a colour or a badge (what is `None` stays) through `project.folder.style`, says
@@ -1275,11 +1292,12 @@ pub(crate) fn selection_summary(editor: &Editor, ui: &mut egui::Ui) {
 
 /// Moves files and folders into `folder` in one `asset.move`, says so, and keeps them selected
 /// where they went; the Inspector follows a file it showed.
-fn move_files(editor: &mut Editor, paths: Vec<PathBuf>, folder: &Path) {
+pub(crate) fn move_files(editor: &mut Editor, paths: Vec<PathBuf>, folder: &Path) {
     let Some(done) = editor.dispatch("asset.move", &json!({ "paths": paths, "folder": folder }), None) else { return };
     let moved: Vec<PathBuf> = done["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).map(PathBuf::from).collect();
     let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
-    editor.status = crate::i18n::tn(moved.len() as u64, "Moved 1 item to {folder}", "Moved {n} items to {folder}").replace("{folder}", &name);
+    let status = crate::i18n::tn(moved.len() as u64, "Moved 1 item to {folder}", "Moved {n} items to {folder}").replace("{folder}", &name);
+    editor.status = crate::usages_view::with_mended(status, &done);
     if let Some(shown) = editor.inspected_file.as_ref().map(|f| f.path.clone())
         && let Some(at) = paths.iter().position(|p| *p == shown)
         && let Some(to) = moved.get(at)
@@ -1575,6 +1593,7 @@ fn toolbar_right(ui: &mut egui::Ui, view: &mut ProjectView) {
         }
     }
     pack_filter(ui, view);
+    unused_filter(ui, view);
     // How many are selected, read out as it changes, while there are several.
     if view.selection.len() > 1 {
         let t = theme::tokens(ui);
@@ -1610,6 +1629,20 @@ fn pack_filter(ui: &mut egui::Ui, view: &mut ProjectView) {
     let spoken = crate::i18n::tf("{pack}, the pack whose files show", &[("pack", &shown)]);
     ui.ctx().accesskit_node_builder(combo.response.id, |node| node.set_label(spoken));
     combo.response.on_hover_text(tl("Show only the files a pack holds"));
+}
+
+/// Unused Files: shows only the project's files no other file names, from every folder; off again
+/// shows the open folder.
+fn unused_filter(ui: &mut egui::Ui, view: &mut ProjectView) {
+    if view.root.is_none() {
+        return;
+    }
+    let toggle = ui.add(egui::Button::selectable(view.show_unused, tl("Unused Files")).small()).on_hover_text(tl(
+        "Show Unused Files: only the files no other file of the project names (scripts, game text and the scenes the game takes are left out)",
+    ));
+    if toggle.clicked() {
+        view.show_unused = !view.show_unused;
+    }
 }
 
 /// The two top folders: Project (open) and Engine (closed until opened).
@@ -1918,7 +1951,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     // The engine's folder is never a tile: it is chosen from the folder list only.
     // A Rust script is one entry: its built module beside its folder is not listed again.
     let shown = |e: &&Entry| Some(&e.path) != view.engine.as_ref() && !view.is_built_module(e);
-    let entries: Vec<&Entry> = if filter.is_empty() && view.pack_filter.is_none() {
+    let entries: Vec<&Entry> = if filter.is_empty() && view.pack_filter.is_none() && !view.show_unused {
         view.tree.get(&view.current).map(|v| v.iter().filter(shown).collect()).unwrap_or_default()
     } else {
         // Search the top folder the open folder belongs to: the project, or the engine.
@@ -1928,7 +1961,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
             .tree
             .values()
             .flatten()
-            .filter(|e| e.kind != Kind::Folder && e.name.to_lowercase().contains(&filter) && view.in_pack_filter(e))
+            .filter(|e| e.kind != Kind::Folder && e.name.to_lowercase().contains(&filter) && view.in_pack_filter(e) && view.in_unused_filter(e))
             .filter(in_scope)
             .filter(shown)
             .collect();
@@ -1947,7 +1980,11 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     };
     let renaming = |entry: &Entry| renamed.as_ref() == Some(&entry.path);
     if entries.is_empty() && new_here.is_none() {
-        let (title, hint) = if view.pack_filter.is_some() && filter.is_empty() {
+        let (title, hint) = if view.show_unused && !view.usages.ready() {
+            ("Looking for unused files", "The project's files are being read for the files they name.")
+        } else if view.show_unused && filter.is_empty() && view.pack_filter.is_none() {
+            ("No unused files", "Every file of these kinds is named by another file of the project.")
+        } else if view.pack_filter.is_some() && filter.is_empty() {
             ("No files", "No file of the project is in this pack.")
         } else if filter.is_empty() {
             ("Empty folder", "Save files into this folder to see them here.")
@@ -2361,6 +2398,14 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             let files: Vec<String> = acting.iter().filter(|p| p.is_file()).filter_map(|p| view.project_relative(p)).collect();
             let title = if files.len() > 1 { crate::i18n::tn(files.len() as u64, "Packs of 1 File", "Packs of {n} Files") } else { tl("Packs").to_owned() };
             ui.menu_button(title, |ui| crate::packs_view::tag_menu(ui, &view.packs.packs, &files, &mut outcome.pack_changes));
+        }
+        if view.project_relative(&entry.path).is_some()
+            && one(ui, egui::Button::new(tl("Find Usages…")))
+                .on_hover_text(tl("List the project's files that name it, and open one where it names it"))
+                .clicked()
+        {
+            outcome.action = Some(Action::FindUsages(entry.path.clone()));
+            ui.close();
         }
         if view.is_in_project(&entry.path) {
             let in_project: Vec<PathBuf> = acting.iter().filter(|p| view.is_in_project(p)).cloned().collect();

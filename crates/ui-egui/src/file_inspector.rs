@@ -431,6 +431,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             ui.add_space(theme::SECTION_GAP);
             pack_changes = crate::packs_view::file_section(editor, ui, t, &relative.to_string_lossy().replace('\\', "/"));
         }
+        // The project's files that name it (or, for a folder, a file in it).
+        if editor.session.project_dir().is_some_and(|project| file.path.starts_with(project) && file.path != project) {
+            ui.add_space(theme::SECTION_GAP);
+            crate::usages_view::file_section(editor, ui, t, &file.path);
+        }
     });
     crate::packs_view::apply(editor, pack_changes);
 

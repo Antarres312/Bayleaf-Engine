@@ -67,6 +67,7 @@ mod theme;
 mod thumbnails;
 mod tile_palette;
 mod timeline_view;
+mod usages_view;
 mod value_editor;
 pub mod world_interface;
 
@@ -226,6 +227,10 @@ pub struct Editor {
     project_settings: project_settings::Shown,
     /// The open project's packs and what each holds, as last read.
     packs: packs_view::PackCache,
+    /// Which project files name which, as last looked at, and the file Find Usages lists.
+    usages: usages_view::UsageCache,
+    /// A graph node to select and show once its graph (the file) shows, asked by opening a usage.
+    show_node: Option<(std::path::PathBuf, u32)>,
 }
 
 /// `session`, drawing the game's interfaces into the pictures `scene.render` makes.
@@ -303,6 +308,8 @@ impl Default for Editor {
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
             packs: packs_view::PackCache::default(),
+            usages: usages_view::UsageCache::default(),
+            show_node: None,
         }
     }
 }
@@ -1406,6 +1413,12 @@ impl Editor {
                 if id.starts_with("tileset.") || id == "asset.sequence.import" {
                     self.tiles.forget();
                 }
+                // Files moved, made or saved may name others differently: the usages are looked at again.
+                if (id.starts_with("asset.") && !matches!(id, "asset.usages" | "asset.unused" | "asset.uses" | "asset.list" | "asset.info"))
+                    || matches!(id, "scene.save" | "scene.saveAs" | "graph.save" | "graph.saveAs" | "prefab.save" | "project.settings.set")
+                {
+                    self.usages.forget();
+                }
                 if matches!(id, "scene.object.duplicate")
                     && let Some(copy) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
                 {
@@ -1437,7 +1450,7 @@ impl Editor {
 
     /// When a prefab opens (by a click or a command), the selection waits for its level and the
     /// view frames the prefab; going back restores the selection of the level underneath.
-    fn follow_prefab_levels(&mut self) {
+    pub(crate) fn follow_prefab_levels(&mut self) {
         let depth = self.session.open_prefabs().len();
         while self.prefab_selections.len() < depth {
             self.prefab_selections.push((self.selected, std::mem::take(&mut self.also_selected)));
