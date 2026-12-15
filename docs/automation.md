@@ -677,7 +677,8 @@ without a normal map, one turned toward the light up to twice that, one turned a
 global 2D light is not changed by it. A mirrored sprite's normals turn with it.
 A Sprite's `material` (scene format 60) names a `.bmaterial` whose graph works out the sprite's
 colour in the 2D path (`docs/graphs.md`): Object Color reads the sprite's colour times its image,
-and the result takes the light of 2D lights; a sprite with a material keeps no normal map. A
+and the result takes the light of 2D lights, turned toward or away from them by the Material
+Output's Normal (a sprite with a material keeps no normal map of its own). A
 material that reads 3D lights (Main Light, Other Lights) is left out for sprites, and
 `scene.render`'s `warnings` say so.
 A Tile Map component (`tileMap`, scene format 56: `{tileSet, cellSize, color, layer, order, grid,

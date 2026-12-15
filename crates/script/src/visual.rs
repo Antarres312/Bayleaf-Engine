@@ -1583,6 +1583,16 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "setSpriteImage",
+            label: "Set Sprite Image",
+            category: "Actions",
+            description: "Shows another image (PNG or JPEG) on the linked object's (else this object's) Sprite after this step, all of it: a file linked into File, else the one chosen here. In an exported game whose images went into sheets, the sprite shows the image's part of its sheet. An object without a Sprite says so in the console.",
+            inputs: &[RUN, TARGET, FILE_PIN],
+            outputs: &[THEN],
+            settings: &[SettingDef { name: "image", label: "Image File", kind: SettingKind::Text("") }],
+            unique: false,
+        },
+        NodeDef {
             kind: "getLighting",
             label: "Get Lighting",
             category: "Find",
@@ -3246,6 +3256,15 @@ impl Compiler<'_> {
             }
             "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
             "setLayer" => self.set_layer(next, &indent, &mut code)?,
+            "setSpriteImage" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let fits = |path: &str| {
+                    let lower = path.to_ascii_lowercase();
+                    [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e))
+                };
+                let (at, len) = self.file(next, "image", fits, "choose a PNG or JPEG image, or link one into File", &mut code, &indent)?;
+                let _ = writeln!(code, "{indent}(drop (call $sprite_image {handle} {at} {len}))");
+            }
             "setLighting" => self.set_lighting(next, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
@@ -4750,6 +4769,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_of" (func $layer_of (param i32) (result i32)))
   (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
+  (import "bayleaf" "sprite_image" (func $sprite_image (param i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))
   (import "bayleaf" "layer_mask" (func $layer_mask (param i32 i32) (result i32)))
   (import "bayleaf" "lighting_get" (func $lighting_get (param i32 i32 i32) (result i32)))

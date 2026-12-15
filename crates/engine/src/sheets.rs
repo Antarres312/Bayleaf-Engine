@@ -9,13 +9,21 @@
 //! sprites with a normal map or a Sprite Animation (their sheets are their own), images larger
 //! than [`MAX_PACKED_SIDE`], images that do not decode, and an image that would be alone in its
 //! sheet. The images themselves still go along, for whatever else names them.
+//!
+//! An index beside the sheets ([`INDEX_FILE`]) says where each packed image went, so a script that
+//! shows another image on a sprite while the game plays ([`show_image`]) shows it from its sheet.
 
 use std::collections::{BTreeMap, HashMap};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The folder of the game the sheets are written to.
 pub const SHEETS_FOLDER: &str = "sheets";
+/// The index of the packed images, in the game's files.
+pub const INDEX_FILE: &str = "sheets/index.json";
+const INDEX_FORMAT: &str = "bayleaf.sheets";
+const INDEX_VERSION: u32 = 1;
 /// Widest and highest a sheet grows.
 const SHEET_SIDE: u32 = 2048;
 /// Images wider or higher than this stay as they are.
@@ -45,6 +53,56 @@ struct Placed {
     sheet: String,
     x: u32,
     y: u32,
+}
+
+/// Where a packed image lies: its sheet, and its part of it in pixels from the sheet's top left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackedImage {
+    pub sheet: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The packed images by their own paths (relative to the game's folder, `/` between folders).
+pub type Index = HashMap<String, PackedImage>;
+
+/// The file [`INDEX_FILE`] holds.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexFile {
+    format: String,
+    version: u32,
+    images: BTreeMap<String, PackedImage>,
+}
+
+/// The index of the packed images of the game in `base`; empty when it has none (a project, or a
+/// game exported without sheets) or it does not read.
+pub fn read_index(base: &std::path::Path) -> Index {
+    let Ok(bytes) = bayleaf_core::files::read(base.join(INDEX_FILE)) else { return Index::new() };
+    match serde_json::from_slice::<IndexFile>(&bytes) {
+        Ok(file) if file.format == INDEX_FORMAT && file.version <= INDEX_VERSION => file.images.into_iter().collect(),
+        _ => Index::new(),
+    }
+}
+
+/// Shows `image` (relative to the project folder; empty for none) on object `object`'s Sprite, all
+/// of it: in a game whose images went into sheets, a packed image's sheet and its part of it, else
+/// the image itself. While playing; the scene's file does not change.
+pub(crate) fn show_image(session: &mut crate::Session, object: bayleaf_core::StableId, image: &str) -> Result<(), String> {
+    let image = image.replace('\\', "/");
+    let base = session.script_dir();
+    let packed = session.play.as_mut().and_then(|play| play.sheet_index.get_or_insert_with(|| read_index(&base)).get(&image).cloned());
+    let mut sprite = session.scene.component(object, "sprite").map_err(|_| "it has no Sprite".to_owned())?;
+    let (shown, region) = match packed {
+        Some(p) => (p.sheet, serde_json::json!({"x": p.x, "y": p.y, "width": p.width, "height": p.height})),
+        None => (image, serde_json::json!({"x": 0, "y": 0, "width": 0, "height": 0})),
+    };
+    sprite["image"] = Value::from(shown);
+    sprite["region"] = region;
+    session.scene.set_component(object, "sprite", sprite).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Whether a path is a file that lists objects: a scene or a prefab.
@@ -104,6 +162,7 @@ pub fn pack_sprite_images(files: &mut Files, kept: &std::collections::BTreeSet<S
         groups.entry(key).or_default().push((path.clone(), image));
     }
     let mut placed: HashMap<String, Placed> = HashMap::new();
+    let mut index: BTreeMap<String, PackedImage> = BTreeMap::new();
     let mut packed = Packed::default();
     let mut added: Files = Vec::new();
     for (settings, mut images) in groups {
@@ -131,7 +190,9 @@ pub fn pack_sprite_images(files: &mut Files, kept: &std::collections::BTreeSet<S
             }
             let Ok(bytes) = bayleaf_render::assets::encode_png(width, height, &rgba) else { continue };
             for &(n, x, y) in &sheet {
-                placed.insert(images[n].0.clone(), Placed { sheet: name.clone(), x, y });
+                let (path, image) = &images[n];
+                placed.insert(path.clone(), Placed { sheet: name.clone(), x, y });
+                index.insert(path.clone(), PackedImage { sheet: name.clone(), x, y, width: image.width, height: image.height });
                 packed.images += 1;
             }
             added.push((name.clone(), bytes));
@@ -166,6 +227,13 @@ pub fn pack_sprite_images(files: &mut Files, kept: &std::collections::BTreeSet<S
         if let Ok(bytes) = serde_json::to_vec_pretty(&document) {
             files[n].1 = bytes;
         }
+    }
+    // Where each image went, for scripts that show another image on a sprite.
+    if !index.is_empty()
+        && let Ok(bytes) = serde_json::to_vec_pretty(&IndexFile { format: INDEX_FORMAT.to_owned(), version: INDEX_VERSION, images: index })
+    {
+        files.retain(|(path, _)| path != INDEX_FILE);
+        added.push((INDEX_FILE.to_owned(), bytes));
     }
     files.extend(added);
     packed
@@ -279,6 +347,13 @@ mod tests {
         assert_eq!(shown(2)["image"], "art/n.png");
         assert!(shown(2).get("region").is_none(), "left as it was");
         assert!(files.iter().any(|(p, _)| p == "art/a.png"), "the images still go along");
+        // The index says where each packed image went, all of it, and only those.
+        let index: Value = serde_json::from_slice(file(&files, super::INDEX_FILE)).unwrap();
+        let place = &index["images"]["art/b.png"];
+        assert_eq!(place["sheet"], "sheets/sheet-1.png");
+        let whole = json!({"x": place["x"], "y": place["y"], "width": place["width"], "height": place["height"]});
+        assert_eq!(crop(&sheet, &whole), b_pixels, "all of b.png");
+        assert!(index["images"].get("art/n.png").is_none());
         let doc: bayleaf_scene::doc::SceneDoc = serde_json::from_value(scene).unwrap();
         assert!(bayleaf_scene::Scene::from_doc(&doc).is_ok(), "the scene still loads");
     }
@@ -370,6 +445,62 @@ mod tests {
             }
             (Err(e), _) | (_, Err(e)) => assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "no GPU to draw with: {e:?}"),
         }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// While a game plays, a script's new image for a sprite shows from its sheet when the image
+    /// was packed, and as itself otherwise, all of it either way.
+    #[test]
+    fn a_sprite_shown_another_image_shows_it_from_its_sheet_or_as_itself() {
+        use crate::{CommandRegistry, Session};
+        let registry = CommandRegistry::with_builtins();
+        let mut session = Session::default();
+        let base = std::env::temp_dir().join(format!("bayleaf-sheets-show-{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let project = base.join("Show");
+        registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+        let scene = json!({"format": "bayleaf.scene", "version": 57, "objects": [
+            object(1, sprite("art/a.png", json!({}))),
+            object(2, sprite("art/b.png", json!({"region": {"x": 1, "y": 1, "width": 1, "height": 1}}))),
+        ]});
+        // The game as exported: its scene and images, packed.
+        let mut files = vec![
+            ("scenes/s.bscene".to_owned(), serde_json::to_vec(&scene).unwrap()),
+            ("art/a.png".to_owned(), png(4, 4, 1).0),
+            ("art/b.png".to_owned(), png(3, 5, 2).0),
+            ("art/c.png".to_owned(), png(2, 2, 3).0),
+        ];
+        pack_sprite_images(&mut files, &BTreeSet::new());
+        for (path, bytes) in &files {
+            let at = project.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+        let index = super::read_index(&project);
+        registry.execute(&mut session, "scene.open", &json!({"path": project.join("scenes/s.bscene")})).unwrap();
+        registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+        let ids: Vec<_> = (1..=2).map(|n: u32| bayleaf_core::StableId::parse_hex(&format!("{n:032x}")).unwrap()).collect();
+        let sprite_of = |session: &Session, n: usize| session.scene().component(ids[n], "sprite").unwrap();
+        super::show_image(&mut session, ids[1], "art/a.png").unwrap();
+        let a = &index["art/a.png"];
+        assert_eq!(sprite_of(&session, 1)["image"], a.sheet.as_str());
+        let region = sprite_of(&session, 1)["region"].clone();
+        let at = |key: &str| region[key].as_f64().unwrap();
+        assert_eq!([at("x"), at("y"), at("width"), at("height")], [a.x, a.y, a.width, a.height].map(f64::from), "all of a.png, from its sheet");
+        // An image that was not packed shows as itself, all of it.
+        super::show_image(&mut session, ids[0], "art\\c.png").unwrap();
+        assert_eq!(sprite_of(&session, 0)["image"], "art/c.png");
+        assert_eq!(sprite_of(&session, 0)["region"]["width"].as_f64(), Some(0.0));
+        registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+        assert_eq!(sprite_of(&session, 1)["image"], "sheets/sheet-1.png", "stopping puts the scene back");
+
+        // In the project (no sheets), the sprite just shows the image; an object without a Sprite says so.
+        std::fs::remove_file(project.join(super::INDEX_FILE)).unwrap();
+        registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+        super::show_image(&mut session, ids[1], "art/a.png").unwrap();
+        assert_eq!(sprite_of(&session, 1)["image"], "art/a.png");
+        let bare = session.scene.create_object(None, "Bare").unwrap();
+        assert!(super::show_image(&mut session, bare, "art/a.png").unwrap_err().contains("Sprite"));
         std::fs::remove_dir_all(&base).ok();
     }
 }

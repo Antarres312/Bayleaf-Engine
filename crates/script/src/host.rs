@@ -2868,6 +2868,23 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             state.requests.push(Request::SetLayer { by, object, layer });
             Ok(1)
         })?;
+        linker.func_wrap("bayleaf", "sprite_image", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let image = read_text(&mut caller, ptr, len, 512).map_err(|m| fault(&mut caller, format!("sprite_image: {m}")))?.replace('\\', "/");
+            let lower = image.to_ascii_lowercase();
+            if !(image.is_empty() || [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e))) {
+                return Err(fault(&mut caller, format!("sprite_image: {image:?} is not a PNG or JPEG image (or empty, for none)")));
+            }
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("sprite_image: there is no object with handle {handle}")));
+            };
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SpriteImage { by, object, image });
+            Ok(1)
+        })?;
         linker.func_wrap("bayleaf", "layer_named", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let name = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("layer_named: {m}")))?;
             Ok(caller.data().world.layer_named(&name).map_or(-1, i32::from))

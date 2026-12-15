@@ -127,6 +127,7 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `visible` | `true` or `false`; a hidden element takes no room |
 | `opacity` | 0 to 1 |
 | `slices` | an image's borders in its own pixels, one, two or four as `padding` (layout and style version 3): the image is cut in nine, its corners drawn that many pixels wide (scaled with the layout) and its edges and middle stretched between them; borders wider than the box shrink alike. A file that uses it is written as version 3 |
+| `mirrorInRtl` | `true` or `false` (the usual): an image that points one way (an arrow, a hand) is drawn as in a mirror while the game plays in a language read from right to left, as the interface around it is. A file that uses it is written as version 6 |
 | `pointer` | `block` or `pass`: whether it takes the pointer, so a click on it does not also reach the game. By default controls, elements with `onClick` and boxes with a background take it; text, images and empty boxes let it through |
 
 Layout is flexible boxes only, one line each, so a layout reads the same way every time: a box lays
@@ -172,7 +173,9 @@ The Scene view shows it where it stands.
 While the game plays, the pointer reaches the nearest panel it points at, through the scene, and
 the panel's buttons, toggles, sliders and On Click elements answer as on the screen, with the same
 messages to the scripts; a click on an element that takes the pointer is not also the game's.
-Something in the scene in front of a panel keeps the pointer from it. A press on a panel gives it the
+On a touch screen the first finger drives the pointer, so it presses a panel as a click does, and
+a finger that touches down where a panel's element takes the pointer is the panel's: the game does
+not get it for its own touches and gestures. Something in the scene in front of a panel keeps the pointer from it. A press on a panel gives it the
 keyboard and the gamepad (typing goes into its focused text field, the D-pad moves between its
 controls) until a press lands elsewhere. Commands and scripts treat a world interface as any other.
 Not yet: a world panel's elements in the accessibility tree.
@@ -245,7 +248,9 @@ interfaces are mirrored: each box is laid out as usual and then turned across th
 starts on the right, a box's left padding is on its right and a list's scroll bar is on its left.
 Text's `start` is the right edge and `end` the left; a toggle's box stands on the right of its
 words; sliders and progress bars fill from the right, and the left arrow key raises a slider.
-Pictures are not flipped. The text itself is shaped and ordered as the language reads (joined
+Pictures are not flipped, except those that point one way (an arrow, a hand) and say so with the
+style property `mirrorInRtl: true`: they are drawn as in a mirror, a picture cut in nine with its
+borders changing sides too. The text itself is shaped and ordered as the language reads (joined
 Arabic letters, Latin words inside Hebrew left to right). The interface preview mirrors for the
 project's default language. Such languages are offered in the language menu like any other.
 
