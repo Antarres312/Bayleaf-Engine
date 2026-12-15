@@ -1,0 +1,49 @@
+{
+  "format": "bayleaf.post",
+  "version": 4,
+  "post": {
+    "toneMapping": {
+      "enabled": true,
+      "exposure": 1.0
+    },
+    "bloom": {
+      "enabled": false,
+      "strength": 0.6,
+      "threshold": 1.0
+    },
+    "color": {
+      "enabled": false,
+      "contrast": 1.0,
+      "saturation": 1.0,
+      "lookup": "",
+      "lookupStrength": 1.0
+    },
+    "vignette": {
+      "enabled": false,
+      "strength": 0.4,
+      "smoothness": 0.5
+    },
+    "depthFog": {
+      "enabled": false,
+      "color": [
+        0.7,
+        0.75,
+        0.8
+      ],
+      "start": 20.0,
+      "end": 200.0
+    },
+    "occlusion": {
+      "enabled": false,
+      "strength": 0.6,
+      "radius": 0.5
+    },
+    "reflections": {
+      "enabled": true,
+      "intensity": 0.8,
+      "maxDistance": 35.0,
+      "steps": 48
+    },
+    "antialiasing": "off"
+  }
+}

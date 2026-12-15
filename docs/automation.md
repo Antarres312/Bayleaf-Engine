@@ -280,6 +280,43 @@ red, green and blue of each texel, rows from the top, and `corners` where each c
 shape's triangles lies in the map, across then down as shares of 65535, both base64 text of
 little-endian 16-bit numbers (half floats for `texels`).
 
+A Reflection Volume (`reflectionVolume`: `size` [x, y, z] in the object's units, `blendDistance`
+inside its sides over which it fades out, `intensity` 0 to 4, `resolution` of each of the six
+pictures it takes, 16 to 1024, and `update`, `once` or `everyFrame`; scene format 80) lets shiny
+shapes inside its box reflect the shapes around them, not only the sky. From the object's place it
+draws the scene six times, one picture each way, and keeps them with blurred copies for rougher
+surfaces; a shape inside reads the picture in the direction it reflects, corrected for the box (as if
+what it shows lay on the box's sides), so the reflection keeps its place as the shape moves. The
+volume's own object and shapes too small to show at its resolution are left out of its pictures,
+and the shapes in them reflect the sky, not other volumes. Where volumes overlap, the smaller one is
+in front and the larger shows where the smaller fades out; up to 8 volumes, those nearest the
+camera, light a frame. A volume whose `update` is `once` draws its pictures when the scene is first
+drawn, after each edit to the scene or to the volume (not while the game plays), and when
+`render.reflections.capture` (`{id?}`, the volume on object `id` or every one) asks; it returns
+`{volumes: [id], everyFrame: [id]}` and the pictures are drawn with the next frame a view or
+`scene.render` draws. `everyFrame` draws them every frame, six more pictures of the scene each:
+keep it for volumes where things move, with a low resolution. A scene without volumes draws none.
+
+Screen reflections (a post-processing asset's `reflections`) follow each smooth pixel's reflected
+ray across the drawn picture's depth; where it meets a shape the picture shows, that shape's colour
+takes the place of the reflection (a volume's or the sky's). They fade out toward the picture's
+edges, toward the ray's end (`maxDistance`), for rougher surfaces (none above roughness 0.6) and for
+rays coming back toward the camera; what is off the picture or hidden behind another shape is not
+reflected, and the volume's or the sky's reflection stays there. With them on, each frame draws the
+solid shapes once more, into buffers of normals, roughness and depth. `settings.graphics.effects.reflections`
+turns them off for every scene. They work in the web player too (WebGL 2 draws into several targets
+at once).
+
+Everything about reflections has a command, so an agent does what the editor's panels do:
+`scene.object.create` with `components: {reflectionVolume: …}` (or `scene.component.add`) makes a
+volume and `scene.component.set` changes it (out-of-range values are refused);
+`render.reflections.capture` draws its pictures again (the Inspector's Capture Now);
+`asset.create` (kind `postProcessing`), `post.get` and `post.set` make and set Screen Reflections
+(`reflections`; out-of-range values are refused), `scene.settings.set` (`postProcessing`) or a
+camera's `postProcessing` field chooses the asset, and `project.settings.set`
+(`settings.graphics.effects.reflections`) turns them off or on for the project; `scene.render`
+(with `camera` or `view`) shows the result.
+
 A Decal (`decal`: `image`, a project PNG or JPEG, empty for the colour alone; `color` RGBA, which
 tints the image and whose alpha fades it; `size` [width, height, depth] in the object's units
 before its scale; `roughness` 0 to 1) lays its image onto the still, solid 3D shapes inside its box,
@@ -407,7 +444,9 @@ variant cannot be opened on top of it. The base's files are checked against the 
 A post-processing asset (`.bpost`) says what a camera does to the drawn picture: `toneMapping`
 (`enabled`, `exposure`), `bloom` (`enabled`, `strength`, `threshold`), `color` (`enabled`, `contrast`,
 `saturation`, `lookup`, `lookupStrength`), `vignette` (`enabled`, `strength`, `smoothness`), `depthFog` (`enabled`, `color`,
-`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`) and `antialiasing` (`off`, `fast`: each
+`start`, `end`), `occlusion` (`enabled`, `strength`, `radius`), `reflections` (screen reflections:
+`enabled`, `intensity` 0 to 1, `maxDistance` 0.1 to 1000 world units, `steps` 4 to 128; post-processing
+version 4, off in older files; see Reflection Volumes below) and `antialiasing` (`off`, `fast`: each
 pixel blended with its neighbours where they differ sharply, or `fine`: along each edge's direction,
 sub-pixel steps too; post-processing version 3, where `true` and `false` still read as fast and off). `post.get`
 (`{path}`) reads one and `post.set` (`{path, post}`) writes it, inside the write roots; `asset.create`

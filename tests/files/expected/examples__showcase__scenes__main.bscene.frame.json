@@ -590,11 +590,17 @@
     "lookupStrength": 0.5,
     "occlusion": 0.4000000059604645,
     "occlusionRadius": 0.5,
+    "reflections": [
+      0.0,
+      20.0,
+      32.0
+    ],
     "saturation": 1.100000023841858,
     "toneMapping": true,
     "vignette": 0.2199999988079071,
     "vignetteSmoothness": 0.5
   },
+  "reflectionVolumes": [],
   "sky": {
     "ground": [
       0.2199999988079071,

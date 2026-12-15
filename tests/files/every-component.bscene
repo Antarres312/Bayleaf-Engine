@@ -49,6 +49,7 @@
         "effectsArea": {"postProcessing": "post/cave.bpost", "size": [4, 3, 8], "fadeDistance": 1.5, "strength": 0.75, "priority": -2},
         "bakedLightArea": {"size": [6, 3, 6], "spacing": 1.5, "bounces": 3, "rays": 64, "baked": "scenes/cave light.bbake"},
         "decal": {"image": "ui/marker.png", "color": [0.4, 0.3, 0.2, 0.9], "size": [2, 1, 0.5], "roughness": 0.6},
+        "reflectionVolume": {"size": [8, 4, 6], "blendDistance": 0.5, "intensity": 1.25, "resolution": 64, "update": "everyFrame"},
         "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true, "slices": {"left": 4, "right": 4, "top": 6, "bottom": 2, "pixelsPerUnit": 16, "tile": true}, "region": {"x": 1, "y": 2, "width": 30, "height": 20}, "material": "materials/glow.bmaterial"},
         "shadowCaster2d": {},
         "textLabel": {"text": "Score: {score}", "key": "hud.score", "font": "fonts/Title.ttf", "size": 0.5, "color": [1, 0.9, 0.2, 1], "outline": 0.05, "outlineColor": [0, 0, 0, 0.8], "align": "left", "wrap": 4, "faceCamera": true},

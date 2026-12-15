@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.post",
-  "version": 3,
+  "version": 4,
   "post": {
     "toneMapping": {
       "enabled": true,
@@ -37,6 +37,12 @@
       "enabled": false,
       "strength": 0.6,
       "radius": 0.5
+    },
+    "reflections": {
+      "enabled": false,
+      "intensity": 1.0,
+      "maxDistance": 20.0,
+      "steps": 32
     },
     "antialiasing": "fine"
   }

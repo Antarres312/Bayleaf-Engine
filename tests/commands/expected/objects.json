@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 77
+      "version": 80
     },
     {
       "ids": [
@@ -317,6 +317,11 @@
       {
         "label": "Decal",
         "name": "decal",
+        "removable": true
+      },
+      {
+        "label": "Reflection Volume",
+        "name": "reflectionVolume",
         "removable": true
       },
       {
@@ -611,7 +616,7 @@
             "parent": null
           }
         ],
-        "version": 77
+        "version": 80
       }
     }
   ]
