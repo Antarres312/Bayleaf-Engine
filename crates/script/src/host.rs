@@ -2583,7 +2583,8 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             i32::from(caller.data_mut().rebind(actions::RebindAsk::Cancel))
         })?;
         linker.func_wrap("bayleaf", "binding_listening", |caller: Caller<'_, HostState>| -> i32 {
-            i32::from(actions::lock(&caller.data().input_maps).project.as_ref().is_some_and(|s| s.listening().is_some()))
+            let state = caller.data();
+            i32::from(actions::lock(&state.input_maps).of(state.object).is_some_and(|s| s.listening().is_some()))
         })?;
         linker.func_wrap("bayleaf", "binding_reset", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_reset: {m}")))?;
@@ -2596,9 +2597,10 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, index: i32, readable: i32, out: i32, cap: i32| -> Result<i32, Error> {
                 let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_get: {m}")))?;
                 let found = {
-                    let maps = actions::lock(&caller.data().input_maps);
-                    let state = maps.project.as_ref();
-                    state.and_then(|s| s.resolve(&name).and_then(|full| s.maps().actions().iter().find(|a| a.full_name() == full).map(|a| a.bindings.clone())))
+                    let data = caller.data();
+                    let maps = actions::lock(&data.input_maps);
+                    maps.of(data.object)
+                        .and_then(|s| s.resolve(&name).and_then(|full| s.maps().actions().iter().find(|a| a.full_name() == full).map(|a| a.bindings.clone())))
                 };
                 let Some(bindings) = found else { return Ok(-1) };
                 if index < 0 {
@@ -2615,8 +2617,9 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, out: i32, cap: i32| -> Result<i32, Error> {
                 let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("binding_conflicts: {m}")))?;
                 let found = {
-                    let maps = actions::lock(&caller.data().input_maps);
-                    maps.project.as_ref().and_then(|s| s.resolve(&name).map(|full| s.maps().conflicts(&full)))
+                    let data = caller.data();
+                    let maps = actions::lock(&data.input_maps);
+                    maps.of(data.object).and_then(|s| s.resolve(&name).map(|full| s.maps().conflicts(&full)))
                 };
                 let Some(conflicts) = found else { return Ok(-1) };
                 let mut names: Vec<String> = conflicts.into_iter().map(|(action, _)| action).collect();

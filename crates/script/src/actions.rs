@@ -778,12 +778,21 @@ impl InputState {
 pub struct InputSet {
     pub project: Option<InputState>,
     pub objects: HashMap<StableId, InputState>,
+    /// The Input Map file each object's own map was read from, as its component names it: what a
+    /// player's bindings for it are kept by.
+    pub assets: HashMap<StableId, String>,
 }
 
 impl InputSet {
     /// What an object's scripts read: its own Input Map, else the project's.
     pub fn of(&self, object: StableId) -> Option<&InputState> {
         self.objects.get(&object).or(self.project.as_ref())
+    }
+
+    /// Whose Input Map an object's scripts read and rebind: the object itself when it has its own,
+    /// else the project's (`None`).
+    pub fn owner(&self, object: StableId) -> Option<StableId> {
+        self.objects.contains_key(&object).then_some(object)
     }
 
     /// The project's map (`None`) or an object's own.

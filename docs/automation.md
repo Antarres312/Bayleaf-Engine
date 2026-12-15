@@ -37,10 +37,10 @@ from a readable folder), `save.slot.save` (`{name, label?, picture?}`) and `save
 (`{name, keepScene?}`) save and load the playing game, and `save.slot.delete` (`{name}`) deletes one.
 Saving and deleting need `saves/slots` inside a write root; a slot name that is not 1 to 64 letters,
 digits, spaces, `-`, `_` and `.` (so no `/`, `\` or `..`) is refused before any file is touched.
-Players' own bindings for the project's Input Map live in the project's `saves/input.json`:
+Players' own bindings for the project's Input Map, and for each object's own Input Map file, live in the project's `saves/input.json`:
 `input.bindings` lists each action's bindings now (with readable names, the Input Map's defaults and the
 actions of its map that share a binding), `input.bindings.set` (`{action, bindings}`) and
-`input.bindings.reset` (`{action?}`) change them as a player would (at once while playing) and keep them,
+`input.bindings.reset` (`{action?}`) change them as a player would (at once while playing) and keep them (each also takes `object`, for that object's own Input Map),
 which needs `saves` inside a write root; while playing, `input.bindings.listen` (`{action, slot?}` or
 `{cancel: true}`) waits for the next input pressed, as a game's rebinding menu does. `play.input` takes
 fingers (`touches: [{id, x, y}]`; fingers not listed lift, and the steps tell the gestures), on-screen

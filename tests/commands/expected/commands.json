@@ -1960,7 +1960,7 @@
     "label": "Player Bindings",
     "menu": "",
     "shortcut": "",
-    "params": "none; the actions of the project's Input Map with the bindings a player has now (theirs, kept in the project's saves/input.json, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
+    "params": "{object?}; the actions of the project's Input Map (or of the object's own, an Input Map component) with the bindings a player has now (theirs, kept in the project's saves/input.json, an object's by its Input Map file, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
     "prompt": "none",
     "enabled": true
   },
@@ -1969,7 +1969,7 @@
     "label": "Set Player Bindings",
     "menu": "",
     "shortcut": "",
-    "params": "{action: Jump | map/action, bindings: [key:K | pad:South | ...]}: the player's bindings for an action of the project's Input Map, in play mode at once; kept in the project's saves/input.json. Returns {action, bindings, sharedWith}",
+    "params": "{action: Jump | map/action, bindings: [key:K | pad:South | ...], object?}: the player's bindings for an action of the project's Input Map (or of the object's own), in play mode at once; kept in the project's saves/input.json, an object's by its Input Map file, so every object with that file starts with them. Returns {action, bindings, sharedWith}",
     "prompt": "none",
     "enabled": true
   },
@@ -1978,7 +1978,7 @@
     "label": "Reset Player Bindings",
     "menu": "",
     "shortcut": "",
-    "params": "{action?}: gives the action (else every action) the Input Map's bindings again, and keeps that",
+    "params": "{action?, object?}: gives the action (else every action) of the project's Input Map (or of the object's own) the Input Map's bindings again, and keeps that",
     "prompt": "none",
     "enabled": true
   },
@@ -1987,7 +1987,7 @@
     "label": "Listen for a Binding",
     "menu": "",
     "shortcut": "",
-    "params": "{action, slot? = 0} or {cancel: true}: in play mode, the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
+    "params": "{action, slot? = 0, object?} or {cancel: true, object?}: in play mode, for the project's Input Map (or the object's own), the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"

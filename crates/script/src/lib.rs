@@ -1627,18 +1627,20 @@ impl<L> HostState<L> {
 
     /// Makes `map` the active Input Map of `object` (the project's for `None`), or keeps the switch
     /// for the step's end while writes wait. False when there is no such map.
-    /// Asks rebinding of the project's Input Map: at once, or after the step's updates when they
-    /// run on several threads. False when it cannot be done.
+    /// Asks rebinding of the Input Map the script's object reads (its own, else the project's): at
+    /// once, or after the step's updates when they run on several threads. False when it cannot be
+    /// done.
     fn rebind(&mut self, ask: actions::RebindAsk) -> bool {
         let mut maps = actions::lock(&self.input_maps);
-        let Some(state) = maps.project.as_mut() else { return false };
+        let owner = maps.owner(self.object);
+        let Some(state) = maps.get_mut(owner) else { return false };
         if !self.defer {
             return state.rebind(&ask);
         }
         let would = state.clone().rebind(&ask);
         drop(maps);
         if would {
-            self.deferred.push(Deferred::Rebind(ask));
+            self.deferred.push(Deferred::Rebind(owner, ask));
         }
         would
     }
@@ -1667,8 +1669,8 @@ pub(crate) enum Deferred {
     End(bool),
     /// `input_map_set`: an object's Input Map (`None` for the project's) and the map to make active.
     InputMap(Option<StableId>, String),
-    /// `binding_*`: rebinding the project's Input Map.
-    Rebind(actions::RebindAsk),
+    /// `binding_*`: rebinding an object's own Input Map (`None` for the project's).
+    Rebind(Option<StableId>, actions::RebindAsk),
 }
 
 /// Applies deferred writes to the shared state and Input Maps, in their order.
@@ -1686,8 +1688,8 @@ pub(crate) fn apply_deferred(deferred: Vec<Deferred>, state: &SharedState, input
                     maps.set_active(&map);
                 }
             }
-            Deferred::Rebind(ask) => {
-                if let Some(maps) = actions::lock(input_maps).project.as_mut() {
+            Deferred::Rebind(owner, ask) => {
+                if let Some(maps) = actions::lock(input_maps).get_mut(owner) {
                     maps.rebind(&ask);
                 }
             }

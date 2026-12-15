@@ -6507,6 +6507,62 @@ fn fingers_and_on_screen_controls_drive_actions_and_gestures_are_told() {
         &registry,
         &mut session,
         json!({"name": "Toucher", "components": {"scripts": [{"module": "toucher.wasm"}], "inputMap": {"asset": "input/touch.binput", "start": ""}}}),
+#[test]
+fn players_rebind_an_object_s_own_input_map_kept_by_its_file() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-own-rebinding-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let asset = json!({"maps": [{"name": "Player", "actions": [{"name": "Jump", "kind": "trigger", "bindings": ["key:K"]}]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "second.binput", "asset": asset})).unwrap();
+    std::fs::write(dir.join("jumper.wasm"), action_reader(&[("Jump", "jump")])).unwrap();
+    let two =
+        create(&registry, &mut session, json!({"name": "Two", "components": {"inputMap": {"asset": "second.binput"}, "scripts": [{"module": "jumper.wasm"}]}}));
+    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
+    let bindings = |registry: &CommandRegistry, session: &mut Session, object: &Value| -> Vec<String> {
+        let all = registry.execute(session, "input.bindings", &json!({"object": object})).unwrap();
+        let jump = all["actions"].as_array().unwrap().iter().find(|a| a["action"] == "Player/Jump").unwrap().clone();
+        jump["bindings"].as_array().unwrap().iter().map(|b| b["binding"].as_str().unwrap().to_owned()).collect()
+    };
+    let two = json!(two);
+    let project = registry.execute(&mut session, "input.bindings", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:K"], "the object's own map, not the project's");
+    let none = registry.execute(&mut session, "input.bindings", &json!({"object": plain})).unwrap_err().to_string();
+    assert!(none.contains("no Input Map of its own"), "{none}");
+
+    // Set outside play, it is kept by the object's Input Map file; the project's stay.
+    registry.execute(&mut session, "input.bindings.set", &json!({"object": two, "action": "Jump", "bindings": ["key:L"]})).unwrap();
+    let kept = dir.join(crate::input_cmds::BINDINGS_FILE);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(file["maps"]["second.binput"]["Player/Jump"], json!(["key:L"]), "{file}");
+    assert_eq!(registry.execute(&mut session, "input.bindings", &Value::Null).unwrap(), project, "the project's bindings are left as they were");
+
+    // Play reads them over the file's; listening takes the next press for the object's own map.
+    let game = |session: &Session| session.game_state().and_then(|s| s.game.get("jump").copied()).unwrap_or(f64::NAN);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["L"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session), 1.0, "the player's binding of the object's own map");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "input.bindings.listen", &json!({"object": two, "action": "Jump"})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["M"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:M"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(file["maps"]["second.binput"]["Player/Jump"], json!(["key:M"]), "kept at the step's end: {file}");
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"object": plain, "action": "Jump"})).is_err());
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // Reset, the file keeps nothing for the object's map.
+    registry.execute(&mut session, "input.bindings.reset", &json!({"object": two})).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:K"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert!(file.get("maps").is_none() && file["version"] == 1, "{file}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
     );
     let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
     registry.execute(&mut session, "play.start", &Value::Null).unwrap();

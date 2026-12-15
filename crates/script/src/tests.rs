@@ -1429,3 +1429,41 @@ fn scripts_read_fingers_and_gestures_ask_the_pad_to_vibrate_and_rebind_the_proje
     host.send(&mut scene, id, "shake", 0.0, 0.0, &pad);
     assert!(!host.take_faults().is_empty(), "a strength that is not a number stops the script");
 }
+
+#[test]
+fn rebinding_reaches_the_object_s_own_input_map_before_the_project_s() {
+    let text = r#"(module
+        (import "bayleaf" "transform_get" (func $get (param i32)))
+        (import "bayleaf" "transform_set" (func $set (param i32)))
+        (import "bayleaf" "binding_listen" (func $listen (param i32 i32 i32) (result i32)))
+        (import "bayleaf" "binding_listening" (func $listening (result i32)))
+        (import "bayleaf" "binding_get" (func $binding (param i32 i32 i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 300) "Jump")
+        (func (export "bayleaf_abi") (result i32) i32.const 1)
+        (func (export "bayleaf_update") (param $dt f32)
+          (call $get (i32.const 0))
+          (f32.store (i32.const 0) (f32.convert_i32_s (call $binding (i32.const 300) (i32.const 4) (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0))))
+          (f32.store (i32.const 4) (f32.convert_i32_s (call $listen (i32.const 300) (i32.const 4) (i32.const 0))))
+          (f32.store (i32.const 8) (f32.convert_i32_s (call $listening)))
+          (call $set (i32.const 0))))"#;
+    let bytes = wat::parse_str(text).unwrap();
+    let (mut scene, id, script) = setup(&[]);
+    let mut host = super::test_host();
+    load(&mut host, &mut scene, id, &script, &bytes).unwrap();
+    let map = |bindings: &[&str]| {
+        let jump = ("Jump".to_owned(), crate::actions::ActionKind::Trigger, bindings.iter().map(|b| (*b).to_owned()).collect());
+        crate::actions::InputState::new(Arc::new(crate::actions::InputMaps::new(&[("Player".to_owned(), vec![jump])], "").unwrap()))
+    };
+    host.with_input(|set| {
+        set.project = Some(map(&["key:Space"]));
+        set.objects.insert(id, map(&["key:J", "pad:South"]));
+    });
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let placed = scene.get::<Transform>(id).unwrap().clone();
+    assert_eq!(placed.position, [2.0, 1.0, 1.0], "the object's own Jump, with its two bindings, listens");
+    let listening =
+        host.with_input(|set| (set.project.as_ref().and_then(|s| s.listening().map(str::to_owned)), set.objects[&id].listening().map(str::to_owned)));
+    assert_eq!(listening, (None, Some("Player/Jump".to_owned())), "the project's map is left as it was");
+    assert!(host.take_faults().is_empty());
+}

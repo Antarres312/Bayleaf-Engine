@@ -304,9 +304,12 @@ trying touch games with a mouse).
 
 ### Rebinding
 
-Players may change the bindings of the project's Input Map from the game's own menu. What they
-choose is kept in the project's `saves/input.json` (an exported game's own folder), read when play
-starts, and overrides the Input Map's; the Input Map's own stay the defaults to go back to. An
+Players may change the bindings of the project's Input Map from the game's own menu, and those of
+an object's own Input Map (its Input Map component): a script on an object with its own map
+rebinds that map, any other the project's, as `action` reads them. What they choose is kept in the
+project's `saves/input.json` (an exported game's own folder; an object's map is kept by its file,
+so every object with that file gets it), read when play starts, and overrides the Input Map's; the
+Input Map's own stay the defaults to go back to. An
 action is named `Jump` (the active map) or `Player/Jump`. While rebinding listens, no action reads
 (they read `0` up to the step after it ends); the next key, mouse button, gamepad button, or stick
 or trigger leaning past half becomes the binding, what was held when it began counts only once it
@@ -315,7 +318,7 @@ told, for the game to show.
 
 | Import | Signature | What it does |
 | --- | --- | --- |
-| `binding_listen` | `(ptr: i32, len: i32, slot: i32) -> i32` | starts listening for the action's binding at `slot` (0 the first; one past the last adds one). `1` when it listens; `0` for an unknown action, a slot further on, or no project Input Map. Rust: `rebind_action` |
+| `binding_listen` | `(ptr: i32, len: i32, slot: i32) -> i32` | starts listening for the action's binding at `slot` (0 the first; one past the last adds one). `1` when it listens; `0` for an unknown action, a slot further on, or no Input Map (the object's own, else the project's). Rust: `rebind_action` |
 | `binding_cancel` | `() -> i32` | stops listening; `1` when it was. Rust: `cancel_rebind` |
 | `binding_listening` | `() -> i32` | `1` while listening. Rust: `rebinding` |
 | `binding_reset` | `(ptr: i32, len: i32) -> i32` | gives the action (an empty name: every action) the Input Map's bindings again, and keeps that; `1` when done, `0` for an unknown action. Rust: `reset_bindings` |
@@ -328,7 +331,7 @@ A name over 129 bytes is a fault for each of them.
 
 | Import | Signature | What it does |
 | --- | --- | --- |
-| `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player and other systems may not). Rust: `pad_can_vibrate()` |
+| `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player where the browser offers gamepad vibration; other systems may not). Rust: `pad_can_vibrate()` |
 | `pad_vibrate` | `(strong: f32, weak: f32, seconds: f32) -> i32` | asks the gamepad to vibrate after the step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for up to 10 s (each kept in its range); a new vibration replaces the one before, and strengths of 0 stop it. `1` when asked, `-1` when no gamepad can vibrate here (nothing happens), `0` when this call already asked too much. A number that is not finite is a fault. Rust: `vibrate_pad` (`Vibration::Asked`, `NotSupported`, `TooMany`) |
 
 ### Messages
