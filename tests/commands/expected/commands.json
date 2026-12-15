@@ -1058,7 +1058,7 @@
     "label": "Profile Frames",
     "menu": "",
     "shortcut": "",
-    "params": "{last?}: the last frames recorded (all, at most 3000): {recording, gpuMeasured, frames: [{time, step, scripts, byScript, physics, streaming, sound, particles, extract, draw, gpu, drawCalls, triangles, meshBytes, imageBytes}], average}; gpu is the GPU's own time (null where the device gives no timestamps: gpuMeasured false; null while unknown)",
+    "params": "{last?}: the last frames recorded (all, at most 3000): {recording, gpuMeasured, frames: [{time, step, scripts, byScript, physics, streaming, sound, particles, extract, draw, gpu, drawCalls, triangles, meshBytes, imageBytes, hidden}], average}; gpu is the GPU's own time (null where the device gives no timestamps: gpuMeasured false; null while unknown)",
     "prompt": "none",
     "enabled": true
   },
@@ -1515,7 +1515,7 @@
     "label": "Variant Changes",
     "menu": "",
     "shortcut": "",
-    "params": "{path?}: what a variant changes on its base: the open prefab's (as edited, unsaved changes too) or the file's at path. Returns {base, bases, changes: {values, removedComponents, removedObjects, moved, added}}, bases being its base, that one's base and so on",
+    "params": "{path?}: what a variant changes on its base: the open prefab's (as edited, unsaved changes too) or the file's at path. Returns {base, bases, changes: {values, removedComponents, removedObjects, moved, added, order}}, bases being its base, that one's base and so on",
     "prompt": "none",
     "enabled": true
   },
@@ -2274,7 +2274,17 @@
     "label": "Add Cutscene Track",
     "menu": "",
     "shortcut": "",
-    "params": "{kind, name?, part?}: kind \"sound\" or \"event\" (a track of the cutscene, with name) or \"active\" or \"clips\" (a part's On/Off or clip track, for the scene object part, added too); returns {track}",
+    "params": "{kind, name?, part?, value?}: kind \"sound\" or \"event\" (a track of the cutscene, with name), \"post\" (a post-processing track of value exposure, bloom, contrast, saturation or vignette), \"active\" or \"clips\" (a part's On/Off or clip track, for the scene object part, added too) or \"light\" (a part's light track of value color, intensity or range, animating whichever light the object has); returns {track}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.track.set",
+    "label": "Set Cutscene Track",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, name?, at?, range?}: renames a sound or event track; a sound track's at (a scene object, or null for everywhere) places its sounds in the world, heard up to range world units away (more than 0; 30 when first placed)",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
@@ -2284,7 +2294,7 @@
     "label": "Remove Cutscene Track",
     "menu": "",
     "shortcut": "",
-    "params": "{track}: with its keys; track is {kind: \"sound\" or \"event\", index} or {kind: \"active\" or \"clips\", part}",
+    "params": "{track}: with its keys; track is {kind: \"sound\" or \"event\", index}, {kind: \"post\", value}, {kind: \"active\" or \"clips\", part} or {kind: \"light\", part, value}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
@@ -2294,7 +2304,7 @@
     "label": "Set Cutscene Key",
     "menu": "",
     "shortcut": "",
-    "params": "{track, time?, ...}: places a key (at the playhead when time is left out) or changes the one there, keeping what is left out; track {kind: \"cuts\"} takes camera (a scene object) and blend (seconds); \"sound\" sound (a file) and volume (0 to 4); \"event\" message or function (a visual script's), target (a scene object; every object's scripts when left out) and value; \"active\" on; \"clips\" clip or state, fade and looping; returns {time}",
+    "params": "{track, time?, ...}: places a key (at the playhead when time is left out) or changes the one there, keeping what is left out; track {kind: \"cuts\"} takes camera (a scene object) and blend (seconds); \"sound\" sound (a file) and volume (0 to 4); \"event\" message or function (a visual script's), target (a scene object; every object's scripts when left out) and value (a number); \"active\" on; \"clips\" clip or state, fade and looping; \"light\" value (a colour of three numbers 0 to 1, or an intensity or range) and ease (step, linear, smooth or curve); \"post\" value (within the effect's range) and ease; returns {time}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"

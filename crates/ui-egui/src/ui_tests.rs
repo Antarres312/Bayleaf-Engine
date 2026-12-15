@@ -8794,6 +8794,136 @@ fn with_a_gpu_a_cut_sprites_border_line_is_dragged_with_the_bounds_tool_as_one_u
 }
 
 #[test]
+fn a_variants_changed_field_is_marked_in_its_own_row_and_applied_to_the_base_by_keyboard() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-variant-row-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    let light = json!({ "color": [1, 1, 1], "intensity": 1, "range": 10 });
+    let lamp = editor.dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "pointLight": light } }), None).unwrap()["id"].clone();
+    editor.dispatch("scene.prefab.create", &json!({ "id": lamp, "path": "lamp.bprefab" }), None).unwrap();
+    editor.dispatch("prefab.variant.create", &json!({ "base": "lamp.bprefab", "path": "lamp Variant.bprefab" }), None).unwrap();
+    editor.dispatch("prefab.open", &json!({ "path": dir.join("lamp Variant.bprefab") }), None).unwrap();
+    let root = editor.session.scene().children(None)[0];
+    let brighter = json!({ "color": [1, 1, 1], "intensity": 3, "range": 10 });
+    editor.dispatch("scene.component.set", &json!({ "id": root, "component": "pointLight", "value": brighter }), None).unwrap();
+    harness.run_steps(2);
+    let editor = harness.state_mut();
+    editor.select_only(Some(root));
+    editor.show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+
+    // The row of the changed field says so in words, the others do not.
+    assert!(harness.query_by_label("Intensity, changed from the base").is_some(), "the Intensity row is marked");
+    assert!(harness.query_by_label("Range, changed from the base").is_none(), "an unchanged field's row is not");
+    assert!(
+        harness.query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "Intensity, changed from the base").next().is_some(),
+        "the field itself is named with its mark"
+    );
+
+    // Its own Apply button, reached by keyboard, writes it to the base.
+    harness.get_by_label("Apply Intensity to Base of Point Light").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let base: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("lamp.bprefab")).unwrap()).unwrap();
+    assert!(base.to_string().contains("\"intensity\":3.0"), "the base's file has the variant's intensity: {base}");
+    assert!(harness.query_by_label("Intensity, changed from the base").is_none(), "the same as the base now, the row is no longer marked");
+    harness.check_accessibility();
+    harness.state_mut().dispatch("prefab.close", &json!({ "discard": true }), None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn cutscene_keys_of(harness: &Harness<'static, Editor>, track: &str) -> Vec<serde_json::Value> {
+    let doc = harness.state().session.timeline().unwrap();
+    let value = serde_json::to_value(&doc.timeline).unwrap();
+    let found = |tracks: &serde_json::Value| tracks.as_array().and_then(|t| t.iter().find(|t| t["value"] == track).cloned());
+    let in_parts = value["parts"].as_array().and_then(|parts| parts.iter().find_map(|p| found(&p["lights"])));
+    let track = in_parts.or_else(|| found(&value["cutscene"]["post"])).unwrap_or_default();
+    track["keys"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn light_and_post_processing_tracks_are_added_from_the_toolbar_and_keyed_by_keyboard() {
+    let (mut harness, dir) = cutscene_scene("light-track");
+    let light = json!({ "color": [1, 1, 1], "intensity": 2, "range": 10 });
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "pointLight": light } }), None).unwrap();
+    crate::timeline_view::new_cutscene(harness.state_mut());
+    harness.run();
+    let lamp = named(&harness, "Lamp");
+    harness.state_mut().select_only(Some(lamp));
+    harness.run();
+
+    // A light track for the selected Lamp, keyed with the light's own value.
+    harness.get_by_label("Add Cutscene Track").click();
+    harness.run();
+    harness.get_by_label("Light Track for Lamp").click();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Intensity").click();
+    harness.run();
+    assert!(harness.state().session.timeline().unwrap().timeline.part(lamp).is_some_and(|p| p.lights.len() == 1), "the Lamp takes part with a light track");
+    harness.get_by_label("Lamp Light Intensity, 0 keys").focus();
+    harness.run();
+    harness.key_press(egui::Key::K);
+    harness.run_steps(2);
+    let keys = cutscene_keys_of(&harness, "intensity");
+    assert_eq!(keys.len(), 1, "K keys the light");
+    assert_eq!(keys[0]["value"].as_f64(), Some(2.0), "with the value it has");
+    assert!(harness.query_by_label("Eases").is_some(), "the key's settings show how it eases");
+
+    // A post-processing track, keyed with the picture as it is.
+    harness.get_by_label("Add Cutscene Track").click();
+    harness.run();
+    harness.get_by_label("Post-processing Track").click();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Saturation").click();
+    harness.run();
+    harness.get_by_label("Post-processing Saturation, 0 keys").focus();
+    harness.run();
+    harness.key_press(egui::Key::K);
+    harness.run_steps(2);
+    let keys = cutscene_keys_of(&harness, "saturation");
+    assert_eq!(keys.len(), 1, "K keys the picture");
+    assert_eq!(keys[0]["value"].as_f64(), Some(1.0), "as it is without the track");
+    assert_eq!(harness.state().session.scene().post_keys().saturation, Some(1.0), "and the playhead shows it");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_scene_view_looks_through_the_cutscenes_camera_at_the_playhead_when_asked() {
+    let (mut harness, dir) = cutscene_scene("cut-camera");
+    let far = named(&harness, "Far");
+    let place = json!({ "position": [0, 10, 40], "rotation": [0, 0, 0], "scale": [1, 1, 1] });
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": far, "component": "transform", "value": place }), None).unwrap();
+    assert!(harness.query_by_label("Cut Camera").is_none(), "without a cutscene open there is nothing to look through");
+    crate::timeline_view::new_cutscene(harness.state_mut());
+    harness.state_mut().dispatch("cutscene.key.set", &json!({ "track": { "kind": "cuts" }, "time": 0.0, "camera": far }), None).unwrap();
+    harness.run();
+    let eye = |harness: &Harness<'static, Editor>| {
+        let (seen, _) = crate::scene_view::view_camera(&harness.state().scene_view, harness.state(), 1.5);
+        seen.origin + seen.position.as_dvec3()
+    };
+    let far_at = bayleaf_core::math::DVec3::new(0.0, 10.0, 40.0);
+    assert!(eye(&harness).distance(far_at) > 1.0, "off, the view keeps its own camera");
+
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Cut Camera").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert!(harness.state().scene_view.through_cut, "Space turns it on");
+    assert_eq!(crate::scene_view::cut_camera(&harness.state().scene_view, harness.state()), Some(far), "it looks through the cut's camera");
+    assert!(eye(&harness).distance(far_at) < 1e-3, "from where that camera is");
+
+    harness.state_mut().dispatch("timeline.close", &json!({ "discard": true }), None).unwrap();
+    harness.run();
+    assert_eq!(crate::scene_view::cut_camera(&harness.state().scene_view, harness.state()), None, "with the cutscene closed the view is its own again");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn skeleton_bodies_in_the_inspector_change_each_joint_s_limits_by_keyboard() {
     let mut harness = harness();
     let editor = harness.state_mut();

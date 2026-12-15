@@ -270,6 +270,7 @@ pub(crate) fn end_pose(session: &mut Session) {
     }
     if cutscene && !session.is_playing() {
         session.scene.set_live_camera(None);
+        session.scene.set_post_keys(bayleaf_scene::post::PostKeys::default());
     }
 }
 
@@ -306,6 +307,16 @@ fn pose(session: &mut Session) -> Result<Vec<String>, CommandError> {
                 && let Ok(value) = session.scene.component(*object, "transform")
             {
                 rest.push((*object, "transform".to_owned(), value));
+            }
+        }
+        // The lights its light tracks set come back with the rest.
+        for part in doc.timeline.parts.iter().filter(|p| !p.lights.is_empty()) {
+            let Some(object) = binding.object(part.id) else { continue };
+            if let Some(light) = timeline::light_component(&session.scene, object)
+                && !rest.iter().any(|(o, c, _)| *o == object && c == light)
+                && let Ok(value) = session.scene.component(object, light)
+            {
+                rest.push((object, light.to_owned(), value));
             }
         }
         let timeline = doc.timeline.clone();

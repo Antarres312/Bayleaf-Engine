@@ -193,6 +193,24 @@ impl Default for Occlusion {
     }
 }
 
+/// Values a cutscene's post-processing tracks set over the picture's own post-processing at a
+/// moment, each as an asset would hold it; `None` leaves the picture's. Kept while the scene is
+/// open, never saved ([`crate::Scene::post_keys`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PostKeys {
+    pub exposure: Option<f32>,
+    pub bloom: Option<f32>,
+    pub contrast: Option<f32>,
+    pub saturation: Option<f32>,
+    pub vignette: Option<f32>,
+}
+
+impl PostKeys {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PostFile {

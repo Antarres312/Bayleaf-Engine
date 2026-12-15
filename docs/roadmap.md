@@ -807,8 +807,13 @@ What a larger 3D scene needs to stay fast and look finished.
   camera rides a path. Decisions: played through, each key happens once as the playhead passes it;
   moved forward, a cutscene sends the messages it passes over and plays none of the sounds; moved
   back, nothing. On/Off only stops drawing: scripts, physics and sounds of an object that is off go
-  on. Still to come: a Scene view that looks through the cut camera, sounds placed in the world,
-  and tracks for lights and post-processing as their own kinds.)
+  on. Since timeline format 4: the Scene view's Cut Camera looks through the camera the cutscene
+  cuts to at the Keyframes panel's playhead; a sound track may be heard from an object's place in
+  the world, following it, up to its range (`cutscene.track.set`); and light tracks (a part's
+  light colour, intensity and range, whichever light it has) and post-processing tracks
+  (exposure, bloom, contrast, saturation and vignette, over the scene's own as the project allows)
+  are keyed and eased like property tracks. A cutscene's post-processing is not saved with the
+  scene and ends with the pose or the cutscene.)
 - **Animation, further.** Inverse kinematics (feet on uneven ground, hands on a target), ragdolls
   from a model's skeleton and the Joint component, clips shared by models with the same skeleton,
   mixes by two parameters (walk direction and speed).
@@ -867,12 +872,16 @@ What a larger 3D scene needs to stay fast and look finished.
   `prefab.variant.create`, `.changes`, `.revert` and `.apply`; the Project panel's Create Variant; the
   prefab bar says what an open variant is made from, and the Inspector's Variant card and each
   component card say in words what differs from the base, with Revert and Apply to Base for each
-  changed field and for the whole component, and Put Back for a removed one. Decisions: the base's
-  objects keep the base's order among their siblings, and a variant's own objects come after them;
+  changed field and for the whole component, and Put Back for a removed one. Each changed field's
+  own row is marked, in its name too, with an accent bar and a strong label, and has its Revert and
+  Apply to Base buttons beside it. A variant may order the base's objects its own way among their
+  siblings (scene format 74, `changes.order`): the objects it lists take the places they had in the
+  base, so ones the base adds later keep theirs and ones it removes leave the order. Decisions: a
+  variant's own objects come after the base's;
   objects inside a copy of another prefab are matched by their place in that copy, and a variant
   changes their values but not which objects there are; the base of an open variant cannot be
-  opened on top of it. Still to come: marking changed fields inside the field rows themselves, and
-  reordering the base's objects in a variant.)
+  opened on top of it; an order is put back by moving the objects back, the Variant card saying
+  when an object is in another place than in the base.)
 
 ## M17 Editor and workflow
 

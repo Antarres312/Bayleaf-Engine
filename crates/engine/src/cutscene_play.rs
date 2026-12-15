@@ -61,6 +61,8 @@ struct Player {
     camera_set: bool,
     /// Whether its problems were already reported.
     told: bool,
+    /// The sounds it started at objects' places in the world, which a skip stops too.
+    placed: Vec<u64>,
 }
 
 /// The Cutscene Players of the playing scene.
@@ -75,8 +77,9 @@ pub(crate) struct Players {
 enum Happening {
     /// A message (or a function call) of an event key, to an object or to every object.
     Event { to: Option<StableId>, name: String, value: f32 },
-    /// A sound key: the file and its volume, as the player object's.
-    Sound { owner: StableId, sound: String, volume: f32 },
+    /// A sound key: the file and its volume, as the player object's, or from where its track
+    /// places it.
+    Sound { owner: StableId, sound: String, volume: f32, at: Option<timeline::SoundPlace> },
     /// A clip key: the object, the key.
     Clip { object: StableId, key: timeline::ClipKey },
 }
@@ -297,7 +300,16 @@ pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>, sta
         };
         let Some(play) = session.play.as_mut() else { return problems };
         play.cutscenes.players.retain(|p| p.object != object);
-        play.cutscenes.players.push(Player { object, timeline, time: 0.0, state: State::Stopped, fresh: false, camera_set: false, told: false });
+        play.cutscenes.players.push(Player {
+            object,
+            timeline,
+            time: 0.0,
+            state: State::Stopped,
+            fresh: false,
+            camera_set: false,
+            told: false,
+            placed: Vec::new(),
+        });
         if starting && component.play_on_start {
             begun.push(object);
         }
@@ -347,9 +359,18 @@ fn halt(session: &mut Session, index: usize) {
     let Some(player) = player_mut(session, index) else { return };
     player.state = State::Stopped;
     player.fresh = false;
+    let keyed_post = has_post(&player.timeline);
     if std::mem::replace(&mut player.camera_set, false) {
         session.scene.set_live_camera(None);
     }
+    // Its post-processing tracks let the picture's own show again.
+    if keyed_post {
+        session.scene.set_post_keys(bayleaf_scene::post::PostKeys::default());
+    }
+}
+
+fn has_post(timeline: &Timeline) -> bool {
+    timeline.cutscene.as_ref().is_some_and(|c| !c.post.is_empty())
 }
 
 /// Sends `name` to the scripts of `object`.
@@ -384,11 +405,16 @@ fn pose(session: &mut Session, index: usize) {
 /// show, and the shot. Returns what could not be set, and the shot to show.
 pub(crate) fn show(scene: &mut bayleaf_scene::Scene, timeline: &Timeline, time: f32) -> (Vec<String>, Option<timeline::Shot>) {
     let binding = Binding::same_ids(scene, timeline);
-    let problems = timeline::apply(scene, &binding, &timeline.sample(time));
+    let mut problems = timeline::apply(scene, &binding, &timeline.sample(time));
+    problems.extend(timeline::apply_lights(scene, &binding, timeline, time));
     for part in &timeline.parts {
         if let (Some(on), Some(object)) = (part.active_at(time), binding.objects.get(&part.id)) {
             scene.set_off(*object, !on);
         }
+    }
+    // Only a cutscene that keys the picture changes it, so another playing beside it keeps its keys.
+    if let Some(cutscene) = timeline.cutscene.as_ref().filter(|_| has_post(timeline)) {
+        scene.set_post_keys(cutscene.post_at(time));
     }
     let shot = timeline.cutscene.as_ref().and_then(|c| c.shot_at(time)).filter(|s| scene.contains(s.camera));
     (problems, shot)
@@ -407,7 +433,7 @@ fn passed(scene: &bayleaf_scene::Scene, timeline: &Timeline, owner: StableId, fr
         if sounds {
             for track in &cutscene.sounds {
                 for key in timeline::passed(&track.keys, from, to, inclusive) {
-                    found.push((key.time, Happening::Sound { owner, sound: key.sound.clone(), volume: key.volume }));
+                    found.push((key.time, Happening::Sound { owner, sound: key.sound.clone(), volume: key.volume, at: track.at }));
                 }
             }
         }
@@ -426,9 +452,11 @@ fn passed(scene: &bayleaf_scene::Scene, timeline: &Timeline, owner: StableId, fr
     found
 }
 
-/// Does what a cutscene passed: messages to scripts, sounds, clips.
+/// Does what a cutscene passed: messages to scripts, sounds, clips. The sounds it starts at
+/// objects' places are kept with its player, for a skip to stop.
 fn happen(session: &mut Session, owner: StableId, happenings: Vec<(f32, Happening)>) {
     let who = session.scene.name(owner).unwrap_or("Object").to_owned();
+    let mut placed = Vec::new();
     for (_, happening) in happenings {
         match happening {
             Happening::Event { to, name, value } => {
@@ -441,8 +469,14 @@ fn happen(session: &mut Session, owner: StableId, happenings: Vec<(f32, Happenin
                 }
                 crate::play::after_message(session);
             }
-            Happening::Sound { owner, sound, volume } => {
-                if let Err(why) = crate::sound::play_flat(session, &sound, volume, owner) {
+            Happening::Sound { owner, sound, volume, at } => {
+                let played = match at {
+                    // Its object gone, the sound is not heard anywhere.
+                    Some(at) if !session.scene.contains(at.object) => continue,
+                    Some(at) => crate::sound::play_placed(session, &sound, volume, at.object, at.range).map(|id| placed.push(id)),
+                    None => crate::sound::play_flat(session, &sound, volume, owner).map(|_| ()),
+                };
+                if let Err(why) = played {
                     session.say(Level::Error, crate::msg!("[{who}] cannot play the sound {sound}: {why}", who = who, sound = sound, why = why));
                 }
             }
@@ -458,6 +492,12 @@ fn happen(session: &mut Session, owner: StableId, happenings: Vec<(f32, Happenin
                 }
             }
         }
+    }
+    if !placed.is_empty()
+        && let Some(index) = index_of(session, owner)
+        && let Some(player) = player_mut(session, index)
+    {
+        player.placed.extend(placed);
     }
 }
 
@@ -492,8 +532,12 @@ pub(crate) fn skip(session: &mut Session, object: StableId) -> Result<(), crate:
         return Err(crate::msg!("its cutscene is not playing"));
     }
     let length = player.timeline.length;
-    // Its sounds stop, the messages it skips still arrive.
+    let placed = player_mut(session, index).map(|p| std::mem::take(&mut p.placed)).unwrap_or_default();
+    // Its sounds stop, those it placed in the world too; the messages it skips still arrive.
     let _ = crate::sound::stop_object(session, object);
+    for sound in placed {
+        let _ = crate::sound::stop_sound(session, sound);
+    }
     seek(session, index, length);
     // What it sent may have changed the players; it is found again.
     if let Some(index) = index_of(session, object) {
@@ -524,14 +568,18 @@ fn finish(session: &mut Session, index: usize, skipped: bool) {
 pub(crate) fn step(session: &mut Session, dt: f32) {
     let Some(play) = session.play.as_mut() else { return };
     // Objects that went take their cutscene with them.
-    let mut gone_camera = false;
+    let (mut gone_camera, mut gone_post) = (false, false);
     play.cutscenes.players.retain(|p| {
         let kept = session.scene.contains(p.object);
         gone_camera |= !kept && p.camera_set;
+        gone_post |= !kept && p.state != State::Stopped && has_post(&p.timeline);
         kept
     });
     if gone_camera {
         session.scene.set_live_camera(None);
+    }
+    if gone_post {
+        session.scene.set_post_keys(bayleaf_scene::post::PostKeys::default());
     }
     let objects: Vec<StableId> = play.cutscenes.players.iter().filter(|p| p.state == State::Playing).map(|p| p.object).collect();
     for object in objects {

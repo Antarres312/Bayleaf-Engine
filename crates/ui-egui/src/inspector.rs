@@ -332,8 +332,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let groups: &[String] = &sound_groups;
                 let kind_name = kind.name;
                 let named = move |field: &str| (field == "group" && matches!(kind_name, "audioSource" | "soundArea")).then_some(groups);
-                let outcome =
-                    value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, recorded_part.map(|_| &mut keyed), link);
+                let changed_fields = changed_fields(variant_change);
+                let title = tl(kind.label);
+                let mut marks = value_editor::FieldMarks::new(changed_fields, title);
+                let extras = value_editor::RowExtras {
+                    keyed: recorded_part.map(|_| &mut keyed),
+                    link_scale: link,
+                    marks: (!changed_fields.is_empty()).then_some(&mut marks),
+                };
+                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, extras);
+                if let Some(asked) = field_asks(ui, marks, (id, kind.name)) {
+                    pending = Some(asked);
+                }
                 if let (Some(part), Some(field)) = (recorded_part, keyed) {
                     pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
                 }
@@ -881,10 +891,12 @@ fn variant_section(
         ui.add(egui::Label::new(egui::RichText::new(made_from).color(t.text_muted)).truncate());
         let state = if changes.added {
             tl("This object is the variant's own: its base has no such object.").to_owned()
-        } else if changes.components.is_empty() && !changes.moved {
+        } else if changes.components.is_empty() && !changes.moved && !changes.reordered {
             tl("Same as the base").to_owned()
         } else if changes.moved {
             tl("Moved under another parent than in the base").to_owned()
+        } else if changes.reordered && changes.components.is_empty() {
+            tl("In another place among its siblings than in the base").to_owned()
         } else {
             tl("Changed from the base: see the marked cards below").to_owned()
         };
@@ -910,8 +922,30 @@ fn variant_section(
     asked
 }
 
-/// At the top of a component card in a variant: that it differs from the base, which fields do,
-/// and for each and for the whole component Revert (to the base's value) and Apply to Base.
+/// The fields of a component that a variant changes.
+fn changed_fields(change: Option<&bayleaf_engine::prefab_variants::ComponentChange>) -> &[String] {
+    match change {
+        Some(bayleaf_engine::prefab_variants::ComponentChange::Changed(fields)) => fields.as_slice(),
+        _ => &[],
+    }
+}
+
+/// After a variant's component card's rows: Revert and Apply to Base for its changed fields without
+/// a row of their own (a file's, a mesh's morphs), and the command a field's button asks for.
+fn field_asks(ui: &mut egui::Ui, mut marks: value_editor::FieldMarks<'_>, (id, component): (bayleaf_core::StableId, &str)) -> Option<Pending> {
+    for field in marks.fields.iter().filter(|f| !marks.shown.contains(f)) {
+        if let Some(apply) = value_editor::variant_field_buttons(ui, field, marks.component) {
+            marks.asked = Some((field.clone(), apply));
+        }
+    }
+    let (field, apply) = marks.asked?;
+    let command = if apply { "prefab.variant.apply" } else { "prefab.variant.revert" };
+    Some(Pending::Command(command, json!({ "id": id, "component": component, "field": field })))
+}
+
+/// At the top of a component card in a variant: that it differs from the base and which fields do,
+/// with Revert (to the base's value) and Apply to Base for the whole component. Each changed
+/// field's row is marked, with its own (`value_editor::FieldMarks`).
 fn variant_rows(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
@@ -921,7 +955,7 @@ fn variant_rows(
 ) -> Option<Pending> {
     use bayleaf_engine::prefab_variants::ComponentChange;
     let mut asked = None;
-    let command = |command: &'static str, field: Option<&str>| Pending::Command(command, json!({ "id": id, "component": component, "field": field }));
+    let command = |command: &'static str| Pending::Command(command, json!({ "id": id, "component": component }));
     let marker = |ui: &mut egui::Ui, text: String| {
         ui.add(egui::Label::new(egui::RichText::new(text).small().strong().color(t.text)).wrap());
     };
@@ -936,36 +970,19 @@ fn variant_rows(
                 crate::i18n::tf("Changed from the base: {fields}", &[("fields", &names.join(", "))])
             };
             marker(ui, text);
-            for (field, label) in fields.iter().zip(&names) {
-                ui.horizontal_wrapped(|ui| {
-                    let revert = crate::i18n::tf("Revert {field}", &[("field", label)]);
-                    let response = ui.button(&revert).on_hover_text(tl("Give it the base's value again"));
-                    // Named with the card too: two cards may both have a changed Color.
-                    named(&response, crate::i18n::tf("{action} of {component}", &[("action", &revert), ("component", title)]));
-                    if response.clicked() {
-                        asked = Some(command("prefab.variant.revert", Some(field)));
-                    }
-                    let apply = crate::i18n::tf("Apply {field} to Base", &[("field", label)]);
-                    let response = ui.button(&apply).on_hover_text(tl("Write this value to the base's file, so its other variants and copies get it"));
-                    named(&response, crate::i18n::tf("{action} of {component}", &[("action", &apply), ("component", title)]));
-                    if response.clicked() {
-                        asked = Some(command("prefab.variant.apply", Some(field)));
-                    }
-                });
-            }
         }
     }
     ui.horizontal_wrapped(|ui| {
         let response = ui.button(tl("Revert to Base")).on_hover_text(tl("Make the whole component as the base has it"));
         named(&response, crate::i18n::tf("{action} of {component}", &[("action", tl("Revert to Base")), ("component", title)]));
         if response.clicked() {
-            asked = Some(command("prefab.variant.revert", None));
+            asked = Some(command("prefab.variant.revert"));
         }
         let response =
             ui.button(tl("Apply to Base")).on_hover_text(tl("Write the whole component to the base's file, so its other variants and copies get it"));
         named(&response, crate::i18n::tf("{action} of {component}", &[("action", tl("Apply to Base")), ("component", title)]));
         if response.clicked() {
-            asked = Some(command("prefab.variant.apply", None));
+            asked = Some(command("prefab.variant.apply"));
         }
     });
     ui.separator();
