@@ -722,6 +722,39 @@ fn game_text_falls_back_to_the_default_language_then_the_key() {
 }
 
 #[test]
+fn counted_game_text_takes_the_languages_form_for_the_count() {
+    use crate::text::{GameTexts, TextTable, missing};
+    let mut table = TextTable::default();
+    table.set("apples.one", "en", "{count} apple");
+    table.set("apples.other", "en", "{count} apples");
+    table.set("apples.one", "pl", "{count} jabłko");
+    table.set("apples.few", "pl", "{count} jabłka");
+    table.set("apples.many", "pl", "{count} jabłek");
+    table.set("lives", "en", "Lives: {count}");
+    let mut texts = GameTexts::new(vec!["en".to_owned(), "pl".to_owned(), "de".to_owned()], "en".to_owned());
+    texts.add(&table);
+    assert_eq!(texts.text_count("apples", "en", 1), "1 apple");
+    assert_eq!(texts.text_count("apples", "en", 3), "3 apples");
+    assert_eq!(texts.text_count("apples", "pl", 22), "22 jabłka");
+    assert_eq!(texts.text_count("apples", "pl", 25), "25 jabłek");
+    assert_eq!(texts.text_count("apples", "de", 2), "2 apples", "a language without the text takes the default's, by its own form");
+    assert_eq!(texts.text_count("lives", "pl", 3), "Lives: 3", "a text without forms serves every count");
+    assert_eq!(texts.text_count("pears", "en", 3), "pears", "a missing key shows itself");
+    let gaps = missing(&table, &["en".to_owned(), "pl".to_owned()]);
+    let gaps: Vec<(&str, &str)> = gaps.iter().map(|m| (m.language.as_str(), m.key.as_str())).collect();
+    assert_eq!(gaps, [("pl", "lives")], "forms a language does not use (few and many in English, other in Polish) are not missing in it");
+}
+
+#[test]
+fn a_language_is_named_in_itself_for_the_language_menu() {
+    use crate::text::own_name;
+    assert_eq!(own_name("PL"), Some("Polski"));
+    assert_eq!(own_name("zh-TW"), Some("繁體中文"), "Taiwan writes Traditional characters");
+    assert_eq!(own_name("de-AT"), Some("Deutsch"), "a region falls back to its language");
+    assert_eq!(own_name("tlh"), None);
+}
+
+#[test]
 fn game_text_placeholders_fill_by_name() {
     use crate::text::{fill, placeholders};
     let value = |name: &str| (name == "score").then(|| "12".to_owned());

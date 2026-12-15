@@ -202,6 +202,14 @@ agent (`play.language.set`) or the player's earlier choice changes the language,
 follows at once. In the Interface panel, write `text:<key>` in the Bind field. Outside play the
 element shows its own `text`, so write the default language's text there too.
 
+A panel, row, column or list whose `bind` is `language:menu` is the game's language menu: while
+the game plays it holds a button for each of the project's languages, named in that language
+(`Polski`, `Deutsch`; by its code where our table has no name), with the class `language` and, for
+the language the game plays in, `chosen`, so styles can mark it. Each button is named and sends
+`language:<code>`; pressing it plays in that language (kept for the next plays, as a script's
+choice is), and the object's scripts hear the message too. The Interface panel's Add menu has
+Language Menu, which adds such a column. Outside play it shows its own children.
+
 ## Commands
 
 `ui.layout.get` and `ui.layout.set` (`{path, layout}`), `ui.style.get` and `ui.style.set`

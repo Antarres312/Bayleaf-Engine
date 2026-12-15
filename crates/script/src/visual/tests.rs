@@ -185,6 +185,8 @@ fn game_text_follows_the_language_a_script_sets() {
     let mut table = bayleaf_scene::text::TextTable::default();
     table.set("menu.quit", "en", "Quit");
     table.set("menu.quit", "pl", "Wyjdź");
+    table.set("lives.few", "pl", "{count} życia");
+    table.set("lives.many", "pl", "{count} żyć");
     let mut texts = bayleaf_scene::text::GameTexts::new(vec!["en".to_owned(), "pl".to_owned()], "en".to_owned());
     texts.add(&table);
     let text = Arc::new(crate::GameText::new(texts, "en".to_owned()));
@@ -213,6 +215,11 @@ fn game_text_follows_the_language_a_script_sets() {
     let log = b.node("log", json!({ "message": "" }));
     b.link(previous, "then", log, "run");
     b.link(unknown, "text", log, "text");
+    // Counted, in Polish now: 5 takes the form for many.
+    let counted = b.node("gameTextCount", json!({ "key": "lives", "count": 5 }));
+    let said = b.node("log", json!({ "message": "" }));
+    b.link(log, "then", said, "run");
+    b.link(counted, "text", said, "text");
 
     let mut scene = Scene::new();
     let id = scene.create_object(None, "Scripted").unwrap();
@@ -223,7 +230,7 @@ fn game_text_follows_the_language_a_script_sets() {
     host.update(&mut scene, 0.1, 1.0, &Arc::new(Input::default()));
     assert!(host.take_faults().is_empty());
     let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
-    assert_eq!(lines, ["enQuit", "enQuit", "plWyjdź", "menu.none"]);
+    assert_eq!(lines, ["enQuit", "enQuit", "plWyjdź", "menu.none", "5 żyć"]);
     assert!(text.take_changed(), "the engine hears that the language changed, to keep it");
 }
 
@@ -917,6 +924,11 @@ fn every_node_kind_compiles_and_runs() {
     let said_text = b.node("log", json!({ "message": "" }));
     b.link(to_language, "then", said_text, "run");
     b.link(worded, "text", said_text, "text");
+    let counted = b.node("gameTextCount", json!({ "key": "shop.apples", "count": 3 }));
+    let said_count = b.node("log", json!({ "message": "" }));
+    b.link(said_text, "then", said_count, "run");
+    b.link(counted, "text", said_count, "text");
+    let said_text = said_count;
     // A spline: this object has none, so Found is false and the length 0.
     let on_spline = b.node("splineAt", json!({ "distance": 1.5 }));
     let spline_length = b.node("splineLength", json!({}));

@@ -3539,6 +3539,40 @@
       },
       {
         "category": "Game",
+        "description": "The text of Key for Count things, in the form the language the game plays in uses for that many: the key with .one, .few, .other and so on after it (each language has its own forms), else the key's text; {count} in it becomes Count.",
+        "inputs": [
+          {
+            "default": {
+              "text": "shop.apples"
+            },
+            "label": "Key",
+            "name": "key",
+            "type": "text"
+          },
+          {
+            "default": {
+              "int": 1
+            },
+            "label": "Count",
+            "name": "count",
+            "type": "int"
+          }
+        ],
+        "kind": "gameTextCount",
+        "label": "Game Text by Count",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Text",
+            "name": "text",
+            "type": "text"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Game",
         "description": "The code of the language the game plays in, such as en or pt-BR.",
         "inputs": [],
         "kind": "language",

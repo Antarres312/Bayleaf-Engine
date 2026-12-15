@@ -13,6 +13,7 @@ pub mod doc;
 pub mod enums;
 pub mod inspector;
 pub mod lighting;
+pub mod plural;
 pub mod post;
 pub mod registry;
 pub mod save_game;

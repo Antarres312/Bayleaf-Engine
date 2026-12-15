@@ -7995,3 +7995,24 @@ fn a_prefab_gets_a_variant_from_its_menu_which_marks_its_own_changes_and_reverts
     harness.state_mut().dispatch("prefab.close", &json!({ "discard": true }), None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_interface_panels_add_menu_adds_a_language_menu() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-language-menu-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "interface", "folder": "", "name": "menu" }), None);
+    let file = dir.join("menu.bui");
+    harness.state_mut().open_interface(&file);
+    harness.run_steps(2);
+    harness.get_by_label("Add").click();
+    harness.run();
+    harness.get_by_label("Language Menu").click();
+    harness.run_steps(2);
+    let layout = bayleaf_interface::Layout::load(&file).unwrap();
+    let menu = layout.root.children.last().expect("an element was added");
+    assert_eq!((menu.kind, menu.bind.as_str()), (bayleaf_interface::Kind::Column, bayleaf_interface::LANGUAGE_MENU), "{}", harness.state().status);
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -688,7 +688,9 @@ its own, used in its place; `asset.create` makes them (kinds `interface` and `in
 shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
 element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
 moves a slider or types into a text field, as the player would; the object's scripts hear it.
-An element whose `bind` is `text:<key>` shows that game text in the language the game plays in.
+An element whose `bind` is `text:<key>` shows that game text in the language the game plays in;
+one that holds others bound to `language:menu` holds a button per language (`language:<code>`,
+pressed to play in it; `ui.element.add` takes `bind`).
 
 Game text (the game's own words, not the editor's) lives in text tables (`.btext`, format
 `bayleaf.text` version 1: `{texts: {key: {language: text}}}`); `asset.create` with kind `gameText`
@@ -702,7 +704,12 @@ refused, changing nothing, while a table does not read or a key has texts in bot
 `text.key.rename` (`{path, key, to}`) and `text.key.remove` change keys. `text.check` lists, over
 every table of the project, texts missing per language, keys two tables give and texts whose
 `{name}` placeholders differ from the default language's; `export.check` reports the same.
-`text.lookup` (`{key, language?, values?}`) gives what the game shows. For translators,
+`text.lookup` (`{key, language?, values?, count?}`) gives what the game shows. A counted text has a
+key per plural form, the form's name after a dot (`apples.one`, `apples.few`, `apples.other`; the
+forms are zero, one, two, few, many and other, and our own table of each language's rule says which
+a language uses for a count, `crates/scene/src/plural.rs`); with `count`, the lookup takes the form
+the language uses for it, else `.other`, else the key itself, and fills `{count}`. The check of
+missing texts leaves out the forms a language does not use. For translators,
 `text.export` (`{path, to}`) writes a `.csv` or `.tsv` file (a `key` column, then a column per project
 language; a cell holding a quote is quoted, as spreadsheets do) and `text.import` (`{path, from}`) reads
 one back, its non-empty cells only; both stay inside the read and write roots. A table is at most

@@ -1010,6 +1010,16 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "gameTextCount",
+            label: "Game Text by Count",
+            category: "Game",
+            description: "The text of Key for Count things, in the form the language the game plays in uses for that many: the key with .one, .few, .other and so on after it (each language has its own forms), else the key's text; {count} in it becomes Count.",
+            inputs: &[text("key", "Key", "shop.apples"), PinDef::with("count", "Count", PinType::Int, PinDefault::Int(1))],
+            outputs: &[pin("text", "Text", PinType::Text)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
             kind: "language",
             label: "Language",
             category: "Game",
@@ -3871,6 +3881,11 @@ impl Compiler<'_> {
                 let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
                 Val::T(format!("(call $game_text {key})"))
             }
+            "gameTextCount" => {
+                let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
+                let count = self.input(node, "count").and_then(|v| as_int(node, v))?;
+                Val::T(format!("(call $game_text_count {key} {count})"))
+            }
             "language" => Val::T("(call $language_text)".to_owned()),
             "saveSlots" => self.slot_value(node, pin)?,
             "getLighting" => self.lighting_value(node, pin)?,
@@ -4468,6 +4483,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "game_end" (func $game_end (param i32) (result i32)))
   (import "bayleaf" "text_get" (func $text_get (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "text_count" (func $text_count (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "language_get" (func $language_get (param i32 i32) (result i32)))
   (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
   (import "bayleaf" "save_slot" (func $save_slot (param i32 i32 i32 i32 i32) (result i32)))
@@ -4938,6 +4954,13 @@ const PRELUDE: &str = r#"(module
     (local.set $n (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; Counted game text t's form for count c, {count} filled in; a key too long to be one is itself.
+  (func $game_text_count (param $t i64) (param $c i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 128)) (then (return (local.get $t))))
+    (local.set $n (call $text_count (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $c) (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $text_count (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $c) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
   ;; The code of the language the game plays in.
   (func $language_text (result i64) (local $n i32) (local $p i32)

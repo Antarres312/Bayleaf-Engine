@@ -367,6 +367,13 @@ pub fn game_text(key: &str) -> String {
     abi::text_get(key)
 }
 
+/// The game text of `key` for `count`, in the form the language uses for that many (the key with
+/// `.one`, `.few`, `.other` and so on after it, else `key` itself), with `{count}` filled in: so
+/// "1 apple" and "5 apples" in English, and "5 jabłek" in Polish.
+pub fn game_text_count(key: &str, count: i32) -> String {
+    abi::text_count(key, count)
+}
+
 /// [`game_text`] with its `{name}` placeholders filled in from `values`; a name not among them
 /// stays as written, and `{{` and `}}` are a brace.
 pub fn game_text_with(key: &str, values: &[(&str, &str)]) -> String {

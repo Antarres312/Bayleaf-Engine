@@ -65,6 +65,12 @@ fn layout_files_are_checked_and_say_what_is_wrong() {
     });
     let deep = Layout { root: deep, ..Layout::starter() };
     assert!(deep.validate().is_err(), "nesting has a limit");
+
+    let mut menu = Layout::starter();
+    menu.root.bind = crate::LANGUAGE_MENU.to_owned();
+    assert!(menu.validate().is_ok(), "a panel holds the language menu's buttons");
+    menu.root.children[0].bind = crate::LANGUAGE_MENU.to_owned();
+    assert!(menu.validate().unwrap_err().contains("language menu"), "a text cannot hold them");
 }
 
 #[test]

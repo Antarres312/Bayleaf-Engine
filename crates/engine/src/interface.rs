@@ -122,10 +122,15 @@ pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayle
                     element.text = crate::game_text::shown_text(text, key, game);
                 }
             }
+            Some((BindScope::LanguageMenu, _)) => {
+                if let Some(text) = text {
+                    element.children = language_buttons(text);
+                }
+            }
             Some((scope, name)) => {
                 let value = game.and_then(|game| match scope {
                     BindScope::Player => game.players.values().next().and_then(|p| p.get(name)).copied(),
-                    BindScope::Game | BindScope::Text => game.game.get(name).copied(),
+                    BindScope::Game | BindScope::Text | BindScope::LanguageMenu => game.game.get(name).copied(),
                 });
                 if let Some(value) = value {
                     match element.kind {
@@ -152,6 +157,28 @@ pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayle
     root
 }
 
+/// The language menu's buttons: one for each of the project's languages, named in that language
+/// (else by its code), the one the game plays in with the class `chosen`. Each is named and sends
+/// `language:<code>`, which plays in it.
+fn language_buttons(text: &bayleaf_script::GameText) -> Vec<Element> {
+    let now = text.language();
+    text.texts()
+        .languages
+        .iter()
+        .map(|code| {
+            let mut button = Element::new(Kind::Button);
+            button.name = format!("{}{code}", bayleaf_interface::LANGUAGE_MESSAGE);
+            button.on_click.clone_from(&button.name);
+            button.text = bayleaf_scene::text::own_name(code).map_or_else(|| code.clone(), str::to_owned);
+            button.classes.push("language".to_owned());
+            if code.eq_ignore_ascii_case(&now) {
+                button.classes.push("chosen".to_owned());
+            }
+            button
+        })
+        .collect()
+}
+
 impl Session {
     /// What scripts and the player changed of `object`'s interface while the game plays.
     pub fn interface_state(&self, object: StableId) -> Option<&InterfaceState> {
@@ -168,8 +195,13 @@ impl Session {
             }
             let input = std::sync::Arc::clone(&self.input);
             let Some(play) = self.play.as_mut() else { return Err("play mode is not running".to_owned()) };
+            // A language menu's button plays in its language; the scripts hear the press too.
+            if let Some(code) = message.strip_prefix(bayleaf_interface::LANGUAGE_MESSAGE) {
+                play.host.game_text().set_language(code);
+            }
             play.host.send(&mut self.scene, object, &message, 0.0, play.time, &input);
             crate::play::after_message(self);
+            crate::game_text::keep_language(self);
             return Ok(());
         }
         // Names inside parts are `<part>/<name>`, longer than names in a file.
@@ -330,7 +362,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "ui.element.add",
             "Add Interface Element",
-            "{path, into?, kind, index?}: adds an element of kind to a layout, inside the element at into (child indices from the root; the root when left out), at index or last. Returns {at}",
+            "{path, into?, kind, index?, bind?}: adds an element of kind to a layout, inside the element at into (child indices from the root; the root when left out), at index or last, bound to bind when given (a column bound to language:menu is the game's language menu). Returns {at}",
             element_add,
         ),
         spec(
@@ -446,6 +478,10 @@ struct AddParams {
     /// Where among its children; the end when left out.
     #[serde(default)]
     index: Option<usize>,
+    /// What it shows (`game:<name>`, `player:<name>`, `text:<key>`, or `language:menu` for the
+    /// game's language menu).
+    #[serde(default)]
+    bind: String,
 }
 
 fn element_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -457,6 +493,7 @@ fn element_add(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         }
         let index = p.index.unwrap_or(parent.children.len()).min(parent.children.len());
         let mut element = Element::new(p.kind);
+        p.bind.clone_into(&mut element.bind);
         // Something to see and press, to change from.
         if matches!(p.kind, Kind::Text | Kind::Button | Kind::Toggle) {
             p.kind.name().clone_into(&mut element.text);
