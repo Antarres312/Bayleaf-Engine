@@ -560,7 +560,7 @@ What a larger 3D scene needs to stay fast and look finished.
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
   straight without navigation ground or a way. The Scene view's Navigation switch draws the baked
-  ground and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
+  ground, the cells Navigation Obstacles cut where they are now, and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
   link turned off or moved) finds a new way from where it is, or stops with no path when none is
   left. Flat areas take Tile Maps' solid tiles on their layers that collide, as 2D Physics shapes
   them (boxes on square grids, diamonds and hexagons on the others). An area's box turns with its
