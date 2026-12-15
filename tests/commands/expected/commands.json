@@ -70,7 +70,7 @@
     "label": "Render Image…",
     "menu": "",
     "shortcut": "",
-    "params": "{path?, width?, height?, camera?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; default: the first camera in the scene, else a view framing every object. time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
+    "params": "{path?, width?, height?, camera?, view?, mode?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
     "prompt": "none",
     "enabled": true
   },
@@ -270,6 +270,51 @@
     "shortcut": "",
     "params": "{id, component, script?}: puts every field back to its default; with script (an index, component \"scripts\") only that script's properties, to their declared defaults. On a prefab copy the prefab file's values are used instead, where the file has them. Returns {from: \"defaults\"} or {from: \"prefab\", source}",
     "prompt": "selectedObject",
+    "enabled": true
+  },
+  {
+    "id": "scene.object.align",
+    "label": "Align Objects",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], axis: \"x\"|\"y\"|\"z\", to: \"min\"|\"center\"|\"max\"}: moves the objects (at least two) along the axis so the boxes around their shapes (children included) share their lowest side, middle or highest side, those of the box around them all; an object without shapes counts as its position. An object inside another listed one moves with it. Returns {moved}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.object.spread",
+    "label": "Spread Objects",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], axis: \"x\"|\"y\"|\"z\"}: moves the objects (at least three) along the axis so the gaps between the boxes around their shapes are the same; the first and the last along the axis stay. Returns {moved}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.view.list",
+    "label": "List Saved Views",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {views: [{name, target, yaw, pitch, distance, flat}]}: the Scene view cameras kept with the scene, in order (the editor's Ctrl+1 to Ctrl+9 go to the first nine)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.view.save",
+    "label": "Save View",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, target: [x, y, z], yaw?, pitch?, distance, flat?}: keeps a Scene view camera with the scene under name (replacing one of that name, else added last): it looks at target from yaw degrees around the up axis (from +Z) and pitch degrees above the horizon (-89 to 89), distance away (0.05 to 10000); flat, straight at the XY plane (2D). At most 64 views. Returns {views}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.view.delete",
+    "label": "Delete Saved View",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: forgets the Scene view camera kept under name; returns {views}",
+    "prompt": "none",
     "enabled": true
   },
   {

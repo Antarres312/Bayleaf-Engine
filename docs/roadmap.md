@@ -955,6 +955,17 @@ What a larger 3D scene needs to stay fast and look finished.
   Used By section, Find Usages in the Project panel's menu, and its Unused Files filter.)
 - **Placing comfort.** Snapping to the grid, to surfaces and to vertices while moving; aligning and
   spreading selected objects; saved Scene view cameras.
+  (Done: the toolbar's Grid Snap makes moves, turns and sizes go in the Snap menu's steps without
+  Shift, and Shift then drags freely (Ctrl, a tenth of them). The Move tool's middle dot moves the
+  object across the view; with Snap > Snap to Surfaces it lays the object on the surface under the
+  pointer, its box resting on it, and Turn to the Surface turns its up to the surface. V held while
+  moving snaps the moved objects' nearest corner to the corner of another object under the pointer,
+  in 3D and 2D. Arrange aligns the selection's boxes (lowest side, middles or highest side) and
+  spreads them with equal gaps along X, Y or Z, through `scene.object.align` and
+  `scene.object.spread`, one undo step each. Views keeps the Scene view's camera with the scene
+  under a name (scene format 77, `settings.views`) through `scene.view.save`, lists and forgets them
+  (`scene.view.list`, `scene.view.delete`), and Ctrl+1 to Ctrl+9 go to the first nine;
+  `scene.render`'s `view` draws through one.)
 - **A view palette in the Scene view.** Beside the tool palette, a second palette of the same kind
   (on an edge of the view, dragged by its grip to any place on any edge) holds how the view draws,
   instead of the checkboxes in the toolbar: a drawing mode (Lit, Unlit, Wireframe, Lit with
@@ -963,6 +974,15 @@ What a larger 3D scene needs to stay fast and look finished.
   hides the palette, remembered with the layout. Each option has a key while the view has focus and
   says its state to screen readers; `scene.render` takes the same drawing mode, so agents see what
   the palette shows.
+  (Done: the view palette starts on the right edge and steps off the tool palette when both share
+  an edge. Drawing modes Lit, Unlit, Wireframe, Lit with Wireframe, Normals and Lighting Only (keys 1
+  to 6) are radio buttons; overlays Grid, Colliders, Skeletons, Effects, Icons, Camera Lines and,
+  with its module, Navigation (Shift with G, C, J, E, I, L, N) are check boxes; each change is said
+  through the view's live region. Wireframe draws each triangle's edges as lines, so it works on the
+  web too. The toolbar's View Palette button shows or hides it, and the saved layout keeps it, the
+  mode and the overlays. `scene.render` takes `mode` (`lit`, `unlit`, `wireframe`, `litWireframe`,
+  `normals`, `lighting`). What scripts draw joins the overlays with "Scripts that draw in the Scene
+  view", which is not built yet.)
 - **Game view sizes.** The Game view at chosen resolutions and aspect ratios, to check interfaces and
   cameras.
 - **Third-party plugins.** The plugin model `docs/modules.md` leaves open: what a plugin may touch, how

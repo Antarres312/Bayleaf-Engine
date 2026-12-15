@@ -339,16 +339,16 @@ pub(crate) fn keys(view: &mut SceneView, editor: &mut Editor, ui: &egui::Ui) {
 }
 
 /// Size of a palette button, in points.
-const BUTTON: f32 = 30.0;
+pub(crate) const BUTTON: f32 = 30.0;
 /// Room between the palette and the view's edges, and around its buttons.
-const MARGIN: f32 = 8.0;
-const PADDING: f32 = 4.0;
+pub(crate) const MARGIN: f32 = 8.0;
+pub(crate) const PADDING: f32 = 4.0;
 
 /// Length of the grip the palette is dragged by, in points.
-const GRIP: f32 = 12.0;
+pub(crate) const GRIP: f32 = 12.0;
 /// Room between buttons, and what a gap between groups of tools adds.
-const SPACING: f32 = 2.0;
-const GAP: f32 = 5.0;
+pub(crate) const SPACING: f32 = 2.0;
+pub(crate) const GAP: f32 = 5.0;
 
 /// The palette's size with `tools` tools in `gaps` groups past the first, in a row when `horizontal`.
 fn palette_size(tools: usize, gaps: usize, horizontal: bool) -> egui::Vec2 {

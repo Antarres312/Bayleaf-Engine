@@ -8,7 +8,11 @@
 //! Shift.
 //! Keyboard, with the view focused: arrows orbit, Shift+arrows pan, +/− zoom, F frames the selection;
 //! the palette's tools: W Move, E Rotate, R Scale, T Bounds, C Edit Collider, B Paint Tiles, X Erase
-//! Tiles, I Pick Tile.
+//! Tiles, I Pick Tile; the view palette's drawing modes 1 to 6 and overlays Shift with a letter (see
+//! [`crate::view_palette`]); Ctrl+1 to Ctrl+9 go to the views the scene keeps (the Views menu).
+//! While the Move tool drags, V held snaps the objects' nearest corner to the corner of another
+//! object under the pointer, and with Snap to Surfaces the middle dot lays them on the surface under
+//! it (see [`crate::placing`]).
 //! In 2D the view looks straight at the XY plane without perspective: dragging and arrows pan.
 
 use crate::i18n::tl;
@@ -131,15 +135,12 @@ struct GpuView {
 #[derive(Default)]
 pub(crate) struct SceneView {
     pub orbit: Orbit,
-    pub show_grid: bool,
-    /// Outlines every collider and character, not only the selected objects'.
-    pub show_colliders: bool,
-    /// Draws the skeleton of every animated model, not only the selected objects'.
-    pub show_skeletons: bool,
-    /// Shows the scene's post-processing; off, the plain picture.
-    pub show_effects: bool,
-    /// Draws the ground the Navigation Areas baked, and where each agent is going while the game plays.
-    pub show_navigation: bool,
+    /// What the view draws over the scene (the view palette's overlays).
+    pub overlays: crate::view_palette::Overlays,
+    /// How the view draws the scene (the view palette's drawing mode).
+    pub mode: bayleaf_render::DrawMode,
+    /// The view palette is shown (the toolbar's View Palette button).
+    pub palette_shown: bool,
     /// While a cutscene is open: the view looks through the camera it cuts to at the Keyframes
     /// panel's playhead (Cut Camera).
     pub through_cut: bool,
@@ -220,7 +221,7 @@ impl SceneView {
     }
 
     pub fn new() -> Self {
-        Self { show_grid: true, show_effects: true, ..Self::default() }
+        Self { palette_shown: true, ..Self::default() }
     }
 
     pub fn frame_selection(&mut self, editor: &Editor) {
@@ -267,6 +268,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         Some(gpu) => viewport(&mut view, editor, ui, gpu),
         None => {
             ui.label(tl("The scene view needs the wgpu renderer, which is not available here."));
+            // Its view palette still chooses how the view will draw.
+            let rect = ui.available_rect_before_wrap();
+            crate::view_palette::palette(ui, &mut view, editor, rect, egui::Rect::NOTHING);
         }
     }
     editor.scene_view = view;
@@ -395,7 +399,7 @@ fn particles_bar(editor: &mut Editor, ui: &mut egui::Ui) {
 }
 
 /// View controls and the play controls, and the steps tools snap to. Returns a play command to run.
-fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) -> Option<&'static str> {
+fn toolbar(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) -> Option<&'static str> {
     let mut command = None;
     ui.horizontal(|ui| {
         command = play_controls(ui, &editor.session);
@@ -410,16 +414,14 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
         if flat.clicked() {
             view.orbit.flat = !view.orbit.flat;
         }
-        ui.checkbox(&mut view.show_grid, tl("Grid"));
-        ui.checkbox(&mut view.show_colliders, tl("Colliders")).on_hover_text(tl("Outline every physics shape; selected objects always show theirs"));
-        ui.checkbox(&mut view.show_skeletons, tl("Skeletons"))
-            .on_hover_text(tl("Draw the joints of every model with a skeleton; selected objects always show theirs"));
-        ui.checkbox(&mut view.show_effects, tl("Effects"))
-            .on_hover_text(tl("Show the scene's post-processing (its settings name the asset); off, the plain picture"));
-        if bayleaf_engine::modules::module("navigation").is_some_and(|m| m.built) {
-            ui.checkbox(&mut view.show_navigation, tl("Navigation"))
-                .on_hover_text(tl("Draw the ground the Navigation Areas baked, and the way each agent is going while the game plays"));
+        let palette = ui
+            .add(egui::Button::selectable(view.palette_shown, tl("View Palette")))
+            .on_hover_text(tl("Show or hide the palette of drawing modes and overlays on the view's edge"));
+        if palette.clicked() {
+            view.palette_shown = !view.palette_shown;
         }
+        crate::placing::views_menu(ui, view, editor);
+        crate::placing::arrange_menu(ui, editor);
         if cutscene_open(editor) {
             let through = ui
                 .checkbox(&mut view.through_cut, tl("Cut Camera"))
@@ -434,6 +436,12 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
                 view.say(said, ui.input(|i| i.time));
             }
         }
+        let grid = ui
+            .add(egui::Button::selectable(snap.grid, tl("Grid Snap")))
+            .on_hover_text(tl("Move, turn and size in the Snap menu's steps without holding Shift; Shift then drags freely"));
+        if grid.clicked() {
+            snap.grid = !snap.grid;
+        }
         snap_menu(ui, snap);
         ui.separator();
         // Shortened with an ellipsis when the view is narrow; hovering shows all of it.
@@ -445,7 +453,12 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
         // While a drag or a flight is on, the keys it takes; otherwise the controls sit behind an "i".
         let hint = if view.gizmo_drag.is_some() {
             let [d, a, s] = steps();
-            Some(crate::i18n::tf("Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them", &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]))
+            let text = if snap.grid {
+                "Steps of {distance}, {angle}°, {size} · Ctrl: a tenth of them · Shift: freely · V: to a corner"
+            } else {
+                "Shift: steps of {distance}, {angle}°, {size} · Ctrl+Shift: a tenth of them · V: to a corner"
+            };
+            Some(crate::i18n::tf(text, &[(d.0, &d.1), (a.0, &a.1), (s.0, &s.1)]))
         } else if view.bounds_drag.is_some() {
             let [d, ..] = steps();
             Some(crate::i18n::tf("Shift: steps of {distance} · Ctrl+Shift: a tenth · Alt: from the centre", &[(d.0, &d.1)]))
@@ -508,10 +521,10 @@ fn frame_options(view: &mut SceneView, editor: &mut Editor, aspect: f32) -> (Cam
     let (seen_from, through) = view_camera(view, editor, aspect);
     // The scene's post-processing, unless the view's Effects switch is off; through a cutscene's
     // camera, that camera's.
-    let effects = bayleaf_render::Effects { show: view.show_effects, allowed: graphics.effects.render(), camera: through };
+    let effects = bayleaf_render::Effects { show: view.overlays.effects, allowed: graphics.effects.render(), camera: through };
     // The ground grid lies on the XZ plane, edge on in 2D; through a cutscene's camera the picture
     // is the game's, without it.
-    let show_grid = view.show_grid && !view.orbit.flat && through.is_none();
+    let show_grid = view.overlays.grid && !view.orbit.flat && through.is_none();
     (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects })
 }
 
@@ -523,10 +536,18 @@ fn canvas_name(editor: &Editor, through: Option<bayleaf_core::StableId>) -> Stri
     }
 }
 
-/// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too).
+/// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too), and
+/// what moving snaps to.
 fn snap_menu(ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) {
     let range = crate::personalization::SNAP_RANGE;
     ui.menu_button(tl("Snap"), |ui| {
+        ui.checkbox(&mut snap.grid, tl("Snap to Grid")).on_hover_text(tl("Go in these steps without holding Shift; Shift then drags freely"));
+        ui.checkbox(&mut snap.surface, tl("Snap to Surfaces"))
+            .on_hover_text(tl("Dragging the Move tool's middle dot lays the object on the surface under the pointer"));
+        ui.add_enabled(snap.surface, egui::Checkbox::new(&mut snap.turn_to_surface, tl("Turn to the Surface")))
+            .on_hover_text(tl("With Snap to Surfaces, the object also turns so its up follows the surface"));
+        ui.label(egui::RichText::new(tl("Hold V while moving to snap the nearest corner to the corner under the pointer")).weak());
+        ui.separator();
         crate::hint::heading_with_info(ui, tl("Steps with Shift"), tl("Hold Shift while dragging to go in these steps; Ctrl and Shift, a tenth of them."));
         egui::Grid::new("snap steps").num_columns(2).show(ui, |ui| {
             for (label, value, suffix) in [("Move by", &mut snap.distance, ""), ("Turn by", &mut snap.angle, "°"), ("Size by", &mut snap.size, "")] {
@@ -652,7 +673,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options, &mut posed);
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
-            let shown = view.show_skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
+            let shown = view.overlays.skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
             if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, options.time, &mut posed) {
                 skeletons.push((world, lines));
             }
@@ -664,6 +685,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     frame.highlighted = editor.also_selected.clone();
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);
+    // The view palette's drawing mode.
+    frame.draw_as(view.mode);
     repaint_while_moving(ui.ctx(), &frame, editor);
     repaint_for_animated_tiles(ui.ctx(), assets.materials, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
@@ -782,21 +805,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         view.gizmo_drag = Some(gizmo::Drag { handle, objects, start });
     }
     if let Some(drag) = view.gizmo_drag.clone() {
-        if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
-            // Every changed object, under one merge key: the whole drag is one undo step.
-            let key = format!("gizmo {}", editor.gesture);
-            let snap = editor.personalization.snap.held(ui.input(|i| i.modifiers));
-            for (object, moved) in gizmo::drag_to(&projector, &drag, pointer, snap) {
-                let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
-                if current.as_ref() != Some(&moved) {
-                    editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
-                }
-            }
-        }
-        if !response.dragged() {
-            view.gizmo_drag = None;
-            editor.gesture += 1;
-        }
+        drag_handles(view, editor, ui, &response, (&projector, &frame), &drag);
     }
     if let Some((id, map, world)) = &tiles {
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
@@ -804,19 +813,22 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     if let Some(ground) = ground {
         crate::terrain_brush::stroke(view, editor, ui, &response, &projector, ground);
     }
-    paint_colliders(ui, editor, &mut view.assets, &projector, view.show_colliders, response.rect);
+    paint_colliders(ui, editor, &mut view.assets, &projector, view.overlays.colliders, response.rect);
     let gripping = tool_grips(view, editor, ui, &response, &projector, &frame);
     crate::spline_tool::paint(ui, view, editor, &projector, response.rect);
     paint_effects_areas(ui, editor, &projector, response.rect);
     paint_lights_2d(ui, editor, &projector, response.rect);
     paint_skeletons(ui, &projector, &skeletons, response.rect);
-    if view.show_navigation {
+    if view.overlays.navigation {
         paint_navigation(ui, &bayleaf_engine::navigation::overlay(&editor.session), &projector, response.rect);
     }
     let game =
         editor.game_view.size.map_or(bayleaf_render::Viewport::new(width as f32, height as f32), |(w, h)| bayleaf_render::Viewport::new(w as f32, h as f32));
-    paint_camera_views(ui, editor, &projector, game, response.rect);
-    let icons = scene_icons(editor, &projector);
+    if view.overlays.view_lines {
+        paint_camera_views(ui, editor, &projector, game, response.rect);
+    }
+    // Hidden icons cannot be clicked either.
+    let icons = if view.overlays.icons { scene_icons(editor, &projector) } else { Vec::new() };
     paint_icons(ui, &icons, editor.selected, response.rect);
     if let Some((_, world, _, _)) = target.as_ref().filter(|_| !painting && handles_on) {
         let active = view.gizmo_drag.as_ref().map(|d| d.handle).or(hovered);
@@ -867,6 +879,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         if !view.flying {
             crate::scene_tools::keys(view, editor, ui);
             crate::spline_tool::keys(view, editor, ui);
+            if view.gizmo_drag.is_none() {
+                crate::view_palette::keys(view, ui);
+            }
+            crate::placing::keys(view, editor, ui);
         }
         if ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k))) {
             ui.ctx().request_repaint();
@@ -876,8 +892,39 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: false })
         });
     }
-    // The tool palette, over the view's left edge.
-    crate::scene_tools::palette(ui, view, editor, response.rect);
+    // The tool palette, over the view's left edge, and the view palette, at first over its right.
+    let tools = crate::scene_tools::palette(ui, view, editor, response.rect);
+    crate::view_palette::palette(ui, view, editor, response.rect, tools);
+}
+
+/// A handle drag going on: the dragged objects follow the pointer (snapping as the keys and the
+/// Snap menu say), and it ends when the button is let go.
+fn drag_handles(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    (projector, frame): (&gizmo::Projector, &bayleaf_render::Frame),
+    drag: &gizmo::Drag,
+) {
+    if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
+        // Every changed object, under one merge key: the whole drag is one undo step.
+        let key = format!("gizmo {}", editor.gesture);
+        let steps = editor.personalization.snap;
+        let corner_key = ui.input(|i| i.key_down(crate::placing::CORNER_KEY));
+        let snapped = crate::placing::snapped_move(frame, projector, drag, pointer, corner_key, steps, editor.session.scene());
+        let moves = snapped.unwrap_or_else(|| gizmo::drag_to(projector, drag, pointer, steps.held(ui.input(|i| i.modifiers))));
+        for (object, moved) in moves {
+            let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
+            if current.as_ref() != Some(&moved) {
+                editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
+            }
+        }
+    }
+    if !response.dragged() {
+        view.gizmo_drag = None;
+        editor.gesture += 1;
+    }
 }
 
 /// A left drag draws a selection rectangle (see [`crate::area_select`]); true while it is drawn.
@@ -1594,8 +1641,18 @@ fn paint_handles(
             gizmo::Tool::Rotate => {}
         }
     }
+    // The middle dot; with the Move tool it moves across the view (or over surfaces).
     if let Some(center) = projector.project(world.w_axis.truncate()) {
-        painter.circle(center, 3.5, t.text, egui::Stroke::new(1.0, t.backdrop));
+        let free = tool == gizmo::Tool::Move;
+        let hot = free && active == Some(gizmo::Handle::free());
+        let radius = if hot {
+            6.0
+        } else if free {
+            4.5
+        } else {
+            3.5
+        };
+        painter.circle(center, radius, t.text, egui::Stroke::new(1.0, t.backdrop));
     }
 }
 

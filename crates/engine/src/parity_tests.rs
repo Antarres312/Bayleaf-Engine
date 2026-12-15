@@ -260,24 +260,36 @@ fn the_shared_scenes_render_as_the_expected_pictures() {
             root().join(scene)
         };
         registry.execute(&mut session, "scene.open", &json!({"path": opened})).unwrap();
-        let drawn = out.join(&name);
-        let params = json!({"path": drawn, "width": RENDER_SIZE.0, "height": RENDER_SIZE.1});
-        match registry.execute(&mut session, "scene.render", &params) {
-            Ok(_) => {}
-            Err(e) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() && e.to_string().contains("no usable graphics adapter") => {
-                eprintln!("skipped: {e}");
-                return;
+        // The first scene in every drawing mode too (`<name>.<mode>.png`), as the Scene view's
+        // palette shows them.
+        let modes = if scene == RENDERED[0].0 { &bayleaf_render::DrawMode::ALL[..] } else { &[bayleaf_render::DrawMode::Lit][..] };
+        for mode in modes {
+            let name = match mode {
+                bayleaf_render::DrawMode::Lit => name.clone(),
+                other => format!("{}.{}.png", scene.replace('/', "__"), other.key()),
+            };
+            let drawn = out.join(&name);
+            let params = json!({"path": drawn, "width": RENDER_SIZE.0, "height": RENDER_SIZE.1, "mode": mode.key()});
+            match registry.execute(&mut session, "scene.render", &params) {
+                Ok(_) => {}
+                Err(e) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() && e.to_string().contains("no usable graphics adapter") => {
+                    eprintln!("skipped: {e}");
+                    return;
+                }
+                Err(e) => panic!("{scene}: {e}"),
             }
-            Err(e) => panic!("{scene}: {e}"),
+            if bless {
+                std::fs::create_dir_all(&expected_dir).unwrap();
+                std::fs::copy(&drawn, expected_dir.join(&name)).unwrap();
+            }
+            let (now, expected) = (bayleaf_render::assets::load_image(&drawn).unwrap(), bayleaf_render::assets::load_image(&expected_dir.join(&name)).unwrap());
+            assert_eq!((now.width, now.height), (expected.width, expected.height), "{scene}");
+            let (mean, max) = picture_difference(&now.rgba, &expected.rgba);
+            assert!(
+                mean.iter().all(|m| *m <= MEAN_LIMIT) && max.iter().all(|m| *m <= MAX_LIMIT),
+                "{scene} differs from {name}: mean {mean:?}, largest {max:?}"
+            );
         }
-        if bless {
-            std::fs::create_dir_all(&expected_dir).unwrap();
-            std::fs::copy(&drawn, expected_dir.join(&name)).unwrap();
-        }
-        let (now, expected) = (bayleaf_render::assets::load_image(&drawn).unwrap(), bayleaf_render::assets::load_image(&expected_dir.join(&name)).unwrap());
-        assert_eq!((now.width, now.height), (expected.width, expected.height), "{scene}");
-        let (mean, max) = picture_difference(&now.rgba, &expected.rgba);
-        assert!(mean.iter().all(|m| *m <= MEAN_LIMIT) && max.iter().all(|m| *m <= MAX_LIMIT), "{scene} differs from {name}: mean {mean:?}, largest {max:?}");
     }
     std::fs::remove_dir_all(&out).ok();
 }

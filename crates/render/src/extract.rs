@@ -815,6 +815,19 @@ pub struct Frame {
     pub highlighted: Vec<StableId>,
     /// Seconds, for animated materials.
     pub time: f32,
+    /// How the shapes are drawn (lit, unlit, as lines…); set with [`Frame::draw_as`].
+    pub mode: crate::DrawMode,
+}
+
+impl Frame {
+    /// Draws the frame in `mode`; a mode that shows plain values (all but the lit ones) leaves
+    /// out post-processing.
+    pub fn draw_as(&mut self, mode: crate::DrawMode) {
+        self.mode = mode;
+        if !mode.shows_effects() {
+            self.post = crate::PostSettings::default();
+        }
+    }
 }
 
 /// Options for [`extract`].
@@ -1549,6 +1562,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         selected: options.selected,
         highlighted: Vec::new(),
         time: options.time,
+        mode: crate::DrawMode::Lit,
     }
 }
 
@@ -1635,6 +1649,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         selected: None,
         highlighted: Vec::new(),
         time,
+        mode: crate::DrawMode::Lit,
     }
 }
 
@@ -1782,7 +1797,7 @@ fn hit_sphere(ray: Ray, radius: f32) -> Option<f32> {
     [(-b - sq) / a, (-b + sq) / a].into_iter().find(|t| *t >= 0.0)
 }
 
-fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
+pub(crate) fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
     let mut t_min = 0.0_f32;
     let mut t_max = f32::INFINITY;
     for axis in 0..3 {

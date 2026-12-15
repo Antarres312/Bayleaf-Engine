@@ -29,14 +29,30 @@ fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
     let none = vec3<f32>(0.0);
     let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, screen));
     var color = max(s.base, vec3<f32>(0.0));
+    // The way the material turns the pixel (its Normal), with z out of the sprite's side the
+    // lights stand on: a flat one takes the light a plain sprite takes.
+    let turned = s.normal * vec3<f32>(1.0, 1.0, normal.z);
+    let facing = normalize(vec3<f32>(turned.xy, max(turned.z, 1e-3)));
+    // The editor's drawing modes (globals.view_mode.x): 1 unlit, 4 normals, 5 lighting only.
+    let mode = globals.view_mode.x;
+    if (mode > 0.5 && mode < 1.5) {
+        return vec4<f32>(select(color, max(s.emissive, vec3<f32>(0.0)), CUSTOM_LIGHTING), clamp(s.alpha, 0.0, 1.0));
+    }
+    if (mode > 3.5 && mode < 4.5) {
+        return vec4<f32>(pow(facing * 0.5 + vec3<f32>(0.5), vec3<f32>(2.2)), clamp(s.alpha, 0.0, 1.0));
+    }
+    if (mode > 4.5) {
+        var light = vec3<f32>(0.7);
+        if (lit && globals.ambient2d.w > 0.5) {
+            light = light * light_2d(in.world_pos, facing);
+        }
+        return vec4<f32>(light, clamp(s.alpha, 0.0, 1.0));
+    }
     if (CUSTOM_LIGHTING) {
         color = max(s.emissive, vec3<f32>(0.0));
     } else {
         if (lit && globals.ambient2d.w > 0.5) {
-            // The way the material turns the pixel (its Normal), with z out of the sprite's side the
-            // lights stand on: a flat one takes the light a plain sprite takes.
-            let turned = s.normal * vec3<f32>(1.0, 1.0, normal.z);
-            color = color * light_2d(in.world_pos, normalize(vec3<f32>(turned.xy, max(turned.z, 1e-3))));
+            color = color * light_2d(in.world_pos, facing);
         }
         color = color + max(s.emissive, vec3<f32>(0.0));
     }

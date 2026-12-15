@@ -18,13 +18,25 @@ fn shade(in: VertexOut, lit: bool) -> vec4<f32> {
     // By its own size: a sprite without an image has a one-pixel white one.
     let bump = textureSampleGrad(normal_map, image_sampler, inside_frame(in, uv, textureDimensions(normal_map, 0)), dx, dy).xyz * 2.0 - 1.0;
     var color = in.color.rgb * texel.rgb;
+    // A flat normal map's 128 is a hair over half: read near-flat as flat.
+    let tilt = select(bump.xy, vec2<f32>(0.0), abs(bump.xy) < vec2<f32>(0.01));
+    let n = normalize(vec3<f32>(in.axes.xy * tilt.x + in.axes.zw * tilt.y, max(bump.z, 1e-3)));
+    // The editor's drawing modes (globals.view_mode.x): 1 unlit, 4 normals, 5 lighting only.
+    let mode = globals.view_mode.x;
+    if (mode > 0.5 && mode < 1.5) {
+        return vec4<f32>(color, in.color.a * texel.a);
+    }
+    if (mode > 3.5 && mode < 4.5) {
+        return vec4<f32>(pow(n * 0.5 + vec3<f32>(0.5), vec3<f32>(2.2)), in.color.a * texel.a);
+    }
+    if (mode > 4.5) {
+        // The light alone, on plain light grey: what 2D lights give, or all of it without them.
+        color = vec3<f32>(0.7);
+    }
     if (lit && globals.ambient2d.w > 0.5) {
-        // A flat normal map's 128 is a hair over half: read near-flat as flat.
-        let tilt = select(bump.xy, vec2<f32>(0.0), abs(bump.xy) < vec2<f32>(0.01));
-        let n = normalize(vec3<f32>(in.axes.xy * tilt.x + in.axes.zw * tilt.y, max(bump.z, 1e-3)));
         color = color * light_2d(in.world_pos, n);
     }
-    if (globals.fog.w > 0.0) {
+    if (globals.fog.w > 0.0 && mode < 4.5) {
         let hidden = 1.0 - exp(-globals.fog.w * distance(globals.camera_pos.xyz, in.world_pos));
         color = mix(color, globals.fog.rgb, hidden);
     }

@@ -1,7 +1,8 @@
 //! Handles drawn over the scene view for moving, turning and resizing the selected object.
 //!
-//! Move arrows follow the world axes, with a square between each two that moves in their plane;
-//! turn rings circle the world axes, and resize handles follow
+//! Move arrows follow the world axes, with a square between each two that moves in their plane and
+//! a dot in the middle that moves across the view (or, with surface snapping, over the surfaces
+//! under the pointer); turn rings circle the world axes, and resize handles follow
 //! the object's own axes. Dragging a handle changes the object's transform through
 //! `scene.component.set`, as one undo step per drag; with Ctrl held it goes in steps (whole units,
 //! 15 degrees, tenths of a size). The same values can be typed in the
@@ -42,17 +43,26 @@ pub(crate) struct Handle {
     pub axis: usize,
     /// A square that moves in the plane across `axis` (the YZ plane for X), with the Move tool.
     pub plane: bool,
+    /// The dot in the middle, with the Move tool: it moves across the view, wherever the pointer goes.
+    pub free: bool,
 }
 
 impl Handle {
     pub fn new(tool: Tool, axis: usize) -> Self {
-        Self { tool, axis, plane: false }
+        Self { tool, axis, plane: false, free: false }
     }
 
     pub fn plane(axis: usize) -> Self {
-        Self { tool: Tool::Move, axis, plane: true }
+        Self { tool: Tool::Move, axis, plane: true, free: false }
+    }
+
+    pub fn free() -> Self {
+        Self { tool: Tool::Move, axis: 0, plane: false, free: true }
     }
 }
+
+/// Points from the middle dot the pointer reaches it within.
+pub(crate) const FREE_REACH: f32 = 6.0;
 
 /// Planes seen closer to edge-on than this (the cosine between the plane's normal and the view)
 /// hide their square: moving in them would jump with the smallest move of the pointer.
@@ -190,7 +200,11 @@ fn inside(corners: &[Pos2], p: Pos2) -> bool {
 
 /// The handle of `tool` nearest to `pointer`, if one is within `reach` points.
 pub(crate) fn hit(projector: &Projector, world: Mat4, tool: Tool, pointer: Pos2, reach: f32) -> Option<Handle> {
-    // A plane square under the pointer comes first: it lies between the arrows, never on one.
+    // The middle dot first, then a plane square under the pointer: it lies between the arrows,
+    // never on one.
+    if tool == Tool::Move && projector.project(world.w_axis.truncate()).is_some_and(|c| c.distance(pointer) <= FREE_REACH) {
+        return Some(Handle::free());
+    }
     if tool == Tool::Move
         && let Some(axis) = (0..3).find(|axis| plane_points(projector, world, *axis).is_some_and(|q| inside(&q, pointer)))
     {
@@ -267,9 +281,10 @@ fn change(projector: &Projector, handle: Handle, primary: &Start, from: Pos2, po
         }
         (pointer - from).dot(axis) / axis.length_sq()
     };
-    if handle.plane {
-        // Where the pointer's ray meets the plane through the object, then and now.
-        let normal = Vec3::AXES[handle.axis % 3];
+    if handle.plane || handle.free {
+        // Where the pointer's ray meets the plane through the object, then and now: an axis's,
+        // or for the middle dot the one facing the view.
+        let normal = if handle.free { (projector.eye - origin).normalize_or(Vec3::Z) } else { Vec3::AXES[handle.axis % 3] };
         let meet = |p: Pos2| projector.on_plane(p, origin, normal);
         return Change::Move(meet(from).zip(meet(pointer)).map_or(DVec3::ZERO, |(a, b)| ((b - a) - normal * (b - a).dot(normal)).as_dvec3()));
     }
@@ -286,6 +301,22 @@ fn change(projector: &Projector, handle: Handle, primary: &Start, from: Pos2, po
             Change::Turn(dir, -facing * screen)
         }
     }
+}
+
+/// The new local transform of every dragged object moved by `offset` in the world and, with `turn`,
+/// turned about its own origin by an angle (radians) about an axis: what snapping to a surface or a
+/// corner gives in place of the pointer's own move.
+pub(crate) fn placed(drag: &Drag, offset: DVec3, turn: Option<(Vec3, f32)>) -> Vec<(bayleaf_core::StableId, Transform)> {
+    drag.objects
+        .iter()
+        .map(|start| {
+            let mut moved = apply(Change::Move(offset), start);
+            if let Some((axis, angle)) = turn {
+                moved.rotation = apply(Change::Turn(axis, angle), start).rotation;
+            }
+            (start.object, moved)
+        })
+        .collect()
 }
 
 /// `change` in `steps`, measured on the first dragged object.

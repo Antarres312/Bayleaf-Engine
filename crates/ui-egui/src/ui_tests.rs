@@ -6124,7 +6124,7 @@ fn a_navigation_area_s_card_bakes_the_walkable_ground_and_the_scene_view_draws_i
     assert!(overlay.areas.iter().any(|a| !a.cells.is_empty()), "the baked file holds walkable ground to draw");
     harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Navigation").click();
     harness.run();
-    assert!(harness.state().scene_view.show_navigation, "the overlay is on and drawn");
+    assert!(harness.state().scene_view.overlays.navigation, "the overlay is on and drawn");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -9201,4 +9201,139 @@ fn with_a_gpu_a_finger_on_a_world_panel_is_the_panel_s_and_not_the_game_s() {
     harness.run_steps(2);
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_view_palette_chooses_a_drawing_mode_and_overlays_hides_from_the_toolbar_and_comes_back_with_the_layout() {
+    use egui::accesskit::{Role, Toggled};
+    let mut harness = harness();
+    let toggled = |harness: &Harness<'static, Editor>, role: Role, label: &str| {
+        egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_role_and_label(role, label)).toggled()
+    };
+    assert_eq!(toggled(&harness, Role::RadioButton, "Lit"), Some(Toggled::True), "lit at first");
+    assert_eq!(toggled(&harness, Role::CheckBox, "Grid"), Some(Toggled::True));
+    assert_eq!(toggled(&harness, Role::CheckBox, "Colliders"), Some(Toggled::False));
+    harness.get_by_role_and_label(Role::RadioButton, "Wireframe").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::CheckBox, "Grid").click();
+    harness.run();
+    assert_eq!(harness.state().scene_view.mode, bayleaf_render::DrawMode::Wireframe);
+    assert_eq!(toggled(&harness, Role::RadioButton, "Wireframe"), Some(Toggled::True), "screen readers hear the mode chosen");
+    assert_eq!(toggled(&harness, Role::RadioButton, "Lit"), Some(Toggled::False));
+    assert_eq!(toggled(&harness, Role::CheckBox, "Grid"), Some(Toggled::False), "and the overlay turned off");
+    assert!(harness.query_by_label("Grid hidden").is_some(), "the change is said");
+    harness.check_accessibility();
+    // The toolbar's button hides the palette; the layout keeps that, the mode and the overlays.
+    harness.get_by_label("View Palette").click();
+    harness.run();
+    assert!(harness.query_by_label("Wireframe").is_none(), "hidden");
+    let layout = harness.state().saved_layout().unwrap();
+    let mut again = Editor::default();
+    assert!(again.restore_layout(&layout));
+    assert!(!again.scene_view.palette_shown && again.scene_view.mode == bayleaf_render::DrawMode::Wireframe && !again.scene_view.overlays.grid);
+    harness.get_by_label("View Palette").click();
+    harness.run();
+    assert!(harness.query_by_label("Wireframe").is_some(), "shown again");
+}
+
+#[test]
+fn arrange_aligns_the_selection_on_an_axis_as_one_undo_step() {
+    let mut harness = harness();
+    let mut ids = Vec::new();
+    for (name, x) in [("Left", -3.0), ("Right", 4.0)] {
+        let transform = json!({"position": [x, x, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+        let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": name, "components": { "transform": transform } }), None).unwrap();
+        ids.push(bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap());
+    }
+    harness.state_mut().select_only(Some(ids[0]));
+    harness.state_mut().add_to_selection(ids[1]);
+    harness.run();
+    harness.get_by_label("Arrange").click();
+    harness.run();
+    harness.get_by_label("Align Highest on Y").click();
+    harness.run();
+    let y = |harness: &Harness<'static, Editor>, id| harness.state().session.scene().world_matrix(id).unwrap().w_axis.y;
+    assert!((y(&harness, ids[0]) - 4.0).abs() < 1e-6 && (y(&harness, ids[1]) - 4.0).abs() < 1e-6, "both at the highest");
+    assert!((harness.state().session.scene().world_matrix(ids[0]).unwrap().w_axis.x + 3.0).abs() < 1e-6, "along Y only");
+    harness.state_mut().dispatch("edit.undo", &serde_json::Value::Null, None);
+    harness.run();
+    assert!((y(&harness, ids[0]) + 3.0).abs() < 1e-6, "one undo puts it back");
+    harness.check_accessibility();
+}
+
+#[test]
+fn the_views_menu_keeps_the_view_s_camera_with_the_scene_and_goes_back_to_it() {
+    let mut harness = harness();
+    harness.state_mut().scene_view.orbit.target = bayleaf_core::math::DVec3::new(2.0, 1.0, -4.0);
+    harness.state_mut().scene_view.orbit.distance = 6.0;
+    let kept = harness.state().scene_view.orbit.eye();
+    harness.get_by_label("Views").click();
+    harness.run();
+    harness.get_by_label("Name").focus();
+    harness.run();
+    harness.get_by_label("Name").type_text("Gate");
+    harness.run();
+    harness.run();
+    harness.get_by_label("Save View").click();
+    harness.run();
+    let views = harness.state().session.scene().settings().views.clone();
+    assert_eq!(views.len(), 1, "{}", harness.state().status);
+    assert_eq!(views[0].name, "Gate");
+    assert!(harness.state().session.is_dirty(), "kept with the scene, to save");
+    harness.state_mut().scene_view.orbit.target = bayleaf_core::math::DVec3::ZERO;
+    harness.state_mut().scene_view.orbit.distance = 20.0;
+    harness.run();
+    // The kept view's button, named for it (with its key, Ctrl+1).
+    let gate = egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("Gate")));
+    if harness.query_all(gate.clone()).next().is_none() {
+        harness.get_by_label("Views").click();
+        harness.run();
+    }
+    harness.query_all(gate).next().unwrap().click();
+    harness.run();
+    assert!((harness.state().scene_view.orbit.eye() - kept).length() < 1e-3, "back where it was kept");
+    harness.check_accessibility();
+}
+
+#[test]
+fn with_a_gpu_the_view_palette_s_keys_change_the_picture_and_ctrl_and_a_digit_go_to_a_saved_view() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let transform = json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    let mesh = json!({"model": "shapes/Cube.glb", "color": [0.9, 0.2, 0.1, 1], "metallic": 0, "roughness": 0.5});
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Box", "components": { "transform": transform, "mesh": mesh } }), None).unwrap();
+    harness.state_mut().select_only(None);
+    harness.run_steps(2);
+    let lit = picture(&mut harness);
+    // The middle of the view, where the box is framed, away from the palettes and the toolbar.
+    let middle = egui::Rect::from_center_size(harness.get_by_label("Scene view").rect().center(), egui::vec2(120.0, 120.0));
+    let changed = |a: &Picture, b: &Picture| {
+        let mut count = 0;
+        for y in middle.top() as u32..middle.bottom() as u32 {
+            for x in middle.left() as u32..middle.right() as u32 {
+                let at = ((y * a.width + x) * 4) as usize;
+                count += usize::from(a.rgba[at..at + 3] != b.rgba[at..at + 3]);
+            }
+        }
+        count
+    };
+    harness.get_by_label("Scene view").click();
+    harness.run();
+    harness.key_press(egui::Key::Num3);
+    harness.run_steps(2);
+    assert_eq!(harness.state().scene_view.mode, bayleaf_render::DrawMode::Wireframe, "3 chooses Wireframe");
+    assert!(harness.query_by_label("Drawing mode: Wireframe").is_some(), "and says so");
+    let wires = picture(&mut harness);
+    keep_for_review(&wires, "scene-view-wireframe");
+    assert!(changed(&lit, &wires) > 500, "the box is drawn as its edges: {} pixels changed", changed(&lit, &wires));
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::G);
+    harness.run();
+    assert!(!harness.state().scene_view.overlays.grid, "Shift+G turns the grid off");
+    // Ctrl+1 goes to the first view the scene keeps.
+    let view = json!({"name": "Top", "target": [0, 0, 0], "yaw": 0, "pitch": 80, "distance": 9});
+    harness.state_mut().dispatch("scene.view.save", &view, None).unwrap();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    harness.run();
+    let orbit = harness.state().scene_view.orbit;
+    assert!((orbit.pitch.to_degrees() - 80.0).abs() < 1e-3 && (orbit.distance - 9.0).abs() < 1e-4, "{orbit:?}");
+    harness.check_accessibility();
 }

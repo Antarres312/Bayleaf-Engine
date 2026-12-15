@@ -104,6 +104,9 @@ struct Globals {
     shadow_edges2d: array<vec4<f32>, MAX_SHADOW_EDGES_2D>,
     // How much light each of those edges stops, 0 to 1, four to an entry in their order.
     shadow_opacity2d: array<vec4<f32>, MAX_SHADOW_OPACITY_2D>,
+    // x: how the shapes are drawn: 0 lit, 1 unlit, 2 wireframe, 3 lit with wireframe, 4 normals,
+    // 5 lighting only.
+    view_mode: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

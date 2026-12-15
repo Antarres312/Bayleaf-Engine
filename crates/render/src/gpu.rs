@@ -140,6 +140,9 @@ pub struct Globals {
     pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
     // How much light each of those edges stops, 0 to 1, four to an entry in their order.
     pub shadow_opacity2d: [[f32; 4]; MAX_SHADOW_EDGES_2D / 4],
+    // x: how the shapes are drawn ([`crate::DrawMode::index`]): 0 lit, 1 unlit, 2 wireframe, 3 lit
+    // with wireframe, 4 normals, 5 lighting only.
+    pub view_mode: [f32; 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -380,6 +383,8 @@ pub struct Renderer {
     light_group: wgpu::BindGroup,
     post: crate::post::Post,
     grid: wgpu::RenderPipeline,
+    /// The wireframe drawing modes' lines.
+    wires: crate::wire::Wires,
     meshes: Meshes,
     instances: wgpu::Buffer,
     instance_capacity: usize,
@@ -626,6 +631,7 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(with_common(include_str!("shaders/grid.wgsl")).into()),
         });
         let grid = grid_pipeline(device, &layout, &grid_shader, samples);
+        let wires = crate::wire::Wires::new(device, &layout, samples);
         let (mask_pipeline, outline_pipeline, outline_layout) = outline_pipelines(device, &globals_layout);
         let post = crate::post::Post::new(device, &globals_layout, with_common(include_str!("shaders/post.wgsl")), samples);
         let layouts = Layouts { scene: &layout, globals: &globals_layout, light: &light_layout, samples };
@@ -663,6 +669,7 @@ impl Renderer {
             light_group,
             post,
             grid,
+            wires,
             meshes: Meshes { shapes, models: HashMap::new() },
             instances,
             instance_capacity,
@@ -788,6 +795,7 @@ impl Renderer {
         }
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame, target.size().1);
+        self.wires.prepare(device, frame);
 
         // Each path's items of each stage, in the order they draw; their instances follow it. Past
         // what one instance buffer can hold the rest are left out, rather than the device failing.
@@ -867,11 +875,16 @@ impl Renderer {
                     pass.set_pipeline(&self.grid);
                     pass.draw(0..6, 0..1);
                 }
+                // The bare wireframe draws only the background behind its lines.
+                if stage != Stage::Background && !frame.mode.fills() {
+                    continue;
+                }
                 for (path, placed) in self.paths.iter().zip(&placed) {
                     let (items, first) = placed.iter().find(|p| p.stage == stage).map_or((&[][..], 0), |p| (&p.items[..], p.first));
                     path.draw(stage, &mut pass, &shared, items, first, &mut drawn);
                 }
             }
+            self.wires.draw(&mut pass, frame, &self.meshes, &ordered, &mut drawn);
         }
         let selected: Vec<(u32, &DrawItem)> = ordered
             .iter()
@@ -1340,6 +1353,7 @@ fn globals_for(frame: &Frame) -> Globals {
     globals.grid = [origin.x.rem_euclid(10.0) as f32, (-origin.y) as f32, origin.z.rem_euclid(10.0) as f32, 0.0];
     globals.grid_axes = [(-origin.z) as f32, (-origin.x) as f32, 0.0, 0.0];
     globals.origin = origin.as_vec3().extend(0.0).to_array();
+    globals.view_mode = [frame.mode.index(), 0.0, 0.0, 0.0];
     globals
 }
 
