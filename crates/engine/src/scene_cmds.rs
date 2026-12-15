@@ -64,10 +64,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Render Image…",
             menu: "",
             shortcut: "",
-            params: "{path?, width?, height?, camera?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} \
+            params: "{path?, width?, height?, camera?, view?, mode?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} \
                      (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera \
-                     component; default: the first camera in the scene, else a view framing every object. time: the \
-                     moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
+                     component; view: the name of a Scene view camera the scene keeps (scene.view.list); default: the \
+                     first camera in the scene, else a view framing every object. mode: how the shapes are drawn, as the \
+                     Scene view's palette offers: lit (default), unlit, wireframe, litWireframe, normals or lighting (all \
+                     but the lit ones without post-processing). time: the moment drawn, in seconds (0 to 600); default: \
+                     the game's while it plays, else 0",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -424,6 +427,10 @@ struct RenderParams {
     #[serde(default)]
     camera: Option<StableId>,
     #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
     grid: bool,
     #[serde(default)]
     time: Option<f64>,
@@ -456,6 +463,17 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     if p.time.is_some_and(|t| !(0.0..=MAX_RENDER_TIME).contains(&t)) {
         return Err(CommandError::BadParams(format!("time must be between 0 and {MAX_RENDER_TIME} seconds")));
     }
+    let mode = match p.mode.as_deref() {
+        None => bayleaf_render::DrawMode::Lit,
+        Some(key) => bayleaf_render::DrawMode::from_key(key).ok_or_else(|| {
+            let keys: Vec<&str> = bayleaf_render::DrawMode::ALL.iter().map(|m| m.key()).collect();
+            CommandError::BadParams(format!("mode must be one of {}", keys.join(", ")))
+        })?,
+    };
+    if p.camera.is_some() && p.view.is_some() {
+        return Err(CommandError::BadParams("give a camera or a view, not both".to_owned()));
+    }
+    let view = p.view.as_deref().map(|name| crate::placing::saved_view(session, name)).transpose()?;
     // While the game plays, its moment and its particles; otherwise the particles as they would be
     // that long after the start.
     let time = p.time.unwrap_or_else(|| session.play_time());
@@ -470,13 +488,14 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     let scene = &session.scene;
     let aspect = p.width as f32 / p.height as f32;
     let viewport = bayleaf_render::Viewport::new(p.width as f32, p.height as f32);
-    let (camera, source) = match p.camera {
-        Some(id) => (
+    let (camera, source) = match (p.camera, &view) {
+        (_, Some(view)) => (crate::placing::view_camera(view, aspect), "view"),
+        (Some(id), None) => (
             bayleaf_render::object_camera(scene, id, viewport)
                 .ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no camera component", id = id)))?,
             "object",
         ),
-        None => match bayleaf_render::scene_camera(scene, viewport) {
+        (None, None) => match bayleaf_render::scene_camera(scene, viewport) {
             Some(view) => (view, "scene"),
             None => {
                 let (center, radius) = bayleaf_render::bounds(scene).unwrap_or((bayleaf_core::math::DVec3::ZERO, 2.0));
@@ -497,6 +516,8 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     // Through a camera object, its own post-processing first; the scene's otherwise.
     let camera_object = match p.camera {
         Some(id) => Some(id),
+        // A saved view is the editor's own camera: the scene's post-processing.
+        None if view.is_some() => None,
         None => bayleaf_render::camera_object(scene),
     };
     let effects = bayleaf_render::Effects { show: true, allowed: graphics.effects.render(), camera: camera_object };
@@ -507,6 +528,7 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     };
     frame.hide_covered = graphics.hide_covered;
     particles.add_to(&mut frame, scene, &mut assets, crate::draw_paths(session).particles_as_sprites());
+    frame.draw_as(mode);
     let mut warnings = assets.warnings;
     // The interfaces, by the painter the program installed: those in the world into the frame,
     // the screen's over the picture.
@@ -536,11 +558,11 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     match path {
         Some(path) => {
             image.write_png(&path).map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "warnings": warnings }))
+            Ok(json!({ "path": path, "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings }))
         }
         None => {
             let png = image.png_bytes().map_err(|e| CommandError::Failed(e.to_string()))?;
-            Ok(json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "warnings": warnings }))
+            Ok(json!({ "png": base64(&png), "width": p.width, "height": p.height, "time": time, "camera": source, "mode": mode.key(), "warnings": warnings }))
         }
     }
 }

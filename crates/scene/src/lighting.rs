@@ -208,6 +208,55 @@ pub struct SceneSettings {
     /// loads those not loaded yet first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs: Vec<String>,
+    /// Scene view cameras kept under names (version 77), for the editor to go back to; the game
+    /// does not read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<SavedView>,
+}
+
+/// A Scene view camera kept with the scene: the point it circles and looks at, which way it looks
+/// from there, and how far back it stands; or, `flat`, straight at the XY plane (the 2D view).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedView {
+    pub name: String,
+    /// The point looked at, in the world.
+    pub target: [f64; 3],
+    /// Degrees around the up axis, from +Z.
+    #[serde(default)]
+    pub yaw: f32,
+    /// Degrees above the horizon.
+    #[serde(default)]
+    pub pitch: f32,
+    /// How far the eye stands from the target (in 2D, how much of the plane shows).
+    pub distance: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
+}
+
+/// Most views a scene keeps, the longest name of one, how far back a view stands at the least and
+/// most, and how far above or below the horizon it looks at most, in degrees.
+pub const MAX_SAVED_VIEWS: usize = 64;
+pub const MAX_VIEW_NAME: usize = 64;
+pub const VIEW_DISTANCE: std::ops::RangeInclusive<f32> = 0.05..=10_000.0;
+pub const VIEW_PITCH: f32 = 89.0;
+
+impl SavedView {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.name.chars().count() > MAX_VIEW_NAME || self.name.chars().any(char::is_control) {
+            return Err(format!("a view's name must be 1 to {MAX_VIEW_NAME} characters"));
+        }
+        if !self.target.iter().all(|v| v.is_finite() && v.abs() <= 1e9) {
+            return Err(format!("view {}: target must be three numbers within a billion units", self.name));
+        }
+        if !self.yaw.is_finite() || !(-VIEW_PITCH..=VIEW_PITCH).contains(&self.pitch) {
+            return Err(format!("view {}: yaw must be a number and pitch between -{VIEW_PITCH} and {VIEW_PITCH}", self.name));
+        }
+        if !VIEW_DISTANCE.contains(&self.distance) {
+            return Err(format!("view {}: distance must be between {} and {}", self.name, VIEW_DISTANCE.start(), VIEW_DISTANCE.end()));
+        }
+        Ok(())
+    }
 }
 
 /// Most packs a scene lists, and the longest name of one.
@@ -240,6 +289,15 @@ impl SceneSettings {
             }
             if self.packs[..n].contains(pack) {
                 return Err(format!("packs lists {pack} twice"));
+            }
+        }
+        if self.views.len() > MAX_SAVED_VIEWS {
+            return Err(format!("a scene keeps at most {MAX_SAVED_VIEWS} views"));
+        }
+        for (n, view) in self.views.iter().enumerate() {
+            view.validate()?;
+            if self.views[..n].iter().any(|v| v.name == view.name) {
+                return Err(format!("views has two named {}", view.name));
             }
         }
         Ok(())

@@ -39,6 +39,7 @@ pub mod pack;
 pub mod packs;
 mod play;
 mod play_lighting;
+mod placing;
 pub mod player;
 pub mod prefab_cmds;
 pub mod prefab_variants;
@@ -946,6 +947,7 @@ impl CommandRegistry {
     pub fn with_builtins() -> Self {
         let mut commands = builtin::commands();
         commands.extend(scene_cmds::commands());
+        commands.extend(placing::commands());
         commands.extend(play::commands());
         commands.extend(play_lighting::commands());
         commands.extend(save_games::commands());
