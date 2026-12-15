@@ -1023,6 +1023,20 @@ pub struct TileLayer {
     /// place once. Cells not listed are empty.
     #[serde(default)]
     pub cells: Vec<[i32; 3]>,
+    /// Where its tiles draw among sprites, apart from the map's own layer and order: a layer of
+    /// treetops over the characters walking under them (version 73). `None` draws at the map's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<TileDepth>,
+}
+
+/// A tile layer's own draw depth among sprites, as a Sprite's layer and order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileDepth {
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default)]
+    pub order: i32,
 }
 
 fn white() -> [f32; 4] {
@@ -1090,7 +1104,12 @@ impl Default for TileMap {
 impl TileLayer {
     /// A visible layer that collides, holding `cells`.
     pub fn new(name: &str, cells: Vec<[i32; 3]>) -> Self {
-        Self { name: name.to_owned(), visible: true, color: white(), collides: true, cells }
+        Self { name: name.to_owned(), visible: true, color: white(), collides: true, cells, depth: None }
+    }
+
+    /// The layer and order among sprites its tiles draw at, in `map`: its own, else the map's.
+    pub fn draw_depth(&self, map: &TileMap) -> TileDepth {
+        self.depth.unwrap_or(TileDepth { layer: map.layer, order: map.order })
     }
 
     fn search(&self, x: i32, y: i32) -> Result<usize, usize> {
@@ -1186,6 +1205,11 @@ impl SceneComponent for TileMap {
                 return Err(format!("two tileLayers are named \"{}\"", layer.name));
             }
             unit_range("a tile layer's color", &layer.color)?;
+            if let Some(depth) = layer.depth
+                && ![depth.layer, depth.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n))
+            {
+                return Err(format!("a tile layer's depth needs a layer and order between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
+            }
             if layer.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
                 return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
             }

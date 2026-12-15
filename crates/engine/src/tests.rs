@@ -60,6 +60,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.btileset", "tiles": [u32::MAX], "oneWay": "yes", "angle": f64::MAX}),
         json!({"id": real, "group": "../../etc", "cells": [[i32::MIN, i32::MAX]], "tileLayer": usize::MAX}),
         json!({"id": real, "tileLayer": 4_000_000_000_u32, "to": -1, "name": "\u{0}", "visible": "yes", "color": [2, 2, 2, 2], "collides": 1}),
+        json!({"id": real, "tileLayer": 0, "depth": {"layer": i64::MAX, "order": "deep"}}),
+        json!({"id": real, "tileLayer": 0, "depth": {"layer": 40_000, "order": 0, "z": 1}}),
         json!({"id": real, "name": "x".repeat(10_000), "index": usize::MAX}),
         json!({"id": real, "at": [f64::MAX, f64::NAN, 0], "cell": [i32::MAX, i32::MIN]}),
         json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),

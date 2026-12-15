@@ -8636,3 +8636,37 @@ fn an_accent_colour_of_ones_own_is_chosen_by_keyboard_and_every_theme_draws_with
     assert_eq!(harness.state().personalization.accent, None);
     assert_eq!(crate::theme::tokens_for(&harness.ctx).accent, ThemeId::Snow.tokens().accent);
 }
+
+#[test]
+fn a_tile_layer_gets_a_draw_depth_of_its_own_by_keyboard_and_gives_it_back() {
+    use bayleaf_engine::scene::components::{TileDepth, TileMap};
+    use egui_kittest::kittest::NodeT as _;
+    let (mut harness, dir) = project_harness("tile-depth");
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("tileset.create", &json!({ "image": "rock.png", "tileSize": [8, 8] }), None).unwrap();
+    let map = json!({ "tileSet": "rock.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 2, "order": 4 });
+    editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None);
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    let id = harness.state().selected.unwrap();
+    let depth = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<TileMap>(id).unwrap().tile_layers[0].depth;
+    assert!(harness.query_by_label("Draw Layer").is_none(), "the map's depth at first, with no fields of its own");
+    harness.get_by_label("Own Draw Depth").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(depth(&harness), Some(TileDepth { layer: 2, order: 4 }), "it starts from the map's");
+    assert_eq!(harness.get_by_label("Own Draw Depth").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label("Draw Layer").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    assert_eq!(depth(&harness), Some(TileDepth { layer: 3, order: 4 }), "the arrow key steps it by one");
+    harness.get_by_label("Own Draw Depth").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(depth(&harness), None, "the map's depth again");
+    std::fs::remove_dir_all(&dir).ok();
+}

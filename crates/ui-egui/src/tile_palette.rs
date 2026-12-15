@@ -419,6 +419,31 @@ fn layer_rows(ui: &mut egui::Ui, card: &mut MapCard) -> Option<CardAsk> {
             card.ended = true;
         }
     });
+    // The chosen layer's own draw depth among sprites, apart from the map's.
+    ui.horizontal_wrapped(|ui| {
+        let mut own = layer.depth.is_some();
+        let toggle = ui.checkbox(&mut own, tl("Own Draw Depth")).on_hover_text(tl(
+            "Draw this layer's tiles at a layer and order among sprites of its own, such as treetops over the characters, instead of the map's",
+        ));
+        if toggle.changed() {
+            let depth = own.then(|| layer.draw_depth(&card.map));
+            ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": chosen, "depth": depth }), false));
+        }
+        if let Some(depth) = layer.depth {
+            let limit = bayleaf_engine::scene::components::MAX_SPRITE_ORDER;
+            let (mut layer_value, mut order) = (depth.layer, depth.order);
+            let label = ui.label(tl("Draw Layer"));
+            let first = ui.add(crate::number::whole(&mut layer_value, |d| d.range(-limit..=limit))).labelled_by(label.id);
+            let label = ui.label(tl("Draw Order"));
+            let second = ui.add(crate::number::whole(&mut order, |d| d.range(-limit..=limit))).labelled_by(label.id);
+            if first.changed() || second.changed() {
+                let depth = json!({ "layer": layer_value, "order": order });
+                ask = Some(("tilemap.layer.set", json!({ "id": id, "tileLayer": chosen, "depth": depth }), true));
+            } else if first.drag_stopped() || second.drag_stopped() || first.lost_focus() || second.lost_focus() {
+                card.ended = true;
+            }
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         if ui.button(tl("Add Layer")).on_hover_text(tl("A new empty layer over the others")).clicked() {
             ask = Some(("tilemap.layer.add", json!({ "id": id }), false));

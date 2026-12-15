@@ -128,7 +128,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "tilemap.layer.set",
             "Set Tile Layer",
-            "{id, tileLayer, name?, visible?, color?: [r, g, b, a], collides?}: renames the tile layer, shows or hides it, tints and fades it (linear, 0 to 1), or makes its solid tiles collide or not with 2D Physics; returns {tileLayer}, the layer without its cells",
+            "{id, tileLayer, name?, visible?, color?: [r, g, b, a], collides?, depth?: {layer, order} | null}: renames the tile layer, shows or hides it, tints and fades it (linear, 0 to 1), makes its solid tiles collide or not with 2D Physics, or gives it a draw depth among sprites of its own apart from the map's (null: the map's again); returns {tileLayer}, the layer without its cells",
             Mutates::Scene,
             tilemap_layer_set,
         ),
@@ -677,10 +677,22 @@ struct LayerSetParams {
     color: Option<[f32; 4]>,
     #[serde(default)]
     collides: Option<bool>,
+    /// Absent: unchanged; null: the map's depth again; `{layer, order}`: its own.
+    #[serde(default)]
+    depth: Option<Value>,
 }
 
 fn tilemap_layer_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: LayerSetParams = parse(params)?;
+    // Serde reads a null as absent, so a null is told apart in the parameters themselves.
+    let depth = match (&p.depth, params.get("depth")) {
+        (None, Some(Value::Null)) => Some(None),
+        (None, _) => None,
+        (Some(given), _) => Some(Some(
+            serde_json::from_value::<bayleaf_scene::components::TileDepth>(given.clone())
+                .map_err(|e| CommandError::BadParams(format!("depth must be {{layer, order}} or null: {e}")))?,
+        )),
+    };
     let mut map = tile_map(session, p.id)?;
     has_layer(&map, p.tile_layer)?;
     let layer = &mut map.tile_layers[p.tile_layer];
@@ -695,6 +707,9 @@ fn tilemap_layer_set(session: &mut Session, params: &Value) -> Result<Value, Com
     }
     if let Some(collides) = p.collides {
         layer.collides = collides;
+    }
+    if let Some(depth) = depth {
+        layer.depth = depth;
     }
     let mut shown = serde_json::to_value(&*layer).map_err(|e| CommandError::Failed(e.to_string()))?;
     if let Some(fields) = shown.as_object_mut() {

@@ -1,0 +1,54 @@
+{
+  "results": [
+    {
+      "id": "<id 0>"
+    },
+    {
+      "tileLayer": {
+        "collides": true,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "depth": {
+          "layer": 5,
+          "order": -3
+        },
+        "name": "Treetops",
+        "visible": true
+      }
+    },
+    {
+      "tileLayer": {
+        "collides": true,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "depth": {
+          "layer": 5,
+          "order": -3
+        },
+        "name": "Treetops",
+        "visible": false
+      }
+    },
+    {
+      "tileLayer": {
+        "collides": true,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "name": "Treetops",
+        "visible": false
+      }
+    }
+  ]
+}

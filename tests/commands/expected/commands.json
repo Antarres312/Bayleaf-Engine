@@ -2459,7 +2459,7 @@
     "label": "Set Tile Layer",
     "menu": "",
     "shortcut": "",
-    "params": "{id, tileLayer, name?, visible?, color?: [r, g, b, a], collides?}: renames the tile layer, shows or hides it, tints and fades it (linear, 0 to 1), or makes its solid tiles collide or not with 2D Physics; returns {tileLayer}, the layer without its cells",
+    "params": "{id, tileLayer, name?, visible?, color?: [r, g, b, a], collides?, depth?: {layer, order} | null}: renames the tile layer, shows or hides it, tints and fades it (linear, 0 to 1), makes its solid tiles collide or not with 2D Physics, or gives it a draw depth among sprites of its own apart from the map's (null: the map's again); returns {tileLayer}, the layer without its cells",
     "prompt": "none",
     "enabled": true
   },

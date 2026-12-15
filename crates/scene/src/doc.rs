@@ -47,9 +47,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// Effects in older scenes) and the Sound Area (`soundArea`); version 68 not used; version 69
 /// prefab variants: a prefab file (`.bprefab`, written in this format) may name the `base` it is
 /// made from and keep only its `changes` instead of `objects`; version 70 text in the world: the
-/// Text Label (`textLabel`).
+/// Text Label (`textLabel`); versions 71 and 72 not used here; version 73 a tile layer's own draw
+/// depth among sprites (`tileMap.tileLayers[].depth`, `{layer, order}`).
 /// Older files still load.
-pub const VERSION: u32 = 70;
+pub const VERSION: u32 = 73;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.
