@@ -14,13 +14,16 @@ use serde::{Deserialize, Serialize};
 mod layout;
 mod style;
 
-pub use layout::{Placed, Rect, TextMeasure, layout};
+pub use layout::{Placed, Rect, TextMeasure, layout, nine_slices};
 pub use style::{Align, Color, Direction, Justify, Length, PROPERTIES, Rule, STYLE_EXTENSION, STYLE_FORMAT, Style, StyleSheet, TextAlign};
 
 pub const LAYOUT_FORMAT: &str = "bayleaf.interface";
 pub const LAYOUT_EXTENSION: &str = "bui";
-/// Version 2 lets a part change the text of named elements inside it (`texts`).
-pub const VERSION: u32 = 2;
+/// Version 2 lets a part change the text of named elements inside it (`texts`); version 3 adds the
+/// `slices` style property (images cut in nine), and a file using it is written as version 3.
+pub const VERSION: u32 = 3;
+/// The first version with the `slices` style property.
+pub(crate) const SLICES_VERSION: u32 = 3;
 /// Most elements in one layout.
 pub const MAX_ELEMENTS: usize = 4096;
 /// Deepest nesting.
@@ -234,8 +237,12 @@ impl Layout {
         Ok(layout)
     }
 
+    /// The file's text; a layout whose elements use `slices` is written as at least version 3, so
+    /// an editor that cannot read them says the file is newer.
     pub fn to_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        let sliced = self.root.walk().iter().any(|e| e.style.contains_key("slices"));
+        let written = if sliced && self.version < SLICES_VERSION { &Self { version: SLICES_VERSION, ..self.clone() } } else { self };
+        let mut text = serde_json::to_string_pretty(written).unwrap_or_default();
         text.push('\n');
         text
     }

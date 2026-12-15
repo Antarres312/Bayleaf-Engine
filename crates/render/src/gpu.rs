@@ -132,6 +132,8 @@ pub struct Globals {
     pub baked_view: [f32; 4],
     // The edges of Shadow Casters 2D: from x, y to z, w, counter-clockwise round each shape.
     pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
+    // How much light each of those edges stops, 0 to 1, four to an entry in their order.
+    pub shadow_opacity2d: [[f32; 4]; MAX_SHADOW_EDGES_2D / 4],
 }
 
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

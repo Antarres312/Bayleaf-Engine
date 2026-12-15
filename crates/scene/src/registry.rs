@@ -165,6 +165,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),
                 ComponentKind::of::<BehaviourTree>(),
+                ComponentKind::of::<crate::components::SavedObject>(),
                 ComponentKind::of::<InputMap>(),
                 ComponentKind::of::<Scripts>(),
                 ComponentKind::of::<Tags>(),

@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.tileset",
-  "version": 4,
+  "version": 5,
   "image": "assets/png-rgb8.png",
   "tileSize": [
     4,

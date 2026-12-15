@@ -336,6 +336,39 @@ fn a_shadow_caster_2d_stops_a_2d_light_behind_it_and_soft_shadows_blur_their_edg
 }
 
 #[test]
+fn a_shadow_caster_2d_s_opacity_lets_some_light_through_and_a_wider_light_blurs_its_shadow_wider() {
+    let Some(gpu) = gpu() else { return };
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64, y: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [10, 10]}), [0.0; 3], [0.0; 3]);
+    let wall = json!({"shape": "box", "size": [1, 2], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    let caster = object(&mut scene, "collider2d", wall, [0.0; 3], [0.0; 3]);
+    scene.add_component(caster, "shadowCaster2d").unwrap();
+    let light = |shadows: &str, size: f32| json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 8, "falloff": 0.2, "angle": 60, "softness": 0.3, "shadows": shadows, "size": size});
+    let lamp = object(&mut scene, "light2d", light("hard", 0.0), [-3.0, 0.0, 0.0], [0.0; 3]);
+    let shade = |scene: &Scene, x: f64, y: f64| {
+        let image = gpu.render(&extract(scene, camera, OPTIONS), 64, 64).unwrap();
+        let (px, py) = at(x, y);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    let (dark, lit) = (shade(&scene, 2.0, 0.0), shade(&scene, -3.0, 4.5));
+    scene.set_component(caster, "shadowCaster2d", json!({"opacity": 0.5})).unwrap();
+    let half = shade(&scene, 2.0, 0.0);
+    assert!(half > dark + 100 && half + 100 < lit, "half the light comes through: dark {dark}, half {half}, lit {lit}");
+    scene.set_component(caster, "shadowCaster2d", json!({"opacity": 1})).unwrap();
+
+    // Further inside the shadow's top edge (y = 2 at x = 2) than a light a tenth of its radius wide
+    // blurs, a light 2 units wide still reaches.
+    scene.set_component(lamp, "light2d", light("soft", 0.0)).unwrap();
+    let narrow = shade(&scene, 2.0, 1.4);
+    scene.set_component(lamp, "light2d", light("soft", 2.0)).unwrap();
+    let wide = shade(&scene, 2.0, 1.4);
+    assert!(wide > narrow + 30, "a wider light blurs the edge further in: narrow {narrow}, wide {wide}");
+    assert!(shade(&scene, 2.0, 0.0) + 200 < lit, "deep behind the box it is still dark");
+}
+
+#[test]
 fn a_shape_casts_a_shadow_from_the_sun_unless_shadows_are_off() {
     let Some(gpu) = gpu() else { return };
     let sun = |shadows: bool| ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": shadows}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);

@@ -40,6 +40,7 @@ pub mod player;
 pub mod prefab_cmds;
 pub mod profiler;
 pub mod project_cmds;
+mod save_games;
 pub mod saved;
 mod scene_cmds;
 pub mod sequence_cmds;
@@ -851,6 +852,7 @@ impl CommandRegistry {
         commands.extend(scene_cmds::commands());
         commands.extend(play::commands());
         commands.extend(play_lighting::commands());
+        commands.extend(save_games::commands());
         commands.extend(sound::commands());
         commands.extend(stream::commands());
         commands.extend(export::commands());

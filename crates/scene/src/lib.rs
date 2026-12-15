@@ -15,6 +15,7 @@ pub mod inspector;
 pub mod lighting;
 pub mod post;
 pub mod registry;
+pub mod save_game;
 pub mod spline;
 pub mod terrain;
 pub mod text;
@@ -527,6 +528,12 @@ impl Scene {
     /// parent go under `parent`, starting at `index` among its children (appended when `None`).
     /// Returns the new ids of those top objects. Components are checked as when loading a file.
     pub fn import(&mut self, objects: &[ObjectDoc], parent: Option<StableId>, index: Option<usize>) -> Result<Vec<StableId>, SceneError> {
+        self.import_as(objects, parent, index, &[])
+    }
+
+    /// [`Scene::import`], the objects taking the ids in `ids` in their order (a save game placing
+    /// again what it kept); an object past the list, or whose id is in the scene, takes a new one.
+    pub fn import_as(&mut self, objects: &[ObjectDoc], parent: Option<StableId>, index: Option<usize>, ids: &[StableId]) -> Result<Vec<StableId>, SceneError> {
         if let Some(parent) = parent
             && !self.contains(parent)
         {
@@ -537,7 +544,7 @@ impl Scene {
         }
         let mut new_ids: HashMap<StableId, StableId> = HashMap::new();
         let mut tops = Vec::new();
-        for object in objects {
+        for (at, object) in objects.iter().enumerate() {
             if new_ids.contains_key(&object.id) {
                 return Err(SceneError::Format(format!("object {} appears twice", object.id)));
             }
@@ -545,7 +552,10 @@ impl Scene {
                 None => parent,
                 Some(old) => Some(*new_ids.get(&old).ok_or_else(|| SceneError::Format(format!("object {} is listed before its parent {old}", object.id)))?),
             };
-            let id = StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?;
+            let id = match ids.get(at).filter(|id| !self.contains(**id)) {
+                Some(id) => *id,
+                None => StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?,
+            };
             let entity = self.insert_object(id, new_parent)?;
             for (name, value) in &object.components {
                 self.write_component(id, name, value.clone())?;

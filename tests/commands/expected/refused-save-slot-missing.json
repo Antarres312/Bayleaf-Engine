@@ -1,0 +1,16 @@
+{
+  "error": "Never Saved: there is no such save",
+  "failedStep": 2,
+  "results": [
+    {
+      "name": "m",
+      "path": "$out/m",
+      "scene": "$out/m/scenes/main.bscene"
+    },
+    {
+      "running": 0,
+      "runtime": "interpreted",
+      "scripts": 0
+    }
+  ]
+}

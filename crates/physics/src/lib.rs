@@ -615,6 +615,12 @@ impl Physics {
         self.backends_mut().any(|b| on!(b, w => w.jump(id, speed)))
     }
 
+    /// Lets a 2D character drop through the one-way colliders under it, for `seconds` (at most 5).
+    /// False when the object is not a 2D character.
+    pub fn drop_through(&mut self, id: StableId, seconds: f32) -> bool {
+        self.backends_mut().any(|b| on!(b, w => w.drop_through(id, seconds)))
+    }
+
     /// Moves a body to a world place at once and stops it. False when the object has no body.
     pub fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
         self.backends_mut().any(|b| on!(b, w => w.teleport(id, world)))

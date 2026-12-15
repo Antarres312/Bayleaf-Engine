@@ -155,6 +155,7 @@ scripts set each property's options in their panel.
 | `data_entry_text` | `(file_ptr, file_len, field_ptr, field_len, key_ptr: i32, key_len: i32, out: i32, cap: i32) -> i32` | as `data_text`, for the value under a key of a map field |
 | `character_walk` | `(handle: i32, x: f32, y: f32, z: f32) -> i32` | sets the object's Character walking velocity (world units per second) after the step; it keeps walking until changed. `1` when asked, `0` when this call already asked 64 times |
 | `character_jump` | `(handle: i32, speed: f32) -> i32` | makes the Character jump with an upward speed after the step, if it stands on something |
+| `character_drop_through` | `(handle: i32, seconds: f32) -> i32` | lets the Character 2D drop down through the one-way colliders and one-way tiles it stands on or meets, for `seconds` after the step (at most 5; once inside one it goes on through). As `character_walk` for the result. Rust: `Object::drop_through` |
 | `gravity` | `(out: i32) -> i32` | writes 3 `f32`: the gravity physics uses (the project's Physics setting), in world units per second squared; returns `1`, or `0` with zeros when no physics world runs (physics off, or neither physics module on). Rust: `gravity()` |
 | `character_grounded` | `(handle: i32) -> i32` | `1` while the Character stands on something (as the step began), else `0` |
 | `character_velocity` | `(handle: i32, out: i32) -> i32` | writes 3 `f32`: the velocity the Character carries from step to step (what jumps, gravity and pushes gave it, without its walking), as the step began; returns `1`, or `0` with zeros when the object is not a Character. Rust: `Object::character_velocity` |
@@ -213,6 +214,32 @@ language (or one of its family) when the project offers it, else the default lan
 | `language_at` | `(index: i32, out: i32, cap: i32) -> i32` | the project's language at `index` (0 up, in Project Settings' order), as `language_get` writes it; `-1` past the last. Rust: `languages` |
 | `language_set` | `(ptr: i32, len: i32) -> i32` | plays in that language from now on (game text and interfaces follow at once, and the game keeps the choice for its next plays); `1` when the project offers it (in any letter case), else `0` and nothing changes. A code over 35 bytes is a fault. Rust: `set_language` |
 
+### Save games
+
+A save slot keeps the state of the playing game under a name, in the project's
+`saves/slots/<name>.bsave` (an exported game's own folder, beside its saved values). An object with
+a **Saved Object** is kept: its components (all, or those it names; never its Saved Object or its
+scripts), its scripts' properties (all, or those it names; lists and maps are not kept), and how
+fast its body moves. A copy of a prefab placed while playing is kept, and placed again on a load
+with the ids it had, when its top object has a Saved Object that keeps placed copies; an object
+of the scene whose Saved Object says so stays removed once it is. The game's and players' values
+are kept too; saved values (`state_*` scope 2) are not, as they last between plays anyway.
+
+A slot name is 1 to 64 bytes of letters, digits, spaces, `-`, `_` and `.`, starting with a letter
+or digit and not ending in a space or `.`; names such as `CON` that a system keeps for itself are
+refused. Saves, loads and deletes happen after the step, in the order asked. Loading starts the
+slot's scene again (as it was when play started, if it is that scene), gives its objects the state
+kept, and then every script gets the message `gameLoaded` (value 0). The slots a script lists are
+those of the project as the step began, newest first; a slot saved or deleted in a step is listed
+from the next.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `save_slot` | `(name_ptr: i32, name_len: i32, label_ptr: i32, label_len: i32, flags: i32) -> i32` | asks to save the game to the slot after the step, over one of that name, with a label for a list of saves to show; flags bit 0 adds a small picture of the game (160 x 90). `1` when asked; `0` for a name that cannot be a slot's, a label with a control character, or after 64 asks in one call. A name over 64 bytes or a label over 256 is a fault. Rust: `save_game`, `save_game_with_picture` |
+| `load_slot` | `(ptr: i32, len: i32) -> i32` | asks to load the slot after the step; `1` when asked, `0` for a slot not listed (in any letter case). A name over 64 bytes is a fault. Rust: `load_game` |
+| `delete_slot` | `(ptr: i32, len: i32) -> i32` | asks to delete the slot after the step, as `load_slot` asks. Rust: `delete_save` |
+| `list_slots` | `(index: i32, field: i32, out: i32, cap: i32) -> i32` | with `index` below 0, the number of slots. Otherwise writes up to `cap` bytes of a field of the slot at `index` (newest first): `field` 0 its name, 1 its label, 2 when it was saved (RFC 3339 in UTC, `2026-12-15T10:30:00Z`), and returns its full length; `-1` past the last slot. Another field is a fault. Rust: `save_slots` |
+
 Besides number, whole, bool, vector, color, text and object, a property (and a field) may be of
 type `prefab`, `sound`, `material` or `data`: a path from the project folder of a file of that kind
 (`.bprefab`, a sound, `.bmaterial`, `.bdata`), or `""` for none. Scripts read it as text
@@ -235,7 +262,7 @@ step: `collision` and `collisionEnd` when colliders start and stop touching, `tr
 `triggerExit` when one of them is a trigger. The value is the other object's handle. In the Rust SDK the names are
 `contact::TRIGGER_ENTER` and the others, and `Object::from_message(value)` gives the other object. When the game ends (`game_end`, or
 the time limit of the scene's Game Rules), every object's scripts get `gameWon` or `gameLost` once,
-with the value 0.
+with the value 0. After a save game is loaded they get `gameLoaded` (Rust: `GAME_LOADED`).
 
 An Interface sends its object's scripts `pressed:<name>` when the player presses one of its buttons
 (value 0), and `changed:<name>` when a toggle, slider or text field changes (the new value; a text

@@ -1,0 +1,1 @@
+[{"cmd": "play.start"}, {"cmd": "save.slot.save", "params": {"name": "../../outside"}}]

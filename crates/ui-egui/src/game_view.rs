@@ -39,6 +39,8 @@ pub(crate) struct GameView {
     pub readout: crate::frame_readout::FrameReadout,
     /// The pointer as the game locked it: held while the view has the focus.
     pub pointer_lock: crate::pointer_lock::PointerLock,
+    /// The Saves section: the slot chosen, and the slots as last listed.
+    saves: crate::saves_section::Saves,
 }
 
 impl Default for GameView {
@@ -50,6 +52,7 @@ impl Default for GameView {
             size: None,
             readout: crate::frame_readout::FrameReadout::default(),
             pointer_lock: crate::pointer_lock::PointerLock::default(),
+            saves: crate::saves_section::Saves::default(),
         }
     }
 }
@@ -270,6 +273,8 @@ fn state_panel(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui) {
             let button = ui.add_enabled(any, egui::Button::new(tl("Clear Saved Values"))).on_hover_text(tl("Forget what the game saved in this project"));
             clear = button.clicked();
         });
+        ui.add_space(theme::SECTION_GAP);
+        crate::saves_section::show(&mut view.saves, editor, ui);
     });
     if clear && editor.dispatch("game.saved.clear", &Value::Null, None).is_some() {
         view.saved = None;

@@ -470,6 +470,11 @@
         "removable": true
       },
       {
+        "label": "Saved Object",
+        "name": "savedObject",
+        "removable": true
+      },
+      {
         "label": "Input Map",
         "name": "inputMap",
         "removable": true

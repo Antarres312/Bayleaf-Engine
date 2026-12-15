@@ -423,6 +423,50 @@ pub fn set_language(code: &str) -> bool {
     abi::language_set(code)
 }
 
+/// A save slot of the game, as [`save_slots`] lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveSlot {
+    pub name: String,
+    /// What the game said of it when it saved ([`save_game`]'s label).
+    pub label: String,
+    /// When it was saved, as RFC 3339 in UTC (`2026-12-15T10:30:00Z`).
+    pub saved_at: String,
+}
+
+/// The message every script gets once a save was loaded (value 0), after the objects took the
+/// state it kept.
+pub const GAME_LOADED: &str = "gameLoaded";
+
+/// Saves the game to the slot `name` after this step, with `label` to show in a list of saves:
+/// each object with a Saved Object keeps what it says (its components, its scripts' properties, a
+/// placed copy of a prefab), and the game's and players' values. A slot of that name is saved
+/// over. False, and nothing saved, for a name that cannot be a slot's (1 to 64 bytes of letters,
+/// digits, spaces, `-`, `_` and `.`, starting with a letter or digit) or a label over 256 bytes.
+pub fn save_game(name: &str, label: &str) -> bool {
+    abi::save_slot(name, label, false)
+}
+
+/// [`save_game`] with a small picture of the game as it is drawn, for a list of saves to show.
+pub fn save_game_with_picture(name: &str, label: &str) -> bool {
+    abi::save_slot(name, label, true)
+}
+
+/// Loads the slot `name` after this step: its scene starts again and its objects take the state
+/// it kept; then every script gets [`GAME_LOADED`]. False for a slot not listed as this step began.
+pub fn load_game(name: &str) -> bool {
+    abi::slot_ask(name, false)
+}
+
+/// Deletes the slot `name` after this step. False for a slot not listed as this step began.
+pub fn delete_save(name: &str) -> bool {
+    abi::slot_ask(name, true)
+}
+
+/// The game's save slots, newest first. A slot saved or deleted in this step shows from the next.
+pub fn save_slots() -> Vec<SaveSlot> {
+    abi::save_slots().into_iter().map(|[name, label, saved_at]| SaveSlot { name, label, saved_at }).collect()
+}
+
 /// An object kept from step to step, from [`Object::keep`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept(i32);
@@ -749,6 +793,12 @@ impl Object {
     /// Makes its character jump with an upward speed after this step, if it stands on something.
     pub fn jump(self, speed: f32) -> bool {
         abi::character_jump(self.0, speed)
+    }
+
+    /// Lets its 2D character drop down through the one-way colliders and tiles it stands on, for
+    /// `seconds` after this step (at most 5; a quarter of a second is usually enough).
+    pub fn drop_through(self, seconds: f32) -> bool {
+        abi::character_drop_through(self.0, seconds)
     }
 
     /// True while its character stands on something (as the step began).
