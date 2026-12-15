@@ -1382,6 +1382,9 @@ impl Editor {
         match self.registry.execute_merging(&mut self.session, id, params, merge_key) {
             Ok(result) => {
                 self.status = crate::i18n::tf("{command}: done", &[("command", label)]);
+                if id.starts_with("tileset.") || id == "asset.sequence.import" {
+                    self.tiles.forget();
+                }
                 if matches!(id, "scene.object.duplicate")
                     && let Some(copy) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
                 {
