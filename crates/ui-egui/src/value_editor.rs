@@ -32,15 +32,56 @@ const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
 const AXIS_LABEL_WIDTH: f32 = 14.0;
 
 /// Edits the fields of a component: one row per field, label column on the left.
-/// Text fields with a fixed set of allowed values (`options`) get a choice list.
-pub(crate) fn edit_fields(ui: &mut egui::Ui, value: &mut Value, salt: &str, options: &dyn Fn(&str) -> &'static [&'static str]) -> Outcome {
+/// Text fields with a fixed set of allowed values (`options`) get a choice list. With `keyed`,
+/// each field a keyframe animation can key gets a button that adds its track (while recording),
+/// and the field whose button was pressed is put there. With `link_scale` (a Transform), the
+/// `scale` field gets a toggle that keeps its proportions.
+pub(crate) fn edit_fields(
+    ui: &mut egui::Ui,
+    value: &mut Value,
+    salt: &str,
+    options: &dyn Fn(&str) -> &'static [&'static str],
+    mut keyed: Option<&mut Option<String>>,
+    mut link_scale: Option<&mut bool>,
+) -> Outcome {
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
         Value::Object(fields) => {
             for (key, field) in fields.iter_mut() {
-                outcome.merge(row(ui, t, &title_case(key), |ui, label, width| {
+                let title = title_case(key);
+                outcome.merge(row(ui, t, &title, |ui, label, width| {
+                    let mut width = width;
+                    let start = ui.cursor().min;
+                    if let Some(keyed) = keyed.as_deref_mut().filter(|_| crate::timeline_view::keyable(field)) {
+                        if key_button(ui, &title) {
+                            *keyed = Some(key.clone());
+                        }
+                        width = (width - 20.0).max(16.0);
+                    }
                     let choices = options(key);
+                    if key == "scale"
+                        && let Some(link) = link_scale.as_deref_mut()
+                    {
+                        let before = field.clone();
+                        // In the label column's room after "Scale", before any key button, so the
+                        // axes line up with the rows above; after the label when it has a line of
+                        // its own.
+                        let size = egui::vec2(LINK_WIDTH, ROW_HEIGHT - 4.0);
+                        let place = if start.x - ui.max_rect().min.x >= LABEL_WIDTH {
+                            Some(egui::Rect::from_min_size(egui::pos2(start.x - GAP / 2.0 - LINK_WIDTH, start.y + 2.0), size))
+                        } else {
+                            ui.ctx()
+                                .read_response(label)
+                                .map(|l| egui::Rect::from_min_size(egui::pos2(l.rect.right() + GAP / 2.0, l.rect.center().y - size.y / 2.0), size))
+                        };
+                        link_button(ui, link, place);
+                        let outcome = edit(ui, field, key.as_str(), label, width);
+                        if outcome.changed && *link {
+                            keep_proportions(&before, field);
+                        }
+                        return outcome;
+                    }
                     match field {
                         Value::String(current) if !choices.is_empty() => choose(ui, current, choices, key, label, width),
                         _ if is_color(key, field) => edit_color(ui, field, label, width),
@@ -55,6 +96,108 @@ pub(crate) fn edit_fields(ui: &mut egui::Ui, value: &mut Value, salt: &str, opti
         }
     });
     outcome
+}
+
+/// Width of the toggle that keeps Scale's proportions.
+const LINK_WIDTH: f32 = 18.0;
+
+/// The toggle beside Transform's Scale that keeps its proportions, at `place` or next in the row: two chain links, joined while on.
+/// Drawn, so it needs no glyph of the font; read as a toggle button with its state.
+fn link_button(ui: &mut egui::Ui, on: &mut bool, place: Option<egui::Rect>) {
+    let t = theme::tokens(ui);
+    let (rect, response) = match place {
+        Some(rect) => (rect, ui.interact(rect, ui.scope_id().with("keep proportions"), egui::Sense::click())),
+        None => ui.allocate_exact_size(egui::vec2(LINK_WIDTH, ROW_HEIGHT - 4.0), egui::Sense::click()),
+    };
+    let label = crate::i18n::tl("Keep Proportions");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *on, label));
+    if response.clicked() {
+        *on = !*on;
+    }
+    let hovered = response.hovered() || response.has_focus();
+    let color = if *on {
+        t.on_accent
+    } else if hovered {
+        t.text
+    } else {
+        t.text_muted
+    };
+    // A square behind the icon: the accent while on, the control's own colour while hovered.
+    let square = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), rect.width()));
+    if *on || hovered {
+        let fill = if *on { t.accent } else { t.control_hover };
+        ui.painter().rect_filled(square, theme::RADIUS, fill);
+    }
+    // A chain of two links on the diagonal: hooked into each other while on, pulled apart while off.
+    let c = square.center();
+    let along = egui::vec2(1.0, -1.0).normalized();
+    // Hooked: each reaches past the other's middle. Apart: shorter, with a gap between them.
+    let (apart, reach) = if *on { (2.8, 2.0) } else { (4.6, 1.3) };
+    let stroke = egui::Stroke::new(1.5, color);
+    for side in [-1.0, 1.0] {
+        let points = chain_link(c + along * apart * side, along, reach, 1.9);
+        ui.painter().add(egui::Shape::closed_line(points, stroke));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    }
+    let hint = if *on {
+        "Scale keeps its proportions: changing one axis changes the others by as much"
+    } else {
+        "Each axis of Scale is its own; turn on to keep the proportions"
+    };
+    response.on_hover_text(crate::i18n::tl(hint));
+}
+
+/// The outline of one chain link centred at `centre`, lying along `along` (unit length): two half
+/// circles of `radius` whose centres are `reach` from the middle, joined by straight sides.
+fn chain_link(centre: egui::Pos2, along: egui::Vec2, reach: f32, radius: f32) -> Vec<egui::Pos2> {
+    let angle = along.y.atan2(along.x);
+    let mut points = Vec::with_capacity(20);
+    for (end, start) in [(1.0, -std::f32::consts::FRAC_PI_2), (-1.0, std::f32::consts::FRAC_PI_2)] {
+        let middle = centre + along * reach * end;
+        for step in 0..=9 {
+            let a = angle + start + std::f32::consts::PI * step as f32 / 9.0;
+            points.push(middle + egui::vec2(a.cos(), a.sin()) * radius);
+        }
+    }
+    points
+}
+
+/// `after` (a list of numbers that was `before`, with one changed) with the others changed by the
+/// same factor. From zero, the others take the changed one's value.
+fn keep_proportions(before: &Value, after: &mut Value) {
+    let (Some(old), Some(new)) = (before.as_array(), after.as_array_mut()) else { return };
+    let numbers = |v: &[Value]| v.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>();
+    let (Some(old), Some(now)) = (numbers(old), numbers(new)) else { return };
+    let Some(changed) = (0..now.len().min(old.len())).find(|i| (now[*i] - old[*i]).abs() > f64::EPSILON) else { return };
+    let factor = if old[changed].abs() > f64::EPSILON { now[changed] / old[changed] } else { f64::NAN };
+    for (i, item) in new.iter_mut().enumerate().filter(|(i, _)| *i != changed) {
+        let value = if factor.is_finite() { old[i] * factor } else { now[changed] };
+        if let Some(n) = serde_json::Number::from_f64(value) {
+            *item = Value::Number(n);
+        }
+    }
+}
+
+/// A small diamond button: add this field's track to the keyframe animation being recorded and
+/// key its value at the playhead. Drawn, so it needs no glyph of the font.
+fn key_button(ui: &mut egui::Ui, field: &str) -> bool {
+    let t = theme::tokens(ui);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, ROW_HEIGHT - 4.0), egui::Sense::click());
+    let label = crate::i18n::tf("Add Track for {field}", &[("field", crate::i18n::tl(field))]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let c = rect.center();
+    let color = if response.hovered() || response.has_focus() { t.accent } else { t.text_muted };
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![egui::pos2(c.x, c.y - 5.0), egui::pos2(c.x + 5.0, c.y), egui::pos2(c.x, c.y + 5.0), egui::pos2(c.x - 5.0, c.y)],
+        color,
+        egui::Stroke::NONE,
+    ));
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    }
+    response.on_hover_text(label).clicked()
 }
 
 /// The least width a value gets beside its label; in a narrower panel it goes under the label.
@@ -271,9 +414,9 @@ fn edit_list(ui: &mut egui::Ui, items: &mut Vec<Value>, label: egui::Id, width: 
 
 fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str, label: egui::Id, width: f32) -> Outcome {
     let mut changed = false;
-    let response = craft_ui::ComboBox::from_id_salt(("choice", salt)).width(width).truncate().selected_text(title_case(current)).show_ui(ui, |ui| {
+    let response = craft_ui::ComboBox::from_id_salt(("choice", salt)).width(width).truncate().selected_text(choice_label(current)).show_ui(ui, |ui| {
         for choice in choices {
-            if ui.selectable_label(current == choice, title_case(choice)).clicked() && current != choice {
+            if ui.selectable_label(current == choice, choice_label(choice)).clicked() && current != choice {
                 *current = (*choice).to_owned();
                 changed = true;
             }
@@ -281,6 +424,11 @@ fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str,
     });
     response.response.labelled_by(label);
     Outcome { changed, ended: changed }
+}
+
+/// A choice as shown: a pair of axes in capitals (`xz` is XZ), other words title-cased.
+fn choice_label(choice: &str) -> String {
+    if (2..=3).contains(&choice.len()) && choice.chars().all(|c| matches!(c, 'x' | 'y' | 'z')) { choice.to_uppercase() } else { title_case(choice) }
 }
 
 /// A field named `color` or `…Color` with 3 or 4 numbers between 0 and 1 (linear RGB or RGBA).
@@ -327,7 +475,12 @@ fn number(x: f32) -> Value {
 }
 
 pub(crate) fn title_case(key: &str) -> String {
-    // camelCase keys become words: "directionalLight" -> "Directional Light".
+    // camelCase keys become words: "directionalLight" -> "Directional Light", "onGpu" -> "On GPU".
+    let words = title_words(key);
+    words.split(' ').map(|word| if word == "Gpu" { "GPU" } else { word }).collect::<Vec<_>>().join(" ")
+}
+
+fn title_words(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 4);
     for (i, c) in key.chars().enumerate() {
         if i == 0 {
@@ -715,7 +868,7 @@ fn property_field(
                     ui.spacing_mut().slider_width = (width - 64.0).max(40.0);
                     ui.add(egui::Slider::new(&mut whole, low..=high))
                 }
-                _ => ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(&mut whole).speed(0.1).range(low..=high)).wrap_drag(),
+                _ => ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut whole, |d| d.speed(0.1).range(low..=high))).wrap_drag(),
             }
             .labelled_by(label);
             *n = f64::from(whole);
@@ -824,8 +977,9 @@ fn file_choice(ui: &mut egui::Ui, ty: PropertyType, chosen: &mut String, files: 
     }
 }
 
-/// A drop-down of None and the files of `files` that `fits` takes, which also takes such a file
-/// dragged from the Project panel. Gives its response and the file picked, when it is another.
+/// A field that chooses None or one of the files of `files` that `fits` takes, searched in a popup
+/// (`crate::asset_picker`); it also takes such a file dragged from the Project panel. Gives its
+/// response and the file picked, when it is another.
 pub(crate) fn file_combo(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
@@ -834,27 +988,9 @@ pub(crate) fn file_combo(
     fits: impl Fn(&str) -> bool,
     width: f32,
 ) -> (egui::Response, Option<String>) {
-    let shown = if chosen.is_empty() { tl("None").to_owned() } else { chosen.to_owned() };
-    let mut picked = None;
-    let combo = egui::ComboBox::from_id_salt(salt).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
-        if ui.selectable_label(chosen.is_empty(), tl("None")).clicked() {
-            picked = Some(String::new());
-        }
-        let mut any = false;
-        for path in files.iter().filter(|p| fits(p)) {
-            any = true;
-            if ui.selectable_label(chosen == path, path).clicked() {
-                picked = Some(path.clone());
-            }
-        }
-        if !any {
-            ui.label(tl("No files of this kind in the project."));
-        }
-    });
-    if let Some(dropped) = file_drop(ui, &combo.response, &fits) {
-        picked = Some(dropped);
-    }
-    (combo.response, picked.filter(|path| path != chosen))
+    let files: Vec<String> = files.iter().filter(|p| fits(p)).cloned().collect();
+    let choice = crate::asset_picker::Choice { current: chosen, files: &files, none: Some("None"), no_files: "No files of this kind in the project." };
+    crate::asset_picker::pick(ui, salt, &choice, fits, width)
 }
 
 #[cfg(test)]
@@ -865,6 +1001,7 @@ mod tests {
     #[test]
     fn camel_case_keys_become_words() {
         assert_eq!(title_case("directionalLight"), "Directional Light");
+        assert_eq!(title_case("onGpu"), "On GPU");
         assert_eq!(title_case("fov"), "Fov");
     }
 

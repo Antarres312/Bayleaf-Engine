@@ -241,8 +241,15 @@ fn bytes_key(bytes: &[u8]) -> u64 {
 pub struct ScriptHost {
     /// What scripts see of the scene that changes only with its structure, kept from the last step.
     layout: Option<Arc<crate::Layout>>,
-    /// The tile sets of the scene's Tile Maps, by the path they give, so rays meet solid tiles.
-    tile_sets: Arc<crate::TileSets>,
+    /// The tile sets of the scene's Tile Maps and the models of Mesh and Convex Colliders, so
+    /// rays meet solid tiles and model shapes.
+    shape_files: Arc<crate::ShapeFiles>,
+    /// The project's layer names, by number.
+    layer_names: Arc<[String]>,
+    /// The scene's lighting, by the names in `LIGHTING_FIELDS`.
+    lighting: Arc<serde_json::Value>,
+    /// The gravity physics uses; zeros when no physics world runs.
+    gravity: [f32; 3],
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -264,12 +271,18 @@ pub struct ScriptHost {
     subscriptions: Vec<Subscription>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    carried: Arc<Velocities>,
+    navigation: Arc<crate::NavigationView>,
+    splines: Arc<crate::SplineView>,
     animation: Arc<crate::AnimationView>,
+    behaviour: Arc<crate::BehaviourView>,
     interface: Arc<crate::InterfaceValues>,
     input_maps: actions::SharedInput,
     state: SharedState,
     /// The project's data files, read when play started.
     data: SharedData,
+    /// The game's text and its language, set before scripts load.
+    text: crate::SharedText,
     /// A loaded script reads or sets component fields, so each step takes their values along.
     reads_fields: bool,
     /// Script properties set during the step, applied when it ends.
@@ -304,7 +317,10 @@ impl ScriptHost {
             engine,
             linker,
             layout: None,
-            tile_sets: Arc::default(),
+            shape_files: Arc::default(),
+            layer_names: Arc::from(default_layer_names()),
+            lighting: Arc::default(),
+            gravity: [0.0; 3],
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -317,11 +333,16 @@ impl ScriptHost {
             subscriptions: Vec::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            carried: Arc::new(Velocities::new()),
+            navigation: Arc::default(),
+            splines: Arc::default(),
             animation: Arc::new(crate::AnimationView::default()),
+            behaviour: Arc::new(crate::BehaviourView::default()),
             interface: Arc::new(crate::InterfaceValues::new()),
             input_maps: actions::SharedInput::default(),
             state: SharedState::default(),
             data: SharedData::default(),
+            text: crate::SharedText::default(),
             reads_fields: false,
             property_writes: Vec::new(),
             view: Arc::default(),
@@ -658,6 +679,7 @@ impl ScriptHost {
         state.state = Arc::clone(&self.state);
         state.input_maps = Arc::clone(&self.input_maps);
         state.data = Arc::clone(&self.data);
+        state.text = Arc::clone(&self.text);
         state.fuel = self.fuel;
         // The world view comes before each call (init, start, every step), so a script just loaded
         // keeps none: loading stays linear in the scene, not objects times scripts.
@@ -755,7 +777,11 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            carried: &self.carried,
+            navigation: &self.navigation,
+            splines: &self.splines,
             animation: &self.animation,
+            behaviour: &self.behaviour,
             interface: &self.interface,
             input_maps: &self.input_maps,
             state: &self.state,
@@ -899,7 +925,13 @@ impl ScriptHost {
                     }
                 }
             }
-            (values, _) => self.view = Arc::new(WorldView::of(scene, values, &mut self.layout, &self.tile_sets)),
+            (values, _) => {
+                let mut view = WorldView::of(scene, values, &mut self.layout, &self.shape_files);
+                view.layer_names = Arc::clone(&self.layer_names);
+                view.lighting = Arc::clone(&self.lighting);
+                view.gravity = self.gravity;
+                self.view = Arc::new(view);
+            }
         }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
@@ -970,7 +1002,11 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            carried: &self.carried,
+            navigation: &self.navigation,
+            splines: &self.splines,
             animation: &self.animation,
+            behaviour: &self.behaviour,
             interface: &self.interface,
             input_maps: &self.input_maps,
             state: &self.state,
@@ -1088,6 +1124,21 @@ impl ScriptHost {
         self.velocities = Arc::new(velocities);
     }
 
+    /// The characters' carried velocities (jumps, falls, pushes) scripts read in the next calls.
+    pub fn set_character_velocities(&mut self, carried: Velocities) {
+        self.carried = Arc::new(carried);
+    }
+
+    /// The agents' statuses and the paths scripts find, in the next calls.
+    pub fn set_navigation(&mut self, navigation: crate::NavigationView) {
+        self.navigation = Arc::new(navigation);
+    }
+
+    /// What scripts sample of the scene's Splines in the next step (`spline_sample`).
+    pub fn set_splines(&mut self, splines: crate::SplineView) {
+        self.splines = Arc::new(splines);
+    }
+
     /// The game and player state scripts share (empty at the start of play).
     pub fn state(&self) -> GameState {
         lock(&self.state).clone()
@@ -1146,6 +1197,11 @@ impl ScriptHost {
         self.animation = Arc::new(view);
     }
 
+    /// The behaviour trees' values, as scripts read them in the next calls.
+    pub fn set_behaviour(&mut self, view: crate::BehaviourView) {
+        self.behaviour = Arc::new(view);
+    }
+
     /// The characters standing on something, as scripts see them in the next calls.
     pub fn set_grounded(&mut self, grounded: impl IntoIterator<Item = StableId>) {
         self.grounded = Arc::new(grounded.into_iter().collect());
@@ -1157,12 +1213,55 @@ impl ScriptHost {
         self.data = Arc::new(data);
     }
 
+    /// The game's text and the language it starts in, as scripts read them (`text_get`,
+    /// `language_*`). Scripts loaded after this share it; play sets it once, before any loads.
+    pub fn set_game_text(&mut self, text: crate::SharedText) {
+        self.text = text;
+    }
+
+    /// The game's text and the language it plays in now.
+    pub fn game_text(&self) -> crate::SharedText {
+        Arc::clone(&self.text)
+    }
+
     /// The tile sets of the scene's Tile Maps, by the path each map gives: their solid tiles are
     /// what rays and swept balls meet of a Tile Map, as 2D physics meets them.
     pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
-        self.tile_sets = Arc::new(tile_sets);
+        Arc::make_mut(&mut self.shape_files).tile_sets = tile_sets;
         self.layout = None;
         self.view = Arc::default();
+    }
+
+    /// The shapes Mesh and Convex Colliders take from models, by `Collider::model_key`: what rays
+    /// meet of them, as 3D physics meets them. A collider whose model is not here is a box.
+    pub fn set_collider_models(&mut self, models: crate::ColliderModels) {
+        Arc::make_mut(&mut self.shape_files).models = models;
+        self.layout = None;
+        self.view = Arc::default();
+    }
+
+    /// The project's layer names, by number (empty for a layer without one), which scripts find
+    /// layers by.
+    pub fn set_layer_names(&mut self, names: Vec<String>) {
+        self.layer_names = Arc::from(names);
+        self.layout = None;
+        self.view = Arc::default();
+    }
+
+    /// The gravity physics uses, as scripts read it (`gravity`); zeros when no physics world runs.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        if self.gravity != gravity {
+            self.gravity = gravity;
+            Arc::make_mut(&mut self.view).gravity = gravity;
+        }
+    }
+
+    /// The scene's lighting as scripts read it this step, by the names in `LIGHTING_FIELDS`.
+    pub fn set_lighting(&mut self, lighting: serde_json::Value) {
+        if *self.lighting != lighting {
+            self.lighting = Arc::new(lighting);
+            Arc::make_mut(&mut self.view).lighting = Arc::clone(&self.lighting);
+        }
     }
 
     /// The interface elements as they show, as scripts read them in the next calls.
@@ -1235,7 +1334,11 @@ struct Shares<'a> {
     input: &'a Arc<Input>,
     velocities: &'a Arc<Velocities>,
     grounded: &'a Arc<HashSet<StableId>>,
+    carried: &'a Arc<Velocities>,
+    navigation: &'a Arc<crate::NavigationView>,
+    splines: &'a Arc<crate::SplineView>,
     animation: &'a Arc<crate::AnimationView>,
+    behaviour: &'a Arc<crate::BehaviourView>,
     interface: &'a Arc<crate::InterfaceValues>,
     input_maps: &'a actions::SharedInput,
     state: &'a SharedState,
@@ -1263,7 +1366,11 @@ impl Shares<'_> {
         share(&mut state.world, self.world);
         share(&mut state.velocities, self.velocities);
         share(&mut state.grounded, self.grounded);
+        share(&mut state.carried, self.carried);
+        share(&mut state.navigation, self.navigation);
+        share(&mut state.splines, self.splines);
         share(&mut state.animation, self.animation);
+        share(&mut state.behaviour, self.behaviour);
         share(&mut state.interface, self.interface);
         share(&mut state.input_maps, self.input_maps);
         share(&mut state.state, self.state);
@@ -1727,11 +1834,26 @@ fn read_text(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32, limit: usiz
 }
 
 /// Records a guest error so the trap message explains it, and returns the trap.
+/// Says once, in the console, that setting `component`'s `field` on `object` did nothing and why.
+fn nothing_done(state: &mut HostState, object: StableId, component: &str, field: &str, reason: String) {
+    if state.told.insert(format!("{}:{component}:{field}", object.as_u128())) {
+        state.logs.push(format!("Warning: setting {component} {field} did nothing: {reason}"));
+    }
+}
+
 /// Writes `bytes` into the guest's memory at `ptr`.
 fn write_guest(caller: &mut Caller<'_, HostState>, ptr: i32, bytes: &[u8], what: &str) -> Result<(), Error> {
     let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or_else(|| error("no memory"))?;
     let at = usize::try_from(ptr).map_err(|_| fault(caller, format!("{what}: negative pointer")))?;
     memory.write(&mut *caller, at, bytes).map_err(|_| fault(caller, format!("{what}: writing outside the script's memory")))
+}
+
+/// Writes as much of `text` as fits in `cap` bytes at `out`, and returns its whole length.
+fn write_text_out(caller: &mut Caller<'_, HostState>, out: i32, cap: i32, text: &str, what: &str) -> Result<i32, Error> {
+    let cap = usize::try_from(cap).map_err(|_| fault(caller, format!("{what}: the room must not be negative")))?;
+    let bytes = text.as_bytes();
+    write_guest(caller, out, &bytes[..bytes.len().min(cap)], what)?;
+    Ok(i32::try_from(bytes.len()).unwrap_or(i32::MAX))
 }
 
 fn fault(caller: &mut Caller<'_, HostState>, message: String) -> Error {
@@ -1775,6 +1897,29 @@ fn animation_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
     Ok(1)
 }
 
+/// Longest tree value name a script reads or sets.
+const MAX_TREE_NAME: usize = 256;
+
+/// The object `handle` names and the tree value name at `ptr`, for the `tree_*` host functions.
+fn tree_target(caller: &mut Caller<'_, HostState>, what: &str, handle: i32, ptr: i32, len: i32) -> Result<(StableId, String), Error> {
+    let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+        return Err(fault(caller, format!("{what}: there is no object with handle {handle}")));
+    };
+    let name = read_text(caller, ptr, len, MAX_TREE_NAME).map_err(|m| fault(caller, format!("{what}: {m}")))?;
+    Ok((object, name))
+}
+
+/// Records a behaviour tree change for `object`, done after the step.
+fn behaviour_request(caller: &mut Caller<'_, HostState>, object: StableId, request: crate::BehaviourRequest) -> i32 {
+    let state = caller.data_mut();
+    if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return 0;
+    }
+    let by = state.object;
+    state.requests.push(Request::Behaviour { by, object, request });
+    1
+}
+
 /// Longest text a script sets on an Interface element, as layouts allow.
 const MAX_INTERFACE_TEXT: usize = 4096;
 
@@ -1794,6 +1939,18 @@ fn interface_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
 }
 
 /// Records a physics request for the object with `handle`, applied after the step.
+/// The layer names a project without names of its own has: the built-in ones.
+fn default_layer_names() -> Vec<String> {
+    let mut names = vec![String::new(); usize::from(bayleaf_scene::components::LAYERS)];
+    for (name, built_in) in names.iter_mut().zip(bayleaf_scene::components::BUILT_IN_LAYERS) {
+        *name = built_in.to_owned();
+    }
+    names
+}
+
+/// Most corners `nav_path` writes in one call.
+const MAX_PATH_CORNERS: usize = 4096;
+
 fn physics_request(
     caller: &mut Caller<'_, HostState>,
     what: &str,
@@ -2190,7 +2347,30 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             write_guest(&mut caller, out, &bytes, "pointer")?;
             Ok(inside)
         })?;
+        linker.func_wrap("bayleaf", "wheel", |caller: Caller<'_, HostState>| -> f32 { caller.data().input.wheel })?;
+        linker.func_wrap("bayleaf", "gravity", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
+            let gravity = caller.data().world.gravity;
+            let bytes: Vec<u8> = gravity.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "gravity")?;
+            Ok(i32::from(gravity != [0.0; 3]))
+        })?;
         linker.func_wrap("bayleaf", "pointer_over_interface", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.over_interface) })?;
+        linker.func_wrap("bayleaf", "pointer_locked", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pointer_locked) })?;
+        linker.func_wrap("bayleaf", "pointer_lock", |mut caller: Caller<'_, HostState>, on: i32| -> i32 {
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return 0;
+            }
+            let by = state.object;
+            state.requests.push(Request::PointerLock { by, on: on != 0 });
+            1
+        })?;
+        linker.func_wrap("bayleaf", "pointer_motion", |mut caller: Caller<'_, HostState>, out: i32| -> Result<i32, Error> {
+            let (motion, locked) = (caller.data().input.motion_raw, caller.data().input.pointer_locked);
+            let bytes: Vec<u8> = motion.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "pointer_motion")?;
+            Ok(i32::from(locked))
+        })?;
         // Power for visual scripts, which WebAssembly has no instruction for.
         linker.func_wrap("bayleaf", "math_pow", |_: Caller<'_, HostState>, base: f32, exponent: f32| -> f32 { base.powf(exponent) })?;
         linker.func_wrap("bayleaf", "mouse_down", |caller: Caller<'_, HostState>, button: i32| -> i32 {
@@ -2232,6 +2412,11 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let state = caller.data();
             Ok(actions::lock(&state.input_maps).of(state.object).map_or(0.0, |maps| maps.value(&name, &state.input)))
         })?;
+        linker.func_wrap("bayleaf", "action_state", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 129).map_err(|m| fault(&mut caller, format!("action_state: {m}")))?;
+            let state = caller.data();
+            Ok(actions::lock(&state.input_maps).of(state.object).map_or(0, |maps| maps.state(&name)))
+        })?;
         linker.func_wrap("bayleaf", "input_map_set", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
             let name = read_text(&mut caller, ptr, len, 64).map_err(|m| fault(&mut caller, format!("input_map_set: {m}")))?;
             // 0 is the project's map; a handle an object with its own Input Map.
@@ -2250,11 +2435,83 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         linker.func_wrap("bayleaf", "character_jump", |mut caller: Caller<'_, HostState>, handle: i32, speed: f32| -> Result<i32, Error> {
             physics_request(&mut caller, "character_jump", handle, [speed, 0.0, 0.0], |by, object, v| Request::Jump { by, object, speed: v[0] })
         })?;
+        linker.func_wrap("bayleaf", "character_velocity", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("character_velocity: there is no object with handle {handle}")));
+            };
+            let found = caller.data().carried.get(&object).copied();
+            let bytes: Vec<u8> = found.unwrap_or([0.0; 3]).iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "character_velocity")?;
+            Ok(i32::from(found.is_some()))
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "character_set_velocity",
+            |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+                physics_request(&mut caller, "character_set_velocity", handle, [x, y, z], |by, object, velocity| Request::CharacterVelocity {
+                    by,
+                    object,
+                    velocity,
+                    add: false,
+                })
+            },
+        )?;
+        linker.func_wrap("bayleaf", "character_push", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "character_push", handle, [x, y, z], |by, object, velocity| Request::CharacterVelocity {
+                by,
+                object,
+                velocity,
+                add: true,
+            })
+        })?;
         linker.func_wrap("bayleaf", "character_grounded", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
             let Some((object, _)) = caller.data().world.object(handle) else {
                 return Err(fault(&mut caller, format!("character_grounded: there is no object with handle {handle}")));
             };
             Ok(i32::from(caller.data().grounded.contains(&object)))
+        })?;
+        linker.func_wrap("bayleaf", "nav_move_to", |mut caller: Caller<'_, HostState>, handle: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+            physics_request(&mut caller, "nav_move_to", handle, [x, y, z], |by, object, to| Request::MoveTo { by, object, to })
+        })?;
+        linker.func_wrap("bayleaf", "nav_stop", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            physics_request(&mut caller, "nav_stop", handle, [0.0; 3], |by, object, _| Request::StopMoving { by, object })
+        })?;
+        linker.func_wrap("bayleaf", "nav_status", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("nav_status: there is no object with handle {handle}")));
+            };
+            Ok(caller.data().navigation.status.get(&object).copied().unwrap_or(0))
+        })?;
+        linker.func_wrap("bayleaf", "nav_path", |mut caller: Caller<'_, HostState>, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 24, 24).map_err(|m| fault(&mut caller, format!("nav_path: {m}")))?;
+            let v: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+            let Ok(cap) = usize::try_from(cap) else { return Err(fault(&mut caller, "nav_path: give room for 0 or more corners".to_owned())) };
+            if !v.iter().all(|c| c.is_finite()) || cap > MAX_PATH_CORNERS {
+                return Err(fault(&mut caller, format!("nav_path: give finite points and room for 0 to {MAX_PATH_CORNERS} corners")));
+            }
+            let (from, to) = ([v[0], v[1], v[2]].map(f64::from), [v[3], v[4], v[5]].map(f64::from));
+            let found = caller.data().navigation.paths.as_ref().and_then(|find| find(from, to));
+            let Some(corners) = found else { return Ok(-1) };
+            let bytes: Vec<u8> = corners.iter().take(cap).flat_map(|p| p.map(|c| c as f32)).flat_map(f32::to_le_bytes).collect();
+            write_guest(&mut caller, out, &bytes, "nav_path")?;
+            Ok(i32::try_from(corners.len()).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "spline_sample", |mut caller: Caller<'_, HostState>, handle: i32, distance: f32, out: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("spline_sample: there is no object with handle {handle}")));
+            };
+            if !distance.is_finite() {
+                return Err(fault(&mut caller, "spline_sample: the distance must be a finite number".to_owned()));
+            }
+            let found = caller.data().splines.sample.as_ref().and_then(|sample| sample(object, f64::from(distance)));
+            let values: [f32; 10] = found.map_or([0.0; 10], |s| {
+                let [x, y, z] = s.position.map(|v| v as f32);
+                let ([dx, dy, dz], [ux, uy, uz]) = (s.direction, s.up);
+                [x, y, z, dx, dy, dz, ux, uy, uz, s.length as f32]
+            });
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "spline_sample")?;
+            Ok(i32::from(found.is_some()))
         })?;
         linker.func_wrap("bayleaf", "velocity_of", |mut caller: Caller<'_, HostState>, handle: i32, out: i32| -> Result<i32, Error> {
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
@@ -2314,6 +2571,126 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
             write_guest(&mut caller, out, &bytes, "sweep")?;
             Ok(handle)
+        })?;
+        linker.func_wrap("bayleaf", "overlap", |mut caller: Caller<'_, HostState>, kind: i32, layers: i32, at: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 36, 36).map_err(|m| fault(&mut caller, format!("overlap: {m}")))?;
+            let mut values = [0.0f32; 9];
+            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            let [cx, cy, cz, sx, sy, sz, rx, ry, rz] = values;
+            let area = match kind {
+                0 if sx > 0.0 => Some(crate::AreaKind::Ball(f64::from(sx))),
+                1 if sx > 0.0 && sy > 0.0 && sz > 0.0 => Some(crate::AreaKind::Box(DVec3::new(f64::from(sx), f64::from(sy), f64::from(sz)) * 0.5)),
+                2 if sx > 0.0 && sy > 0.0 => Some(crate::AreaKind::Capsule((f64::from(sy) * 0.5 - f64::from(sx)).max(0.0), f64::from(sx))),
+                _ => None,
+            };
+            let (Some(kind), true, Ok(cap)) = (area, values.iter().all(|v| v.is_finite()), usize::try_from(cap)) else {
+                return Err(fault(
+                    &mut caller,
+                    "overlap: give a kind of 0 (ball), 1 (box) or 2 (capsule), a finite centre, size and rotation, sizes above 0, and room for 0 or more objects".to_owned(),
+                ));
+            };
+            let place = bayleaf_scene::components::Transform { position: [cx, cy, cz].map(f64::from), rotation: [rx, ry, rz], scale: [1.0; 3] };
+            let area = crate::Area { kind, pose: place.matrix() };
+            let state = caller.data();
+            let found = state.world.overlap(&area, state.object, layers as u32);
+            let bytes: Vec<u8> = found.iter().take(cap).flat_map(|index| (*index as i32 + 1).to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "overlap")?;
+            Ok(i32::try_from(found.len()).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "raycast_all", |mut caller: Caller<'_, HostState>, at: i32, layers: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let bytes = read_guest(&mut caller, at, 32, 32).map_err(|m| fault(&mut caller, format!("raycast_all: {m}")))?;
+            let mut values = [0.0f32; 8];
+            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            let [ox, oy, oz, dx, dy, dz, radius, max] = values.map(f64::from);
+            let (origin, direction) = (DVec3::new(ox, oy, oz), DVec3::new(dx, dy, dz));
+            let fine = values.iter().all(|v| v.is_finite()) && direction.length_squared() >= 1e-12 && radius >= 0.0 && max >= 0.0;
+            let (true, Ok(cap)) = (fine, usize::try_from(cap)) else {
+                return Err(fault(
+                    &mut caller,
+                    "raycast_all: give a finite origin, a direction that is not zero, a radius and a distance of 0 or more, and room for 0 or more hits"
+                        .to_owned(),
+                ));
+            };
+            let state = caller.data();
+            let hits = state.world.hits(origin, direction.normalize(), radius, max, state.object, layers as u32);
+            let mut bytes = Vec::with_capacity(hits.len().min(cap) * 20);
+            for (index, distance, point) in hits.iter().take(cap) {
+                bytes.extend((*index as i32 + 1).to_le_bytes());
+                for v in [*distance as f32, point.x as f32, point.y as f32, point.z as f32] {
+                    bytes.extend(v.to_le_bytes());
+                }
+            }
+            write_guest(&mut caller, out, &bytes, "raycast_all")?;
+            Ok(i32::try_from(hits.len()).unwrap_or(i32::MAX))
+        })?;
+        linker.func_wrap("bayleaf", "layer_of", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some((_, index)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("layer_of: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().world.layer(index)))
+        })?;
+        linker.func_wrap("bayleaf", "layer_set", |mut caller: Caller<'_, HostState>, handle: i32, layer: i32| -> Result<i32, Error> {
+            let Some(layer) = u8::try_from(layer).ok().filter(|l| *l < bayleaf_scene::components::LAYERS) else {
+                return Err(fault(&mut caller, format!("layer_set: there is no layer {layer}; layers are 0 to 31")));
+            };
+            let Some((object, _)) = caller.data().world.object(handle) else {
+                return Err(fault(&mut caller, format!("layer_set: there is no object with handle {handle}")));
+            };
+            let state = caller.data_mut();
+            if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SetLayer { by, object, layer });
+            Ok(1)
+        })?;
+        linker.func_wrap("bayleaf", "layer_named", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("layer_named: {m}")))?;
+            Ok(caller.data().world.layer_named(&name).map_or(-1, i32::from))
+        })?;
+        linker.func_wrap("bayleaf", "layer_name", |mut caller: Caller<'_, HostState>, layer: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let name = usize::try_from(layer).ok().and_then(|l| caller.data().world.layer_names.get(l).cloned()).unwrap_or_default();
+            write_text(&mut caller, Some(EventArg::Text(name)), out, cap, "layer_name")
+        })?;
+        linker.func_wrap("bayleaf", "layer_mask", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let names = read_text(&mut caller, ptr, len, 4096).map_err(|m| fault(&mut caller, format!("layer_mask: {m}")))?;
+            let mut mask = 0u32;
+            for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                match caller.data().world.layer_named(name) {
+                    Some(layer) => mask |= 1 << layer,
+                    None => return Err(fault(&mut caller, format!("layer_mask: the project has no layer named {name:?}"))),
+                }
+            }
+            Ok(if names.trim().is_empty() { -1 } else { mask as i32 })
+        })?;
+        linker.func_wrap("bayleaf", "lighting_get", |mut caller: Caller<'_, HostState>, f_ptr: i32, f_len: i32, out: i32| -> Result<i32, Error> {
+            let field = read_text(&mut caller, f_ptr, f_len, 256).map_err(|m| fault(&mut caller, format!("lighting_get: {m}")))?;
+            let numbers = crate::LIGHTING_FIELDS.contains(&field.as_str()).then(|| caller.data().world.lighting.get(&field).and_then(field_numbers)).flatten();
+            let bytes: Vec<u8> = numbers.unwrap_or([0.0; 3]).iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "lighting_get")?;
+            Ok(i32::from(numbers.is_some()))
+        })?;
+        linker.func_wrap("bayleaf", "lighting_set", |mut caller: Caller<'_, HostState>, f_ptr: i32, f_len: i32, ptr: i32| -> Result<i32, Error> {
+            let field = read_text(&mut caller, f_ptr, f_len, 256).map_err(|m| fault(&mut caller, format!("lighting_set: {m}")))?;
+            let bytes = read_guest(&mut caller, ptr, 12, 12).map_err(|m| fault(&mut caller, format!("lighting_set: {m}")))?;
+            let mut value = [0.0f32; 3];
+            for (slot, chunk) in value.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *slot = f32::from_le_bytes(*chunk);
+            }
+            if !value.iter().all(|v| v.is_finite()) {
+                return Err(fault(&mut caller, "lighting_set: give finite numbers".to_owned()));
+            }
+            let state = caller.data_mut();
+            if !crate::LIGHTING_FIELDS.contains(&field.as_str()) || state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                return Ok(0);
+            }
+            let by = state.object;
+            state.requests.push(Request::SetLighting { by, field, value });
+            Ok(1)
         })?;
         linker.func_wrap("bayleaf", "pad_connected", |caller: Caller<'_, HostState>| -> i32 { i32::from(caller.data().input.pad.is_some()) })?;
         linker.func_wrap("bayleaf", "pad_axis", |caller: Caller<'_, HostState>, index: i32| -> f32 {
@@ -2390,6 +2767,7 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 }
                 let world = Arc::clone(&caller.data().world);
                 let Some((object, index)) = world.object(handle) else { return Ok(0) };
+                let who = world.get(handle).map(|(_, name)| name.clone()).unwrap_or_default();
                 let Some(name) = readable_component(&component) else {
                     // A script on the object, by its name: set one of its properties after the step.
                     let key = kind_key(&component);
@@ -2400,23 +2778,32 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                         })
                     });
                     let state = caller.data_mut();
-                    if !declares || state.property_writes.len() >= MAX_REQUESTS_PER_CALL {
+                    if !declares {
+                        nothing_done(state, object, &component, &field, format!("{who} has no script {component} with a number property {field}"));
+                        return Ok(0);
+                    }
+                    if state.property_writes.len() >= MAX_REQUESTS_PER_CALL {
                         return Ok(0);
                     }
                     state.property_writes.push(PropertyWrite { object, key, name: field, value: [x, y, z] });
                     return Ok(1);
                 };
-                if !visual::COMPONENTS.iter().any(|c| c.name == name && c.settable()) {
+                let Some(def) = visual::COMPONENTS.iter().find(|c| c.name == name) else { return Ok(0) };
+                if !def.settable() {
+                    let label = def.label;
+                    nothing_done(caller.data_mut(), object, name, &field, format!("{label} is read only while playing: physics reads it when play starts"));
                     return Ok(0);
                 }
-                let settable = world
-                    .fields
-                    .get(index)
-                    .and_then(|fields| fields.iter().find(|(n, _)| *n == name))
-                    .and_then(|(_, v)| v.get(&field))
-                    .is_some_and(|v| field_numbers(v).is_some());
+                let fields = world.fields.get(index).and_then(|fields| fields.iter().find(|(n, _)| *n == name));
+                let settable = fields.and_then(|(_, v)| v.get(&field)).is_some_and(|v| field_numbers(v).is_some());
                 let state = caller.data_mut();
-                if !settable || state.requests.len() >= MAX_REQUESTS_PER_CALL {
+                if !settable {
+                    let label = def.label;
+                    let reason = if fields.is_none() { format!("{who} has no {label}") } else { format!("{label} has no number field {field}") };
+                    nothing_done(state, object, name, &field, reason);
+                    return Ok(0);
+                }
+                if state.requests.len() >= MAX_REQUESTS_PER_CALL {
                     return Ok(0);
                 }
                 let by = state.object;
@@ -2523,6 +2910,17 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 animation_request(&mut caller, "animation_number", handle, crate::AnimationAction::Number { name, value })
             },
         )?;
+        linker.func_wrap("bayleaf", "morph_set", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, weight: f32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("morph_set: {m}")))?;
+            if !weight.is_finite() || weight.abs() > 100.0 {
+                return Err(fault(&mut caller, "morph_set: the weight must be a number from -100 to 100".to_owned()));
+            }
+            animation_request(&mut caller, "morph_set", handle, crate::AnimationAction::Morph { name, weight: Some(weight) })
+        })?;
+        linker.func_wrap("bayleaf", "morph_clear", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let name = read_text(&mut caller, ptr, len, MAX_ANIMATION_NAME).map_err(|m| fault(&mut caller, format!("morph_clear: {m}")))?;
+            animation_request(&mut caller, "morph_clear", handle, crate::AnimationAction::Morph { name, weight: None })
+        })?;
         linker.func_wrap(
             "bayleaf",
             "animation_flag",
@@ -2564,6 +2962,75 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(result)
             },
         )?;
+        linker.func_wrap("bayleaf", "tree_number", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<f64, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_number", handle, ptr, len)?;
+            Ok(match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::Number(n)) => n,
+                _ => 0.0,
+            })
+        })?;
+        linker.func_wrap("bayleaf", "tree_vector", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, out: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_vector", handle, ptr, len)?;
+            let (values, found) = match caller.data().behaviour.value(object, &name) {
+                Some(crate::TreeValue::Vector(v)) => (v, 1),
+                _ => ([0.0; 3], 0),
+            };
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            write_guest(&mut caller, out, &bytes, "tree_vector")?;
+            Ok(found)
+        })?;
+        linker.func_wrap("bayleaf", "tree_object", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+            let (object, name) = tree_target(&mut caller, "tree_object", handle, ptr, len)?;
+            let state = caller.data();
+            Ok(match state.behaviour.value(object, &name) {
+                Some(crate::TreeValue::Object(Some(id))) => state.world.handle_of(id),
+                _ => 0,
+            })
+        })?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_number",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, value: f64| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_number", handle, ptr, len)?;
+                if !value.is_finite() {
+                    return Err(fault(&mut caller, "tree_set_number: the value must be a finite number".to_owned()));
+                }
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Number(value) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_vector",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, x: f32, y: f32, z: f32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_vector", handle, ptr, len)?;
+                if ![x, y, z].iter().all(|v| v.is_finite()) {
+                    return Err(fault(&mut caller, "tree_set_vector: the vector must be finite".to_owned()));
+                }
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Vector([x, y, z]) }))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "tree_set_object",
+            |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32, target: i32| -> Result<i32, Error> {
+                let (object, name) = tree_target(&mut caller, "tree_set_object", handle, ptr, len)?;
+                let value = if target == 0 {
+                    None
+                } else {
+                    let Some(id) = caller.data().world.get(target).map(|(id, _)| id) else {
+                        return Err(fault(&mut caller, format!("tree_set_object: there is no object with handle {target}")));
+                    };
+                    Some(id)
+                };
+                Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Set { name, value: crate::TreeValue::Object(value) }))
+            },
+        )?;
+        linker.func_wrap("bayleaf", "tree_finish", |mut caller: Caller<'_, HostState>, handle: i32, succeeded: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("tree_finish: there is no object with handle {handle}")));
+            };
+            Ok(behaviour_request(&mut caller, object, crate::BehaviourRequest::Finish { succeeded: succeeded != 0 }))
+        })?;
         linker.func_wrap(
             "bayleaf",
             "ui_set_text",
@@ -2582,6 +3049,24 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 interface_request(&mut caller, "ui_set_value", handle, (name_ptr, name_len), crate::InterfaceChange::Value(value))
             },
         )?;
+        linker.func_wrap("bayleaf", "text_get", |mut caller: Caller<'_, HostState>, key_ptr: i32, key_len: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let key = read_text(&mut caller, key_ptr, key_len, bayleaf_scene::text::MAX_KEY).map_err(|m| fault(&mut caller, format!("text_get: {m}")))?;
+            let text = caller.data().text.text(&key);
+            write_text_out(&mut caller, out, cap, &text, "text_get")
+        })?;
+        linker.func_wrap("bayleaf", "language_get", |mut caller: Caller<'_, HostState>, out: i32, cap: i32| -> Result<i32, Error> {
+            let language = caller.data().text.language();
+            write_text_out(&mut caller, out, cap, &language, "language_get")
+        })?;
+        linker.func_wrap("bayleaf", "language_at", |mut caller: Caller<'_, HostState>, index: i32, out: i32, cap: i32| -> Result<i32, Error> {
+            let language = usize::try_from(index).ok().and_then(|i| caller.data().text.texts().languages.get(i).cloned());
+            let Some(language) = language else { return Ok(-1) };
+            write_text_out(&mut caller, out, cap, &language, "language_at")
+        })?;
+        linker.func_wrap("bayleaf", "language_set", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
+            let code = read_text(&mut caller, ptr, len, bayleaf_scene::text::MAX_LANGUAGE).map_err(|m| fault(&mut caller, format!("language_set: {m}")))?;
+            Ok(i32::from(caller.data().text.set_language(&code)))
+        })?;
         linker.func_wrap("bayleaf", "ui_value", |mut caller: Caller<'_, HostState>, handle: i32, name_ptr: i32, name_len: i32| -> Result<f64, Error> {
             let name = read_text(&mut caller, name_ptr, name_len, 64).map_err(|m| fault(&mut caller, format!("ui_value: {m}")))?;
             let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

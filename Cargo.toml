@@ -6,7 +6,7 @@ members = ["crates/*", "apps/*", "xtask", "bench", "bench/physics"]
 exclude = ["scripts", "bench/scripts", "bench/runtime/rust", "bench/runtime/wasm-host"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -20,16 +20,20 @@ bayleaf-physics = { path = "crates/physics", default-features = false }
 bayleaf-audio = { path = "crates/audio" }
 bayleaf-gameplay = { path = "crates/gameplay" }
 bayleaf-graph = { path = "crates/graph" }
+bayleaf-spline = { path = "crates/spline" }
 bayleaf-interface = { path = "crates/interface" }
 bayleaf-assets = { path = "crates/assets" }
 bayleaf-render = { path = "crates/render" }
 bayleaf-render3d = { path = "crates/render3d" }
 bayleaf-render2d = { path = "crates/render2d" }
 bayleaf-animation = { path = "crates/animation" }
+bayleaf-behaviour = { path = "crates/behaviour" }
 bayleaf-script = { path = "crates/script" }
 bayleaf-script-sdk = { path = "crates/script-sdk" }
 bayleaf-particles = { path = "crates/particles" }
 bayleaf-streaming = { path = "crates/streaming" }
+bayleaf-navigation = { path = "crates/navigation" }
+bayleaf-terrain = { path = "crates/terrain" }
 bayleaf-engine = { path = "crates/engine" }
 bayleaf-ui-egui = { path = "crates/ui-egui" }
 bayleaf-automation = { path = "crates/automation" }
@@ -51,7 +55,7 @@ craft-flow = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a200
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
 craft-audio-dsp = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
-craft-mesh = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1", default-features = false, features = ["obj"] }
+craft-mesh = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1", default-features = false, features = ["obj", "fbx"] }
 craft-exr = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1", features = ["decode"] }
 craft-dds = { git = "https://github.com/storytold/craft-libs", rev = "c60e7a20063313b80a994075adb4f797b24ab4f1" }
 # Sound output on Windows, macOS and Linux (Apache-2.0).
@@ -63,8 +67,12 @@ egui_kittest = "0.37"
 toml = "0.9"
 # Edits a project's script workspace manifest, keeping its formatting and comments.
 toml_edit = "0.25"
+# Compresses each file of an exported game's packs on its own (deflate); already in the tree through png.
+miniz_oxide = "0.8"
 # Moves deleted project files to the system's Recycle Bin, so they can be restored.
 trash = "5"
+# The system's language, which a game starts in when the player chose none.
+sys-locale = "0.3"
 getrandom = "0.3"
 # Instant and SystemTime that work in a browser too (std's panic there); std's own elsewhere.
 web-time = "1"
@@ -77,6 +85,8 @@ wat = "1"
 wgpu = "30"
 egui-wgpu = { version = "0.37", default-features = false }
 bytemuck = { version = "1", features = ["derive"] }
+# Half-precision floats, for images that keep light brighter than 1 on the GPU.
+half = "2"
 pollster = "1"
 png = "0.18"
 # Rigid-body physics (Apache-2.0).
@@ -84,6 +94,8 @@ rapier3d = "0.36"
 rapier3d-f64 = "0.36"
 rapier2d = "0.36"
 rapier2d-f64 = "0.36"
+# Convex hulls of models for colliders; the geometry library under Rapier (Apache-2.0).
+parry3d = "0.31"
 # Work-stealing thread pool for the ECS's `parallel` feature (MIT OR Apache-2.0).
 rayon = "1"
 # Gamepads (MIT OR Apache-2.0).
@@ -100,7 +112,7 @@ log = "0.4"
 zune-jpeg = "0.5"
 zune-core = "0.5"
 # glTF 2.0 models (MIT OR Apache-2.0). Only the reader: images and text-embedded buffers are not used.
-gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_lights_punctual", "extras"] }
 rfd = "0.17"
 
 [workspace.lints.rust]

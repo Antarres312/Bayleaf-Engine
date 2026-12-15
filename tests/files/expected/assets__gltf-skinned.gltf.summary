@@ -14,8 +14,7 @@ v 5 0.5000 2.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000
 parts 1
 part 0 12 none
 material none
-warnings 2
-warning Bend: shape blending (morph targets) is left out
+warnings 1
 warning Animation 2: a channel with keys out of order or unmatched is left out
 skeleton nodes 3 bindings 2 animations 2
 node 0 Strip parent - t 0.0000 0.0000 0.0000 r 0.0000 0.0000 0.0000 1.0000 s 1.0000 1.0000 1.0000

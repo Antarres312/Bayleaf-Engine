@@ -116,7 +116,41 @@ impl SceneComponent for Tags {
     const REMOVABLE: bool = true;
 }
 
-/// Built-in mesh shapes, all one unit across and centred on the origin.
+/// How many layers a project has.
+pub const LAYERS: u8 = 32;
+
+/// The layers every project has, by number: what objects are on by default, the player's, and
+/// triggers'.
+pub const BUILT_IN_LAYERS: [&str; 3] = ["Default", "Player", "Triggers"];
+
+/// The layer an object is on, 0 to 31: physics meets only the layers the project says it meets,
+/// and queries look on the layers they are given. An object without one is on layer 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Layer(pub u8);
+
+impl Layer {
+    /// The layer of the object `id`: 0 without a Layer.
+    pub fn of(scene: &crate::Scene, id: bayleaf_core::StableId) -> u8 {
+        scene.get::<Layer>(id).map_or(0, |l| l.0)
+    }
+}
+
+impl SceneComponent for Layer {
+    const NAME: &'static str = "layer";
+    const LABEL: &'static str = "Layer";
+    const REMOVABLE: bool = true;
+    /// The Inspector shows it under the name.
+    const LISTED: bool = false;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.0 < LAYERS { Ok(()) } else { Err(format!("a layer is 0 to {}", LAYERS - 1)) }
+    }
+}
+
+/// The basic shapes, all one unit across and centred on the origin. A project holds each as a
+/// model file in its `shapes` folder ([`Shape::model`]), which a Mesh names like any other model;
+/// the engine also makes each in code, for where that file is not there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
@@ -129,16 +163,47 @@ pub enum Shape {
     Quad,
 }
 
+/// The folder of a project the shapes' model files are in.
+pub const SHAPES_FOLDER: &str = "shapes";
+
 impl Shape {
     pub const ALL: [Shape; 4] = [Shape::Cube, Shape::Sphere, Shape::Plane, Shape::Quad];
-    const NAMES: &'static [&'static str] = &["cube", "sphere", "plane", "quad"];
+    pub(crate) const NAMES: &'static [&'static str] = &["cube", "sphere", "plane", "quad"];
+
+    /// Its name as its file is called: `Cube`, `Sphere`, `Plane` or `Quad`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Shape::Cube => "Cube",
+            Shape::Sphere => "Sphere",
+            Shape::Plane => "Plane",
+            Shape::Quad => "Quad",
+        }
+    }
+
+    /// Its model file in a project, as a Mesh names it: `shapes/Cube.glb`.
+    pub fn model(self) -> String {
+        format!("{SHAPES_FOLDER}/{}.glb", self.label())
+    }
+
+    /// The shape whose file a model path names (`shapes/Cube.glb`; letter case and `\` for `/`
+    /// aside), else `None`.
+    pub fn of_model(path: &str) -> Option<Shape> {
+        let path = path.replace('\\', "/");
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        Shape::ALL.into_iter().find(|shape| path.eq_ignore_ascii_case(&shape.model()))
+    }
+
+    /// The shape a name as scene files wrote it (`cube`, `sphere`, `plane`, `quad`) gives.
+    pub fn named(name: &str) -> Option<Shape> {
+        Shape::NAMES.iter().position(|n| *n == name).and_then(|i| Shape::ALL.get(i).copied())
+    }
 }
 
 /// How light falls across a mesh's triangles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Shading {
-    /// As the model or shape was made: its own normals.
+    /// As the model was made: its own normals.
     #[default]
     AsMade,
     /// Rounded: where triangles meet at a corner, they share one normal, so light passes smoothly
@@ -152,11 +217,10 @@ impl Shading {
     const NAMES: &'static [&'static str] = &["asMade", "smooth", "flat"];
 }
 
-/// A lit shape with a simple physically based material.
+/// A lit model with a simple physically based material.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mesh {
-    pub shape: Shape,
     /// Linear RGBA, each 0 to 1. Alpha below 1 draws the mesh as transparent.
     pub color: [f32; 4],
     /// 0 for dielectrics such as plastic or wood, 1 for bare metal.
@@ -167,25 +231,52 @@ pub struct Mesh {
     /// and roughness above. With a material, its Object Color node reads `color`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material: String,
-    /// A glTF 2.0 model (`.glb`, or `.gltf` with its buffers beside it), relative to the project
-    /// folder; drawn instead of `shape`.
+    /// The model it draws: glTF 2.0 (`.glb`, or `.gltf` with its buffers beside it), OBJ or FBX,
+    /// relative to the project folder. The basic shapes are models too, in the project's `shapes`
+    /// folder ([`Shape::model`]); where that file is not there, the engine's own copy of the shape
+    /// stands in. Empty, or a model that cannot be read, draws a cube.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// With `model`: the one node of it this mesh draws, by its name in the file (a model placed as
+    /// objects, one per node); empty draws the whole model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
     /// Smooth or flat light across the triangles, or the model's own normals.
     #[serde(default)]
     pub shading: Shading,
+    /// With `model`: weights of its morph targets by name, which hold them there over what its
+    /// animations and the file give (0 leaves a morph's vertices as made, 1 moves them all the way).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub morphs: std::collections::BTreeMap<String, f32>,
+    /// Never moves: drawn merged with the other still shapes near it that look the same, in one
+    /// call. Moving it still works, but makes their merged mesh again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
+
+impl Mesh {
+    /// The basic shape the engine draws itself where the model cannot be read (a shape's file the
+    /// project lacks, for one): the shape whose file the model is, else a cube.
+    pub fn stand_in(&self) -> Shape {
+        Shape::of_model(&self.model).unwrap_or_default()
+    }
+}
+
+/// Most morph weights a Mesh holds.
+pub const MAX_MORPH_WEIGHTS: usize = 256;
 
 impl Default for Mesh {
     fn default() -> Self {
         Self {
-            shape: Shape::Cube,
             color: [0.8, 0.8, 0.8, 1.0],
             metallic: 0.0,
             roughness: 0.5,
             material: String::new(),
-            model: String::new(),
+            model: Shape::Cube.model(),
+            node: String::new(),
             shading: Shading::AsMade,
+            morphs: std::collections::BTreeMap::new(),
+            still: false,
         }
     }
 }
@@ -201,12 +292,20 @@ impl SceneComponent for Mesh {
         unit_range("metallic", &[self.metallic])?;
         unit_range("roughness", &[self.roughness])?;
         file_field("material", &self.material, &["bmaterial"])?;
-        file_field("model", &self.model, &["glb", "gltf", "obj"])
+        file_field("model", &self.model, MODEL_FILES)?;
+        if self.node.chars().count() > MAX_NODE_NAME {
+            return Err(format!("node is a name of at most {MAX_NODE_NAME} characters"));
+        }
+        if self.morphs.len() > MAX_MORPH_WEIGHTS
+            || self.morphs.iter().any(|(name, w)| name.is_empty() || name.chars().count() > MAX_NODE_NAME || !w.is_finite() || w.abs() > 100.0)
+        {
+            return Err(format!("morphs are at most {MAX_MORPH_WEIGHTS} names of at most {MAX_NODE_NAME} characters, each with a weight from -100 to 100"));
+        }
+        Ok(())
     }
 
     fn options(field: &str) -> &'static [&'static str] {
         match field {
-            "shape" => Shape::NAMES,
             "shading" => Shading::NAMES,
             _ => &[],
         }
@@ -445,6 +544,12 @@ impl SceneComponent for SpotLight {
 }
 
 /// An optional file path field: empty, or at most 512 characters ending in one of `extensions`.
+/// The model files a Mesh or a Collider may name, by extension.
+pub const MODEL_FILES: &[&str] = &["glb", "gltf", "obj", "fbx"];
+
+/// Longest name of a model's node a mesh draws (`mesh.node`).
+pub const MAX_NODE_NAME: usize = 256;
+
 pub(crate) fn file_field(name: &str, value: &str, extensions: &[&str]) -> Result<(), String> {
     if value.is_empty() || (value.len() <= 512 && extensions.iter().any(|e| value.to_ascii_lowercase().ends_with(&format!(".{e}")))) {
         Ok(())
@@ -473,6 +578,10 @@ pub struct Sprite {
     /// A PNG image, relative to the project folder (or the scene's folder outside a project).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// A normal map for the image (PNG or JPEG, relative like `image`): which way each pixel's
+    /// surface faces, so point and spot 2D lights light the side turned toward them. Empty: flat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub normal: String,
     /// Sprites draw layer by layer, lowest first, whatever their distance from the camera.
     #[serde(default)]
     pub layer: i32,
@@ -482,6 +591,100 @@ pub struct Sprite {
     /// Drawn over the 3D scene instead of in it: no 3D object hides it.
     #[serde(default)]
     pub overlay: bool,
+    /// Cut in nine (version 57): its image's corners keep their size, its edges and middle
+    /// stretch or repeat to fill it, as for frames and panels.
+    #[serde(default)]
+    pub slices: Slices,
+    /// The part of the image it shows (version 57), in the image's pixels from its top left; a
+    /// width or height of 0 shows all of it. An exported game's sheets of packed images set it.
+    #[serde(default)]
+    pub region: Region,
+    /// A material graph (`.bmaterial`, version 60) that works out the sprite's colour in place of
+    /// its colour times its image; its Object Color node reads those. Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material: String,
+}
+
+/// A rectangle of an image, in its pixels from its top left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Farthest a sprite's region reaches, in image pixels.
+pub const MAX_REGION: f32 = 65_536.0;
+
+impl Region {
+    /// Whether it is a part of the image rather than all of it.
+    pub fn is_part(&self) -> bool {
+        self.width > 0.0 && self.height > 0.0
+    }
+
+    /// The part of an image `width` by `height` pixels it shows, in texture coordinates: offset x
+    /// and y, then width and height. All of it when it is not a part.
+    pub fn uv_rect(&self, width: u32, height: u32) -> [f32; 4] {
+        if !self.is_part() || width == 0 || height == 0 {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let (w, h) = (width as f32, height as f32);
+        [self.x / w, self.y / h, self.width / w, self.height / h]
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite() && (0.0..=MAX_REGION).contains(v)) {
+            Ok(())
+        } else {
+            Err(format!("region values must be between 0 and {MAX_REGION} pixels"))
+        }
+    }
+}
+
+/// How a sprite's image is cut in nine: borders of the image that keep their size at each side,
+/// and between them edges and a middle that stretch or repeat. Borders that would not fit shrink
+/// alike.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Slices {
+    /// The borders, in pixels of the image (of the part a sheet's frame shows); all 0: not cut.
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    /// How many of the image's pixels make one scene unit in the borders.
+    pub pixels_per_unit: f32,
+    /// The edges and middle repeat at their own size instead of stretching.
+    pub tile: bool,
+}
+
+/// Widest border of a sprite's cut, in image pixels.
+pub const MAX_SLICE: f32 = 16_384.0;
+
+impl Default for Slices {
+    fn default() -> Self {
+        Self { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, pixels_per_unit: 100.0, tile: false }
+    }
+}
+
+impl Slices {
+    /// Whether the image is cut: some border is wider than 0.
+    pub fn cut(&self) -> bool {
+        [self.left, self.right, self.top, self.bottom].iter().any(|b| *b > 0.0)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if ![self.left, self.right, self.top, self.bottom].iter().all(|b| b.is_finite() && (0.0..=MAX_SLICE).contains(b)) {
+            return Err(format!("slices must be between 0 and {MAX_SLICE} pixels"));
+        }
+        if self.pixels_per_unit.is_finite() && self.pixels_per_unit > 0.0 && self.pixels_per_unit <= 100_000.0 {
+            Ok(())
+        } else {
+            Err("slices' pixelsPerUnit must be more than 0 and at most 100000".to_owned())
+        }
+    }
 }
 
 /// Most a sprite's layer and order go from 0, either way.
@@ -489,7 +692,18 @@ pub const MAX_SPRITE_ORDER: i32 = 32_767;
 
 impl Default for Sprite {
     fn default() -> Self {
-        Self { color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0], image: String::new(), layer: 0, order: 0, overlay: false }
+        Self {
+            color: [1.0, 1.0, 1.0, 1.0],
+            size: [1.0, 1.0],
+            image: String::new(),
+            normal: String::new(),
+            layer: 0,
+            order: 0,
+            overlay: false,
+            slices: Slices::default(),
+            region: Region::default(),
+            material: String::new(),
+        }
     }
 }
 
@@ -502,9 +716,13 @@ impl SceneComponent for Sprite {
     fn validate(&self) -> Result<(), String> {
         unit_range("color", &self.color)?;
         file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
+        file_field("normal", &self.normal, &["png", "jpg", "jpeg"])?;
+        file_field("material", &self.material, &["bmaterial"])?;
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
+        self.slices.validate()?;
+        self.region.validate()?;
         if self.size.iter().all(|s| s.is_finite() && *s > 0.0) { Ok(()) } else { Err("size must be greater than 0".to_owned()) }
     }
 }
@@ -541,11 +759,37 @@ pub struct Light2d {
     pub angle: f32,
     /// How much of a spot's edge fades: 0 for a hard edge, 1 for a fade from its middle.
     pub softness: f32,
+    /// Whether Shadow Casters 2D stop a point or spot light's light (version 57).
+    #[serde(default)]
+    pub shadows: Shadows2d,
+}
+
+/// How a point or spot Light 2D's light is stopped by Shadow Casters 2D.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shadows2d {
+    /// It shines through them.
+    #[default]
+    None,
+    /// Shadows with sharp edges, as from a light that is a point.
+    Hard,
+    /// Shadows whose edges blur wider away from the caster, as from a light a tenth of its radius
+    /// across.
+    Soft,
 }
 
 impl Default for Light2d {
     fn default() -> Self {
-        Self { kind: LightKind2d::Point, color: [1.0, 1.0, 1.0], intensity: 1.0, radius: 5.0, falloff: 1.0, angle: 60.0, softness: 0.3 }
+        Self {
+            kind: LightKind2d::Point,
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            radius: 5.0,
+            falloff: 1.0,
+            angle: 60.0,
+            softness: 0.3,
+            shadows: Shadows2d::None,
+        }
     }
 }
 
@@ -563,45 +807,155 @@ impl SceneComponent for Light2d {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "kind" { &["point", "spot", "global"] } else { &[] }
+        match field {
+            "kind" => &["point", "spot", "global"],
+            "shadows" => &["none", "hard", "soft"],
+            _ => &[],
+        }
     }
 }
 
+/// Makes the object's 2D shape stop the light of point and spot 2D lights that cast shadows: its
+/// Collider 2D's shape, else its Sprite's rectangle. Its own sprite stays lit; what lies behind it,
+/// seen from the light, is in shadow.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowCaster2d {}
+
+impl SceneComponent for ShadowCaster2d {
+    const NAME: &'static str = "shadowCaster2d";
+    const LABEL: &'static str = "Shadow Caster 2D";
+    const MENU: &'static str = "Light/Shadow Caster 2D";
+    const REMOVABLE: bool = true;
+}
+
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
-/// XY plane, drawn as sprites in the world. Cell (x, y) covers x to x + 1 and y to y + 1 cell
-/// sizes from the object's origin, Y up. With 2D Physics the tile set's solid tiles collide.
+/// XY plane, drawn as sprites in the world. On a square grid cell (x, y) covers x to x + 1 and y to
+/// y + 1 cell sizes from the object's origin, Y up; isometric and hexagonal grids lie as
+/// [`crate::tile_grid`] says. The cells are painted on named layers, drawn first to last. With 2D
+/// Physics the tile set's solid tiles collide on the layers that collide.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", try_from = "TileMapFields")]
 pub struct TileMap {
     /// The tile set, relative to the project folder.
     pub tile_set: String,
-    /// Each cell's width and height in scene units.
+    /// Each cell's width and height in scene units: on isometric and hexagonal grids, the width
+    /// and height of the box around its diamond or hexagon.
     pub cell_size: [f32; 2],
     /// Linear RGBA, each 0 to 1: tints every tile.
     pub color: [f32; 4],
     /// Draw order among sprites, as a Sprite's.
-    #[serde(default)]
     pub layer: i32,
-    #[serde(default)]
     pub order: i32,
+    /// How the cells lie.
+    pub grid: TileGrid,
+    /// The layers of painted cells, drawn first to last (version 56; older maps held one list of
+    /// cells, which reads as one layer).
+    pub tile_layers: Vec<TileLayer>,
+}
+
+/// How a Tile Map's cells lie: see [`crate::tile_grid`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TileGrid {
+    /// Rectangles in rows and columns.
+    #[default]
+    Square,
+    /// Diamonds: the square grid turned an eighth of a turn and squashed to the cell's height.
+    Isometric,
+    /// Hexagons with a corner up, in rows, each odd row half a cell to the right.
+    HexPointyTop,
+    /// Hexagons with a side up, in columns, each odd column half a cell up.
+    HexFlatTop,
+}
+
+/// One layer of a Tile Map's cells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TileLayer {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub visible: bool,
+    /// Linear RGBA, each 0 to 1: tints the layer's tiles over the map's colour; alpha fades it.
+    #[serde(default = "white")]
+    pub color: [f32; 4],
+    /// With 2D Physics, its solid tiles collide.
+    #[serde(default = "yes")]
+    pub collides: bool,
     /// The painted cells as `[x, y, tile]`, by row from the bottom (y) and then by column (x), each
     /// place once. Cells not listed are empty.
     #[serde(default)]
     pub cells: Vec<[i32; 3]>,
 }
 
-/// Most cells a Tile Map holds.
-pub const MAX_TILE_CELLS: usize = 262_144;
-/// Most cells a Tile Map's cells go from its origin, either way.
-pub const MAX_TILE_REACH: i32 = 100_000;
+fn white() -> [f32; 4] {
+    [1.0; 4]
+}
 
-impl Default for TileMap {
-    fn default() -> Self {
-        Self { tile_set: String::new(), cell_size: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], layer: 0, order: 0, cells: Vec::new() }
+/// A Tile Map as files and commands give it: with `tileLayers`, or with the one list of `cells`
+/// maps had before layers (scene version 56).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TileMapFields {
+    tile_set: String,
+    cell_size: [f32; 2],
+    color: [f32; 4],
+    #[serde(default)]
+    layer: i32,
+    #[serde(default)]
+    order: i32,
+    #[serde(default)]
+    grid: TileGrid,
+    #[serde(default)]
+    tile_layers: Option<Vec<TileLayer>>,
+    #[serde(default)]
+    cells: Option<Vec<[i32; 3]>>,
+}
+
+impl TryFrom<TileMapFields> for TileMap {
+    type Error = String;
+
+    fn try_from(f: TileMapFields) -> Result<Self, String> {
+        let tile_layers = match (f.tile_layers, f.cells) {
+            (Some(_), Some(_)) => return Err("give tileLayers, or cells as older maps did, not both".to_owned()),
+            (Some(layers), None) => layers,
+            (None, cells) => vec![TileLayer::new(FIRST_TILE_LAYER, cells.unwrap_or_default())],
+        };
+        Ok(Self { tile_set: f.tile_set, cell_size: f.cell_size, color: f.color, layer: f.layer, order: f.order, grid: f.grid, tile_layers })
     }
 }
 
-impl TileMap {
+/// Most cells a Tile Map holds, on all its layers together.
+pub const MAX_TILE_CELLS: usize = 262_144;
+/// Most cells a Tile Map's cells go from its origin, either way.
+pub const MAX_TILE_REACH: i32 = 100_000;
+/// Most layers a Tile Map has.
+pub const MAX_TILE_LAYERS: usize = 32;
+/// Longest name of a Tile Map's layer, in bytes.
+pub const MAX_TILE_LAYER_NAME: usize = 64;
+/// The name of a new map's layer, and of an older map's cells.
+pub const FIRST_TILE_LAYER: &str = "Layer 1";
+
+impl Default for TileMap {
+    fn default() -> Self {
+        Self {
+            tile_set: String::new(),
+            cell_size: [1.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            layer: 0,
+            order: 0,
+            grid: TileGrid::Square,
+            tile_layers: vec![TileLayer::new(FIRST_TILE_LAYER, Vec::new())],
+        }
+    }
+}
+
+impl TileLayer {
+    /// A visible layer that collides, holding `cells`.
+    pub fn new(name: &str, cells: Vec<[i32; 3]>) -> Self {
+        Self { name: name.to_owned(), visible: true, color: white(), collides: true, cells }
+    }
+
     fn search(&self, x: i32, y: i32) -> Result<usize, usize> {
         self.cells.binary_search_by(|c| (c[1], c[0]).cmp(&(y, x)))
     }
@@ -611,31 +965,57 @@ impl TileMap {
         self.search(x, y).ok().map(|i| self.cells[i][2] as u32)
     }
 
-    /// Paints `tile` at cell (x, y), or empties it with `None`. False for a cell out of reach or a
-    /// map already full.
-    pub fn paint(&mut self, x: i32, y: i32, tile: Option<u32>) -> bool {
-        if x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH {
-            return false;
-        }
+    /// Puts `tile` at cell (x, y), or empties it with `None`; the map checks reach and room.
+    fn put(&mut self, x: i32, y: i32, tile: Option<u32>) {
         match (self.search(x, y), tile) {
             (Ok(i), Some(tile)) => self.cells[i][2] = tile as i32,
             (Ok(i), None) => {
                 self.cells.remove(i);
             }
-            (Err(i), Some(tile)) => {
-                if self.cells.len() >= MAX_TILE_CELLS {
-                    return false;
-                }
-                self.cells.insert(i, [x, y, tile as i32]);
-            }
+            (Err(i), Some(tile)) => self.cells.insert(i, [x, y, tile as i32]),
             (Err(_), None) => {}
         }
+    }
+}
+
+impl TileMap {
+    /// How many cells are painted, on all layers.
+    pub fn cell_count(&self) -> usize {
+        self.tile_layers.iter().map(|l| l.cells.len()).sum()
+    }
+
+    /// The tile at cell (x, y) of layer `layer`, if one is painted there.
+    pub fn tile(&self, layer: usize, x: i32, y: i32) -> Option<u32> {
+        self.tile_layers.get(layer)?.tile(x, y)
+    }
+
+    /// Paints `tile` at cell (x, y) of layer `layer`, or empties it with `None`. False for a layer
+    /// the map does not have, a cell out of reach or a map already full.
+    pub fn paint(&mut self, layer: usize, x: i32, y: i32, tile: Option<u32>) -> bool {
+        if x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || layer >= self.tile_layers.len() {
+            return false;
+        }
+        let adds = tile.is_some() && self.tile_layers[layer].tile(x, y).is_none();
+        if adds && self.cell_count() >= MAX_TILE_CELLS {
+            return false;
+        }
+        self.tile_layers[layer].put(x, y, tile);
         true
     }
 
     /// The cell a point in the object's own space falls in.
     pub fn cell_at(&self, x: f32, y: f32) -> (i32, i32) {
-        ((x / self.cell_size[0]).floor() as i32, (y / self.cell_size[1]).floor() as i32)
+        crate::tile_grid::cell_at(self.grid, self.cell_size, [x, y])
+    }
+
+    /// The middle of cell (x, y) in the object's own space.
+    pub fn cell_centre(&self, x: i32, y: i32) -> [f32; 2] {
+        crate::tile_grid::centre(self.grid, self.cell_size, x, y)
+    }
+
+    /// The corners of cell (x, y) in the object's own space, counter-clockwise.
+    pub fn cell_outline(&self, x: i32, y: i32) -> Vec<[f32; 2]> {
+        crate::tile_grid::outline(self.grid, self.cell_size, x, y)
     }
 }
 
@@ -654,17 +1034,33 @@ impl SceneComponent for TileMap {
         if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
             return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
-        if self.cells.len() > MAX_TILE_CELLS {
+        if !(1..=MAX_TILE_LAYERS).contains(&self.tile_layers.len()) {
+            return Err(format!("a tile map has 1 to {MAX_TILE_LAYERS} tileLayers"));
+        }
+        if self.cell_count() > MAX_TILE_CELLS {
             return Err(format!("a tile map holds at most {MAX_TILE_CELLS} cells"));
         }
         let max_tile = (crate::tiles::MAX_TILES_ACROSS * crate::tiles::MAX_TILES_ACROSS) as i32;
-        if self.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
-            return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
-        }
-        if !self.cells.windows(2).all(|w| (w[0][1], w[0][0]) < (w[1][1], w[1][0])) {
-            return Err("cells must list each place once, by y and then x".to_owned());
+        for (i, layer) in self.tile_layers.iter().enumerate() {
+            if layer.name.trim().is_empty() || layer.name.len() > MAX_TILE_LAYER_NAME || layer.name.chars().any(char::is_control) {
+                return Err(format!("each of tileLayers needs a name of 1 to {MAX_TILE_LAYER_NAME} bytes"));
+            }
+            if self.tile_layers[..i].iter().any(|other| other.name == layer.name) {
+                return Err(format!("two tileLayers are named \"{}\"", layer.name));
+            }
+            unit_range("a tile layer's color", &layer.color)?;
+            if layer.cells.iter().any(|[x, y, tile]| x.abs() > MAX_TILE_REACH || y.abs() > MAX_TILE_REACH || !(0..max_tile).contains(tile)) {
+                return Err(format!("cells must be [x, y, tile] with x and y at most {MAX_TILE_REACH} either way and tile from 0"));
+            }
+            if !layer.cells.windows(2).all(|w| (w[0][1], w[0][0]) < (w[1][1], w[1][0])) {
+                return Err("cells must list each place once, by y and then x".to_owned());
+            }
         }
         Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "grid" { &["square", "isometric", "hexPointyTop", "hexFlatTop"] } else { &[] }
     }
 }
 
@@ -715,6 +1111,11 @@ pub struct FrameEvent {
     pub event: String,
 }
 
+/// The clip of `clips` called `name`, or the first for an empty name.
+fn clip_in<'a>(clips: &'a [SpriteClip], name: &str) -> Option<&'a SpriteClip> {
+    if name.is_empty() { clips.first() } else { clips.iter().find(|c| c.name == name) }
+}
+
 /// Most clips a Sprite Animation holds.
 pub const MAX_SPRITE_CLIPS: usize = 256;
 /// Most frames a clip holds.
@@ -749,13 +1150,28 @@ impl SpriteClip {
 impl SpriteAnimation {
     /// The clip called `name`, or the first for an empty name.
     pub fn clip_named(&self, name: &str) -> Option<&SpriteClip> {
-        if name.is_empty() { self.clips.first() } else { self.clips.iter().find(|c| c.name == name) }
+        clip_in(&self.clips, name)
+    }
+
+    /// The clips it plays: its own, or its sheet's (`sheet_clips`) when it has none.
+    pub fn clips_with<'a>(&'a self, sheet_clips: &'a [SpriteClip]) -> &'a [SpriteClip] {
+        if self.clips.is_empty() { sheet_clips } else { &self.clips }
     }
 
     /// The tile it shows `time` seconds after its clip started, on its own (no player): its clip,
     /// at its speed, looping or holding the last frame; the first frame while it is not playing.
     pub fn frame_at(&self, time: f32) -> Option<u32> {
-        let clip = self.clip_named(&self.clip)?;
+        self.frame_in(&self.clips, time)
+    }
+
+    /// Its clip among the clips it plays (see [`Self::clips_with`]).
+    pub fn frame_clip<'a>(&'a self, sheet_clips: &'a [SpriteClip]) -> Option<&'a SpriteClip> {
+        clip_in(self.clips_with(sheet_clips), &self.clip)
+    }
+
+    /// [`Self::frame_at`] playing `clips` (see [`Self::clips_with`]).
+    pub fn frame_in(&self, clips: &[SpriteClip], time: f32) -> Option<u32> {
+        let clip = clip_in(clips, &self.clip)?;
         if !self.playing {
             return clip.frames.first().copied();
         }
@@ -1230,11 +1646,13 @@ fn unit_range(what: &str, values: &[f32]) -> Result<(), String> {
 }
 
 /// Marks an object as a placed copy of a prefab file. The object and its children came from
-/// the file; Apply writes them back to it, Revert reads them again.
+/// the file; Apply writes them back to it, Revert reads them again. A model file placed as objects
+/// is linked the same way, one object for each of its nodes, but is only read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prefab {
-    /// The `.bprefab` file, relative to the project folder (or the scene's folder outside a project).
+    /// The `.bprefab` file, or the model (`.glb`, `.gltf`) placed as objects, relative to the
+    /// project folder (or the scene's folder outside a project).
     pub source: String,
     /// What this copy changed and keeps when it is updated from the file: `"<index>/<component>"`,
     /// where index counts the copy's objects in hierarchy order (the copy itself is 0).
@@ -1264,8 +1682,10 @@ impl SceneComponent for Prefab {
     const LISTED: bool = false;
 
     fn validate(&self) -> Result<(), String> {
-        if self.source.is_empty() || self.source.len() > 512 || !self.source.ends_with(".bprefab") {
-            return Err("source must be the path of a .bprefab file (at most 512 characters)".to_owned());
+        // A prefab file, or a model file placed as objects.
+        let kind = std::path::Path::new(&self.source).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if self.source.is_empty() || self.source.len() > 512 || !matches!(kind.as_deref(), Some("bprefab" | "glb" | "gltf")) {
+            return Err("source must be the path of a .bprefab, .glb or .gltf file (at most 512 characters)".to_owned());
         }
         let well_formed = |o: &String| {
             o.len() <= 80
@@ -1342,11 +1762,95 @@ pub enum ColliderShape {
     Sphere,
     /// Upright: `size[0]` is the diameter, `size[1]` the whole height.
     Capsule,
+    /// A model's triangles as they are (`model`, else the object's own Mesh's model); `size` is not
+    /// used. For things that stay still: a moving body is better with `Convex`.
+    Mesh,
+    /// The smallest convex shape around a model's points, which a moving body can have.
+    Convex,
+    /// A flat rectangle without thickness, across the object's own axes that `plane` names (`size`
+    /// along those two; the third is not used). It turns with the object.
+    Plane,
+}
+
+/// Which of the object's own planes a Plane collider lies in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaneAxes {
+    /// Across X and Z, facing up its Y: a floor.
+    #[default]
+    Xz,
+    /// Across X and Y, facing along its Z: a wall seen from the front.
+    Xy,
+    /// Across Y and Z, facing along its X: a wall seen from the side.
+    Yz,
+}
+
+impl PlaneAxes {
+    /// The axis the plane faces along (0 X, 1 Y, 2 Z), which it has no size along.
+    pub fn normal(self) -> usize {
+        match self {
+            Self::Xz => 1,
+            Self::Xy => 2,
+            Self::Yz => 0,
+        }
+    }
+}
+
+impl ColliderShape {
+    /// Whether the shape is a model's rather than one `size` gives.
+    pub fn from_model(self) -> bool {
+        matches!(self, Self::Mesh | Self::Convex)
+    }
+}
+
+impl Collider {
+    /// The box the shape fills, in the object's own space before its scale: `size`, but none
+    /// along a plane's facing axis.
+    pub fn extent(&self) -> [f32; 3] {
+        let mut size = self.size;
+        if self.shape == ColliderShape::Plane {
+            size[self.plane.normal()] = 0.0;
+        }
+        size
+    }
+
+    /// The model file a Mesh or Convex collider takes its shape from: its own `model`, else the
+    /// object's Mesh's; `None` for the other shapes or when there is no model.
+    pub fn model_path<'a>(&'a self, mesh: Option<&'a Mesh>) -> Option<&'a str> {
+        if !self.shape.from_model() {
+            return None;
+        }
+        let path = if self.model.is_empty() { mesh.map_or("", |m| m.model.as_str()) } else { self.model.as_str() };
+        (!path.is_empty()).then_some(path)
+    }
+
+    /// The node of [`model_path`](Self::model_path)'s model the shape comes from: its own `node`
+    /// with its own model, the Mesh's node when it takes the Mesh's model (a model placed as
+    /// objects), else none (the whole model).
+    pub fn model_node<'a>(&'a self, mesh: Option<&'a Mesh>) -> &'a str {
+        if !self.shape.from_model() {
+            return "";
+        }
+        match mesh {
+            _ if !self.model.is_empty() => &self.node,
+            Some(mesh) => &mesh.node,
+            None => "",
+        }
+    }
+
+    /// The key a model shape is kept under: its kind and file ("convex:…" or "mesh:…", and
+    /// "#node" for one node), as physics and scripts look shapes up; `None` as for
+    /// [`model_path`](Self::model_path).
+    pub fn model_key(&self, mesh: Option<&Mesh>) -> Option<String> {
+        let kind = if self.shape == ColliderShape::Convex { "convex" } else { "mesh" };
+        let node = self.model_node(mesh);
+        self.model_path(mesh).map(|path| if node.is_empty() { format!("{kind}:{path}") } else { format!("{kind}:{path}#{node}") })
+    }
 }
 
 /// The shape physics uses for the object: what it collides with, or, as a trigger, what it notices
 /// entering and leaving it. Without a Rigid Body the object is a static obstacle.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Collider {
     pub shape: ColliderShape,
@@ -1354,17 +1858,73 @@ pub struct Collider {
     /// Where the shape's centre is, in the object's own space before its scale.
     #[serde(default)]
     pub offset: [f32; 3],
+    /// Which of the object's planes a Plane collider lies in; written only for that shape.
+    #[serde(default)]
+    pub plane: PlaneAxes,
     /// 0 slippery to 1 grippy (up to 10).
     pub friction: f32,
     /// Bounciness: 0 none, 1 keeps all its speed.
     pub restitution: f32,
     /// Notices other colliders passing through instead of blocking them.
     pub trigger: bool,
+    /// The model (`.glb`, `.gltf`, `.obj`, relative to the project folder) the `mesh` and `convex`
+    /// shapes take their triangles from; empty for the object's own Mesh's model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// With `model`: the one node of it the shape comes from, by its name in the file (a collider
+    /// node of a model placed as objects); empty for the whole model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
 }
 
 impl Default for Collider {
     fn default() -> Self {
-        Self { shape: ColliderShape::Box, size: [1.0, 1.0, 1.0], offset: [0.0; 3], friction: 0.5, restitution: 0.0, trigger: false }
+        Self {
+            shape: ColliderShape::Box,
+            size: [1.0, 1.0, 1.0],
+            offset: [0.0; 3],
+            plane: PlaneAxes::Xz,
+            friction: 0.5,
+            restitution: 0.0,
+            trigger: false,
+            model: String::new(),
+            node: String::new(),
+        }
+    }
+}
+
+/// A collider is written with the fields its shape uses: `plane` only for a Plane, `model` only
+/// when one is named.
+impl Serialize for Collider {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Written<'a> {
+            shape: ColliderShape,
+            size: [f32; 3],
+            offset: [f32; 3],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            plane: Option<PlaneAxes>,
+            friction: f32,
+            restitution: f32,
+            trigger: bool,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            model: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            node: &'a str,
+        }
+        Written {
+            shape: self.shape,
+            size: self.size,
+            offset: self.offset,
+            plane: (self.shape == ColliderShape::Plane).then_some(self.plane),
+            friction: self.friction,
+            restitution: self.restitution,
+            trigger: self.trigger,
+            model: &self.model,
+            node: &self.node,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -1375,11 +1935,19 @@ impl SceneComponent for Collider {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
+        file_field("model", &self.model, MODEL_FILES)?;
+        if self.node.chars().count() > MAX_NODE_NAME {
+            return Err(format!("node is a name of at most {MAX_NODE_NAME} characters"));
+        }
         collider_values(&self.size, &self.offset, self.friction, self.restitution)
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "shape" { &["box", "sphere", "capsule"] } else { &[] }
+        match field {
+            "shape" => &["box", "sphere", "capsule", "mesh", "convex", "plane"],
+            "plane" => &["xz", "xy", "yz"],
+            _ => &[],
+        }
     }
 }
 
@@ -1472,6 +2040,14 @@ pub struct Collider2d {
     pub restitution: f32,
     /// Notices other colliders passing through instead of blocking them.
     pub trigger: bool,
+    /// Solid from one side only (version 57): bodies and characters coming from the other side pass
+    /// through it, and land on it from the solid side, as on a ledge jumped onto from below.
+    #[serde(default)]
+    pub one_way: bool,
+    /// With One Way, which way the solid side faces: degrees turned counter-clockwise from the
+    /// object's own up (its Y); 0 is its top.
+    #[serde(default)]
+    pub one_way_angle: f32,
 }
 
 impl Default for Collider2d {
@@ -1484,7 +2060,54 @@ impl Default for Collider2d {
             friction: 0.5,
             restitution: 0.0,
             trigger: false,
+            one_way: false,
+            one_way_angle: 0.0,
         }
+    }
+}
+
+/// Corners a circle's outline has, and each round end of a capsule's.
+const ROUND_CORNERS: usize = 16;
+
+impl Collider2d {
+    /// The shape's outline in the object's own X and Y before its scale (its offset included),
+    /// counter-clockwise: a circle and a capsule's ends are many-sided.
+    pub fn outline(&self) -> Vec<[f64; 2]> {
+        let [w, h] = self.size.map(f64::from);
+        let [ox, oy] = self.offset.map(f64::from);
+        let arc = |cx: f64, cy: f64, radius: f64, from: f64, corners: usize| -> Vec<[f64; 2]> {
+            (0..=corners)
+                .map(|i| {
+                    let angle = from + std::f64::consts::PI * i as f64 / corners as f64;
+                    [cx + radius * angle.cos(), cy + radius * angle.sin()]
+                })
+                .collect()
+        };
+        let local = match self.shape {
+            ColliderShape2d::Box => vec![[-w / 2.0, -h / 2.0], [w / 2.0, -h / 2.0], [w / 2.0, h / 2.0], [-w / 2.0, h / 2.0]],
+            ColliderShape2d::Circle => {
+                let mut round = arc(0.0, 0.0, w / 2.0, 0.0, ROUND_CORNERS / 2);
+                round.pop();
+                round.extend(arc(0.0, 0.0, w / 2.0, std::f64::consts::PI, ROUND_CORNERS / 2));
+                round.pop();
+                round
+            }
+            ColliderShape2d::Capsule => {
+                let radius = w / 2.0;
+                let half = (h / 2.0 - radius).max(0.0);
+                let mut round = arc(0.0, half, radius, 0.0, ROUND_CORNERS / 2);
+                round.extend(arc(0.0, -half, radius, std::f64::consts::PI, ROUND_CORNERS / 2));
+                round
+            }
+            ColliderShape2d::Polygon => convex_outline(&self.points).unwrap_or_default(),
+        };
+        local.into_iter().map(|[x, y]| [x + ox, y + oy]).collect()
+    }
+
+    /// The way a one-way collider's solid side faces, in the object's own X and Y, at unit length.
+    pub fn solid_side(&self) -> [f64; 2] {
+        let (sin, cos) = f64::from(self.one_way_angle).to_radians().sin_cos();
+        [-sin, cos]
     }
 }
 
@@ -1501,6 +2124,9 @@ impl SceneComponent for Collider2d {
         }
         if self.shape == ColliderShape2d::Polygon && convex_outline(&self.points).is_none() {
             return Err("a polygon's points must be at least 3 corners in order around an outline that does not bend inward".to_owned());
+        }
+        if !(self.one_way_angle.is_finite() && self.one_way_angle.abs() <= 360.0) {
+            return Err("oneWayAngle must be between -360 and 360 degrees".to_owned());
         }
         Ok(())
     }
@@ -1598,6 +2224,115 @@ impl SceneComponent for EffectsArea {
         unit_range("strength", &[self.strength])?;
         if self.priority.abs() > MAX_AREA_PRIORITY {
             return Err(format!("priority must be between -{MAX_AREA_PRIORITY} and {MAX_AREA_PRIORITY}"));
+        }
+        Ok(())
+    }
+}
+
+/// A box in the world whose light from all around (the sky, and light bounced off the scene's
+/// shapes) is worked out ahead by Bake Light and kept in a file: shapes inside it, still or moving,
+/// are lit by it in place of the sky's even light, so a room is darker than the open, and a red
+/// wall tints what stands beside it. Lights still light and shadow as they do; baking again takes
+/// in what moved since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BakedLightArea {
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// World units between the points the light is baked at; at most 64 along each side.
+    pub spacing: f32,
+    /// How many times light bounces off shapes, 1 to 4.
+    pub bounces: u32,
+    /// Directions each point looks in, 16 to 1024: more is smoother and takes longer.
+    pub rays: u32,
+    /// The baked light (`.bbake`), relative to the project folder; Bake Light writes it. Empty
+    /// until baked.
+    pub baked: String,
+}
+
+impl Default for BakedLightArea {
+    fn default() -> Self {
+        Self { size: [10.0, 4.0, 10.0], spacing: 1.0, bounces: 2, rays: 128, baked: String::new() }
+    }
+}
+
+impl BakedLightArea {
+    /// Points along each side of the box for a box `size` world units big: one every `spacing`, at
+    /// most [`crate::baked::MAX_POINTS`] a side and [`crate::baked::MAX_TOTAL`] in all.
+    pub fn counts(&self, size: [f32; 3]) -> [u32; 3] {
+        let along = |s: f32, spacing: f32| ((s.abs() / spacing.max(1e-3)).ceil().min(1.0e6) as u32).clamp(1, crate::baked::MAX_POINTS);
+        let mut counts = size.map(|s| along(s, self.spacing));
+        let total = counts.iter().map(|c| f64::from(*c)).product::<f64>();
+        if total > crate::baked::MAX_TOTAL as f64 {
+            // Fewer along every side alike.
+            let shrink = (crate::baked::MAX_TOTAL as f64 / total).cbrt();
+            counts = counts.map(|c| ((f64::from(c) * shrink).floor() as u32).max(1));
+        }
+        counts
+    }
+}
+
+impl SceneComponent for BakedLightArea {
+    const NAME: &'static str = "bakedLightArea";
+    const LABEL: &'static str = "Baked Light Area";
+    const MENU: &'static str = "Rendering/Baked Light Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        crate::lighting::file_path("baked", &self.baked, crate::baked::EXTENSION)?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e5) {
+            return Err("size values must be more than 0 and at most 100000".to_owned());
+        }
+        if !(self.spacing.is_finite() && (0.05..=1000.0).contains(&self.spacing)) {
+            return Err("spacing must be between 0.05 and 1000".to_owned());
+        }
+        if !(1..=4).contains(&self.bounces) {
+            return Err("bounces must be between 1 and 4".to_owned());
+        }
+        if !(16..=1024).contains(&self.rays) {
+            return Err("rays must be between 16 and 1024".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// An image laid onto the surfaces inside a box, as a projector would shine it: marks, dirt, signs.
+/// It is cast along the object's forward (-Z) axis, its top toward +Y, onto every still shape the
+/// box holds; surfaces turned away from it are left out and those it meets at a slant fade. The
+/// image's colour takes the light where it lands, and its alpha lets the surface show through.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Decal {
+    /// A PNG or JPEG image, relative to the project folder; empty for the colour alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
+    /// Linear RGBA, each 0 to 1; it tints the image, and its alpha fades the whole decal.
+    pub color: [f32; 4],
+    /// The image's width and height, and how deep the box reaches along the axis it is cast on, in
+    /// the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How rough the decal's surface is, 0 (glossy) to 1 (matte).
+    pub roughness: f32,
+}
+
+impl Default for Decal {
+    fn default() -> Self {
+        Self { image: String::new(), color: [1.0, 1.0, 1.0, 1.0], size: [1.0, 1.0, 1.0], roughness: 0.8 }
+    }
+}
+
+impl SceneComponent for Decal {
+    const NAME: &'static str = "decal";
+    const LABEL: &'static str = "Decal";
+    const MENU: &'static str = "Rendering/Decal";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("image", &self.image, &["png", "jpg", "jpeg"])?;
+        unit_range("color", &self.color)?;
+        unit_range("roughness", &[self.roughness])?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e4) {
+            return Err("size values must be more than 0 and at most 10000".to_owned());
         }
         Ok(())
     }
@@ -1927,6 +2662,244 @@ impl SceneComponent for StreamedArea {
     }
 }
 
+/// Most world units across a Navigation Area along any side.
+pub const MAX_NAVIGATION_SIZE: f32 = 10_000.0;
+
+/// A box whose walkable ground Bake Navigation works out from the colliders inside it, for agents
+/// of the size and reach it gives. The baked ground is kept in its own file (`.bnav`), which play
+/// mode reads; an area not baked yet is baked when play starts. On the ground (3D) it takes 3D
+/// colliders and leaves out ground steeper than Max Slope, ledges higher than Step Height and places
+/// lower than the agent; flat (2D), it takes the XY plane, where 2D colliders are what is in the way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationArea {
+    /// The box's width, height and depth, in the object's own space before its scale; it turns
+    /// with the object about the up axis (Y on the ground, Z flat) only.
+    pub size: [f32; 3],
+    /// Bakes the XY plane from 2D colliders instead of the ground from 3D colliders.
+    pub flat: bool,
+    /// Flat, sees the XY plane from the side, with Y up (version 59): agents walk along the tops of
+    /// 2D colliders (one-way ones too, which they can also jump up through and drop down through)
+    /// and jump between ledges, as in a platformer.
+    pub side_view: bool,
+    /// Seen from the side, how high agents jump, in world units.
+    pub jump_height: f32,
+    /// Seen from the side, how far across agents jump or drop from a ledge, in world units.
+    pub jump_distance: f32,
+    /// How far from walls and edges the agents' centres stay, in world units.
+    pub agent_radius: f32,
+    /// How much room above the ground the agents need, in world units (not used flat).
+    pub agent_height: f32,
+    /// The steepest ground agents walk on, in degrees (not used flat).
+    pub max_slope: f32,
+    /// The highest step agents climb or step down, in world units (not used flat).
+    pub step_height: f32,
+    /// The width of the cells the ground is baked in, in world units: smaller follows shapes
+    /// closer and takes longer.
+    pub cell_size: f32,
+    /// The baked ground (`.bnav`), relative to the project folder; Bake Navigation writes it.
+    /// Empty until baked.
+    pub baked: String,
+}
+
+impl Default for NavigationArea {
+    fn default() -> Self {
+        Self {
+            size: [20.0, 6.0, 20.0],
+            flat: false,
+            side_view: false,
+            jump_height: 2.0,
+            jump_distance: 3.0,
+            agent_radius: 0.4,
+            agent_height: 1.8,
+            max_slope: 40.0,
+            step_height: 0.35,
+            cell_size: 0.2,
+            baked: String::new(),
+        }
+    }
+}
+
+impl SceneComponent for NavigationArea {
+    const NAME: &'static str = "navigationArea";
+    const LABEL: &'static str = "Navigation Area";
+    const MENU: &'static str = "Navigation/Navigation Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("baked", &self.baked, &["bnav"])?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= MAX_NAVIGATION_SIZE) {
+            return Err("size values must be more than 0 and at most 10000".to_owned());
+        }
+        if !(self.agent_radius.is_finite() && (0.0..=100.0).contains(&self.agent_radius)) {
+            return Err("agent radius must be between 0 and 100".to_owned());
+        }
+        if !(self.agent_height.is_finite() && self.agent_height > 0.0 && self.agent_height <= 100.0) {
+            return Err("agent height must be more than 0 and at most 100".to_owned());
+        }
+        if !(self.max_slope.is_finite() && (0.0..=89.0).contains(&self.max_slope)) {
+            return Err("max slope must be between 0 and 89 degrees".to_owned());
+        }
+        if !(self.step_height.is_finite() && (0.0..=100.0).contains(&self.step_height)) {
+            return Err("step height must be between 0 and 100".to_owned());
+        }
+        if !(self.cell_size.is_finite() && (0.01..=10.0).contains(&self.cell_size)) {
+            return Err("cell size must be between 0.01 and 10".to_owned());
+        }
+        if ![self.jump_height, self.jump_distance].iter().all(|v| v.is_finite() && (0.0..=100.0).contains(v)) {
+            return Err("jump height and distance must be between 0 and 100".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Moves its object along paths over baked Navigation Areas while the game plays, going around
+/// other agents: a script, a command or a behaviour asks it to move to a point.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationAgent {
+    /// Top speed, in world units per second.
+    pub speed: f32,
+    /// How quickly it gets up to speed and turns, in world units per second squared.
+    pub acceleration: f32,
+    /// How far other agents keep from its centre, in world units.
+    pub radius: f32,
+    /// How near the point it has to come to have arrived, in world units.
+    pub stopping_distance: f32,
+    /// Steps aside for other agents.
+    pub avoid_others: bool,
+    /// Turns to face where it goes (about Y on the ground; flat agents do not turn).
+    pub face_movement: bool,
+}
+
+impl Default for NavigationAgent {
+    fn default() -> Self {
+        Self { speed: 3.5, acceleration: 12.0, radius: 0.4, stopping_distance: 0.1, avoid_others: true, face_movement: true }
+    }
+}
+
+impl SceneComponent for NavigationAgent {
+    const NAME: &'static str = "navigationAgent";
+    const LABEL: &'static str = "Navigation Agent";
+    const MENU: &'static str = "Navigation/Navigation Agent";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !(self.speed.is_finite() && self.speed > 0.0 && self.speed <= 1000.0) {
+            return Err("speed must be more than 0 and at most 1000".to_owned());
+        }
+        if !(self.acceleration.is_finite() && self.acceleration > 0.0 && self.acceleration <= 10_000.0) {
+            return Err("acceleration must be more than 0 and at most 10000".to_owned());
+        }
+        if !(self.radius.is_finite() && (0.0..=100.0).contains(&self.radius)) {
+            return Err("radius must be between 0 and 100".to_owned());
+        }
+        if !(self.stopping_distance.is_finite() && (0.0..=100.0).contains(&self.stopping_distance)) {
+            return Err("stopping distance must be between 0 and 100".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// How agents cross a Navigation Link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    /// A leap through the air, over a gap or onto a ledge.
+    #[default]
+    Jump,
+    /// A walk through a passage that can be shut: closed, agents go another way.
+    Door,
+}
+
+/// Joins two places of the walkable ground that baking does not join: a gap to jump, a ledge to
+/// drop from, a door. It goes from the object's position to End; agents use it only while it is open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationLink {
+    pub kind: LinkKind,
+    /// The far end, in the object's own space.
+    pub end: [f32; 3],
+    /// Agents may also cross from End back to the start.
+    pub both_ways: bool,
+    /// Agents use it; a closed door or link is left out of paths found while it is closed.
+    pub open: bool,
+}
+
+impl Default for NavigationLink {
+    fn default() -> Self {
+        Self { kind: LinkKind::Jump, end: [0.0, 0.0, -2.0], both_ways: true, open: true }
+    }
+}
+
+impl SceneComponent for NavigationLink {
+    const NAME: &'static str = "navigationLink";
+    const LABEL: &'static str = "Navigation Link";
+    const MENU: &'static str = "Navigation/Navigation Link";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.end.iter().all(|v| v.is_finite() && v.abs() <= MAX_NAVIGATION_SIZE) {
+            return Err("end values must be between -10000 and 10000".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "kind" { &["jump", "door"] } else { &[] }
+    }
+}
+
+/// The shape of a Navigation Obstacle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObstacleShape {
+    /// A box, turning with the object about the up axis.
+    #[default]
+    Box,
+    /// Round across the ground (a disc flat): Size's width is its diameter.
+    Round,
+}
+
+/// Something in the agents' way that need not stand still (a cart, a crate pushed about, a closing
+/// gate): agents step aside as it comes, and while it cuts paths the ground under it (grown by the
+/// agents' radius) is left out of the paths found and walked, wherever it is now, without baking
+/// again. Baking leaves its object's colliders out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationObstacle {
+    pub shape: ObstacleShape,
+    /// Width, height and depth (flat: width and height across the XY plane), in the object's own
+    /// space before its scale.
+    pub size: [f32; 3],
+    /// Paths go round where it is now; off, agents only step aside as it passes.
+    pub cut_paths: bool,
+}
+
+impl Default for NavigationObstacle {
+    fn default() -> Self {
+        Self { shape: ObstacleShape::Box, size: [1.0, 1.0, 1.0], cut_paths: true }
+    }
+}
+
+impl SceneComponent for NavigationObstacle {
+    const NAME: &'static str = "navigationObstacle";
+    const LABEL: &'static str = "Navigation Obstacle";
+    const MENU: &'static str = "Navigation/Navigation Obstacle";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.size.iter().all(|s| s.is_finite() && *s >= 0.0 && *s <= MAX_NAVIGATION_SIZE) {
+            return Err("size values must be between 0 and 10000".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "shape" { &["box", "round"] } else { &[] }
+    }
+}
+
 /// How a joint lets its object move against what it holds on to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -2121,11 +3094,17 @@ pub struct CharacterBody {
     pub max_slope: f32,
     /// Highest step it climbs without jumping.
     pub step_height: f32,
+    /// How strongly gravity pulls it: 1 as the world's gravity, 2 twice as hard, 0 not at all.
+    #[serde(default = "one")]
+    pub gravity_scale: f32,
+    /// Fastest it falls, in world units per second; 0 for no limit.
+    #[serde(default)]
+    pub max_fall_speed: f32,
 }
 
 impl Default for CharacterBody {
     fn default() -> Self {
-        Self { height: 1.8, radius: 0.4, max_slope: 45.0, step_height: 0.3 }
+        Self { height: 1.8, radius: 0.4, max_slope: 45.0, step_height: 0.3, gravity_scale: 1.0, max_fall_speed: 0.0 }
     }
 }
 
@@ -2136,17 +3115,77 @@ impl SceneComponent for CharacterBody {
     const REMOVABLE: bool = true;
 
     fn validate(&self) -> Result<(), String> {
-        let ok = |v: f32| v.is_finite();
-        if !(ok(self.radius) && self.radius > 0.0 && self.radius <= 100.0 && ok(self.height) && self.height >= self.radius * 2.0 && self.height <= 1000.0) {
-            return Err("radius must be more than 0 (at most 100) and height at least twice the radius (at most 1000)".to_owned());
-        }
-        if !(ok(self.max_slope) && (0.0..=89.0).contains(&self.max_slope)) {
-            return Err("maxSlope must be between 0 and 89 degrees".to_owned());
-        }
-        if !(ok(self.step_height) && self.step_height >= 0.0 && self.step_height <= self.height) {
-            return Err("stepHeight must be between 0 and the height".to_owned());
-        }
-        Ok(())
+        check_character(self.height, self.radius, self.max_slope, self.step_height)?;
+        check_fall(self.gravity_scale, self.max_fall_speed)
+    }
+}
+
+/// A character's gravity: a scale from -100 to 100, and a fall speed limit of 0 (none) or more.
+fn check_fall(gravity_scale: f32, max_fall_speed: f32) -> Result<(), String> {
+    if !(gravity_scale.is_finite() && (-100.0..=100.0).contains(&gravity_scale)) {
+        return Err("gravityScale must be between -100 and 100".to_owned());
+    }
+    if !(max_fall_speed.is_finite() && (0.0..=10_000.0).contains(&max_fall_speed)) {
+        return Err("maxFallSpeed must be between 0 (no limit) and 10000".to_owned());
+    }
+    Ok(())
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// A character's capsule and limits: a radius, a height at least twice it, a slope and a step.
+fn check_character(height: f32, radius: f32, max_slope: f32, step_height: f32) -> Result<(), String> {
+    let ok = |v: f32| v.is_finite();
+    if !(ok(radius) && radius > 0.0 && radius <= 100.0 && ok(height) && height >= radius * 2.0 && height <= 1000.0) {
+        return Err("radius must be more than 0 (at most 100) and height at least twice the radius (at most 1000)".to_owned());
+    }
+    if !(ok(max_slope) && (0.0..=89.0).contains(&max_slope)) {
+        return Err("maxSlope must be between 0 and 89 degrees".to_owned());
+    }
+    if !(ok(step_height) && step_height >= 0.0 && step_height <= height) {
+        return Err("stepHeight must be between 0 and the height".to_owned());
+    }
+    Ok(())
+}
+
+/// A walking character in the 2D world: an upright capsule on the XY plane that Player Control and
+/// scripts walk along X and jump, which climbs steps and gentle slopes, stops at walls and falls
+/// under gravity. It needs no Rigid Body 2D or Collider 2D.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CharacterBody2d {
+    /// Whole height of the capsule, feet to head.
+    pub height: f32,
+    pub radius: f32,
+    /// Steepest slope it walks up, in degrees.
+    pub max_slope: f32,
+    /// Highest step it climbs without jumping.
+    pub step_height: f32,
+    /// How strongly gravity pulls it: 1 as the world's gravity, 2 twice as hard, 0 not at all.
+    #[serde(default = "one")]
+    pub gravity_scale: f32,
+    /// Fastest it falls, in world units per second; 0 for no limit.
+    #[serde(default)]
+    pub max_fall_speed: f32,
+}
+
+impl Default for CharacterBody2d {
+    fn default() -> Self {
+        Self { height: 1.0, radius: 0.25, max_slope: 45.0, step_height: 0.2, gravity_scale: 1.0, max_fall_speed: 0.0 }
+    }
+}
+
+impl SceneComponent for CharacterBody2d {
+    const NAME: &'static str = "characterBody2d";
+    const LABEL: &'static str = "Character 2D";
+    const MENU: &'static str = "Physics 2D/Character 2D";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        check_character(self.height, self.radius, self.max_slope, self.step_height)?;
+        check_fall(self.gravity_scale, self.max_fall_speed)
     }
 }
 
@@ -2273,6 +3312,41 @@ impl SceneComponent for PlayerStart {
     const REMOVABLE: bool = true;
 }
 
+/// Runs a behaviour tree (`.bbehaviour`) in play mode: it decides what the object does, a few times
+/// a second or every step (version 50).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BehaviourTree {
+    /// The `.bbehaviour` file, relative to the project folder; empty for none.
+    pub tree: String,
+    /// Ticks a second; 0 ticks every step.
+    pub rate: f32,
+}
+
+impl Default for BehaviourTree {
+    fn default() -> Self {
+        Self { tree: String::new(), rate: 10.0 }
+    }
+}
+
+/// Most ticks a second a Behaviour Tree asks for.
+pub const MAX_TREE_RATE: f32 = 240.0;
+
+impl SceneComponent for BehaviourTree {
+    const NAME: &'static str = "behaviourTree";
+    const LABEL: &'static str = "Behaviour Tree";
+    const MENU: &'static str = "Gameplay/Behaviour Tree";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        file_field("tree", &self.tree, &["bbehaviour"])?;
+        if !(self.rate.is_finite() && (0.0..=MAX_TREE_RATE).contains(&self.rate)) {
+            return Err(format!("rate must be from 0 (every step) to {MAX_TREE_RATE} ticks a second"));
+        }
+        Ok(())
+    }
+}
+
 /// This object's own Input Map: its scripts and Player Control read their actions from this
 /// asset instead of the project's (Project Settings), with its own active map.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2365,6 +3439,24 @@ pub struct ParticleEmitter {
     pub blend: String,
     /// `world`: particles stay where they started as the object moves; `local`: they move with it.
     pub space: String,
+    /// Where the particles draw among sprites, as a Sprite's layer and order do, in a game that
+    /// draws them as sprites (one without 3D Drawing).
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default)]
+    pub order: i32,
+    /// Moves and draws the particles on the GPU, so an emitter can keep up to
+    /// [`MAX_GPU_PARTICLES`] alive: the CPU only starts them. Particles drawn as shapes, with a
+    /// material graph, or as sprites in a game without 3D Drawing stay on the CPU.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_gpu: bool,
+}
+
+impl ParticleEmitter {
+    /// Whether its particles move and draw on the GPU (see [`ParticleEmitter::on_gpu`]).
+    pub fn runs_on_gpu(&self) -> bool {
+        self.on_gpu && self.render != "mesh" && self.material.is_empty()
+    }
 }
 
 impl Default for ParticleEmitter {
@@ -2401,6 +3493,9 @@ impl Default for ParticleEmitter {
             material: String::new(),
             blend: "alpha".to_owned(),
             space: "world".to_owned(),
+            layer: 0,
+            order: 0,
+            on_gpu: false,
         }
     }
 }
@@ -2429,6 +3524,9 @@ pub const MAX_KEYS: usize = 16;
 /// Most particles one emitter may keep alive.
 pub const MAX_PARTICLES: u32 = 10_000;
 
+/// Most particles one emitter on the GPU may keep alive.
+pub const MAX_GPU_PARTICLES: u32 = 1_000_000;
+
 impl SceneComponent for ParticleEmitter {
     const NAME: &'static str = "particleEmitter";
     const LABEL: &'static str = "Particle Emitter";
@@ -2440,9 +3538,10 @@ impl SceneComponent for ParticleEmitter {
             if v.is_finite() && (low..=high).contains(&v) { Ok(()) } else { Err(format!("{name} must be between {low} and {high}")) }
         };
         range("duration", self.duration, 0.01, 3600.0)?;
-        range("rate", self.rate, 0.0, 10_000.0)?;
-        if self.burst > MAX_PARTICLES || self.max_particles > MAX_PARTICLES {
-            return Err(format!("burst and maxParticles are at most {MAX_PARTICLES}"));
+        let (most, fastest) = if self.on_gpu { (MAX_GPU_PARTICLES, 1_000_000.0) } else { (MAX_PARTICLES, 10_000.0) };
+        range("rate", self.rate, 0.0, fastest)?;
+        if self.burst > most || self.max_particles > most {
+            return Err(format!("burst and maxParticles are at most {most}{}", if self.on_gpu { "" } else { " (more on the GPU)" }));
         }
         range("radius", self.radius, 0.0, 10_000.0)?;
         range("angle", self.angle, 0.0, 180.0)?;
@@ -2485,6 +3584,9 @@ impl SceneComponent for ParticleEmitter {
         }
         if !(1..=64).contains(&self.flipbook_columns) || !(1..=64).contains(&self.flipbook_rows) {
             return Err("flipbookColumns and flipbookRows are 1 to 64".to_owned());
+        }
+        if ![self.layer, self.order].iter().all(|n| (-MAX_SPRITE_ORDER..=MAX_SPRITE_ORDER).contains(n)) {
+            return Err(format!("layer and order must be between -{MAX_SPRITE_ORDER} and {MAX_SPRITE_ORDER}"));
         }
         for (field, value) in [("shape", &self.shape), ("render", &self.render), ("blend", &self.blend), ("space", &self.space)] {
             if !Self::options(field).contains(&value.as_str()) {

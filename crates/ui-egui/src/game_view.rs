@@ -33,11 +33,24 @@ pub(crate) struct GameView {
     pub show_state: bool,
     /// Saved values as the project held them when last read, outside play mode.
     saved: Option<(std::time::Instant, SavedRead)>,
+    /// The picture's size in pixels when last drawn: the Scene view draws cameras' views to it.
+    pub size: Option<(u32, u32)>,
+    /// The Frame Readout over the picture: its rows and the numbers shown.
+    pub readout: crate::frame_readout::FrameReadout,
+    /// The pointer as the game locked it: held while the view has the focus.
+    pub pointer_lock: crate::pointer_lock::PointerLock,
 }
 
 impl Default for GameView {
     fn default() -> Self {
-        Self { gpu: None, show_state: true, saved: None }
+        Self {
+            gpu: None,
+            show_state: true,
+            saved: None,
+            size: None,
+            readout: crate::frame_readout::FrameReadout::default(),
+            pointer_lock: crate::pointer_lock::PointerLock::default(),
+        }
     }
 }
 
@@ -48,6 +61,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         command = crate::scene_view::play_controls(ui, &editor.session);
         ui.separator();
         ui.checkbox(&mut view.show_state, tl("State")).on_hover_text(tl("Show the game's values, each player's and the saved ones"));
+        crate::frame_readout::toolbar(ui, editor, &mut view.readout);
         if let Some(won) = editor.session.game_state().and_then(|s| s.outcome) {
             ui.separator();
             let text = if won { "Game won" } else { "Game lost" };
@@ -76,15 +90,28 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     editor.game_view = view;
 }
 
-fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
-    let size = ui.available_size().max(egui::vec2(16.0, 16.0));
+/// Where a game's picture goes in the room `ui` has left, and its size in screen pixels. It starts
+/// on a whole screen pixel and has as many pixels as it covers, so it shows one to one: between
+/// pixels (as at 150% scaling) every edge of the game would blur.
+pub fn picture_rect(ui: &egui::Ui) -> (egui::Rect, (u32, u32)) {
     let ppp = ui.ctx().pixels_per_point();
-    let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
+    let start = ui.cursor().min;
+    let min = egui::pos2((start.x * ppp).ceil() / ppp, (start.y * ppp).ceil() / ppp);
+    let room = (ui.available_size() - (min - start)).max(egui::vec2(16.0, 16.0));
+    let (width, height) = ((room.x * ppp).floor().max(1.0) as u32, (room.y * ppp).floor().max(1.0) as u32);
+    (egui::Rect::from_min_size(min, egui::vec2(width as f32, height as f32) / ppp), (width, height))
+}
+
+fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
+    let (rect, (width, height)) = picture_rect(ui);
+    view.size = Some((width, height));
+    let size = rect.size();
     let samples = editor.view_samples();
     let paths = bayleaf_engine::draw_paths(&editor.session);
+    let particles_as_sprites = paths.particles_as_sprites();
     let target = view.gpu.get_or_insert_with(|| {
         let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Linear);
+        let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), bayleaf_render::wgpu::FilterMode::Nearest);
         Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &paths.makers()), paths: paths.clone(), target, texture }
     });
     // Turning a drawing module on or off in Project Settings remakes the renderer with its paths.
@@ -94,7 +121,12 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     }
     if target.target.size() != (width, height) || target.target.samples() != samples {
         target.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-        gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, target.target.view(), bayleaf_render::wgpu::FilterMode::Linear, target.texture);
+        gpu.renderer.write().update_egui_texture_from_wgpu_texture(
+            &gpu.device,
+            target.target.view(),
+            bayleaf_render::wgpu::FilterMode::Nearest,
+            target.texture,
+        );
     }
     let graphics = crate::project_settings::current(editor).graphics;
     let shadows = graphics.shadows();
@@ -113,13 +145,12 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
     if let Some(particles) = editor.session.particles() {
-        frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets));
+        particles.add_to(&mut frame, scene, &mut assets, particles_as_sprites);
     }
     let extract = gathering.elapsed();
     // Interfaces standing in the world: drawn into their pictures, then on their panels. Where the
     // pointer meets one, its clicks are the panel's.
     let playing = editor.session.is_playing();
-    let rect = egui::Rect::from_min_size(ui.cursor().min, size);
     let pointer = crate::world_interface::PointerInput::of(ui, rect);
     let view_parts = crate::world_interface::View { gpu, renderer: &mut target.renderer, camera: &frame.camera, pointer: &pointer, interactive: playing, rect };
     let over_world_panel = editor.world_game.prepare(view_parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);
@@ -127,7 +158,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     target.renderer.render(&gpu.device, &gpu.queue, &target.target, &frame);
     // The game's frame, for the profiler while it records.
     let stats = target.renderer.stats();
-    editor.session.profile_drawn(bayleaf_engine::profiler::DrawnStats {
+    let drawn = bayleaf_engine::profiler::DrawnStats {
         extract,
         draw: drawing.elapsed(),
         draw_calls: stats.draw_calls,
@@ -136,10 +167,13 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         image_bytes: stats.image_bytes,
         gpu: stats.gpu_ms,
         gpu_timed: stats.gpu_timed,
-    });
+    };
+    editor.session.profile_drawn(drawn);
+    // And for the Frame Readout, while it shows.
+    editor.session.profile_shown(ui.input(|i| i.time), drawn);
 
     let image = egui::Image::new(egui::load::SizedTexture::new(target.texture, size)).sense(egui::Sense::click_and_drag());
-    let response = ui.add(image);
+    let response = ui.put(rect, image);
     // The world panels' elements, for assistive technology, where they show.
     editor.world_game.expose(ui);
     // The game's interfaces over it: answering the player while it plays, a preview before. Where
@@ -165,6 +199,12 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         // Buttons count only while the pointer is over the view, and not over the interface.
         editor.session.set_pointer(pointer, if pointer.is_some() && !over_interface { buttons } else { 0 });
         editor.session.set_pointer_over_interface(over_interface);
+        // The wheel too: a list on the interface scrolls by it instead.
+        if pointer.is_some() && !over_interface {
+            editor.session.add_wheel(ui.input(crate::wheel_notches));
+        }
+        // A pointer the game locked is held while the view has the focus.
+        view.pointer_lock.hold(ui.ctx(), &mut editor.session, response.rect, response.has_focus(), pointer.is_some());
         ui.ctx().request_repaint();
     } else {
         // Before play the view shows where the game starts; say how to run it.
@@ -178,6 +218,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     if response.has_focus() {
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
     }
+    crate::frame_readout::paint(ui, editor, &mut view.readout, response.rect);
 }
 
 /// The game's values, each player's and the saved ones, as name and number rows.
@@ -223,7 +264,7 @@ fn state_panel(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui) {
                 }
             }
             if editor.session.project_dir().is_none() {
-                muted(ui, t, "Saved values are kept only in a project.");
+                crate::hint::info(ui, tl("Saved values"), tl("Saved values are kept only in a project."));
             }
             let any = saved.as_ref().is_ok_and(|s| !s.is_empty());
             let button = ui.add_enabled(any, egui::Button::new(tl("Clear Saved Values"))).on_hover_text(tl("Forget what the game saved in this project"));

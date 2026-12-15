@@ -198,9 +198,9 @@ v 189 0.1500 3.4600 0.4600 0.0000 0.0000 -1.0000 0.0000 0.0000
 v 190 1.7500 3.4600 0.4600 0.0000 0.0000 -1.0000 0.0000 0.0000
 v 191 1.7500 3.1400 0.4600 0.0000 0.0000 -1.0000 0.0000 0.0000
 parts 2
-part 0 108 base 0.8500 0.8200 0.7400 1.0000 metallic 0.0000 roughness 0.9000 image none metal-roughness none normal none
-part 108 180 base 0.7200 0.2000 0.1200 1.0000 metallic 0.0000 roughness 0.7000 image none metal-roughness none normal none
-material base 0.8500 0.8200 0.7400 1.0000 metallic 0.0000 roughness 0.9000 image none metal-roughness none normal none
+part 0 108 base 0.8500 0.8200 0.7400 1.0000 metallic 0.0000 roughness 0.9000 image none metal-roughness none normal none occlusion none strength 1.0000 emissive 0.0000 0.0000 0.0000 emission none alpha opaque sides one unlit false uv2 00000 transform none
+part 108 180 base 0.7200 0.2000 0.1200 1.0000 metallic 0.0000 roughness 0.7000 image none metal-roughness none normal none occlusion none strength 1.0000 emissive 0.0000 0.0000 0.0000 emission none alpha opaque sides one unlit false uv2 00000 transform none
+material base 0.8500 0.8200 0.7400 1.0000 metallic 0.0000 roughness 0.9000 image none metal-roughness none normal none occlusion none strength 1.0000 emissive 0.0000 0.0000 0.0000 emission none alpha opaque sides one unlit false uv2 00000 transform none
 warnings 0
 skeleton nodes 2 bindings 2 animations 1
 node 0 Tower parent - t 0.0000 0.0000 0.0000 r 0.0000 0.0000 0.0000 1.0000 s 1.0000 1.0000 1.0000

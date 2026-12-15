@@ -8,11 +8,13 @@
 //! without dragging.
 
 use crate::i18n::tl;
+use bayleaf_engine::packs::BASE;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bayleaf_engine::asset_cmds::AssetKind;
+use bayleaf_engine::folder_styles::{FolderBadge, FolderColor, FolderStyle};
 use serde_json::json;
 
 use crate::theme::{self, LIST_ROW, Tokens};
@@ -81,10 +83,14 @@ enum Kind {
     DataShape,
     /// A data file (`.bdata`): values of a shape's fields, shared by scripts and scenes.
     DataFile,
+    /// A game text table (`.btext`): keys, each with its text in the game's languages.
+    GameText,
     /// An enum (`.benum`): a named list of choices properties and fields take.
     Enum,
     /// Animation states (`.banim`).
     AnimationStates,
+    /// A behaviour tree (`.bbehaviour`).
+    BehaviourTree,
     Image,
     /// A sound file an Audio Source plays.
     Sound,
@@ -92,6 +98,8 @@ enum Kind {
     KeyframeAnimation,
     /// A tile set (`.btileset`): an image cut into tiles that tile maps paint with.
     TileSet,
+    /// A Terrain's height map (`.bterrain`).
+    HeightMap,
     Other,
 }
 
@@ -105,6 +113,7 @@ impl Kind {
             Some("bscript") => Kind::VisualScript,
             Some("bmaterial") => Kind::Material,
             Some("banim") => Kind::AnimationStates,
+            Some("bbehaviour") => Kind::BehaviourTree,
             Some(bayleaf_engine::input_cmds::INPUT_EXTENSION) => Kind::InputMap,
             Some(bayleaf_engine::scene::lighting::EXTENSION) => Kind::Lighting,
             Some(bayleaf_engine::scene::post::EXTENSION) => Kind::PostProcessing,
@@ -113,8 +122,10 @@ impl Kind {
             Some(bayleaf_engine::scene::data::SHAPE_EXTENSION) => Kind::DataShape,
             Some(bayleaf_engine::scene::data::DATA_EXTENSION) => Kind::DataFile,
             Some(bayleaf_engine::scene::enums::EXTENSION) => Kind::Enum,
+            Some(bayleaf_engine::scene::text::TEXT_EXTENSION) => Kind::GameText,
             Some(bayleaf_engine::scene::timeline::EXTENSION) => Kind::KeyframeAnimation,
             Some(bayleaf_engine::scene::tiles::EXTENSION) => Kind::TileSet,
+            Some(bayleaf_engine::scene::terrain::EXTENSION) => Kind::HeightMap,
             Some("png" | "jpg" | "jpeg" | "exr" | "webp" | "ktx2") => Kind::Image,
             Some(ext) if bayleaf_engine::render::assets::MODEL_EXTENSIONS.contains(&ext) => Kind::Model,
             Some(ext) if bayleaf_engine::scene::components::SOUND_EXTENSIONS.contains(&ext) => Kind::Sound,
@@ -134,6 +145,7 @@ impl Kind {
             Kind::VisualScript => "Visual Script",
             Kind::Material => "Material",
             Kind::AnimationStates => "Animation States",
+            Kind::BehaviourTree => "Behaviour Tree",
             Kind::InputMap => "Input Map",
             Kind::Lighting => "Lighting",
             Kind::PostProcessing => "Post-processing",
@@ -142,10 +154,12 @@ impl Kind {
             Kind::DataShape => "Data Shape",
             Kind::DataFile => "Data File",
             Kind::Enum => "Enum",
+            Kind::GameText => "Game Text",
             Kind::Image => "Image",
             Kind::Sound => "Sound",
             Kind::KeyframeAnimation => "Keyframe Animation",
             Kind::TileSet => "Tile Set",
+            Kind::HeightMap => "Height Map",
             Kind::Other => "File",
         }
     }
@@ -156,6 +170,8 @@ struct Entry {
     path: PathBuf,
     name: String,
     kind: Kind,
+    /// A folder's colour and badge, from the project file.
+    style: FolderStyle,
 }
 
 impl Entry {
@@ -218,6 +234,13 @@ pub(crate) struct ProjectView {
     pub(crate) delete_permanently: bool,
     /// The project's data shapes that name a Create menu path, read with the folders.
     shape_menus: Vec<ShapeMenu>,
+    /// Files picked together (Ctrl+click, or Ctrl+Space on the one with the keyboard), to tag
+    /// several with a pack at once.
+    picked: Vec<PathBuf>,
+    /// Shows only the files a pack holds (`packs::BASE` for the base pack); `None` for every file.
+    pack_filter: Option<String>,
+    /// The open project's packs, held here while the panel draws (in `Editor` otherwise).
+    packs: crate::packs_view::PackCache,
 }
 
 /// A data shape's entry in the Create menu: its menu path in parts, the shape's file (relative to
@@ -300,6 +323,11 @@ impl ProjectView {
         self.files_of(&[Kind::AnimationStates])
     }
 
+    /// Every behaviour tree (`.bbehaviour`) in the project.
+    pub(crate) fn behaviour_tree_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::BehaviourTree])
+    }
+
     /// Every prefab (`.bprefab`) in the project.
     pub(crate) fn prefab_files(&self) -> Vec<String> {
         self.files_of(&[Kind::Prefab])
@@ -313,6 +341,11 @@ impl ProjectView {
     /// Every tile set (`.btileset`) in the project.
     pub(crate) fn tileset_files(&self) -> Vec<String> {
         self.files_of(&[Kind::TileSet])
+    }
+
+    /// Every Terrain height map (`.bterrain`) in the project.
+    pub(crate) fn height_map_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::HeightMap])
     }
 
     /// Every Input Map (`.binput`) in the project.
@@ -410,6 +443,78 @@ impl ProjectView {
     }
 
     /// A `.wasm` module built from a Rust script folder beside it: listed as part of that script.
+    /// A project file's path relative to the project folder, with `/`; `None` outside it.
+    fn project_relative(&self, path: &Path) -> Option<String> {
+        let root = self.root.as_ref()?;
+        path.starts_with(root).then(|| relative_path(root, path))
+    }
+
+    /// The named packs holding a file, to show beside it; `None` when it is in none (or only the base).
+    fn packs_label(&self, entry: &Entry) -> Option<String> {
+        if entry.kind == Kind::Folder || !self.packs.any() {
+            return None;
+        }
+        let held: Vec<String> = self.packs.holding(&self.project_relative(&entry.path)?).into_iter().filter(|p| p != BASE).collect();
+        (!held.is_empty()).then(|| held.join(", "))
+    }
+
+    /// Gives each listed folder of the project its style from `styles` (by path relative to the
+    /// project folder); the others are drawn as every folder is.
+    fn apply_styles(&mut self, styles: &bayleaf_engine::folder_styles::FolderStyles) {
+        let Some(root) = self.root.clone() else { return };
+        for entry in self.tree.values_mut().flatten().filter(|e| e.kind == Kind::Folder) {
+            let key = entry.path.starts_with(&root).then(|| relative_path(&root, &entry.path));
+            entry.style = key.and_then(|k| styles.get(&k).copied()).unwrap_or_default();
+        }
+    }
+
+    /// A listed folder's style.
+    fn style_of(&self, folder: &Path) -> FolderStyle {
+        let listed = folder.parent().and_then(|parent| self.tree.get(parent)).and_then(|entries| entries.iter().find(|e| e.path == folder));
+        listed.map(|e| e.style).unwrap_or_default()
+    }
+
+    /// The pack filter follows a pack renamed from `from` to `to`.
+    pub(crate) fn pack_renamed(&mut self, from: &str, to: &str) {
+        if self.pack_filter.as_deref() == Some(from) {
+            self.pack_filter = Some(to.to_owned());
+        }
+    }
+
+    /// Whether the pack filter lets a file show.
+    fn in_pack_filter(&self, entry: &Entry) -> bool {
+        match &self.pack_filter {
+            None => true,
+            Some(pack) => self.project_relative(&entry.path).is_some_and(|r| self.packs.holding(&r).contains(pack)),
+        }
+    }
+
+    /// Picks a file to join the others or unpicks it; the file selected before joins the first one
+    /// picked. Without one, a plain click (`cleared`) ends the picking.
+    fn pick(&mut self, file: Option<PathBuf>, cleared: bool) {
+        let Some(file) = file else {
+            if cleared {
+                self.picked.clear();
+            }
+            return;
+        };
+        if self.picked.is_empty()
+            && let Some(selected) = self.selected.clone().filter(|s| s.is_file() && self.is_in_project(s))
+        {
+            self.picked.push(selected);
+        }
+        if let Some(at) = self.picked.iter().position(|p| *p == file) {
+            self.picked.remove(at);
+        } else {
+            self.picked.push(file);
+        }
+    }
+
+    /// Whether a file shows as selected: the one clicked, or one of those picked together.
+    fn shows_selected(&self, path: &Path) -> bool {
+        self.selected.as_deref() == Some(path) || self.picked.iter().any(|p| p == path)
+    }
+
     fn is_built_module(&self, entry: &Entry) -> bool {
         entry.kind == Kind::Script && entry.path.with_extension("").join("Cargo.toml").is_file()
     }
@@ -422,13 +527,15 @@ impl ProjectView {
 
 /// What the Create panel offers: the kind, its group (none: at the top, outside the groups), its
 /// name, what it is, and the name a new one starts with.
-const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
+const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 16] = [
     (AssetKind::Folder, None, "Folder", "A folder to sort files into", "New Folder"),
     (AssetKind::Scene, None, "Scene", "A level or screen, with a camera and a light", "New Scene"),
     (AssetKind::Material, Some("Rendering"), "Material", "How a surface looks, as a graph", "New Material"),
     (AssetKind::VisualScript, Some("Gameplay"), "Visual Script", "Behaviour as a graph of nodes", "New Visual Script"),
     (AssetKind::Script, Some("Gameplay"), "Rust Script", "Behaviour in Rust, built to WebAssembly", "New Script"),
     (AssetKind::InputMap, Some("Gameplay"), "Input Map", "Actions in maps for keys, mouse and gamepads", "New Input Map"),
+    (AssetKind::BehaviourTree, Some("Gameplay"), "Behaviour Tree", "What a character does, decided by a tree of nodes", "New Behaviour Tree"),
+    (AssetKind::AnimationStates, Some("Gameplay"), "Animation States", "A model's animation states and the fades between them", "New Animation States"),
     (AssetKind::Lighting, Some("Rendering"), "Lighting", "A scene's sky, light, fog and sun, shared by the scenes that name it", "New Lighting"),
     (
         AssetKind::PostProcessing,
@@ -439,6 +546,7 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
     ),
     (AssetKind::Interface, Some("Interface"), "Interface", "A game's menu or display: panels, text, buttons and more", "New Interface"),
     (AssetKind::InterfaceStyle, Some("Interface"), "Interface Style", "How interfaces look: rules for kinds, classes and names", "New Interface Style"),
+    (AssetKind::GameText, Some("Interface"), "Game Text", "The game's own words in each of its languages, by key", "New Game Text"),
     (AssetKind::DataShape, Some("Data"), "Data Shape", "The fields data files have: names, types and defaults", "New Data Shape"),
     (AssetKind::DataFile, Some("Data"), "Data File", "Values that scripts and scenes share, such as an enemy type's settings", "New Data File"),
     (AssetKind::Enum, Some("Data"), "Enum", "A named list of choices, such as Easy, Normal and Hard", "New Enum"),
@@ -447,9 +555,9 @@ const CREATABLE: [(AssetKind, Option<&str>, &str, &str, &str); 13] = [
 /// The groups of the Create menu, each a submenu, in order, with what they hold. Kinds of no group
 /// (Folder and Scene, made most) come first, outside them.
 const CREATE_GROUPS: [(&str, &str); 4] = [
-    ("Gameplay", "Scripts and input maps"),
+    ("Gameplay", "Scripts, input maps, behaviour trees and animation states"),
     ("Rendering", "Materials, lighting and post-processing"),
-    ("Interface", "Menus and displays, and how they look"),
+    ("Interface", "Menus and displays, how they look, and the game's text in each language"),
     ("Data", "Data shapes and the data files that follow them"),
 ];
 
@@ -469,6 +577,9 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::DataShape => "data shape",
         AssetKind::DataFile => "data file",
         AssetKind::Enum => "enum",
+        AssetKind::GameText => "game text table",
+        AssetKind::AnimationStates => "animation states",
+        AssetKind::BehaviourTree => "behaviour tree",
     }
 }
 
@@ -488,6 +599,9 @@ fn kind_icon(kind: AssetKind) -> Kind {
         AssetKind::DataShape => Kind::DataShape,
         AssetKind::DataFile => Kind::DataFile,
         AssetKind::Enum => Kind::Enum,
+        AssetKind::GameText => Kind::GameText,
+        AssetKind::AnimationStates => Kind::AnimationStates,
+        AssetKind::BehaviourTree => Kind::BehaviourTree,
     }
 }
 
@@ -546,10 +660,22 @@ enum Action {
     AskDelete(PathBuf),
     /// Save this object (and its children) as a new prefab in this folder.
     MakePrefab(bayleaf_core::StableId, PathBuf),
+    /// Edit a game text table in the Game Text panel.
+    OpenGameText(PathBuf),
     /// Edit an interface layout in the Interface panel.
     OpenInterface(PathBuf),
     /// Bring files from the system into this folder.
     Import(Vec<PathBuf>, PathBuf),
+    /// Give the images, models and sounds in this folder the project's import defaults.
+    ApplyImportDefaults(PathBuf),
+    /// Give a folder a colour or a badge (what is `None` stays), through `project.folder.style`;
+    /// then the keyboard goes back to the widget whose menu it was (`back_to`).
+    StyleFolder {
+        path: PathBuf,
+        color: Option<FolderColor>,
+        badge: Option<FolderBadge>,
+        back_to: egui::Id,
+    },
 }
 
 /// What the panel's parts ask for after drawing.
@@ -564,18 +690,29 @@ struct Outcome {
     focused: bool,
     /// The empty space between the files was clicked: nothing stays selected.
     deselect: bool,
+    /// A file picked or unpicked to join the others (Ctrl+click).
+    pick: Option<PathBuf>,
+    /// Pack commands asked for by the Packs menu.
+    pack_changes: Vec<crate::packs_view::Change>,
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let hide_extensions = crate::project_settings::current(editor).editor.hide_extensions;
     let mut view = std::mem::take(&mut editor.project);
     view.hide_extensions = hide_extensions;
+    crate::packs_view::refresh(editor);
+    view.packs = std::mem::take(&mut editor.packs);
+    // A pack deleted or renamed elsewhere (or no pack at all) no longer filters the files.
+    if view.pack_filter.as_deref().is_some_and(|pack| !view.packs.any() || (pack != BASE && view.packs.packs.list.iter().all(|p| p.name != pack))) {
+        view.pack_filter = None;
+    }
     if view.scanned.is_none() {
         view.engine = engine_root();
     }
     let root = project_root(editor, view.engine.as_deref());
     if view.root != root || view.scanned.is_none_or(|at| at.elapsed() > RESCAN_INTERVAL) {
         view.rescan(root);
+        view.apply_styles(&bayleaf_engine::folder_styles::styles_of(&editor.session));
         view.shape_menus = shape_menus(editor);
         ui.ctx().request_repaint_after(RESCAN_INTERVAL);
     }
@@ -638,10 +775,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     view.focused = outcome.focused;
     view.focus_contents = false;
+    view.pick(outcome.pick.take(), outcome.select.is_some() || outcome.deselect);
     if let Some(file) = outcome.select {
         view.selected = Some(file);
     }
+    editor.packs = std::mem::take(&mut view.packs);
     editor.project = view;
+    crate::packs_view::apply(editor, std::mem::take(&mut outcome.pack_changes));
     if outcome.deselect {
         editor.inspected_file = None;
     }
@@ -680,6 +820,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
         Some(Action::OpenInterface(path)) => editor.open_interface(&path),
+        Some(Action::OpenGameText(path)) => editor.open_game_text(&path),
         Some(Action::Import(files, folder)) => {
             // Only into the project; a drop on the engine's folders goes to the open project folder.
             let folder = editor.project.is_in_project(&folder).then_some(folder);
@@ -742,6 +883,17 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
         Some(Action::Refresh) => editor.project.scanned = None,
+        Some(Action::ApplyImportDefaults(folder)) => {
+            if let Some(done) = editor.dispatch("asset.importSettings.applyDefaults", &json!({ "folder": folder }), None) {
+                let count = done["changed"].as_array().map_or(0, Vec::len);
+                editor.status = crate::i18n::tn(count as u64, "Import defaults given to 1 file", "Import defaults given to {n} files");
+                // The Inspector shows the file's settings as they are now.
+                if let Some(file) = editor.inspected_file.as_ref().map(|f| f.path.clone()) {
+                    editor.inspected_file = Some(crate::file_inspector::Inspected::new(file));
+                }
+            }
+        }
+        Some(Action::StyleFolder { path, color, badge, back_to }) => style_folder(editor, ui.ctx(), &path, color, badge, back_to),
         Some(Action::AskDelete(path)) => editor.project.deleting = Some(path),
         Some(Action::BuildScript(dir)) => editor.build_script(&dir),
         Some(Action::AddScript(module)) => {
@@ -752,6 +904,32 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         None => {}
     }
     delete_dialog(editor, ui.ctx());
+}
+
+/// Gives a folder a colour or a badge (what is `None` stays) through `project.folder.style`, says
+/// so in the status bar, and gives the keyboard back to `back_to`, the widget whose menu it was, so
+/// the folder's name, now with its colour and badge, is read again.
+fn style_folder(editor: &mut Editor, ctx: &egui::Context, path: &Path, color: Option<FolderColor>, badge: Option<FolderBadge>, back_to: egui::Id) {
+    let mut params = json!({ "path": path });
+    if let Some(color) = color {
+        params["color"] = json!(color.key());
+    }
+    if let Some(badge) = badge {
+        params["badge"] = json!(badge.key());
+    }
+    if let Some(done) = editor.dispatch("project.folder.style", &params, None) {
+        let style = FolderStyle {
+            color: done["color"].as_str().and_then(FolderColor::from_key).unwrap_or_default(),
+            badge: done["badge"].as_str().and_then(FolderBadge::from_key).unwrap_or_default(),
+        };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        editor.status = match crate::folder_icon::described(style) {
+            Some(look) => crate::i18n::tf("{folder}: {look}", &[("folder", &name), ("look", &look)]),
+            None => crate::i18n::tf("{folder}: drawn as every folder", &[("folder", &name)]),
+        };
+        editor.project.scanned = None;
+    }
+    ctx.memory_mut(|m| m.request_focus(back_to));
 }
 
 /// Asks before a file or folder goes to the Recycle Bin. The confirm button has focus, so Enter
@@ -896,7 +1074,7 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
     let made = editor.dispatch("asset.create", &params, None).ok_or_else(|| editor.status.clone())?;
     let path = PathBuf::from(made["path"].as_str().unwrap_or_default());
     match kind {
-        AssetKind::Material | AssetKind::VisualScript => editor.open_graph(&path),
+        AssetKind::Material | AssetKind::VisualScript | AssetKind::AnimationStates | AssetKind::BehaviourTree => editor.open_graph(&path),
         AssetKind::Script => editor.build_script(&path),
         // An Input Map opens in the Inspector, where its actions are edited.
         AssetKind::InputMap
@@ -909,6 +1087,7 @@ fn create(editor: &mut Editor, naming: &Naming, name: &str) -> Result<PathBuf, S
             editor.inspect_file(path.clone());
         }
         AssetKind::Interface => editor.open_interface(&path),
+        AssetKind::GameText => editor.open_game_text(&path),
         AssetKind::Folder | AssetKind::Scene => {}
     }
     Ok(path)
@@ -1090,6 +1269,35 @@ fn toolbar_right(ui: &mut egui::Ui, view: &mut ProjectView) {
             view.mode = mode;
         }
     }
+    pack_filter(ui, view);
+}
+
+/// Chooses a pack whose files alone show, when the project names packs.
+fn pack_filter(ui: &mut egui::Ui, view: &mut ProjectView) {
+    if !view.packs.any() {
+        return;
+    }
+    let every = tl("Every pack");
+    let shown = match view.pack_filter.as_deref() {
+        None => every.to_owned(),
+        Some(BASE) => tl(BASE).to_owned(),
+        Some(pack) => pack.to_owned(),
+    };
+    let names: Vec<String> = std::iter::once(BASE.to_owned()).chain(view.packs.packs.list.iter().map(|p| p.name.clone())).collect();
+    let combo = craft_ui::ComboBox::from_id_salt("pack filter").width(110.0).selected_text(shown.clone()).show_ui(ui, |ui| {
+        if ui.selectable_label(view.pack_filter.is_none(), every).clicked() {
+            view.pack_filter = None;
+        }
+        for name in names {
+            let label = if name == BASE { tl(BASE).to_owned() } else { name.clone() };
+            if ui.selectable_label(view.pack_filter.as_deref() == Some(name.as_str()), label).clicked() {
+                view.pack_filter = Some(name);
+            }
+        }
+    });
+    let spoken = crate::i18n::tf("{pack}, the pack whose files show", &[("pack", &shown)]);
+    ui.ctx().accesskit_node_builder(combo.response.id, |node| node.set_label(spoken));
+    combo.response.on_hover_text(tl("Show only the files a pack holds"));
 }
 
 /// The two top folders: Project (open) and Engine (closed until opened).
@@ -1101,9 +1309,15 @@ fn top_folders(ui: &mut egui::Ui, view: &ProjectView, rows: &mut Vec<egui::Rect>
         let at_top = view.current == dir;
         let id = ui.make_persistent_id(("project top folder", name));
         let hover = if dir.as_os_str().is_empty() { "No project folder: open or save a scene".to_owned() } else { dir.display().to_string() };
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open || view.current.starts_with(&dir) && !dir.as_os_str().is_empty())
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            open || view.current.starts_with(&dir) && !dir.as_os_str().is_empty(),
+        );
+        let expanded = state.is_open();
+        state
             .show_header(ui, |ui| {
-                let response = folder_row(ui, name, at_top).on_hover_text(hover);
+                let response = folder_row(ui, name, at_top, expanded, FolderStyle::default()).on_hover_text(hover);
                 object_drop(ui, &response, &dir, outcome);
                 folder_menu(&response, view, &dir, outcome);
                 if response.clicked() {
@@ -1127,9 +1341,11 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
         if has_subfolders {
             let id = ui.make_persistent_id(("project folder", &entry.path));
             let open_by_default = view.current.starts_with(&entry.path);
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default)
+            let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default);
+            let expanded = state.is_open();
+            state
                 .show_header(ui, |ui| {
-                    let response = folder_row(ui, &entry.name, is_current);
+                    let response = folder_row(ui, &entry.name, is_current, expanded, entry.style);
                     object_drop(ui, &response, &entry.path, outcome);
                     folder_menu(&response, view, &entry.path, outcome);
                     if response.clicked() {
@@ -1141,8 +1357,9 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
         } else {
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
-                let response = folder_row(ui, &entry.name, is_current);
+                let response = folder_row(ui, &entry.name, is_current, false, entry.style);
                 object_drop(ui, &response, &entry.path, outcome);
+                folder_menu(&response, view, &entry.path, outcome);
                 if response.clicked() {
                     outcome.enter = Some(entry.path.clone());
                 }
@@ -1188,9 +1405,19 @@ fn new_prefab_path(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or_else(|| folder.join(format!("{stem}.{extension}")))
 }
 
-fn folder_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
+/// A folder in the tree: its icon (open while its folders show), then its name. A screen reader
+/// hears its colour and badge after the name.
+fn folder_row(ui: &mut egui::Ui, name: &str, selected: bool, open: bool, style: FolderStyle) -> egui::Response {
     let width = ui.available_width();
-    ui.add(egui::Button::selectable(selected, (name, egui::Atom::grow())).truncate().min_size(egui::vec2(width, LIST_ROW)))
+    let t = theme::tokens(ui);
+    let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| crate::folder_icon::paint(ui.painter(), args.rect, open, style, t));
+    let response = ui.add(egui::Button::selectable(selected, (icon, name, egui::Atom::grow())).truncate().min_size(egui::vec2(width, LIST_ROW)));
+    let label = match crate::folder_icon::described(style) {
+        Some(look) => format!("{name}, {look}"),
+        None => name.to_owned(),
+    };
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+    response
 }
 
 /// The open folder's entries, or every file matching the search.
@@ -1225,14 +1452,20 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     // The engine's folder is never a tile: it is chosen from the folder list only.
     // A Rust script is one entry: its built module beside its folder is not listed again.
     let shown = |e: &&Entry| Some(&e.path) != view.engine.as_ref() && !view.is_built_module(e);
-    let entries: Vec<&Entry> = if filter.is_empty() {
+    let entries: Vec<&Entry> = if filter.is_empty() && view.pack_filter.is_none() {
         view.tree.get(&view.current).map(|v| v.iter().filter(shown).collect()).unwrap_or_default()
     } else {
         // Search the top folder the open folder belongs to: the project, or the engine.
         let scope = view.top_of(&view.current).map(|(_, root)| root.to_path_buf()).unwrap_or_else(|| view.current.clone());
         let in_scope = |e: &&Entry| e.path.starts_with(&scope);
-        let mut found: Vec<&Entry> =
-            view.tree.values().flatten().filter(|e| e.kind != Kind::Folder && e.name.to_lowercase().contains(&filter)).filter(in_scope).filter(shown).collect();
+        let mut found: Vec<&Entry> = view
+            .tree
+            .values()
+            .flatten()
+            .filter(|e| e.kind != Kind::Folder && e.name.to_lowercase().contains(&filter) && view.in_pack_filter(e))
+            .filter(in_scope)
+            .filter(shown)
+            .collect();
         found.sort_by(|a, b| a.path.cmp(&b.path));
         found.dedup_by(|a, b| a.path == b.path);
         found
@@ -1248,7 +1481,9 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
     };
     let renaming = |entry: &Entry| renamed.as_ref() == Some(&entry.path);
     if entries.is_empty() && new_here.is_none() {
-        let (title, hint) = if filter.is_empty() {
+        let (title, hint) = if view.pack_filter.is_some() && filter.is_empty() {
+            ("No files", "No file of the project is in this pack.")
+        } else if filter.is_empty() {
             ("Empty folder", "Save files into this folder to see them here.")
         } else {
             ("No matches", "No file name contains the search text.")
@@ -1271,7 +1506,9 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                         continue;
                     }
                     let picture = picture(ui, thumbnails, entry);
-                    let response = tile(ui, entry, &picture, view.selected.as_deref() == Some(entry.path.as_path()), view.icon(), view.hide_extensions);
+                    let packs = view.packs_label(entry);
+                    let response = tile(ui, entry, &picture, view.shows_selected(&entry.path), view.icon(), view.hide_extensions, packs.as_deref());
+                    let response = with_packs(response, packs);
                     interact(ui, &response, view, entry, selected_object, outcome);
                 }
             });
@@ -1290,7 +1527,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                     continue;
                 }
                 let picture = picture(ui, thumbnails, entry);
-                let response = list_row(ui, entry, &picture, view.selected.as_deref() == Some(entry.path.as_path()), view.hide_extensions);
+                let response = list_row(ui, entry, &picture, view.shows_selected(&entry.path), view.hide_extensions, view.packs_label(entry));
                 rows.push(response.rect);
                 interact(ui, &response, view, entry, selected_object, outcome);
             }
@@ -1331,12 +1568,23 @@ fn picture(ui: &egui::Ui, thumbnails: &mut Thumbnails, entry: &Entry) -> Thumb {
     if entry.kind == Kind::Material && visible { thumbnails.get(&entry.path) } else { Thumb::Waiting }
 }
 
-/// What a file is called to a screen reader: its name, its kind, and a material that does not compile.
+/// What a file is called to a screen reader: its name, its kind, and a material that does not
+/// compile; a folder's colour and badge, so they are not told by colour and shape alone.
 fn spoken(entry: &Entry, name: &str, picture: &Thumb) -> String {
     let kind = tl(entry.kind.label());
-    match picture {
-        Thumb::Failed(_) => crate::i18n::tf("{name}, {kind}, does not compile", &[("name", name), ("kind", kind)]),
-        _ => format!("{name}, {kind}"),
+    match (picture, crate::folder_icon::described(entry.style)) {
+        (Thumb::Failed(_), _) => crate::i18n::tf("{name}, {kind}, does not compile", &[("name", name), ("kind", kind)]),
+        (_, Some(look)) => format!("{name}, {kind}, {look}"),
+        (_, None) => format!("{name}, {kind}"),
+    }
+}
+
+/// A folder drawn in its colour and badge, else the file's picture or its kind's icon.
+fn paint_entry(painter: &egui::Painter, rect: egui::Rect, kind: Kind, style: FolderStyle, picture: &Thumb, t: &Tokens) {
+    if kind == Kind::Folder {
+        crate::folder_icon::paint(painter, rect, false, style, t);
+    } else {
+        paint_picture(painter, rect, kind, picture, t);
     }
 }
 
@@ -1366,13 +1614,17 @@ fn tile_size(ui: &egui::Ui, icon_size: f32) -> egui::Vec2 {
     }
 }
 
-/// One file or folder in the icon view: drawn icon (a material's picture), name below.
-fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_size: f32, hide: bool) -> egui::Response {
+/// One file or folder in the icon view: drawn icon (a material's picture), name below. Its spoken
+/// name also says which packs hold it, as a list row's does.
+fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_size: f32, hide: bool, packs: Option<&str>) -> egui::Response {
     let name = entry.shown(hide);
     let t = theme::tokens(ui);
     let tile_size = tile_size(ui, icon_size);
     let (rect, response) = ui.allocate_exact_size(tile_size, egui::Sense::click_and_drag());
-    let label = spoken(entry, name, picture);
+    let mut label = spoken(entry, name, picture);
+    if let Some(packs) = packs {
+        label = crate::i18n::tf("{file}, in {packs}", &[("file", &label), ("packs", packs)]);
+    }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -1390,7 +1642,7 @@ fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_
             painter.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.5, t.focus), egui::StrokeKind::Inside);
         }
         let icon = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 6.0 + icon_size / 2.0), egui::vec2(icon_size, icon_size));
-        paint_picture(painter, icon, entry.kind, picture, t);
+        paint_entry(painter, icon, entry.kind, entry.style, picture, t);
         let color = if selected { t.on_accent } else { t.text };
         let mut job = egui::text::LayoutJob::simple(name.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color, tile_size.x - 6.0);
         job.wrap.max_rows = 2;
@@ -1411,22 +1663,38 @@ fn hover(response: egui::Response, entry: &Entry, picture: &Thumb) -> egui::Resp
 }
 
 /// One file or folder in the list view: small icon (a material's picture), name, kind.
-fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, hide: bool) -> egui::Response {
+fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, hide: bool, packs: Option<String>) -> egui::Response {
     let name = entry.shown(hide);
     let t = theme::tokens(ui);
     let width = ui.available_width();
     let kind = entry.kind;
     // The icon is an atom of the button, so it takes its own space before the name.
     let shown = picture.clone();
-    let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| paint_picture(ui.painter(), args.rect, kind, &shown, t));
-    let button = egui::Button::selectable(selected, (icon, name, egui::Atom::grow(), egui::RichText::new(entry.kind.label()).small().color(t.text_muted)))
+    let style = entry.style;
+    let icon = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| paint_entry(ui.painter(), args.rect, kind, style, &shown, t));
+    let kind = match &packs {
+        Some(packs) => format!("{} · {packs}", tl(entry.kind.label())),
+        None => tl(entry.kind.label()).to_owned(),
+    };
+    let button = egui::Button::selectable(selected, (icon, name, egui::Atom::grow(), egui::RichText::new(kind).small().color(t.text_muted)))
         .truncate()
         .min_size(egui::vec2(width, LIST_ROW))
         .sense(egui::Sense::click_and_drag());
     let response = ui.add(button);
-    let label = spoken(entry, name, picture);
+    let mut label = spoken(entry, name, picture);
+    if let Some(packs) = &packs {
+        label = crate::i18n::tf("{file}, in {packs}", &[("file", &label), ("packs", packs)]);
+    }
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
     hover(response, entry, picture)
+}
+
+/// A tile's hover text names the packs holding its file.
+fn with_packs(response: egui::Response, packs: Option<String>) -> egui::Response {
+    match packs {
+        Some(packs) => response.on_hover_text(crate::i18n::tf("In {packs}", &[("packs", &packs)])),
+        None => response,
+    }
 }
 
 /// Clicks, double-clicks, dragging and the context menu, shared by tiles and list rows.
@@ -1439,13 +1707,21 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         Some(root) if entry.path.starts_with(root) => relative_path(root, &entry.path),
         _ => relative_path(Path::new(""), &entry.path),
     };
-    if response.clicked() || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())) {
-        outcome.select = Some(entry.path.clone());
-    }
-    if response.clicked() {
-        outcome.inspect = Some(entry.path.clone());
-        // Keyboard keys (Delete) then act on it.
+    // Ctrl+click (or Ctrl+Space) picks files of the project together, to tag them with a pack.
+    let can_pick = entry.kind != Kind::Folder && view.is_in_project(&entry.path);
+    let picking = can_pick && ui.input(|i| i.modifiers.command);
+    if picking && response.clicked() || can_pick && response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Space)) {
+        outcome.pick = Some(entry.path.clone());
         response.request_focus();
+    } else if !picking {
+        if response.clicked() || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())) {
+            outcome.select = Some(entry.path.clone());
+        }
+        if response.clicked() {
+            outcome.inspect = Some(entry.path.clone());
+            // Keyboard keys (Delete) then act on it.
+            response.request_focus();
+        }
     }
     outcome.focused |= response.has_focus();
     if response.has_focus() && view.is_in_project(&entry.path) && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
@@ -1475,7 +1751,8 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             drag_ghost(ui, entry.shown(view.hide_extensions), pointer);
         }
     }
-    response.context_menu(|ui| {
+    // A right-click, the menu key or Shift+F10 opens the menu; by keyboard its first entry takes focus.
+    crate::hierarchy::context_menu(response, crate::hierarchy::menu_key(response), |ui, by_key| {
         if entry.kind == Kind::ScriptSource && ui.button(tl("Build Script")).on_hover_text(tl("Build it to WebAssembly, next to its folder")).clicked() {
             outcome.action = Some(Action::BuildScript(entry.path.clone()));
             ui.close();
@@ -1509,7 +1786,9 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             outcome.action = Some(Action::OpenScene(entry.path.clone()));
             ui.close();
         }
-        if matches!(entry.kind, Kind::Material | Kind::VisualScript | Kind::AnimationStates) && ui.button(tl("Open in Graph Editor")).clicked() {
+        if matches!(entry.kind, Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree)
+            && ui.button(tl("Open in Graph Editor")).clicked()
+        {
             outcome.action = Some(Action::OpenGraph(entry.path.clone()));
             ui.close();
         }
@@ -1535,6 +1814,28 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         if entry.kind == Kind::Folder && view.is_in_project(&entry.path) {
             ui.separator();
             ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(&entry.path), &view.shape_menus, outcome));
+            if ui
+                .button(tl("Apply Import Defaults"))
+                .on_hover_text(tl("Give the images, models and sounds in it, and in the folders in it, the import settings of Project Settings > Import"))
+                .clicked()
+            {
+                outcome.action = Some(Action::ApplyImportDefaults(entry.path.clone()));
+                ui.close();
+            }
+            ui.separator();
+            style_menus(ui, &entry.path, entry.style, response.id, outcome);
+        }
+        if entry.kind != Kind::Folder
+            && let Some(own) = view.project_relative(&entry.path)
+        {
+            // The files picked together when this is one of them (those still there), else this one.
+            let files: Vec<String> = if view.picked.contains(&entry.path) {
+                view.picked.iter().filter(|p| p.is_file()).filter_map(|p| view.project_relative(p)).collect()
+            } else {
+                vec![own]
+            };
+            let title = if files.len() > 1 { crate::i18n::tn(files.len() as u64, "Packs of 1 File", "Packs of {n} Files") } else { tl("Packs").to_owned() };
+            ui.menu_button(title, |ui| crate::packs_view::tag_menu(ui, &view.packs.packs, &files, &mut outcome.pack_changes));
         }
         if view.is_in_project(&entry.path) {
             ui.separator();
@@ -1547,16 +1848,30 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
                 ui.close();
             }
         }
+        focus_first_entry(ui, by_key);
     });
 }
 
-/// A folder's context menu: create in it (inside the project), show it in the system's file
-/// manager, and read the folders again.
+/// A folder's context menu: create in it and give its files the import defaults (inside the
+/// project), show it in the system's file manager, and read the folders again.
 fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, outcome: &mut Outcome) {
-    response.context_menu(|ui| {
+    crate::hierarchy::context_menu(response, crate::hierarchy::menu_key(response), |ui, by_key| {
         if view.is_in_project(folder) {
             ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(folder), &view.shape_menus, outcome));
+            if ui
+                .button(tl("Apply Import Defaults"))
+                .on_hover_text(tl("Give the images, models and sounds in it, and in the folders in it, the import settings of Project Settings > Import"))
+                .clicked()
+            {
+                outcome.action = Some(Action::ApplyImportDefaults(folder.to_path_buf()));
+                ui.close();
+            }
             ui.separator();
+            // The project folder itself has no style: it is the top of the tree, not one of its folders.
+            if view.root.as_deref() != Some(folder) {
+                style_menus(ui, folder, view.style_of(folder), response.id, outcome);
+                ui.separator();
+            }
         }
         if ui.button(tl("Show in File Explorer")).clicked() {
             outcome.action = Some(Action::Reveal(folder.to_path_buf()));
@@ -1566,7 +1881,59 @@ fn folder_menu(response: &egui::Response, view: &ProjectView, folder: &Path, out
             outcome.action = Some(Action::Refresh);
             ui.close();
         }
+        focus_first_entry(ui, by_key);
     });
+}
+
+/// Called after a menu's entries: in a menu the keyboard opened (`by_key`), the first entry that
+/// can take focus takes it, whichever entries this file or folder has.
+fn focus_first_entry(ui: &mut egui::Ui, by_key: bool) {
+    // The menu's first frame may only measure it; the focus waits for a frame that draws it.
+    let pending = ui.layer_id().id.with("focus first entry");
+    if by_key {
+        ui.data_mut(|d| d.insert_temp(pending, true));
+    }
+    if ui.is_sizing_pass() || !ui.data(|d| d.get_temp::<bool>(pending).unwrap_or(false)) {
+        return;
+    }
+    ui.data_mut(|d| d.remove::<bool>(pending));
+    let (layer, area) = (ui.layer_id(), ui.min_rect());
+    let first =
+        ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).find(|w| w.enabled && w.sense.is_focusable() && area.contains_rect(w.rect)).map(|w| w.id));
+    if let Some(first) = first {
+        ui.memory_mut(|m| m.request_focus(first));
+    }
+}
+
+/// A folder's Colour and Badge menus, and Reset to draw it as every folder again. Each entry shows
+/// what it gives and says whether it is the folder's now.
+fn style_menus(ui: &mut egui::Ui, folder: &Path, style: FolderStyle, back_to: egui::Id, outcome: &mut Outcome) {
+    let t = theme::tokens(ui);
+    let set = |color: Option<FolderColor>, badge: Option<FolderBadge>| Action::StyleFolder { path: folder.to_path_buf(), color, badge, back_to };
+    ui.menu_button(tl("Colour"), |ui| {
+        for color in FolderColor::ALL {
+            let look = FolderStyle { color, badge: FolderBadge::None };
+            let swatch = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| crate::folder_icon::paint(ui.painter(), args.rect, false, look, t));
+            if ui.add(egui::Button::selectable(style.color == color, (swatch, tl(color.name())))).clicked() {
+                outcome.action = Some(set(Some(color), None));
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button(tl("Badge"), |ui| {
+        for badge in FolderBadge::ALL {
+            let mark = egui::Atom::paint(egui::vec2(14.0, 14.0), move |ui, args| crate::folder_icon::paint_badge(ui.painter(), args.rect, badge, t));
+            if ui.add(egui::Button::selectable(style.badge == badge, (mark, tl(badge.name())))).clicked() {
+                outcome.action = Some(set(None, Some(badge)));
+                ui.close();
+            }
+        }
+    });
+    let reset = ui.add_enabled(!style.is_default(), egui::Button::new(tl("Reset Colour and Badge")));
+    if reset.on_hover_text(tl("Draw it as every folder is drawn")).clicked() {
+        outcome.action = Some(set(Some(FolderColor::Default), Some(FolderBadge::None)));
+        ui.close();
+    }
 }
 
 /// What double-clicking a file does: the editor's own tool for what it has one for, else the
@@ -1583,10 +1950,12 @@ fn default_action(entry: &Entry) -> Option<Action> {
         | Kind::DataShape
         | Kind::DataFile
         | Kind::Enum
-        | Kind::TileSet => None,
+        | Kind::TileSet
+        | Kind::HeightMap => None,
         Kind::Interface => Some(Action::OpenInterface(path)),
+        Kind::GameText => Some(Action::OpenGameText(path)),
         Kind::Scene | Kind::Project => Some(Action::OpenScene(path)),
-        Kind::Material | Kind::VisualScript | Kind::AnimationStates => Some(Action::OpenGraph(path)),
+        Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree => Some(Action::OpenGraph(path)),
         Kind::Prefab => Some(Action::OpenPrefab(path)),
         Kind::KeyframeAnimation => Some(Action::OpenKeyframes(path)),
         // A Rust script: its source, in the code editor.
@@ -1669,12 +2038,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
     let stroke = |color| egui::Stroke::new((s / 20.0).max(1.0), color);
     let at = |x: f32, y: f32| rect.min + egui::vec2(x * s, y * s);
     match kind {
-        Kind::Folder => {
-            let tab = egui::Rect::from_min_max(at(0.08, 0.18), at(0.45, 0.32));
-            let body = egui::Rect::from_min_max(at(0.08, 0.28), at(0.92, 0.82));
-            painter.rect_filled(tab, s * 0.04, t.warning.gamma_multiply(0.8));
-            painter.rect_filled(body, s * 0.06, t.warning);
-        }
+        Kind::Folder => crate::folder_icon::paint(painter, rect, false, FolderStyle::default(), t),
         Kind::Scene | Kind::Project | Kind::Prefab | Kind::Model => {
             // A cube seen from above and in front: outlined for a scene, filled for a project file,
             // a prefab and a model, each in its own colour.
@@ -1778,14 +2142,17 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::ScriptSource
         | Kind::VisualScript
         | Kind::AnimationStates
+        | Kind::BehaviourTree
         | Kind::InputMap
         | Kind::Lighting
         | Kind::PostProcessing
         | Kind::Interface
         | Kind::InterfaceStyle
+        | Kind::GameText
         | Kind::Image
         | Kind::Sound
         | Kind::TileSet
+        | Kind::HeightMap
         | Kind::Other => {
             // A page with a folded corner.
             let fold = s * 0.22;
@@ -1795,13 +2162,15 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Script | Kind::ScriptSource => t.axis_z,
                 Kind::VisualScript => t.pin_any,
                 Kind::AnimationStates => t.pin_motion,
+                Kind::BehaviourTree => t.pin_behaviour,
                 Kind::InputMap => t.pin_bool,
                 Kind::Lighting => t.warning,
                 Kind::PostProcessing => t.pin_vector,
                 Kind::Interface | Kind::InterfaceStyle => t.pin_object,
                 Kind::Image => t.axis_y,
                 Kind::TileSet => t.pin_int,
-                Kind::Sound => t.pin_text,
+                Kind::HeightMap => t.axis_x,
+                Kind::Sound | Kind::GameText => t.pin_text,
                 _ => t.text_muted,
             };
             painter.add(egui::Shape::convex_polygon(page, t.surface_active, stroke(accent)));
@@ -1839,6 +2208,16 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                             [egui::pos2(inner.left() + inner.width() * x, y), egui::pos2(inner.left() + inner.width() * (x + w), y)],
                             stroke(accent),
                         );
+                    }
+                }
+                Kind::GameText if s >= 24.0 => {
+                    // Two columns of lines side by side: a text and its translation.
+                    for column in [0.0, 0.56] {
+                        for (i, w) in [0.4, 0.3, 0.44].into_iter().enumerate() {
+                            let y = inner.top() + inner.height() * (0.2 + 0.3 * i as f32);
+                            let x = inner.left() + inner.width() * column;
+                            painter.line_segment([egui::pos2(x, y), egui::pos2(x + inner.width() * w, y)], stroke(accent));
+                        }
                     }
                 }
                 Kind::PostProcessing if s >= 24.0 => {
@@ -1948,6 +2327,12 @@ impl ProjectView {
             self.current = root.clone().unwrap_or_default();
             self.selected = None;
         }
+        // Files picked together that were renamed, moved or deleted are no longer picked, nor are
+        // those of another project.
+        if self.root != root {
+            self.picked.clear();
+        }
+        self.picked.retain(|p| p.is_file());
         self.root = root;
         self.scanned = Some(Instant::now());
     }
@@ -1976,7 +2361,7 @@ impl ProjectView {
                     if kind == Kind::Project {
                         return None;
                     }
-                    Some(Entry { path, name, kind })
+                    Some(Entry { path, name, kind, style: FolderStyle::default() })
                 })
                 .collect();
             entries.sort_by(|a, b| (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));

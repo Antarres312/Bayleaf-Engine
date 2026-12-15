@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{Image, decode_image, decode_png, load_image, load_model, mip_levels};
+use super::{Image, MeshData, ModelCamera, ModelLightKind, decode_image, decode_png, load_image, load_model, load_model_node, mip_levels, model_nodes};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bayleaf-assets-{name}-{}", std::process::id()));
@@ -86,10 +86,46 @@ fn hostile_models_are_refused_with_a_reason() {
     write_triangle(&dir, "../outside.bin", 2);
     assert!(load_model(&dir.join("tri.gltf")).unwrap_err().contains("next to the model"), "buffers outside the model's folder");
     write_triangle(&dir, "data:application/octet-stream;base64,AAAA", 2);
-    assert!(load_model(&dir.join("tri.gltf")).unwrap_err().contains(".glb"));
+    assert!(load_model(&dir.join("tri.gltf")).unwrap_err().contains("shorter"), "data inside the file that is too short");
     std::fs::write(dir.join("junk.glb"), b"glTF junk").unwrap();
     assert!(load_model(&dir.join("junk.glb")).is_err());
     assert!(load_model(&dir.join("missing.glb")).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Standard base64 with padding, for data inside test files.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
+        }
+    }
+    out
+}
+
+#[test]
+fn a_gltf_with_its_buffer_inside_as_text_loads_and_a_compressed_one_says_how_to_export_it() {
+    let dir = temp_dir("gltf-embedded");
+    write_triangle(&dir, "tri.bin", 2);
+    let inside = format!("data:application/octet-stream;base64,{}", base64(&std::fs::read(dir.join("tri.bin")).unwrap()));
+    write_triangle(&dir, &inside, 2);
+    std::fs::remove_file(dir.join("tri.bin")).unwrap();
+    let mesh = load_model(&dir.join("tri.gltf")).unwrap();
+    assert_eq!(mesh.indices.len(), 3, "the triangle, read from the text inside the file");
+    assert!(super::model_files(&dir.join("tri.gltf")).unwrap().is_empty(), "it names no files beside it");
+
+    for (extension, says) in [("KHR_draco_mesh_compression", "Compression"), ("EXT_meshopt_compression", "meshopt")] {
+        let mut gltf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("tri.gltf")).unwrap()).unwrap();
+        gltf["extensionsUsed"] = serde_json::json!([extension]);
+        gltf["extensionsRequired"] = serde_json::json!([extension]);
+        std::fs::write(dir.join("packed.gltf"), gltf.to_string()).unwrap();
+        let why = load_model(&dir.join("packed.gltf")).unwrap_err();
+        assert!(why.contains(says) && why.contains("export"), "{extension}: {why}");
+        assert!(super::model_files(&dir.join("packed.gltf")).is_err());
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -227,7 +263,23 @@ fn an_exr_picture_s_linear_light_becomes_srgb_and_broken_ones_are_refused() {
     let grey = image.rgba[0];
     assert!(grey > 170 && grey < 200, "linear half grey is stored as its sRGB number: {grey}");
     assert_eq!(&image.rgba[4..7], &[0, 0, 0]);
+    assert!(image.light.is_none(), "nothing brighter than 1: the 8-bit picture is all there is");
     assert!(decode_image(&exr[..exr.len() / 2]).is_err(), "a cut file is refused");
+
+    // 2 x 2: light four times as bright as white in one corner, kept as it is beside the clipped
+    // picture, and averaged as light into the smaller copies.
+    let bright: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0 * 4.0);
+    let rgba = [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+    let exr = craft_exr::rgba8::write_rgba8(&rgba, 2, 2, true, craft_exr::rgba8::Compression::None, &bright).unwrap();
+    let image = decode_image(&exr).unwrap();
+    assert_eq!(image.rgba[0], 255, "the preview clips at white");
+    let light = image.light.as_deref().expect("light above 1 is kept");
+    let first = half::f16::from_bits(light[0]).to_f32();
+    assert!((first - 4.0).abs() < 0.01, "{first}");
+    let levels = super::light_levels(&image);
+    assert_eq!(levels.len(), 1);
+    let average = half::f16::from_bits(levels[0].2[0]).to_f32();
+    assert!((average - 1.0).abs() < 0.01, "one corner of four, four times white: as bright as white: {average}");
 }
 
 #[test]
@@ -257,6 +309,21 @@ fn an_obj_model_reads_its_material_library_and_image_beside_it() {
     std::fs::write(dir.join("empty.obj"), "# nothing\n").unwrap();
     assert!(load_model(&dir.join("empty.obj")).is_err(), "a model with nothing to draw");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_fbx_model_stands_up_in_metres_as_its_file_says() {
+    // A spike 100 centimetres tall along the file's Z, which is up there.
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let model = load_model(&files.join("fbx-zup-cm.fbx")).unwrap();
+    let size: Vec<f32> = (0..3).map(|i| model.max[i] - model.min[i]).collect();
+    assert!((size[1] - 1.0).abs() < 1e-4 && (size[0] - 1.0).abs() < 1e-4, "a metre tall along Y and a metre wide: {size:?}");
+    let tip = model.positions.iter().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+    assert!(tip[0].abs() < 1e-4 && tip[2].abs() < 1e-4, "the tip is the top, over the middle of the base: {tip:?}");
+    assert_eq!(model.indices.len(), 18, "the square base is two triangles, the sides four");
+    let red = model.material.as_ref().unwrap();
+    assert!(red.base_color[0] > 0.9 && red.base_color[1] < 0.1, "{red:?}");
+    assert!(load_model(&files.join("bad-fbx-no-geometry.fbx")).is_err(), "a model with nothing to draw is refused");
 }
 
 #[test]
@@ -340,5 +407,190 @@ fn a_model_s_animation_moves_its_parts_and_its_skin() {
         assert!((x(&held) - 3.0).abs() < 1e-4, "not looping, it stays at the end: {}", x(&held));
         assert!(half.max[0] > model.max[0], "its box follows");
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_model_s_nodes_come_parents_first_and_each_node_s_mesh_stays_in_its_own_space() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let model = files.join("gltf-hierarchy.gltf");
+    let nodes = model_nodes(&model).unwrap();
+    let index = |name: &str| nodes.iter().position(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {nodes:?}"));
+    for (i, node) in nodes.iter().enumerate() {
+        assert!(node.parent.is_none_or(|p| p < i), "{} comes after its parent", node.name);
+    }
+    assert_eq!(nodes[index("Tip")].parent, Some(index("Arm")));
+    assert_eq!(nodes[index("Arm")].parent, Some(index("Base")));
+    assert!(nodes.iter().all(|n| n.name != "Elsewhere"), "only the scene the file opens with is placed");
+    assert!(nodes.iter().any(|n| n.name.starts_with("Node ") && n.parent.is_none()), "a node without a name gets one");
+    // Base and Tip draw the same mesh: alone, each is that mesh where the file wrote it.
+    let base = load_model_node(&model, "Base").unwrap();
+    let tip = load_model_node(&model, "Tip").unwrap();
+    assert_eq!(base.positions, tip.positions, "a node's mesh is in its own space, without its place in the tree");
+    assert_ne!(base.id, tip.id, "each node is its own mesh to the cache");
+    let whole = load_model(&model).unwrap();
+    assert!(whole.positions.len() > base.positions.len(), "the whole model is every node's triangles");
+    assert!(load_model_node(&model, "Nowhere").is_err(), "a node the file does not have is refused");
+    assert!(model_nodes(&files.join("gltf-skinned.gltf")).is_err(), "a skinned model stays one object");
+}
+
+#[test]
+fn a_model_s_nodes_placed_by_their_transforms_stand_where_the_whole_model_does() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    // The second turns Z up to Y up and scales by its import settings.
+    for name in ["gltf-hierarchy.gltf", "gltf-zup.gltf"] {
+        let model = files.join(name);
+        let nodes = model_nodes(&model).unwrap();
+        let mut world: Vec<glam::Mat4> = Vec::new();
+        let (mut min, mut max) = (glam::Vec3::MAX, glam::Vec3::MIN);
+        for node in &nodes {
+            let own = glam::Mat4::from_scale_rotation_translation(node.scale.into(), glam::Quat::from_array(node.rotation), node.translation.into());
+            world.push(node.parent.map_or(own, |p| world[p] * own));
+            if node.mesh {
+                for p in load_model_node(&model, &node.name).unwrap().positions {
+                    let p = world[world.len() - 1].transform_point3(p.into());
+                    (min, max) = (min.min(p), max.max(p));
+                }
+            }
+        }
+        let whole = load_model(&model).unwrap();
+        assert!(
+            min.abs_diff_eq(whole.min.into(), 1e-4) && max.abs_diff_eq(whole.max.into(), 1e-4),
+            "{name}: {min}..{max} against {:?}..{:?}",
+            whole.min,
+            whole.max
+        );
+    }
+}
+
+#[test]
+fn a_model_s_lights_and_cameras_come_in_the_engine_s_units() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let nodes = model_nodes(&files.join("gltf-lights.gltf")).unwrap();
+    let node = |name: &str| nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {nodes:?}"));
+    let light = |name: &str| node(name).light.clone().unwrap_or_else(|| panic!("{name} has no light"));
+    // Lux and candela become the engine's radiometric units: brighter in the file stays brighter.
+    let (sun, bulb, torch) = (light("Sun"), light("Lamp"), light("Torch"));
+    assert_eq!(sun.kind, ModelLightKind::Sun);
+    assert!(sun.intensity > bulb.intensity && torch.intensity > bulb.intensity && bulb.intensity > 0.0, "{sun:?} {bulb:?} {torch:?}");
+    assert!(bulb.range > 1.0, "a light without a range reaches as far as it is seen: {bulb:?}");
+    assert!((torch.range - 7.0).abs() < 1e-4, "the file's range stays");
+    let ModelLightKind::Spot { angle, softness } = torch.kind else { panic!("the torch is a spot light: {torch:?}") };
+    assert!(angle > 40.0 && angle < 50.0 && softness > 0.0 && softness < 1.0, "{angle} {softness}");
+    assert!(node("Broken").light.is_none(), "a light no light can be is left out");
+    assert!(node("Torch").parent.is_some(), "a light on a child node stays on it");
+    assert!(matches!(node("Eye").camera, Some(ModelCamera::Perspective { far: None, .. })), "{:?}", node("Eye").camera);
+    assert!(matches!(node("Map").camera, Some(ModelCamera::Orthographic { size, .. }) if (size - 4.5).abs() < 1e-4), "{:?}", node("Map").camera);
+}
+
+#[test]
+fn morph_targets_of_several_meshes_mix_by_name_and_animations_weigh_them() {
+    use crate::morph::morphed;
+    use crate::shading::{Normals, shaded};
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    let model = load_model(&files.join("gltf-morph.gltf")).unwrap();
+    let names: Vec<&str> = model.morphs.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Smile", "Wide"], "the brow's Smile is the face's");
+    assert!(model.morph_weights[0] > 0.0 && model.morph_weights[1] == 0.0, "the file's weights: {:?}", model.morph_weights);
+    let y = |mesh: &MeshData, i: usize| mesh.positions[i][1];
+
+    // At full Smile the face's corner and the brow (scaled twice by its node) rise as far.
+    let smiling = morphed(&model, &[1.0, 0.0], 7, 1);
+    assert!(smiling.morphs.is_empty() && smiling.id == 7);
+    let rise = |i: usize| y(&smiling, i) - y(&model, i);
+    assert!((rise(2) - 1.0).abs() < 1e-4 && (rise(4) - 1.0).abs() < 1e-4, "{} {}", rise(2), rise(4));
+    assert!(rise(0).abs() < 1e-6, "a vertex no morph moves stays");
+    assert!(smiling.max[1] > model.max[1], "the box grows with the vertices");
+    // The face is skinned: what the skeleton moves is the morphed bound pose, so skinning at rest
+    // gives the same.
+    let skeleton = model.skeleton.as_ref().unwrap();
+    let matrices = skeleton.skin_matrices(&skeleton.pose(None, 0.0));
+    let skinned = skeleton.skin_on_cpu(&smiling, &matrices, 8, 1);
+    assert!((y(&skinned, 2) - y(&smiling, 2)).abs() < 1e-4, "{} {}", y(&skinned, 2), y(&smiling, 2));
+
+    // An animation's keys weigh the morphs; halfway between its keys, halfway between weights.
+    let talk = skeleton.animation("Talk").unwrap();
+    let pose = skeleton.sampled(talk, 0.5);
+    assert!((pose.weights[0] - 0.5).abs() < 1e-4 && (pose.weights[1] - 0.25).abs() < 1e-4, "{:?}", pose.weights);
+    assert_eq!(skeleton.rest_pose().weights, model.morph_weights);
+
+    // Flat shading copies vertices; a morph moves every copy.
+    let flat = shaded(&model, Normals::Flat);
+    let flat_smile = morphed(&flat, &[1.0, 0.0], 9, 1);
+    let moved = flat.positions.iter().zip(&flat_smile.positions).filter(|(a, b)| (b[1] - a[1] - 1.0).abs() < 1e-4).count();
+    assert_eq!(moved, 3, "the face's corner is in two triangles, the brow's in one");
+}
+
+/// A model of a ground square and a rock with a simpler level: the square again for the full
+/// rock, one triangle for the simpler one; `animated` adds an animation moving the ground.
+fn rock_with_levels(dir: &Path, animated: bool) -> PathBuf {
+    let square: [[f32; 3]; 4] = [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]];
+    let mut bin: Vec<u8> = square.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    for i in [0u16, 2, 1, 0, 3, 2, 0, 2, 1, 0] {
+        bin.extend(i.to_le_bytes());
+    }
+    bin.extend([0f32, 1.0].iter().flat_map(|f| f.to_le_bytes()));
+    bin.extend([0f32, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|f| f.to_le_bytes()));
+    let mut gltf = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {"name": "Ground", "mesh": 0},
+            {"name": "Rock_LOD0", "mesh": 0, "translation": [3.0, 0.0, 0.0]},
+            {"name": "Rock_LOD1", "mesh": 1, "translation": [3.0, 0.0, 0.0]}
+        ],
+        "meshes": [
+            {"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "indices": 2}]}
+        ],
+        "buffers": [{"uri": format!("data:application/octet-stream;base64,{}", base64(&bin)), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 12},
+            {"buffer": 0, "byteOffset": 60, "byteLength": 6},
+            {"buffer": 0, "byteOffset": 68, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 76, "byteLength": 24}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, 0, -1], "max": [1, 0, 1]},
+            {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC3"}
+        ]
+    });
+    if animated {
+        gltf["animations"] = serde_json::json!([{"name": "Slide", "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}], "samplers": [{"input": 3, "output": 4}]}]);
+    }
+    let path = dir.join(if animated { "animated-rock.gltf" } else { "rock.gltf" });
+    std::fs::write(&path, gltf.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn nodes_named_for_levels_of_detail_give_a_model_simpler_copies_and_are_not_objects_of_their_own() {
+    let dir = temp_dir("levels");
+    let model = rock_with_levels(&dir, false);
+    let whole = load_model(&model).unwrap();
+    assert_eq!(whole.indices.len(), 12, "the ground and the full rock");
+    assert_eq!(whole.levels.len(), 1);
+    assert_eq!(whole.levels[0].indices.len(), 9, "the ground and the simpler rock");
+    assert!(whole.levels[0].max[0] > 3.5, "the simpler rock stands where the full one does");
+    assert_ne!(whole.levels[0].id, whole.id, "each level is its own mesh to the cache");
+    assert!(whole.detail_size > 0.0, "it says when to switch");
+
+    let nodes = model_nodes(&model).unwrap();
+    let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["Ground", "Rock_LOD0"], "the simpler rock comes with the full one");
+    let rock = load_model_node(&model, "Rock_LOD0").unwrap();
+    assert_eq!((rock.indices.len(), rock.levels.len()), (6, 1));
+    assert_eq!(rock.levels[0].indices.len(), 3);
+    assert!(load_model_node(&model, "Ground").unwrap().levels.is_empty());
+
+    // An animated model draws its full level, and says so.
+    let animated = load_model(&rock_with_levels(&dir, true)).unwrap();
+    assert!(animated.levels.is_empty() && animated.indices.len() == 12);
+    assert!(animated.warnings.iter().any(|w| w.contains("levels of detail")), "{:?}", animated.warnings);
     std::fs::remove_dir_all(&dir).ok();
 }

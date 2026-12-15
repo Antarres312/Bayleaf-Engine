@@ -3,6 +3,15 @@
 
 const MAX_LIGHTS: u32 = 8u;
 const MAX_LIGHTS_2D: u32 = 32u;
+const MAX_SHADOW_EDGES_2D: u32 = 128u;
+// The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
+// table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
+const CLUSTER_TILES_X: u32 = 16u;
+const CLUSTER_TILES_Y: u32 = 9u;
+const CLUSTER_SLICES: u32 = 24u;
+const CLUSTER_MAX_LIGHTS: u32 = 31u;
+const CLUSTER_TABLE_WIDTH: u32 = 1024u;
+const CLUSTER_HEADER: u32 = 4096u;
 
 struct Light {
     // xyz: direction the light travels (directional and spot lights); w: 0 directional, 1 point, 2 spot
@@ -21,7 +30,7 @@ struct Light2d {
     place: vec4<f32>,
     // xy: a spot's direction; z, w: cosines of its outer edge and of where its fade starts (-1: point)
     aim: vec4<f32>,
-    // rgb: colour times intensity
+    // rgb: colour times intensity; w: its shadows, 0 none, 1 hard, 2 soft
     radiance: vec4<f32>,
 };
 
@@ -66,15 +75,128 @@ struct Globals {
     lights: array<Light, MAX_LIGHTS>,
     // rgb: the light Global 2D lights give sprites; w: 1 when sprites are lit by 2D lights.
     ambient2d: vec4<f32>,
-    // x: point and spot 2D lights in `lights2d`.
+    // x: point and spot 2D lights in `lights2d`, y: edges in `shadow_edges2d`.
     lights2d_count: vec4<f32>,
     lights2d: array<Light2d, MAX_LIGHTS_2D>,
+    // x: lights past `lights` (in `cluster_lights`), y: the depth the slices start from, z: slices
+    // per unit of the depth's logarithm.
+    clusters: vec4<f32>,
+    // A point's depth in view: this row's dot product with it (xyz) plus w.
+    depth_row: vec4<f32>,
+    // An image of the surroundings: x: 1 when there is one, y: radians it is turned around the up
+    // axis, z: its strength, w: its smallest copy's level.
+    sky_view: vec4<f32>,
+    // The light it gives a surface facing each way, over pi: nine spherical harmonics (rgb).
+    sky_harmonics: array<vec4<f32>, 9>,
+    // Baked light: from the frame's space to its box, 0 to 1 along each side.
+    baked_box: mat4x4<f32>,
+    // x: 1 when there is baked light; y, z, w: its points along each side.
+    baked_view: vec4<f32>,
+    // The edges of Shadow Casters 2D: from xy to zw, counter-clockwise round each shape.
+    shadow_edges2d: array<vec4<f32>, MAX_SHADOW_EDGES_2D>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 
 // Skinned models' matrices this frame, four texels (columns) a matrix, 256 to a row.
 @group(0) @binding(1) var joints: texture_2d<f32>;
+
+// Point and spot lights past `globals.lights`, four texels (a Light) a row.
+@group(0) @binding(2) var cluster_lights: texture_2d<f32>;
+// First a texel a cluster: where its lights start after CLUSTER_HEADER (shifted up by 8 bits) and
+// how many of those lights reach it (the low 8 bits); then the clusters' lights, one after another.
+@group(0) @binding(3) var cluster_table: texture_2d<u32>;
+
+// The cluster holding `pos`, seen at `screen` (0 to 1 from the top left): its texel at the table's
+// start, 0 (no lights) when there are no lights past the first.
+fn bl_cluster(pos: vec3<f32>, screen: vec2<f32>) -> u32 {
+    if (globals.clusters.x < 0.5) {
+        return 0u;
+    }
+    let near = globals.clusters.y;
+    let depth = dot(globals.depth_row.xyz, pos) + globals.depth_row.w;
+    let z = min(u32(max(log(max(depth, near) / near) * globals.clusters.z, 0.0)), CLUSTER_SLICES - 1u);
+    let x = min(u32(clamp(screen.x, 0.0, 1.0) * f32(CLUSTER_TILES_X)), CLUSTER_TILES_X - 1u);
+    let y = min(u32(clamp(screen.y, 0.0, 1.0) * f32(CLUSTER_TILES_Y)), CLUSTER_TILES_Y - 1u);
+    return bl_cluster_texel((z * CLUSTER_TILES_Y + y) * CLUSTER_TILES_X + x);
+}
+
+fn bl_cluster_texel(at: u32) -> u32 {
+    return textureLoad(cluster_table, vec2<i32>(i32(at % CLUSTER_TABLE_WIDTH), i32(at / CLUSTER_TABLE_WIDTH)), 0).x;
+}
+
+// How many lights `cluster` (from bl_cluster) holds.
+fn bl_cluster_count(cluster: u32) -> u32 {
+    return min(cluster & 0xffu, CLUSTER_MAX_LIGHTS);
+}
+
+// The `i`th light `cluster` (from bl_cluster) holds.
+fn bl_cluster_light(cluster: u32, i: u32) -> Light {
+    let y = i32(bl_cluster_texel(CLUSTER_HEADER + (cluster >> 8u) + i));
+    return Light(
+        textureLoad(cluster_lights, vec2<i32>(0, y), 0),
+        textureLoad(cluster_lights, vec2<i32>(1, y), 0),
+        textureLoad(cluster_lights, vec2<i32>(2, y), 0),
+        textureLoad(cluster_lights, vec2<i32>(3, y), 0),
+    );
+}
+
+// The image of the surroundings, a panorama (its middle straight ahead, -Z, its top straight up),
+// with smaller copies for rougher reflections; see sky_light.rs.
+@group(0) @binding(4) var sky_texture: texture_2d<f32>;
+@group(0) @binding(5) var sky_sampler: sampler;
+
+// A world direction as the image sees it: turned back by the image's turn.
+fn bl_sky_dir(dir: vec3<f32>) -> vec3<f32> {
+    let c = cos(globals.sky_view.y);
+    let s = sin(globals.sky_view.y);
+    return vec3<f32>(dir.x * c + dir.z * s, dir.y, -dir.x * s + dir.z * c);
+}
+
+// The image's light in direction `dir` (unit length), from its copy `level` (0 the sharpest).
+fn bl_sky_image(dir: vec3<f32>, level: f32) -> vec3<f32> {
+    let d = bl_sky_dir(dir);
+    let uv = vec2<f32>(atan2(d.x, -d.z) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265);
+    return textureSampleLevel(sky_texture, sky_sampler, uv, level).rgb * globals.sky_view.z;
+}
+
+// The light the surroundings give a matte surface facing `n` (unit length), over pi.
+fn bl_sky_light(n: vec3<f32>) -> vec3<f32> {
+    let d = bl_sky_dir(n);
+    let h = globals.sky_harmonics;
+    let sum = h[0].rgb * 0.282095
+        + h[1].rgb * (0.488603 * d.y) + h[2].rgb * (0.488603 * d.z) + h[3].rgb * (0.488603 * d.x)
+        + h[4].rgb * (1.092548 * d.x * d.y) + h[5].rgb * (1.092548 * d.y * d.z)
+        + h[6].rgb * (0.315392 * (3.0 * d.z * d.z - 1.0)) + h[7].rgb * (1.092548 * d.x * d.z)
+        + h[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
+    return max(sum, vec3<f32>(0.0));
+}
+
+// Baked light (see bayleaf_scene::baked): for red, green and blue, each point's four numbers of
+// the light a matte surface there gives back facing each way, blended between points.
+@group(0) @binding(6) var baked_red: texture_3d<f32>;
+@group(0) @binding(7) var baked_green: texture_3d<f32>;
+@group(0) @binding(8) var baked_blue: texture_3d<f32>;
+@group(0) @binding(9) var baked_sampler: sampler;
+
+// The baked light a matte surface at `pos` facing `n` gives back (rgb, over pi), and how much it
+// counts (w): 1 inside the box, fading to 0 over the outer half of its edge cells.
+fn bl_baked(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if (globals.baked_view.x < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let cell = (globals.baked_box * vec4<f32>(pos, 1.0)).xyz;
+    let edge = min(cell, vec3<f32>(1.0) - cell) * globals.baked_view.yzw * 2.0;
+    let weight = clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
+    if (weight <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let b = vec4<f32>(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
+    let r = dot(textureSampleLevel(baked_red, baked_sampler, cell, 0.0), b);
+    let g = dot(textureSampleLevel(baked_green, baked_sampler, cell, 0.0), b);
+    let bl = dot(textureSampleLevel(baked_blue, baked_sampler, cell, 0.0), b);
+    return vec4<f32>(max(vec3<f32>(r, g, bl), vec3<f32>(0.0)), weight);
+}
 
 fn bl_joint(index: u32) -> mat4x4<f32> {
     let x = i32((index % 256u) * 4u);
@@ -85,6 +207,24 @@ fn bl_joint(index: u32) -> mat4x4<f32> {
         textureLoad(joints, vec2<i32>(x + 2, y), 0),
         textureLoad(joints, vec2<i32>(x + 3, y), 0),
     );
+}
+
+// How far the wind moves a point `world` (already placed) of an item placed by `model`, whose
+// instance's skin.y is minus its sway: along X and Z, more the higher the point stands above the
+// item's origin (along the item's up axis), back and forth at a pace set by where the item stands,
+// so neighbours do not move together. Nothing at time 0, so still pictures show it at rest.
+fn bl_sway(model: mat4x4<f32>, world: vec3<f32>, skin: vec4<f32>, time: f32) -> vec3<f32> {
+    if (skin.y >= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let up = model[1].xyz;
+    let reach = max(dot(world - model[3].xyz, normalize(up)), 0.0);
+    let phase = dot(model[3].xyz, vec3<f32>(0.37, 0.0, 0.71));
+    let wave = vec2<f32>(
+        sin(time * 1.9 + phase) + 0.35 * sin(time * 4.7 + phase * 1.3) - sin(phase) - 0.35 * sin(phase * 1.3),
+        sin(time * 1.4 + phase * 0.8) - sin(phase * 0.8)
+    );
+    return vec3<f32>(wave.x, 0.0, wave.y * 0.6) * (-skin.y) * reach * 0.5;
 }
 
 // Where a vertex's skin puts it in its model: its four joints' matrices by its weights, from the
@@ -101,6 +241,9 @@ fn bl_skin(joint: vec4<u32>, weight: vec4<f32>, skin: vec4<f32>) -> mat4x4<f32> 
 // The sky's colour in direction `dir` (unit length): from the horizon up to the top, or down to the
 // ground. Drawn behind the scene and seen in reflections.
 fn bl_sky(dir: vec3<f32>) -> vec3<f32> {
+    if (globals.sky_view.x > 0.5) {
+        return bl_sky_image(dir, 0.0);
+    }
     if (dir.y >= 0.0) {
         return mix(globals.sky_horizon.rgb, globals.sky_zenith.rgb, pow(dir.y, 0.6));
     }

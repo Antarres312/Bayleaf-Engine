@@ -1,0 +1,9 @@
+{
+  "error": "invalid params: joined groups paint on square and isometric grids",
+  "failedStep": 1,
+  "results": [
+    {
+      "id": "<id 0>"
+    }
+  ]
+}

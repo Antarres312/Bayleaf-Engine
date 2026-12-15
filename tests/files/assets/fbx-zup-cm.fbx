@@ -1,0 +1,46 @@
+; FBX 7.4.0 project file
+; A spike written by hand for Bayleaf Engine's tests: a square base 100 units wide and a tip 100
+; units above it, Z up, a unit a centimetre, with one red material.
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+	Creator: "Bayleaf Engine tests"
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",2
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",1
+		P: "FrontAxisSign", "int", "Integer", "",-1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",1
+	}
+}
+Objects:  {
+	Geometry: 10, "Geometry::Spike", "Mesh" {
+		Vertices: *15 {
+			a: -50,-50,0,50,-50,0,50,50,0,-50,50,0,0,0,100
+		}
+		PolygonVertexIndex: *16 {
+			a: 3,2,1,-1,0,1,-5,1,2,-5,2,3,-5,3,0,-5
+		}
+	}
+	Model: 20, "Model::Spike", "Mesh" {
+		Properties70:  {
+		}
+		Shading: T
+	}
+	Material: 30, "Material::Red", "" {
+		ShadingModel: "lambert"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",1,0,0
+		}
+	}
+}
+Connections:  {
+	C: "OO",20,0
+	C: "OO",10,20
+	C: "OO",30,20
+}

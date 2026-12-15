@@ -1,11 +1,17 @@
 {
   "error": "a new scene: the prefab ground.bprefab is open; save it and go back first (prefab.close)",
-  "failedStep": 3,
+  "failedStep": 4,
   "results": [
     {
       "name": "p",
       "path": "$out/p",
       "scene": "$out/p/scenes/main.bscene"
+    },
+    {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
     },
     {
       "path": "$out/p/ground.bprefab",

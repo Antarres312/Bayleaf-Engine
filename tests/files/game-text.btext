@@ -1,0 +1,11 @@
+{
+  "format": "bayleaf.text",
+  "version": 1,
+  "texts": {
+    "menu.start": { "en": "Start", "pl": "Rozpocznij", "pt-BR": "Iniciar" },
+    "menu.quit": { "en": "Quit", "pl": "Wyjdź" },
+    "hud.score": { "en": "Score: {score}", "pl": "Wynik: {score}" },
+    "story/intro": { "en": "Line one,\n\"line\" two", "ja": "はじめに" },
+    "new.key": {}
+  }
+}

@@ -184,6 +184,162 @@ fn a_character_stands_walks_stops_at_a_wall_and_jumps() {
     }
 }
 
+/// Steps from a jump at `speed` until the character stands again, with a ceiling a little above
+/// its head or none, in the 2D world or the 3D one.
+fn steps_to_land(two_d: bool, ceiling: bool, precision: Precision, speed: f32) -> u32 {
+    let mut scene = Scene::new();
+    let walker = if two_d {
+        floor_2d(&mut scene, 0.0);
+        if ceiling {
+            object(&mut scene, "Ceiling 2D", json!({"collider2d": collider_2d(json!({}))}), [0.0, 1.9, 0.0], [6.0, 1.0, 1.0]);
+        }
+        let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+        object(&mut scene, "Walker 2D", body, [0.0, 0.6, 0.0], [1.0; 3])
+    } else {
+        floor(&mut scene);
+        if ceiling {
+            let slab = json!({"collider": {"shape": "box", "size": [6, 1, 6], "friction": 0.5, "restitution": 0, "trigger": false}});
+            object(&mut scene, "Ceiling", slab, [0.0, 2.8, 0.0], [1.0; 3]);
+        }
+        character(&mut scene, 0.0)
+    };
+    let mut physics = Physics::build(&scene, GRAVITY, precision);
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!(physics.grounded().contains(&walker), "it stands before the jump");
+    assert!(physics.jump(walker, speed));
+    for steps in 1..600 {
+        physics.step(&mut scene, STEP);
+        if physics.grounded().contains(&walker) {
+            return steps;
+        }
+    }
+    panic!("it never landed");
+}
+
+#[test]
+fn a_head_that_meets_a_ceiling_falls_at_once_instead_of_hanging_there() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let open = steps_to_land(two_d, false, precision, 8.0);
+            let capped = steps_to_land(two_d, true, precision, 8.0);
+            assert!(capped * 2 < open, "under a ceiling it lands much sooner ({capped} steps, {open} in the open; 2D {two_d})");
+        }
+    }
+}
+
+/// A character standing on a floor at x = 0, with a wall whose near face is at x = 2.5, in the 2D
+/// world or the 3D one; `body` changes the character's fields.
+fn walled_character(two_d: bool, body: serde_json::Value) -> (Scene, StableId) {
+    let mut scene = Scene::new();
+    let walker = if two_d {
+        floor_2d(&mut scene, 0.0);
+        object(&mut scene, "Wall 2D", json!({"collider2d": collider_2d(json!({}))}), [3.0, 2.0, 0.0], [1.0, 4.0, 1.0]);
+        let mut fields = json!({"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2});
+        fields.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        object(&mut scene, "Walker 2D", json!({"characterBody2d": fields}), [0.0, 0.6, 0.0], [1.0; 3])
+    } else {
+        floor(&mut scene);
+        let wall = json!({"collider": {"shape": "box", "size": [1, 4, 6], "friction": 0.5, "restitution": 0, "trigger": false}});
+        object(&mut scene, "Wall", wall, [3.0, 2.0, 0.0], [1.0; 3]);
+        let mut fields = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+        fields.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        object(&mut scene, "Walker", json!({"characterBody": fields}), [0.0, 1.0, 0.0], [1.0; 3])
+    };
+    (scene, walker)
+}
+
+#[test]
+fn scripts_set_and_add_a_characters_carried_velocity_in_any_direction() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let (mut scene, walker) = walled_character(two_d, json!({}));
+            let mut physics = Physics::build(&scene, GRAVITY, precision);
+            for _ in 0..30 {
+                physics.step(&mut scene, STEP);
+            }
+            let standing = y(&scene, walker);
+            assert_eq!(physics.character_velocity(walker), Some([0.0; 3]), "standing, it carries nothing (2D {two_d})");
+
+            // Thrown up and toward the wall, without a jump.
+            assert!(physics.set_character_velocity(walker, [3.0, 6.0, 0.0], false));
+            assert!(!physics.grounded().contains(&walker), "upward speed lifts it off the ground");
+            physics.step(&mut scene, STEP);
+            let carried = physics.character_velocity(walker).unwrap();
+            assert!(carried[1] > 0.0 && carried[1] < 6.0, "gravity takes from what it was given: {carried:?}");
+            for _ in 0..10 {
+                physics.step(&mut scene, STEP);
+            }
+            assert!(y(&scene, walker) > standing + 0.3, "it rose: y = {}", y(&scene, walker));
+            for _ in 0..120 {
+                physics.step(&mut scene, STEP);
+            }
+            let at = x(&scene, walker);
+            assert!(at > 1.5 && at < 2.6, "it flew to the wall: x = {at}");
+            assert_eq!(physics.character_velocity(walker).unwrap()[0], 0.0, "the wall took the push away");
+
+            // Pushes add up; a 2D character keeps its depth.
+            assert!(physics.set_character_velocity(walker, [-1.0, 0.0, 2.0], false));
+            assert!(physics.set_character_velocity(walker, [-1.0, 0.0, 2.0], true));
+            let pushed = physics.character_velocity(walker).unwrap();
+            assert_eq!(pushed[0], -2.0, "two pushes, twice as fast");
+            assert_eq!(pushed[2], if two_d { 0.0 } else { 4.0 }, "Z is carried in 3D only");
+            assert_eq!(physics.character_velocities().get(&walker), Some(&pushed));
+            assert!(!physics.set_character_velocity(floor_id_any(&scene), [1.0; 3], false), "only characters carry velocity");
+        }
+    }
+}
+
+/// Steps until the character, dropped from a height, stands; and the fastest it fell.
+fn fall(two_d: bool, body: serde_json::Value, precision: Precision) -> (u32, f32) {
+    let (mut scene, walker) = walled_character(two_d, body);
+    let mut physics = Physics::build(&scene, GRAVITY, precision);
+    assert!(physics.teleport(walker, bayleaf_core::math::DMat4::from_translation(bayleaf_core::math::DVec3::new(0.0, 12.0, 0.0))));
+    let mut fastest = 0.0f32;
+    for steps in 1..1200 {
+        physics.step(&mut scene, STEP);
+        fastest = fastest.max(-physics.character_velocity(walker).unwrap()[1]);
+        if physics.grounded().contains(&walker) {
+            return (steps, fastest);
+        }
+    }
+    panic!("it never landed (2D {two_d})");
+}
+
+#[test]
+fn a_characters_gravity_scale_and_fall_limit_shape_its_fall() {
+    for precision in [Precision::Single, Precision::Double] {
+        for two_d in [false, true] {
+            let (plain, plain_fastest) = fall(two_d, json!({}), precision);
+            let (heavy, _) = fall(two_d, json!({"gravityScale": 2}), precision);
+            // Twice the pull falls the same height in 1/sqrt(2) of the time.
+            let ratio = f64::from(heavy) / f64::from(plain);
+            assert!((ratio - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.08, "twice the gravity: {heavy} steps against {plain} (2D {two_d})");
+            let (capped, capped_fastest) = fall(two_d, json!({"maxFallSpeed": 4}), precision);
+            assert!(capped_fastest <= 4.0 + 1e-3 && plain_fastest > 4.0, "the limit holds the fall: {capped_fastest} against {plain_fastest}");
+            assert!(capped > plain, "so it lands later");
+            assert!(fall_or_float(two_d, precision), "with no gravity it stays in the air");
+        }
+    }
+}
+
+/// True when a character with gravity scale 0, dropped from a height, is still in the air a second later.
+fn fall_or_float(two_d: bool, precision: Precision) -> bool {
+    let (mut scene, walker) = walled_character(two_d, json!({"gravityScale": 0}));
+    let mut physics = Physics::build(&scene, GRAVITY, precision);
+    assert!(physics.teleport(walker, bayleaf_core::math::DMat4::from_translation(bayleaf_core::math::DVec3::new(0.0, 12.0, 0.0))));
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    !physics.grounded().contains(&walker) && y(&scene, walker) > 11.0
+}
+
+/// The floor of either world.
+fn floor_id_any(scene: &Scene) -> StableId {
+    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id).is_some_and(|n| n.starts_with("Floor"))).unwrap()
+}
+
 fn floor_id(scene: &Scene) -> StableId {
     scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some("Floor")).unwrap()
 }
@@ -198,12 +354,88 @@ fn rays_hit_colliders_but_not_triggers_or_the_caster() {
         let ball = crate_box(&mut scene, "Ball", 4.0);
         let physics = Physics::build(&scene, GRAVITY, precision);
         let down = bayleaf_core::math::DVec3::NEG_Y;
-        let hit = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, Some(ball)).unwrap();
+        let hit = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, super::Filter::skipping(ball)).unwrap();
         assert_eq!(hit.object, floor, "the trigger and the caster's own box are left out");
         assert!((hit.distance - 10.0).abs() < 1e-3 && hit.normal.y > 0.99, "{hit:?}");
-        let blocked = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, None).unwrap();
+        let blocked = physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 100.0, super::Filter::ALL).unwrap();
         assert_eq!(blocked.object, ball, "without leaving it out, the box is hit first");
-        assert!(physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 3.0, None).is_none(), "nothing within 3 units");
+        assert!(physics.raycast(bayleaf_core::math::DVec3::new(0.0, 10.0, 0.0), down, 3.0, super::Filter::ALL).is_none(), "nothing within 3 units");
+    }
+}
+
+#[test]
+fn a_plane_collider_turns_with_its_object_and_ends_at_its_edges() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        // An XY plane, 4 by 4, on an object turned to lie flat: a floor at y = 0.
+        let plane = json!({"collider": {"shape": "plane", "plane": "xy", "size": [4, 4, 9], "friction": 0.5, "restitution": 0, "trigger": false}});
+        let floor = object(&mut scene, "Floor", plane, [0.0; 3], [1.0; 3]);
+        scene.set(floor, Transform { position: [0.0; 3], rotation: [-90.0, 0.0, 0.0], scale: [1.0; 3] }).unwrap();
+        let on = crate_box(&mut scene, "On", 2.0);
+        let past = crate_box(&mut scene, "Past", 2.0);
+        scene.set(past, Transform { position: [3.0, 2.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, on) - 0.5).abs() < 0.05, "a crate rests on the plane: y = {}", y(&scene, on));
+        assert!(y(&scene, past) < -1.0, "one beside its edge falls past: y = {}", y(&scene, past));
+        let down = physics.raycast(bayleaf_core::math::DVec3::new(1.0, 5.0, 1.0), bayleaf_core::math::DVec3::NEG_Y, 100.0, super::Filter::ALL);
+        assert!(down.is_some_and(|hit| hit.object == floor && (hit.distance - 5.0).abs() < 1e-3), "a ray meets its face: {down:?}");
+    }
+}
+
+#[test]
+fn rays_meet_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
+    use bayleaf_assets::collision::ColliderMesh;
+    // A unit cube with the corner facing the ray pulled in to its middle.
+    let mut positions: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|b| b as f32 - 0.5)).collect();
+    positions[7] = [0.0; 3];
+    let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    let mut models = super::ColliderModels::new();
+    models.insert("mesh:dent.glb".to_owned(), ColliderMesh::surface(&positions, &indices).unwrap());
+    models.insert("convex:dent.glb".to_owned(), ColliderMesh::convex(&positions).unwrap());
+    let worlds = super::Worlds { three: true, two: false };
+    for precision in [Precision::Single, Precision::Double] {
+        let distance_as = |shape: &str, model: &str| -> f64 {
+            let mut scene = Scene::new();
+            let collider = json!({"collider": {"shape": shape, "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false, "model": model}});
+            object(&mut scene, "Rock", collider, [0.0; 3], [2.0; 3]);
+            let extras = super::Extras { models: models.clone(), ..Default::default() };
+            let physics = Physics::build_with(&scene, GRAVITY, precision, worlds, extras);
+            let along = bayleaf_core::math::DVec3::splat(-1.0);
+            physics.raycast(bayleaf_core::math::DVec3::splat(3.0), along, 100.0, super::Filter::ALL).map_or(f64::INFINITY, |hit| hit.distance)
+        };
+        let (surface, convex, plain) = (distance_as("mesh", "dent.glb"), distance_as("convex", "dent.glb"), distance_as("box", ""));
+        assert!(plain < convex && convex < surface, "the box's corner, then the convex shape over the dent, then the dent: {plain}, {convex}, {surface}");
+        assert!((surface - 3.0 * 3f64.sqrt()).abs() < 1e-3, "the ray reaches the dent at the middle of the scaled model: {surface}");
+        assert!((distance_as("mesh", "gone.glb") - plain).abs() < 1e-9, "a model collider without its model is a box of its size");
+    }
+}
+
+#[test]
+fn a_surface_made_for_an_object_is_fixed_ground_in_its_place_and_scale() {
+    use bayleaf_assets::collision::ColliderMesh;
+    // A square 2 across on the object's XZ plane, at its height 1.
+    let positions = [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]];
+    let surface = ColliderMesh::surface(&positions, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let worlds = super::Worlds { three: true, two: false };
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let road = object(&mut scene, "Road", json!({}), [5.0, 0.0, 0.0], [1.0, 2.0, 1.0]);
+        let down = |physics: &Physics, x: f64| {
+            physics.raycast(bayleaf_core::math::DVec3::new(x, 10.0, 0.0), bayleaf_core::math::DVec3::NEG_Y, 100.0, super::Filter::ALL)
+        };
+        let without = Physics::build_with(&scene, GRAVITY, precision, worlds, super::Extras::default());
+        assert!(down(&without, 5.0).is_none(), "an object without a collider or a surface is not met");
+        let mut extras = super::Extras::default();
+        extras.surfaces.insert(road, surface.clone());
+        let physics = Physics::build_with(&scene, GRAVITY, precision, worlds, extras);
+        let hit = down(&physics, 5.5).unwrap();
+        assert_eq!(hit.object, road);
+        assert!((hit.point.y - 2.0).abs() < 1e-3, "at its height, scaled by the object: {hit:?}");
+        assert!(down(&physics, 7.0).is_none(), "only as wide as its triangles");
     }
 }
 
@@ -422,6 +654,106 @@ fn bodies_in_2d_meet_whatever_their_depth_keep_it_and_leave_3d_bodies_alone() {
 }
 
 #[test]
+fn a_character_2d_stands_walks_along_x_stops_at_a_wall_and_jumps_keeping_its_depth() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        floor_2d(&mut scene, 0.0);
+        object(&mut scene, "Wall 2D", json!({"collider2d": collider_2d(json!({}))}), [3.0, 2.0, 0.0], [1.0, 4.0, 1.0]);
+        let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+        let walker = object(&mut scene, "Walker 2D", body, [0.0, 1.5, 2.0], [1.0; 3]);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..60 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, walker) - 0.5).abs() < 0.1, "it stands on the floor: y = {}", y(&scene, walker));
+        assert!(physics.is_character(walker) && physics.grounded().contains(&walker));
+
+        assert!(physics.walk(walker, [2.0, 0.0, 9.0]));
+        for _ in 0..120 {
+            physics.step(&mut scene, STEP);
+        }
+        let stopped = x(&scene, walker);
+        assert!(stopped > 2.0 && stopped < 2.6, "it walked up to the wall and stopped there: x = {stopped}");
+        assert_eq!(z(&scene, walker), 2.0, "it keeps its depth");
+
+        assert!(physics.walk(walker, [0.0; 3]));
+        assert!(physics.jump(walker, 5.0));
+        for _ in 0..10 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!(y(&scene, walker) > 0.9, "the jump lifted it: y = {}", y(&scene, walker));
+        assert!(!physics.jump(walker, 5.0), "no second jump in the air");
+    }
+}
+
+/// A static 2D ledge 4 wide and 0.2 thick, its top at y = 2, solid from the side `angle` turns
+/// its up to when `one_way`.
+fn ledge_2d(scene: &mut Scene, one_way: bool, angle: f32) -> StableId {
+    let collider = collider_2d(json!({"oneWay": one_way, "oneWayAngle": angle}));
+    object(scene, "Ledge", json!({"collider2d": collider}), [0.0, 1.9, 0.0], [4.0, 0.2, 1.0])
+}
+
+#[test]
+fn bodies_pass_up_through_a_one_way_ledge_and_land_on_its_top() {
+    for precision in [Precision::Single, Precision::Double] {
+        // Thrown up from under it: through a one-way ledge, it falls back onto its top; a plain one
+        // stops it below.
+        for one_way in [true, false] {
+            let mut scene = Scene::new();
+            floor_2d(&mut scene, 0.0);
+            ledge_2d(&mut scene, one_way, 0.0);
+            let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle", "size": [0.5, 0.5]}), 0.25, 0.0);
+            let mut physics = Physics::build(&scene, GRAVITY, precision);
+            physics.step(&mut scene, STEP);
+            assert!(physics.set_velocity(ball, [0.0, 10.0, 0.0]));
+            for _ in 0..180 {
+                physics.step(&mut scene, STEP);
+            }
+            if one_way {
+                assert!((y(&scene, ball) - 2.25).abs() < 0.05, "it went through and rests on the ledge: y = {}", y(&scene, ball));
+            } else {
+                assert!(y(&scene, ball) < 1.0, "a plain ledge stops it from below: y = {}", y(&scene, ball));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_one_way_ledge_is_solid_only_on_the_side_its_angle_turns_to() {
+    // Turned half round, its solid side faces down: a ball dropped on it from above falls through.
+    let mut scene = Scene::new();
+    floor_2d(&mut scene, 0.0);
+    ledge_2d(&mut scene, true, 180.0);
+    let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle", "size": [0.5, 0.5]}), 4.0, 0.0);
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..180 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, ball) - 0.25).abs() < 0.05, "it fell through onto the floor: y = {}", y(&scene, ball));
+}
+
+#[test]
+fn a_character_2d_jumps_up_through_a_one_way_ledge_and_stands_on_it() {
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        floor_2d(&mut scene, 0.0);
+        ledge_2d(&mut scene, true, 0.0);
+        let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+        let walker = object(&mut scene, "Walker 2D", body, [0.0, 0.6, 0.0], [1.0; 3]);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..30 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!(physics.jump(walker, 9.0), "it stands on the floor first");
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, walker) - 2.5).abs() < 0.1, "it went up through the ledge and stands on it: y = {}", y(&scene, walker));
+        assert!(physics.grounded().contains(&walker));
+    }
+}
+
+#[test]
 fn polygons_and_offset_shapes_rest_where_their_outlines_touch_the_floor() {
     let mut scene = Scene::new();
     floor_2d(&mut scene, 0.0);
@@ -451,13 +783,16 @@ fn rays_in_2d_hit_shapes_at_any_depth_but_not_along_z() {
     let mut scene = Scene::new();
     let floor = floor_2d(&mut scene, -2.0);
     let physics = Physics::build_worlds(&scene, GRAVITY, Precision::Single, super::Worlds { three: false, two: true });
-    let down = physics.raycast([0.0, 10.0, 7.0].into(), [0.0, -2.0, 0.0].into(), 100.0, None).expect("the floor is under the ray");
+    let down = physics.raycast([0.0, 10.0, 7.0].into(), [0.0, -2.0, 0.0].into(), 100.0, super::Filter::ALL).expect("the floor is under the ray");
     assert_eq!(down.object, floor);
     assert!((down.distance - 10.0).abs() < 1e-3, "{}", down.distance);
     assert!(down.normal.y > 0.99, "{:?}", down.normal);
-    let slanted = physics.raycast([0.0, 10.0, 0.0].into(), [0.0, -1.0, 1.0].into(), 100.0, None).expect("a slanted ray meets it too");
+    let slanted = physics.raycast([0.0, 10.0, 0.0].into(), [0.0, -1.0, 1.0].into(), 100.0, super::Filter::ALL).expect("a slanted ray meets it too");
     assert!(slanted.distance > down.distance && (slanted.point.y).abs() < 1e-3, "the distance runs along the ray: {slanted:?}");
-    assert!(physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, None).is_none(), "a ray along Z has no length on the plane");
+    assert!(
+        physics.raycast([0.0, -0.5, 10.0].into(), [0.0, 0.0, -1.0].into(), 100.0, super::Filter::ALL).is_none(),
+        "a ray along Z has no length on the plane"
+    );
 }
 
 #[test]
@@ -470,7 +805,7 @@ fn cast_shapes_stop_where_they_first_touch_in_3d_and_on_the_plane() {
         let flat = floor_2d(&mut scene, -2.0);
         let three = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: true, two: false });
         let down = DVec3::NEG_Y;
-        let cast = |physics: &Physics, shape, origin: [f64; 3], turn| physics.shape_cast(shape, origin.into(), turn, down, 100.0, None);
+        let cast = |physics: &Physics, shape, origin: [f64; 3], turn| physics.shape_cast(shape, origin.into(), turn, down, 100.0, super::Filter::ALL);
         let ball = cast(&three, CastShape::Ball(0.5), [0.0, 10.0, 0.0], DQuat::IDENTITY).expect("the floor is under the ball");
         assert!((ball.distance - 9.5).abs() < 1e-3, "the ball stops with its side on the floor: {ball:?}");
         assert!(ball.point.y.abs() < 1e-3 && ball.normal.y > 0.99, "it touches the top: {ball:?}");
@@ -489,10 +824,119 @@ fn cast_shapes_stop_where_they_first_touch_in_3d_and_on_the_plane() {
         let tipped_2d = cast(&two, CastShape::Box(DVec3::new(1.0, 0.25, 1.0)), [0.0, 10.0, 0.0], DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4)).unwrap();
         assert!((tipped_2d.distance - tipped.distance).abs() < 1e-2, "a box turned on the plane meets it by its outline: {tipped_2d:?}");
         assert!(
-            two.shape_cast(CastShape::Ball(0.5), DVec3::new(0.0, 10.0, 7.0), DQuat::IDENTITY, DVec3::NEG_Z, 100.0, None).is_none(),
+            two.shape_cast(CastShape::Ball(0.5), DVec3::new(0.0, 10.0, 7.0), DQuat::IDENTITY, DVec3::NEG_Z, 100.0, super::Filter::ALL).is_none(),
             "no length on the plane"
         );
-        assert!(three.shape_cast(CastShape::Ball(-1.0), DVec3::Y, DQuat::IDENTITY, down, 100.0, None).is_none(), "a shape of no size casts nothing");
+        assert!(
+            three.shape_cast(CastShape::Ball(-1.0), DVec3::Y, DQuat::IDENTITY, down, 100.0, super::Filter::ALL).is_none(),
+            "a shape of no size casts nothing"
+        );
+    }
+}
+
+#[test]
+fn areas_gather_every_collider_in_them_and_all_hits_come_nearest_first() {
+    use super::CastShape;
+    use bayleaf_core::math::{DQuat, DVec3};
+    let solid = |size: [f32; 3], trigger: bool| json!({"collider": {"shape": "box", "size": size, "friction": 0.5, "restitution": 0, "trigger": trigger}});
+    let flat = |trigger: bool| json!({"collider2d": collider_2d(json!({"trigger": trigger}))});
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let floor = floor(&mut scene);
+        let near = object(&mut scene, "Near", solid([1.0; 3], false), [0.0, 2.0, 0.0], [1.0; 3]);
+        let far = object(&mut scene, "Far", solid([1.0; 3], false), [0.0, 5.0, 0.0], [1.0; 3]);
+        object(&mut scene, "Zone", solid([3.0; 3], true), [0.0, 3.0, 0.0], [1.0; 3]);
+        let aside = object(&mut scene, "Aside", solid([1.0; 3], false), [8.0, 2.0, 0.0], [1.0; 3]);
+        let physics = Physics::build_worlds(&scene, GRAVITY, precision, super::Worlds { three: true, two: false });
+
+        let around = physics.overlap(CastShape::Ball(3.5), DVec3::new(0.0, 3.0, 0.0), DQuat::IDENTITY, super::Filter::ALL, 100);
+        assert!(around.contains(&near) && around.contains(&far) && around.contains(&floor), "{around:?}");
+        assert!(!around.contains(&aside), "what is outside is left out, triggers too: {around:?}");
+        assert_eq!(around.len(), 3, "each object once: {around:?}");
+        let thin = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(0.0, 2.0, 0.0), DQuat::IDENTITY, super::Filter::skipping(near), 100);
+        assert!(thin.is_empty(), "the caller's own body is left out: {thin:?}");
+        // Laid along X, a long box reaches the one aside.
+        let turned = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        let long = physics.overlap(CastShape::Box(DVec3::new(0.1, 0.1, 5.0)), DVec3::new(4.0, 2.0, 0.0), turned, super::Filter::ALL, 100);
+        assert!(long.contains(&aside) && long.contains(&near), "{long:?}");
+
+        let down = physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, super::Filter::ALL, 100);
+        let order: Vec<StableId> = down.iter().map(|h| h.object).collect();
+        assert_eq!(order, [far, near, floor], "nearest first, triggers left out");
+        assert!(down.windows(2).all(|w| w[0].distance < w[1].distance));
+        assert_eq!(physics.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, super::Filter::ALL, 2).len(), 2, "no more than asked for");
+        let swept: Vec<StableId> = physics
+            .shape_cast_all(CastShape::Ball(0.25), DVec3::new(0.0, 10.0, 0.0), DQuat::IDENTITY, DVec3::NEG_Y, 100.0, super::Filter::skipping(far))
+            .map(|h| h.object)
+            .collect();
+        assert_eq!(swept, [near, floor], "a moving shape meets each in turn");
+        assert!(physics.overlap(CastShape::Ball(f64::NAN), DVec3::ZERO, DQuat::IDENTITY, super::Filter::ALL, 100).is_empty());
+
+        let mut plane = Scene::new();
+        let ground = floor_2d(&mut plane, -2.0);
+        let block = object(&mut plane, "Block", flat(false), [0.0, 2.0, 9.0], [1.0; 3]);
+        object(&mut plane, "Sensor", flat(true), [0.0, 4.0, 0.0], [1.0; 3]);
+        let two = Physics::build_worlds(&plane, GRAVITY, precision, super::Worlds { three: false, two: true });
+        let circle = two.overlap(CastShape::Ball(1.0), DVec3::new(0.0, 2.5, -30.0), DQuat::IDENTITY, super::Filter::ALL, 100);
+        assert_eq!(circle, [block], "2D bodies are met at any depth: {circle:?}");
+        let through: Vec<StableId> =
+            two.raycast_all(DVec3::new(0.0, 10.0, 0.0), DVec3::NEG_Y, 100.0, super::Filter::ALL, 100).iter().map(|h| h.object).collect();
+        assert_eq!(through, [block, ground]);
+    }
+}
+
+#[test]
+fn layers_that_do_not_meet_pass_through_each_other_and_queries_look_on_theirs() {
+    use super::{Extras, Filter, LayerTable};
+    use bayleaf_core::math::DVec3;
+    use bayleaf_scene::components::Layer;
+    // Layer 4 meets every layer but 0, where the floor is.
+    let mut meets = [u32::MAX; 32];
+    meets[4] &= !1;
+    let table = LayerTable::new(meets);
+    assert_eq!(table.meets_of(0) & (1 << 4), 0, "a pair meets only when both say so");
+    for precision in [Precision::Single, Precision::Double] {
+        for two in [false, true] {
+            let mut scene = Scene::new();
+            let floor = if two { floor_2d(&mut scene, 0.0) } else { floor(&mut scene) };
+            let body = |name: &str, x: f32| {
+                let falling = if two {
+                    json!({"rigidBody2d": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider2d": collider_2d(json!({}))})
+                } else {
+                    json!({"rigidBody": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}})
+                };
+                (falling, [x, 3.0, 0.0], name.to_owned())
+            };
+            let (falling, at, name) = body("Kept", -3.0);
+            let kept = object(&mut scene, &name, falling, at, [1.0; 3]);
+            let (falling, at, name) = body("Ghost", 3.0);
+            let ghost = object(&mut scene, &name, falling, at, [1.0; 3]);
+            scene.set(ghost, Layer(4)).unwrap();
+            let worlds = super::Worlds { three: !two, two };
+            let mut physics = Physics::build_with(&scene, GRAVITY, precision, worlds, Extras { layers: table, ..Default::default() });
+
+            let only_4 = Filter { layers: 1 << 4, ..Filter::ALL };
+            let down = |x: f64, filter| physics.raycast(DVec3::new(x, 10.0, 0.0), DVec3::NEG_Y, 100.0, filter).map(|h| h.object);
+            assert_eq!(down(3.0, only_4), Some(ghost), "a ray on layer 4 sees only what is there");
+            assert_eq!(down(-3.0, only_4), None);
+            assert_eq!(down(-3.0, Filter { layers: 1, ..Filter::ALL }), Some(kept));
+
+            let mut contacts = Vec::new();
+            for _ in 0..120 {
+                contacts.extend(physics.step(&mut scene, STEP));
+            }
+            assert!((y(&scene, kept) - 0.5).abs() < 0.05, "a body on the floor's layer lands on it");
+            assert!(y(&scene, ghost) < -2.0, "a body on a layer that does not meet the floor's falls through it");
+            assert!(!contacts.iter().any(|c| c.object == ghost && c.other == floor), "and nothing tells of a touch");
+
+            // Moved to the floor's layer, it lands as well.
+            scene.set(ghost, Layer(0)).unwrap();
+            scene.set(ghost, Transform { position: [3.0, 3.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+            for _ in 0..120 {
+                physics.step(&mut scene, STEP);
+            }
+            assert!((y(&scene, ghost) - 0.5).abs() < 0.05, "a layer changed in play takes effect");
+        }
     }
 }
 
@@ -554,7 +998,7 @@ fn joints_in_2d_hold_their_anchor_on_the_plane_and_slide_along_their_angle() {
 
 #[test]
 fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through() {
-    let tiles = bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![0] };
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![0], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
     let mut scene = Scene::new();
     // Cells of half a unit at twice the scale: a floor from x = -4 to 4 whose top is at y = 0,
     // but for the two cells over x = 0 to 2, which hold the tile that is not solid.
@@ -572,8 +1016,8 @@ fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through()
     scene.set(through, Transform { position: [1.0, 2.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let only_2d = super::Worlds { three: false, two: true };
     let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
-    let mut physics = Physics::build_with_tiles(&scene, GRAVITY, Precision::Single, only_2d, sets);
-    let hit = physics.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).expect("the ray meets the map");
+    let mut physics = Physics::build_with(&scene, GRAVITY, Precision::Single, only_2d, super::Extras { tile_sets: sets, ..Default::default() });
+    let hit = physics.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, super::Filter::ALL).expect("the ray meets the map");
     assert!(hit.object == map && hit.point.y.abs() < 1e-3, "on its top, as the map: {hit:?}");
     let mut contacts = Vec::new();
     for _ in 0..120 {
@@ -584,8 +1028,38 @@ fn a_tile_maps_solid_tiles_hold_bodies_up_and_its_other_tiles_let_them_through()
     assert!(contacts.iter().any(|c| c.object == held && c.other == map && c.kind == ContactKind::CollisionStart), "and says it met the map");
     // A map without its tile set has nothing to collide with.
     let mut bare = Physics::build_worlds(&scene, GRAVITY, Precision::Single, only_2d);
-    assert!(bare.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, None).is_none_or(|h| h.object != map));
+    assert!(bare.raycast([-3.0, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, super::Filter::ALL).is_none_or(|h| h.object != map));
     bare.step(&mut scene, STEP);
+}
+
+#[test]
+fn an_isometric_map_s_solid_cells_are_diamonds_and_a_layer_that_does_not_collide_lets_bodies_through() {
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![0], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    let mut scene = Scene::new();
+    // Cell (0, 0)'s diamond is 2 wide and 1 tall, its top corner at (0, 1); cell (3, -3) is at x = 6.
+    let layers = json!([{"name": "Ground", "cells": [[0, 0, 0]]}, {"name": "Decor", "collides": false, "cells": [[3, -3, 0]]}]);
+    let map = object(
+        &mut scene,
+        "Diamonds",
+        json!({"tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [2, 1], "color": [1, 1, 1, 1], "grid": "isometric", "tileLayers": layers}}),
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+    );
+    let through = body_2d(&mut scene, "Through", json!({"size": [0.5, 0.5]}), 1.0, 0.0);
+    scene.set(through, Transform { position: [6.0, 3.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let only_2d = super::Worlds { three: false, two: true };
+    let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
+    let mut physics = Physics::build_with(&scene, GRAVITY, Precision::Single, only_2d, super::Extras { tile_sets: sets, ..Default::default() });
+    let down = |physics: &Physics, x: f64| physics.raycast([x, 5.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 10.0, super::Filter::ALL);
+    let top = down(&physics, 0.0).expect("the ray meets the diamond");
+    assert!(top.object == map && (top.point.y - 1.0).abs() < 1e-3, "at its top corner: {top:?}");
+    let side = down(&physics, 0.5).expect("and its sloping side");
+    assert!((side.point.y - 0.75).abs() < 1e-3, "a diamond, not the box around it: {side:?}");
+    assert!(down(&physics, 6.0).is_none_or(|h| h.object != map), "the layer that does not collide has no collider");
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!(y(&scene, through) < 0.0, "a body falls through it: {}", y(&scene, through));
 }
 
 #[test]
@@ -612,5 +1086,77 @@ fn a_body_moved_by_a_script_goes_on_from_its_new_place() {
             assert!((at[0] - 6.0).abs() < 0.05, "it stays where it was put across: {at:?}");
             assert!(at[1] < 4.0 && at[1] > 2.0, "and falls from there, not from where it was: {at:?}");
         }
+    }
+}
+
+#[test]
+fn bodies_move_smoothly_when_frames_come_more_often_than_steps() {
+    // A screen at 165 frames a second against 60 steps: shown only where each step leaves it, a
+    // body stands still for some frames and jumps in others.
+    let frame = 1.0 / 165.0;
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let box_3d = crate_box(&mut scene, "Crate", 2.0);
+        let box_2d = body_2d(&mut scene, "Crate 2D", json!({}), 2.0, 0.0);
+        let mut physics = Physics::build(&scene, [0.0; 3], precision);
+        for id in [box_3d, box_2d] {
+            assert!(physics.set_velocity(id, [3.0, 0.0, 0.0]));
+        }
+        let mut last = [x(&scene, box_3d), x(&scene, box_2d)];
+        for n in 0..90 {
+            physics.step(&mut scene, frame);
+            let now = [x(&scene, box_3d), x(&scene, box_2d)];
+            for (before, after) in last.iter().zip(now) {
+                let moved = (after - before) / (3.0 * f64::from(frame));
+                assert!((0.8..1.2).contains(&moved), "frame {n} moves it by its speed's share of the frame, not {moved:.2} of it");
+            }
+            last = now;
+        }
+    }
+}
+
+#[test]
+fn a_bridge_of_hinged_planks_hangs_still() {
+    // Thirteen planks hinged edge to edge, hanging in a shallow curve from the world at one end to
+    // a fixed post at the other, as a rope bridge between islands.
+    for precision in [Precision::Single, Precision::Double] {
+        let mut scene = Scene::new();
+        let mut hinge = [0.0_f32, 0.0, 0.0];
+        let mut planks = Vec::new();
+        for k in 0..13 {
+            let slope = (0.03 * (k as f32 - 6.0)).atan();
+            let along = [0.0, slope.sin(), -slope.cos()];
+            let centre = [0.0, hinge[1] + 0.48 * along[1], hinge[2] + 0.48 * along[2]];
+            let connected = if k == 0 { String::new() } else { format!("Plank {k}") };
+            let body = json!({
+                "rigidBody": {"kind": "dynamic", "mass": 0.4, "gravityScale": 1, "lockRotation": false},
+                "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.9, "restitution": 0, "trigger": false},
+                "joint": joint("hinge", &connected, [0.0, 0.0, 0.5], [1.0, 0.0, 0.0]),
+            });
+            let id = object(&mut scene, &format!("Plank {}", k + 1), body, centre, [2.4, 0.16, 0.96]);
+            let mut placed = scene.get::<Transform>(id).unwrap().clone();
+            placed.rotation = [slope.to_degrees(), 0.0, 0.0];
+            scene.set(id, placed).unwrap();
+            planks.push(id);
+            hinge = [0.0, hinge[1] + along[1], hinge[2] + along[2]];
+        }
+        let post = json!({"rigidBody": {"kind": "static", "mass": 1, "gravityScale": 1, "lockRotation": false},
+            "joint": joint("hinge", "Plank 13", [0.0; 3], [1.0, 0.0, 0.0])});
+        object(&mut scene, "Post", post, hinge, [1.0; 3]);
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        let (mut low, mut high, mut steepest) = (f64::MAX, f64::MIN, 0.0_f32);
+        for _ in 0..60 {
+            physics.step(&mut scene, STEP);
+            let middle = y(&scene, planks[6]);
+            (low, high) = (low.min(middle), high.max(middle));
+            for id in &planks {
+                steepest = steepest.max(scene.get::<Transform>(*id).unwrap().rotation[0].abs());
+            }
+        }
+        assert!(high - low < 0.15, "the middle stays nearly still, not bouncing from {low:.2} to {high:.2}");
+        assert!(steepest < 25.0, "no plank flips or kicks: one turned {steepest:.0} degrees");
     }
 }

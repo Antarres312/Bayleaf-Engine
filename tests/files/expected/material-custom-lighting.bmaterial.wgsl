@@ -9,7 +9,7 @@ fn surface(s: SurfaceIn) -> Surface {
     let n9_result = (n2_color + n8_color);
     let n5_result = (vec3<f32>(n7_result) * n9_result);
     let n6_value = 0.5f;
-    return Surface(vec3<f32>(0.0), 0.0, 1.0, n5_result, n6_value, s.normal);
+    return Surface(vec3<f32>(0.0), 0.0, 1.0, n5_result, n6_value, s.normal, 1.0);
 }
 const USES_LIGHTS: bool = true;
 const CUSTOM_LIGHTING: bool = true;

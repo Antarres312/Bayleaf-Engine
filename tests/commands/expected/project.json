@@ -26,8 +26,26 @@
           "shadowLights": 1,
           "shadowResolution": 2048
         },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
+        },
         "input": {
           "map": ""
+        },
+        "layers": {
+          "apart": [],
+          "names": {}
         },
         "physics": {
           "enabled": true,
@@ -37,6 +55,12 @@
             0.0
           ],
           "precision": "single"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -44,6 +68,12 @@
       "name": "My Game!",
       "path": "$out/game",
       "scene": "$out/game/scenes/main.bscene"
+    },
+    {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
     },
     {
       "mainScene": "scenes/main.bscene",
@@ -75,8 +105,26 @@
           "shadowLights": 1,
           "shadowResolution": 2048
         },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
+        },
         "input": {
           "map": "input/game.binput"
+        },
+        "layers": {
+          "apart": [],
+          "names": {}
         },
         "physics": {
           "enabled": true,
@@ -86,6 +134,12 @@
             0.0
           ],
           "precision": "single"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -124,7 +178,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -157,7 +211,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 2>",
             "parent": null
           },
           {
@@ -171,9 +225,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -194,7 +248,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -207,9 +261,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "scripts": [
@@ -235,14 +289,14 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           }
         ],
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 35
+        "version": 60
       }
     },
     {
@@ -301,6 +355,22 @@
                 ],
                 "kind": "held",
                 "name": "Fire"
+              },
+              {
+                "bindings": [
+                  "mouse:MoveX-",
+                  "axis:RightX-"
+                ],
+                "kind": "value",
+                "name": "LookLeft"
+              },
+              {
+                "bindings": [
+                  "mouse:MoveX+",
+                  "axis:RightX+"
+                ],
+                "kind": "value",
+                "name": "LookRight"
               }
             ],
             "name": "Player"
@@ -416,8 +486,26 @@
           "shadowLights": 2,
           "shadowResolution": 1024
         },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
+        },
         "input": {
           "map": "input/menus.binput"
+        },
+        "layers": {
+          "apart": [],
+          "names": {}
         },
         "physics": {
           "enabled": false,
@@ -427,6 +515,12 @@
             0.0
           ],
           "precision": "double"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -459,8 +553,26 @@
           "shadowLights": 2,
           "shadowResolution": 1024
         },
+        "import": {
+          "image": {
+            "colorSpace": "color",
+            "compression": "none",
+            "mipmaps": true
+          },
+          "model": {
+            "scale": 1.0,
+            "upAxis": "y"
+          },
+          "sound": {
+            "stream": false
+          }
+        },
         "input": {
           "map": "input/menus.binput"
+        },
+        "layers": {
+          "apart": [],
+          "names": {}
         },
         "physics": {
           "enabled": false,
@@ -470,6 +582,12 @@
             0.0
           ],
           "precision": "double"
+        },
+        "text": {
+          "defaultLanguage": "en",
+          "languages": [
+            "en"
+          ]
         }
       }
     },
@@ -659,22 +777,22 @@
     [
       {
         "children": [],
-        "id": "<id 0>",
+        "id": "<id 1>",
         "name": "Camera"
       },
       {
         "children": [],
-        "id": "<id 1>",
+        "id": "<id 2>",
         "name": "Sun"
       },
       {
         "children": [],
-        "id": "<id 2>",
+        "id": "<id 3>",
         "name": "Ground"
       },
       {
         "children": [],
-        "id": "<id 3>",
+        "id": "<id 0>",
         "name": "Cube"
       }
     ],
@@ -727,7 +845,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -760,7 +878,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 2>",
             "parent": null
           },
           {
@@ -774,9 +892,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -797,7 +915,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -810,9 +928,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "prefab": {
@@ -844,7 +962,7 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           },
           {
@@ -857,9 +975,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "prefab": {
@@ -898,7 +1016,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 35
+        "version": 60
       }
     },
     {
@@ -909,7 +1027,7 @@
     [
       {
         "children": [],
-        "id": "<id 3>",
+        "id": "<id 0>",
         "name": "Cube"
       }
     ],
@@ -963,7 +1081,7 @@
                 ]
               }
             },
-            "id": "<id 0>",
+            "id": "<id 1>",
             "parent": null
           },
           {
@@ -996,7 +1114,7 @@
                 ]
               }
             },
-            "id": "<id 1>",
+            "id": "<id 2>",
             "parent": null
           },
           {
@@ -1010,9 +1128,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -1033,7 +1151,7 @@
                 ]
               }
             },
-            "id": "<id 2>",
+            "id": "<id 3>",
             "parent": null
           },
           {
@@ -1046,9 +1164,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "prefab": {
@@ -1080,7 +1198,7 @@
                 ]
               }
             },
-            "id": "<id 3>",
+            "id": "<id 0>",
             "parent": null
           },
           {
@@ -1093,9 +1211,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "prefab": {
@@ -1134,7 +1252,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 35
+        "version": 60
       }
     }
   ]

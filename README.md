@@ -16,7 +16,7 @@
 <p align="center">
   <a href="#showcase">Showcase</a> ·
   <a href="#build-from-source">Build from source</a> ·
-  <a href="docs/vision.md">Roadmap</a> ·
+  <a href="docs/roadmap.md">Roadmap</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="docs/releasing.md">Versions</a>
 </p>
@@ -132,7 +132,7 @@ Every feature below works both in the editor and through commands.
 | **Docked panels**<br>Hierarchy, Scene, Game, Inspector, Project, Console, Graph, Interface, Profiler | Panels you can resize, rearrange and maximise; layouts are saved between runs. Graphs open in tabs of their own, side by side. |
 | **New Project window**<br>presets and modules | A new project starts as a 3D game, a 2D game, a large world or empty, with the modules it needs and, if asked, a small sample game. |
 | **Projects and prefabs**<br>`.bproject`, `.bscene`, `.bprefab` | Projects in plain folders, scenes as readable JSON, and prefabs whose copies keep their own changes. |
-| **Tool palette**<br>Scene view | Move, turn and resize tools on a palette dragged to any edge of the Scene view, with the tools for what the selection has: collider editing and tile painting. |
+| **Tool palette**<br>Scene view | Move, turn and resize tools, and grips on an object's bounds that size it from the other side, on a palette dragged to any edge of the Scene view, with the tools for what the selection has: collider editing and tile painting. |
 | **Data files and enums**<br>`.bdata`, `.benum` | Shapes of game data with their files, and enums (one name or several flags) shared by the whole project, in the Inspector and in scripts. |
 | **Keyframes panel**<br>`.btimeline` | Keyframe animations on a time ruler, recorded from the scene and played as clips. |
 | **Bringing files in**<br>drag and drop | Files dropped on the editor are copied in and placed: glTF and OBJ models, PNG, JPEG and OpenEXR images, WAV, Ogg Vorbis, FLAC, MP3 and other sounds. Each keeps import settings beside it (scale and axes; mipmaps, colour or data, BC1 or BC3 compression; streaming). |
@@ -159,7 +159,7 @@ Every feature below works both in the editor and through commands.
 | **Post-processing**<br>`.bpost`, Effects Area | Tone mapping, bloom, colour adjustment with a lookup image, vignette, depth fog, ambient occlusion and antialiasing, per scene or per camera, and areas that blend their own in by place. |
 | **Model animation**<br>glTF nodes and skins | Skinned on the GPU; clips fade, mix and layer, driven by animation states (`.banim`) with events and root motion. |
 | **Sprite animation** (`animation2d`)<br>Sprite Animation | Clips of frames cut from a sprite sheet, played on their own or by the same animation states as models, with events on frames. |
-| **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves. |
+| **Particles**<br>Particle Emitter | Sprites or meshes from a point, shape or a mesh's surface, with size and colour curves; in a 2D game they draw among the sprites by layer. |
 | **Game interfaces**<br>`.bui`, `.bstyle` | Layouts of panels, text, buttons, toggles, sliders, fields and lists, with style files and reusable parts; on the screen or standing in the world, driven by gamepad, keyboard or pointer. See [interfaces](docs/interface.md). |
 | **Physics** (`physics`, `physics2d`)<br>Rapier | Rigid bodies, colliders, characters, joints with motors, ray and shape casts, in 3D and in 2D. Precision can be single or double. On desktops each step spreads over the processor's cores with the same results as on one. |
 | **Sound** (`audio`)<br>craft-audio, cpal | Audio Sources heard from the camera, sounds that scripts play at a position, and long music read from its file as it plays. |
@@ -195,7 +195,10 @@ cargo run -p bayleaf-cli -- commands                    # every command, as JSON
 File > Export Game in the editor (or `project.export`) writes a project as a game folder: the
 player program under the game's name, and its files in one pack (`game.pack`) beside it, or, in
 native mode, built into the program. Build the player first
-(`cargo build --release -p bayleaf-player` for a smaller, faster game).
+(`cargo build --release -p bayleaf-player` for a smaller, faster game). A player holds only the
+modules it was built with: `cargo xtask players --release` also builds a 2D game's player and a 3D
+game's, and export takes the smallest that holds the project's modules (a 2D game with 3D parts
+gets the full one). In native mode the export builds a player with just the project's modules.
 
 For the web (to put a game on a site, or on a game site as a game played in the browser), build
 the web player once, then choose Web in Export Game:
@@ -230,7 +233,8 @@ Setup for Claude Code and the editor bridge is in [docs/automation.md](docs/auto
 
 ## Documentation
 
-- [Vision and roadmap](docs/vision.md): decisions, layers and milestones
+- [Vision](docs/vision.md): decisions, layers and the milestones done so far
+- [Roadmap](docs/roadmap.md): what the engine still lacks, in the milestones that come next
 - [Automation](docs/automation.md): commands, the CLI, MCP and confinement
 - [Interfaces](docs/interface.md): layouts, styles, parts and interfaces in the world
 - [Graphs](docs/graphs.md): material graphs and visual scripts

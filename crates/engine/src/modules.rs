@@ -25,6 +25,8 @@ pub struct Module {
     pub name: &'static str,
     /// One line on what it adds (a translation key).
     pub description: &'static str,
+    /// The part of a game it belongs to, which the Modules window groups it by.
+    pub area: Area,
     /// The modules it needs on.
     pub needs: &'static [&'static str],
     /// The components it adds, by their key in scene files.
@@ -38,14 +40,66 @@ pub struct Module {
     pub built: bool,
 }
 
+/// The parts of a game modules belong to, in the order the Modules window shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    /// Drawing and physics in three dimensions.
+    ThreeD,
+    /// Sprites, tiles, their lights, animation and physics on a plane.
+    TwoD,
+    /// Ground, curves and worlds too large to load at once.
+    World,
+    /// What players control and how characters find their way.
+    Gameplay,
+    Sound,
+}
+
+impl Area {
+    pub const ALL: [Area; 5] = [Area::ThreeD, Area::TwoD, Area::World, Area::Gameplay, Area::Sound];
+
+    /// Its id in `project.modules`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Area::ThreeD => "3d",
+            Area::TwoD => "2d",
+            Area::World => "world",
+            Area::Gameplay => "gameplay",
+            Area::Sound => "sound",
+        }
+    }
+
+    /// Its name in the editor (a translation key).
+    pub fn name(self) -> &'static str {
+        match self {
+            Area::ThreeD => "3D",
+            Area::TwoD => "2D",
+            Area::World => "World",
+            Area::Gameplay => "Gameplay",
+            Area::Sound => "Sound",
+        }
+    }
+}
+
 /// Every module the engine knows.
 pub const MODULES: &[Module] = &[
     Module {
         id: "render3d",
         name: "3D Drawing",
         description: "Meshes, lit materials, lights, shadows and the sky, and the particles and model animations that draw with them",
+        area: Area::ThreeD,
         needs: &[],
-        components: &["mesh", "directionalLight", "pointLight", "spotLight", "environment", "particleEmitter", "modelAnimation", "followJoint"],
+        components: &[
+            "mesh",
+            "directionalLight",
+            "pointLight",
+            "spotLight",
+            "environment",
+            "bakedLightArea",
+            "decal",
+            "particleEmitter",
+            "modelAnimation",
+            "followJoint",
+        ],
         nodes: &[
             "playParticles",
             "stopParticles",
@@ -68,6 +122,7 @@ pub const MODULES: &[Module] = &[
             "animation.state.set",
             "animation.stop",
             "animation.trigger",
+            "light.bake",
         ],
         built: cfg!(feature = "render3d"),
     },
@@ -75,6 +130,7 @@ pub const MODULES: &[Module] = &[
         id: "render2d",
         name: "2D Drawing",
         description: "Sprites, drawn by layer and order, for 2D cameras in whole pixels",
+        area: Area::TwoD,
         needs: &[],
         components: &["sprite"],
         nodes: &[],
@@ -85,8 +141,9 @@ pub const MODULES: &[Module] = &[
         id: "lights2d",
         name: "2D Lights",
         description: "Point, spot and global lights for sprites in the world",
+        area: Area::TwoD,
         needs: &["render2d"],
-        components: &["light2d"],
+        components: &["light2d", "shadowCaster2d"],
         nodes: &[],
         commands: &[],
         // Sprites take the light in the 2D drawing path.
@@ -96,10 +153,11 @@ pub const MODULES: &[Module] = &[
         id: "tilemap",
         name: "Tile Maps",
         description: "Tile sets cut from images, painted onto grids in the Scene view; their solid tiles collide in 2D Physics",
+        area: Area::TwoD,
         needs: &["render2d"],
         components: &["tileMap"],
         nodes: &[],
-        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tilemap.paint", "tilemap.cells"],
+        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tileset.normal.set", "tilemap.paint", "tilemap.cells"],
         // Tiles draw in the 2D drawing path.
         built: cfg!(feature = "render2d"),
     },
@@ -107,6 +165,7 @@ pub const MODULES: &[Module] = &[
         id: "animation2d",
         name: "Sprite Animation",
         description: "Clips of frames from sprite sheets, played on sprites alone or by animation states, with events scripts get",
+        area: Area::TwoD,
         needs: &["render2d"],
         components: &["spriteAnimation"],
         nodes: &["playClip", "stopClip", "setAnimationNumber", "setAnimationFlag", "triggerAnimation", "animationState"],
@@ -119,6 +178,7 @@ pub const MODULES: &[Module] = &[
             "animation.state.set",
             "animation.stop",
             "animation.trigger",
+            "asset.sequence.import",
         ],
         // Frames draw in the 2D drawing path.
         built: cfg!(feature = "render2d"),
@@ -127,27 +187,30 @@ pub const MODULES: &[Module] = &[
         id: "physics",
         name: "3D Physics",
         description: "Rigid bodies, colliders, characters and joints that move and collide in 3D in play mode",
+        area: Area::ThreeD,
         needs: &[],
         components: &["rigidBody", "collider", "characterBody", "joint"],
         nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
-        commands: &["physics.raycast", "physics.castShape"],
+        commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics"),
     },
     Module {
         id: "physics2d",
         name: "2D Physics",
-        description: "Rigid bodies and colliders (boxes, circles, capsules and polygons) that move and collide on the XY plane in play mode",
+        description: "Rigid bodies, colliders (boxes, circles, capsules and polygons), characters and joints that move and collide on the XY plane in play mode",
+        area: Area::TwoD,
         needs: &[],
-        components: &["rigidBody2d", "collider2d", "joint2d"],
-        // Contacts, pushes, velocities and rays work the same in 2D; walking and jumping are for 3D characters.
-        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast"],
-        commands: &["physics.raycast", "physics.castShape"],
+        components: &["rigidBody2d", "collider2d", "characterBody2d", "joint2d"],
+        // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D.
+        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
+        commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics2d"),
     },
     Module {
         id: "audio",
         name: "Sound",
         description: "Audio Sources, and sounds that scripts play in play mode",
+        area: Area::Sound,
         needs: &[],
         components: &["audioSource"],
         nodes: &["playSound", "stopSound", "playSoundAt"],
@@ -158,6 +221,7 @@ pub const MODULES: &[Module] = &[
         id: "gameplay",
         name: "Gameplay",
         description: "Player Control, Game Rules and Player Start",
+        area: Area::Gameplay,
         needs: &[],
         components: &["playerControl", "gameRules", "playerStart"],
         nodes: &[],
@@ -165,14 +229,48 @@ pub const MODULES: &[Module] = &[
         built: cfg!(feature = "gameplay"),
     },
     Module {
+        id: "navigation",
+        name: "Navigation",
+        description: "Walkable ground baked from colliders, paths found on it, and agents that follow them around each other, in 3D and 2D",
+        area: Area::Gameplay,
+        needs: &[],
+        components: &["navigationArea", "navigationAgent", "navigationLink", "navigationObstacle"],
+        nodes: &["findPath", "moveTo", "stopMoving", "arrived"],
+        commands: &["navigation.bake", "navigation.path", "navigation.agent.moveTo", "navigation.agent.stop", "navigation.agent.get"],
+        built: cfg!(feature = "navigation"),
+    },
+    Module {
         id: "streaming",
         name: "World Streaming",
         description: "Streamed Areas: parts of a large world that load and unload as the camera moves",
+        area: Area::World,
         needs: &[],
         components: &["streamedArea"],
         nodes: &[],
         commands: &["stream.areas", "stream.wait", "stream.split"],
         built: cfg!(feature = "streaming"),
+    },
+    Module {
+        id: "terrain",
+        name: "Terrain",
+        description: "Ground sculpted and painted with material layers in the Scene view, drawn in chunks and colliding in 3D Physics; and trees, grass and rocks scattered over it or anywhere",
+        area: Area::World,
+        needs: &["render3d"],
+        components: &["terrain", "scatter"],
+        nodes: &[],
+        commands: crate::terrain_cmds::IDS,
+        built: cfg!(feature = "terrain"),
+    },
+    Module {
+        id: "splines",
+        name: "Splines",
+        description: "Curves of points with handles, edited in the Scene view: objects that follow them in play, copies of a model or prefab spread along them, and scripts that read places on them",
+        area: Area::World,
+        needs: &[],
+        components: &["spline", "followSpline", "spreadAlongSpline", "bendAlongSpline"],
+        nodes: &["splineAt", "splineLength"],
+        commands: crate::spline_cmds::IDS,
+        built: cfg!(feature = "splines"),
     },
 ];
 
@@ -196,7 +294,7 @@ pub struct Start {
     pub name: &'static str,
     /// One line on what the project starts with (a translation key).
     pub description: &'static str,
-    /// The modules it turns on; the project can change them later in Project Settings > Modules.
+    /// The modules it turns on; the project can change them later in Window > Modules.
     pub modules: &'static [&'static str],
     pub scene: StartScene,
     /// The small game `project.new` can add beside the first scene, if it offers one.
@@ -240,6 +338,145 @@ pub const STARTS: &[Start] = &[
     },
     Start { id: "empty", name: "Empty", description: "A scene with only a camera, and no modules", modules: &[], scene: StartScene::Empty, sample: None },
 ];
+
+/// Where a player program says which modules it holds: this tag, the ids of the modules built into
+/// it, each followed by a comma and padded with spaces, then [`MARK_END`]. Export reads it to pick
+/// the smallest player that holds a project's modules, and to refuse one that lacks some.
+const MARK_TAG: [u8; 16] = *b" bayleaf modules";
+const MARK_END: [u8; 4] = *b"end ";
+const MARK_IDS: usize = 192;
+/// The length of a modules mark.
+pub const MARK_LEN: usize = MARK_TAG.len() + MARK_IDS + MARK_END.len();
+
+/// Every module id with its comma fits in a mark.
+const _: () = assert!(ids_length() <= MARK_IDS, "the module ids outgrew the modules mark");
+
+const fn ids_length() -> usize {
+    let (mut total, mut i) = (0, 0);
+    while i < MODULES.len() {
+        total += MODULES[i].id.len() + 1;
+        i += 1;
+    }
+    total
+}
+
+/// This build's modules mark. The player keeps it in its program (`std::hint::black_box`).
+pub static BUILT_MARK: [u8; MARK_LEN] = built_mark();
+
+const fn built_mark() -> [u8; MARK_LEN] {
+    let mut mark = [b' '; MARK_LEN];
+    let mut i = 0;
+    while i < MARK_TAG.len() {
+        mark[i] = MARK_TAG[i];
+        i += 1;
+    }
+    let (mut at, mut m) = (MARK_TAG.len(), 0);
+    while m < MODULES.len() {
+        if MODULES[m].built {
+            let id = MODULES[m].id.as_bytes();
+            let mut j = 0;
+            while j < id.len() {
+                mark[at] = id[j];
+                at += 1;
+                j += 1;
+            }
+            mark[at] = b',';
+            at += 1;
+        }
+        m += 1;
+    }
+    let mut e = 0;
+    while e < MARK_END.len() {
+        mark[MARK_TAG.len() + MARK_IDS + e] = MARK_END[e];
+        e += 1;
+    }
+    mark
+}
+
+/// A modules mark listing `ids`, as a player built with them carries.
+#[cfg(test)]
+pub(crate) fn mark_of(ids: &[&str]) -> Vec<u8> {
+    let mut mark = MARK_TAG.to_vec();
+    let listed: String = ids.iter().map(|id| format!("{id},")).collect();
+    mark.extend_from_slice(listed.as_bytes());
+    mark.resize(MARK_TAG.len() + MARK_IDS, b' ');
+    mark.extend_from_slice(&MARK_END);
+    mark
+}
+
+/// The module ids a modules mark found at the start of `bytes` lists, if it is one.
+pub fn read_mark(bytes: &[u8]) -> Option<Vec<String>> {
+    let mark = bytes.get(..MARK_LEN)?;
+    if mark[..MARK_TAG.len()] != MARK_TAG || mark[MARK_LEN - MARK_END.len()..] != MARK_END {
+        return None;
+    }
+    let ids = std::str::from_utf8(&mark[MARK_TAG.len()..MARK_LEN - MARK_END.len()]).ok()?;
+    Some(ids.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect())
+}
+
+/// The tag a modules mark starts with, for finding one in a program.
+pub fn mark_tag() -> &'static [u8] {
+    &MARK_TAG
+}
+
+/// The modules the open project uses, by id.
+pub fn used(session: &Session) -> Vec<&'static str> {
+    MODULES.iter().filter(|m| is_on(session, m.id)).map(|m| m.id).collect()
+}
+
+/// The modules the open project uses that this build of the engine lacks.
+pub fn missing_from_build(session: &Session) -> Vec<&'static Module> {
+    MODULES.iter().filter(|m| is_on(session, m.id) && !m.built).collect()
+}
+
+/// The names of the modules `ids`, for a message: "3D Drawing and 3D Physics".
+pub fn names(ids: &[&str]) -> String {
+    let names: Vec<&str> = ids.iter().map(|id| module(id).map_or(*id, |m| m.name)).collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a scene or prefab file's objects keep of modules the project has turned off, one line each,
+/// as [`problems`] says it for the open scene.
+pub fn problems_in(session: &Session, doc: &Value) -> Vec<crate::Message> {
+    let registry = bayleaf_scene::registry::ComponentRegistry::builtin();
+    let label_of = |name: &str| registry.kinds().iter().find(|k| k.name == name).map(|k| k.label);
+    let mut counts: Vec<(&'static Module, usize, Vec<&'static str>)> = Vec::new();
+    for object in doc["objects"].as_array().into_iter().flatten() {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for name in object["components"].as_object().into_iter().flat_map(|c| c.keys()) {
+            if let Some(module) = component_off(session, name)
+                && !seen.contains(&module.id)
+            {
+                seen.push(module.id);
+                let label = label_of(name).unwrap_or(module.name);
+                match counts.iter_mut().find(|(m, _, _)| m.id == module.id) {
+                    Some((_, count, labels)) => {
+                        *count += 1;
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                    None => counts.push((module, 1, vec![label])),
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(module, count, labels)| {
+            crate::msg!(count = count;
+                "1 object uses {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Window > Modules).",
+                "{n} objects use {components} of the {module} module, which this project has turned off: the game will not have them (turn it on in Window > Modules).",
+                components = labels.join(", "),
+                module = module.name
+            )
+        })
+        .collect()
+}
 
 /// The starting point with `id`.
 pub fn start(id: &str) -> Option<&'static Start> {
@@ -291,13 +528,15 @@ pub fn node_off(session: &Session, kind: &str) -> Option<&'static Module> {
 
 /// Why something `what` names cannot be used: its module is off.
 pub fn off_message(what: &str, module: &Module) -> String {
-    format!("{what} needs the {} module, which this project has turned off; turn it on in Project Settings > Modules", module.name)
+    format!("{what} needs the {} module, which this project has turned off; turn it on in Window > Modules", module.name)
 }
 
 /// Refuses a command whose module the project has turned off.
-pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), String> {
+pub(crate) fn command_allowed(session: &Session, id: &str) -> Result<(), crate::Message> {
     match all_off(session, |m| m.commands.contains(&id)) {
-        Some(module) => Err(off_message("This command", module)),
+        Some(module) => {
+            Err(crate::msg!("This command needs the {module} module, which this project has turned off; turn it on in Window > Modules", module = module.name))
+        }
         None => Ok(()),
     }
 }
@@ -311,6 +550,27 @@ pub(crate) fn listed_in(dir: Option<&std::path::Path>) -> Option<Vec<String>> {
 /// Checks a list of modules for a project: each known, none twice, and each one's needs on.
 pub(crate) fn check_list(on: &[String]) -> Result<(), String> {
     check(MODULES, on)
+}
+
+/// `on` with what its modules need added, among `known`, and the ids that were added (in `known`'s order).
+/// Unknown ids are left for [`check`] to refuse.
+fn with_needs(known: &[Module], on: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut all: Vec<String> = on.to_vec();
+    let mut added = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        if let Some(module) = known.iter().find(|m| m.id == all[i]) {
+            for need in module.needs {
+                if !all.iter().any(|m| m == need) {
+                    all.push((*need).to_owned());
+                    added.push((*need).to_owned());
+                }
+            }
+        }
+        i += 1;
+    }
+    added.sort_by_key(|id| known.iter().position(|m| m.id == id));
+    (all, added)
 }
 
 /// Checks a list of modules to turn on, among `known`: each known, none twice, and each one's needs on.
@@ -365,17 +625,17 @@ pub fn objects_using_module(session: &Session, id: &str) -> usize {
 }
 
 /// What the open scene keeps of modules the project has turned off, one line each; empty when nothing.
-pub fn problems(session: &Session) -> Vec<String> {
+pub fn problems(session: &Session) -> Vec<crate::Message> {
     objects_using(session)
         .into_iter()
         .filter(|(id, count, _)| *count > 0 && !is_on(session, id))
         .filter_map(|(id, count, labels)| {
             let module = module(id)?;
-            let objects = if count == 1 { "1 object uses".to_owned() } else { format!("{count} objects use") };
-            Some(format!(
-                "{objects} {} of the {} module, which this project has turned off: kept as written, they do nothing until it is on again (Project Settings > Modules).",
-                labels.join(", "),
-                module.name
+            Some(crate::msg!(count = count;
+                "1 object uses {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Window > Modules).",
+                "{n} objects use {components} of the {module} module, which this project has turned off: kept as written, they do nothing until it is on again (Window > Modules).",
+                components = labels.join(", "),
+                module = module.name
             ))
         })
         .collect()
@@ -388,7 +648,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Modules",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
+            params: "none; returns {project, modules: [{id, name, description, area, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; area is the part of a game it belongs to (3d, 2d, world, gameplay or sound); starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::always,
@@ -399,14 +659,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Change Project Modules",
             menu: "",
             shortcut: "",
-            params: "{modules: [id]}: the modules the project uses, written to the project file. Refuses unknown ids and a module whose needs are off. Data that uses a module turned off is kept as written and reported by project.modules",
+            params: "{modules: [id]}: the modules the project uses, written to the project file. A module comes with the modules it needs, listed as added. Refuses unknown ids. Data that uses a module turned off is kept as written and reported by project.modules",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| {
                 if s.is_playing() {
-                    Err("stop play mode first".to_owned())
+                    Err(crate::msg!("stop play mode first"))
                 } else if s.project_dir().is_none() {
-                    Err("open a project first; scenes outside a project use every module".to_owned())
+                    Err(crate::msg!("open a project first; scenes outside a project use every module"))
                 } else {
                     Ok(())
                 }
@@ -428,6 +688,7 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
                 "id": m.id,
                 "name": m.name,
                 "description": m.description,
+                "area": m.area.id(),
                 "needs": m.needs,
                 "neededBy": needed_by,
                 "on": is_on(session, m.id),
@@ -443,7 +704,9 @@ fn list(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         .iter()
         .map(|s| json!({ "id": s.id, "name": s.name, "description": s.description, "modules": s.modules, "sample": s.sample.is_some() }))
         .collect();
-    Ok(json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session), "starts": starts }))
+    Ok(
+        json!({ "project": session.project_dir().is_some(), "modules": modules, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>(), "starts": starts }),
+    )
 }
 
 #[derive(Deserialize)]
@@ -454,27 +717,30 @@ struct SetParams {
 
 fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = crate::parse(params)?;
-    check_list(&p.modules).map_err(CommandError::BadParams)?;
-    let dir = session.project_dir().ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
-    let file = project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    // A module comes with what it needs, so one can be turned on at any time.
+    let (modules, added) = with_needs(MODULES, &p.modules);
+    check_list(&modules).map_err(CommandError::BadParams)?;
+    let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
+    let file = project_cmds::project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
     let mut project = ProjectFile::read(&path)?;
     // In the manifest's order, so the file does not change with the order they were given in.
-    let on: Vec<String> = MODULES.iter().filter(|m| p.modules.iter().any(|id| id == m.id)).map(|m| m.id.to_owned()).collect();
+    let on: Vec<String> = MODULES.iter().filter(|m| modules.iter().any(|id| id == m.id)).map(|m| m.id.to_owned()).collect();
     project.modules = Some(on.clone());
     project.version = PROJECT_VERSION;
     project.write(&path)?;
     session.modules = Some(on.clone());
-    Ok(json!({ "modules": on, "problems": problems(session) }))
+    Ok(json!({ "modules": on, "added": added, "problems": problems(session).iter().map(ToString::to_string).collect::<Vec<_>>() }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Module, check};
+    use super::{Module, check, with_needs};
 
     #[test]
     fn a_module_is_refused_without_the_modules_it_needs() {
-        let base = Module { id: "base", name: "", description: "", needs: &[], components: &[], nodes: &[], commands: &[], built: true };
+        let base =
+            Module { id: "base", name: "", description: "", area: super::Area::World, needs: &[], components: &[], nodes: &[], commands: &[], built: true };
         let known = [base, Module { id: "top", needs: &["base"], ..base }];
         let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert!(check(&known, &ids(&["top", "base"])).is_ok());
@@ -482,5 +748,16 @@ mod tests {
         assert!(check(&known, &ids(&["top"])).is_err_and(|e| e.contains("base")), "the refusal names what is missing");
         assert!(check(&known, &ids(&["base", "base"])).is_err());
         assert!(check(&known, &ids(&["other"])).is_err());
+    }
+
+    #[test]
+    fn a_module_turned_on_brings_what_it_needs_and_what_that_needs() {
+        let base =
+            Module { id: "base", name: "", description: "", area: super::Area::World, needs: &[], components: &[], nodes: &[], commands: &[], built: true };
+        let known = [base, Module { id: "middle", needs: &["base"], ..base }, Module { id: "top", needs: &["middle"], ..base }];
+        let (on, added) = with_needs(&known, &["top".to_owned()]);
+        assert!(check(&known, &on).is_ok(), "{on:?}");
+        assert_eq!(added, ["base", "middle"]);
+        assert!(with_needs(&known, &["base".to_owned()]).1.is_empty(), "nothing is added to a module that needs nothing");
     }
 }

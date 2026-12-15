@@ -1,0 +1,9 @@
+{
+  "error": "invalid params: give at, a world point, or cell",
+  "failedStep": 1,
+  "results": [
+    {
+      "id": "<id 0>"
+    }
+  ]
+}

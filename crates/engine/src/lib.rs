@@ -8,38 +8,62 @@
 pub mod animation;
 pub mod asset_cmds;
 pub mod asset_info;
+mod bake_cmds;
+mod behaviour;
 mod builtin;
 pub mod code_scripts;
 pub mod confine;
 mod data_cmds;
 mod enum_cmds;
 pub mod export;
+pub mod folder_styles;
+pub mod game_text;
 mod graph_cmds;
 pub mod import;
 pub mod input_cmds;
 pub mod interface;
+pub mod layers;
 mod lighting_cmds;
+mod model_material;
+mod model_objects;
 pub mod modules;
 pub mod native_export;
+pub mod navigation;
 pub mod pack;
+pub mod packs;
 mod play;
+mod play_lighting;
+pub mod player;
 pub mod prefab_cmds;
 pub mod profiler;
 pub mod project_cmds;
 pub mod saved;
 mod scene_cmds;
+pub mod sequence_cmds;
+pub mod sheets;
 mod sound;
+#[cfg(feature = "splines")]
+mod spline_bend;
+pub mod spline_cmds;
+mod spline_play;
 mod stream;
+pub mod terrain_cmds;
 mod tile_cmds;
 pub mod timeline_cmds;
 mod timeline_play;
+pub mod uses;
 pub mod web_export;
 
 /// Optional world streaming, present only with the `streaming` feature.
 #[cfg(feature = "streaming")]
 pub use bayleaf_streaming as streaming;
 
+/// Optional navigation, present only with the `navigation` feature.
+#[cfg(feature = "navigation")]
+pub use bayleaf_navigation as nav;
+
 pub use bayleaf_animation as anim;
+pub use bayleaf_behaviour as behaviour_tree;
 pub use bayleaf_graph as graph;
 pub use bayleaf_particles as particles;
 pub use bayleaf_render as render;
@@ -78,6 +102,12 @@ impl DrawPaths {
     pub fn makers(&self) -> Vec<render::path::PathMaker> {
         DRAW_PATHS.iter().filter(|p| self.modules.contains(&p.module)).map(|p| p.make).collect()
     }
+
+    /// Whether particles draw with the sprites, at their emitters' layers: without the 3D path,
+    /// nothing else draws them.
+    pub fn particles_as_sprites(&self) -> bool {
+        !self.modules.contains(&"render3d")
+    }
 }
 
 /// The drawing paths of the open project's modules that are on (every one this build has outside a
@@ -86,6 +116,8 @@ impl DrawPaths {
 pub fn draw_paths(session: &Session) -> DrawPaths {
     DrawPaths { modules: DRAW_PATHS.iter().map(|p| p.module).filter(|m| modules::is_on(session, m)).collect() }
 }
+pub use bayleaf_core::message::Message;
+pub(crate) use bayleaf_core::msg;
 pub use bayleaf_scene as scene;
 pub use bayleaf_script as script;
 pub use bayleaf_script::NativeScript;
@@ -106,13 +138,16 @@ pub enum CommandError {
     #[error("unknown command: {0}")]
     Unknown(String),
     #[error("command {id} is disabled: {reason}")]
-    Disabled { id: String, reason: String },
+    Disabled { id: String, reason: Message },
     #[error("params must be a JSON object, null or omitted")]
     ParamsNotObject,
     #[error("invalid params: {0}")]
     BadParams(String),
     #[error("{0}")]
     Failed(String),
+    /// A failure the engine words itself, which a front end can show in its own language.
+    #[error("{0}")]
+    Said(bayleaf_core::message::Message),
 }
 
 impl From<bayleaf_scene::SceneError> for CommandError {
@@ -129,6 +164,9 @@ enum Snapshot {
     Graph(u64, Vec<u8>),
     /// The open timeline.
     Timeline(Vec<u8>),
+    /// A Terrain's height map, by its full path (see [`terrain_cmds`]).
+    #[cfg(feature = "terrain")]
+    Terrain(PathBuf, Vec<u8>),
 }
 
 /// Undo and redo together keep at most this many bytes of snapshots; the oldest steps go first.
@@ -151,6 +189,8 @@ impl Snapshot {
         match (self, other) {
             (Self::Scene(a), Self::Scene(b)) | (Self::Timeline(a), Self::Timeline(b)) => a == b,
             (Self::Graph(x, a), Self::Graph(y, b)) => x == y && a == b,
+            #[cfg(feature = "terrain")]
+            (Self::Terrain(x, a), Self::Terrain(y, b)) => x == y && a == b,
             _ => false,
         }
     }
@@ -158,19 +198,41 @@ impl Snapshot {
     fn len(&self) -> usize {
         match self {
             Self::Scene(bytes) | Self::Graph(_, bytes) | Self::Timeline(bytes) => bytes.len(),
+            #[cfg(feature = "terrain")]
+            Self::Terrain(_, bytes) => bytes.len(),
         }
     }
 
     fn to_scene(&self) -> Result<Scene, CommandError> {
-        let Self::Scene(bytes) = self else { return Err(CommandError::Failed("this undo step is not a scene".to_owned())) };
-        let doc: SceneDoc = serde_json::from_slice(bytes).map_err(|e| CommandError::Failed(format!("the undo step cannot be read: {e}")))?;
+        let Self::Scene(bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a scene"))) };
+        let doc: SceneDoc = serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))?;
         Ok(Scene::from_doc(&doc)?)
     }
 
-    fn to_graph(&self) -> Result<bayleaf_graph::Graph, CommandError> {
-        let Self::Graph(_, bytes) = self else { return Err(CommandError::Failed("this undo step is not a graph".to_owned())) };
-        serde_json::from_slice(bytes).map_err(|e| CommandError::Failed(format!("the undo step cannot be read: {e}")))
+    /// Changes the pack names a scene snapshot lists with `change`; one that cannot be read stays.
+    fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) {
+        let Self::Scene(bytes) = self else { return };
+        let Ok(mut doc) = serde_json::from_slice::<SceneDoc>(bytes) else { return };
+        let before = doc.settings.packs.clone();
+        change(&mut doc.settings.packs);
+        if doc.settings.packs != before
+            && let Ok(changed) = serde_json::to_vec(&doc)
+        {
+            *bytes = changed;
+        }
     }
+
+    fn to_graph(&self) -> Result<bayleaf_graph::Graph, CommandError> {
+        let Self::Graph(_, bytes) = self else { return Err(CommandError::Said(crate::msg!("this undo step is not a graph"))) };
+        serde_json::from_slice(bytes).map_err(|e| CommandError::Said(crate::msg!("the undo step cannot be read: {e}", e = e)))
+    }
+}
+
+/// A scene's settings with the pack names it lists changed by `change`; `None` when they stay.
+fn changed_packs(scene: &Scene, change: &dyn Fn(&mut Vec<String>)) -> Option<bayleaf_scene::lighting::SceneSettings> {
+    let mut settings = scene.settings().clone();
+    change(&mut settings.packs);
+    (settings.packs != scene.settings().packs).then_some(settings)
 }
 
 struct HistoryStep {
@@ -190,6 +252,9 @@ pub enum Mutates {
     Graph,
     /// Changes the open timeline; one undo step, and the timeline file is marked modified.
     Timeline,
+    /// Changes the height map of the Terrain on the object `id` names; one undo step, and the
+    /// scene is marked modified (saving it writes the map).
+    Terrain,
 }
 
 /// State that commands read and change: the open scene, its file, the undo history and play mode.
@@ -201,7 +266,15 @@ pub struct Session {
     undo: Vec<HistoryStep>,
     redo: Vec<HistoryStep>,
     play: Option<play::Play>,
+    /// What the Scene view last drew of navigation, kept until the baked files change.
+    #[cfg(feature = "navigation")]
+    navigation_overlay: navigation::OverlayCache,
     input: std::sync::Arc<bayleaf_script::Input>,
+    /// Mouse wheel notches since the last step, for the next step's input.
+    wheel: f32,
+    /// The mouse's own motion since the last step, for the next step's input: in about pixels, and
+    /// in the pointer's units across the view (what a locked pointer moves the movement bindings by).
+    mouse_moved: ([f32; 2], [f32; 2]),
     console: Vec<ConsoleLine>,
     /// Set while an automation request runs: the folders it may read and write.
     confinement: Option<confine::Confinement>,
@@ -228,6 +301,25 @@ pub struct Session {
     timeline: Option<timeline_cmds::TimelineDoc>,
     /// Animation players and the poses the views draw.
     animation: animation::Animation,
+    /// Paints the game's interfaces into `scene.render`'s pictures, where the program has one.
+    interface_painter: Option<Box<dyn InterfacePainter>>,
+    /// The Terrains' height maps while they are sculpted, and what the views drew of them.
+    terrain: terrain_cmds::Terrains,
+    /// What the views drew of Spread Along Splines and Bend Along Splines.
+    #[cfg(feature = "splines")]
+    splines: spline_play::Splines,
+}
+
+/// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
+/// the engine does not reach, so a program that renders pictures with them installs one
+/// ([`Session::set_interface_painter`]); without it a picture leaves them out and says so.
+pub trait InterfacePainter: Send {
+    /// The screen's interfaces over a picture `width` by `height` pixels: rows of premultiplied
+    /// RGBA, or `None` when the scene shows none.
+    fn screen(&mut self, session: &mut Session, width: u32, height: u32) -> Option<Vec<u8>>;
+    /// The interfaces standing in the world, each a panel showing its picture, for the frame
+    /// `camera` sees.
+    fn world(&mut self, session: &mut Session, camera: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem>;
 }
 
 /// How important a console line is.
@@ -242,7 +334,12 @@ pub enum Level {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ConsoleLine {
     pub level: Level,
+    /// The line in English, as agents and the command line read it.
     pub text: String,
+    /// The line as the engine worded it, for a front end to show in its own language; `None` for
+    /// what others wrote (scripts, the physics library).
+    #[serde(skip)]
+    pub message: Option<bayleaf_core::message::Message>,
 }
 
 /// Console lines kept; older ones are dropped.
@@ -275,6 +372,50 @@ impl Session {
     pub fn set_pointer(&mut self, pointer: Option<[f32; 2]>, buttons: u8) {
         if self.input.pointer != pointer || self.input.buttons != buttons {
             self.input = std::sync::Arc::new(bayleaf_script::Input { pointer, buttons, ..(*self.input).clone() });
+        }
+    }
+
+    /// Adds mouse wheel notches turned over the game view (+up), for the next step: each step takes
+    /// what was turned since the one before.
+    pub fn add_wheel(&mut self, notches: f32) {
+        if notches.is_finite() {
+            self.wheel = (self.wheel + notches).clamp(-100.0, 100.0);
+        }
+    }
+
+    /// Adds the mouse's own motion (about pixels, +Y up) over a game view `view` points wide and
+    /// high, for the next step: each step takes what moved since the one before. Give it while the
+    /// pointer is over the view or locked.
+    pub fn add_mouse_motion(&mut self, moved: [f32; 2], view: [f32; 2]) {
+        if !(moved.iter().chain(&view).all(|v| v.is_finite()) && view.iter().all(|v| *v >= 1.0)) {
+            return;
+        }
+        let (raw, across) = &mut self.mouse_moved;
+        for axis in 0..2 {
+            raw[axis] = (raw[axis] + moved[axis]).clamp(-100_000.0, 100_000.0);
+            across[axis] = (across[axis] + moved[axis] * 2.0 / view[axis]).clamp(-1_000.0, 1_000.0);
+        }
+    }
+
+    /// Whether the game asked to lock the pointer (hide and hold it) and has not been freed since.
+    /// The editor and the player hold it while their game view may; Esc frees it.
+    pub fn pointer_lock_wanted(&self) -> bool {
+        self.play.as_ref().is_some_and(|p| p.pointer_lock)
+    }
+
+    /// Frees a pointer the game locked (Esc): the game reads it as free from the next step, and
+    /// has to ask again to lock it.
+    pub fn release_pointer_lock(&mut self) {
+        if let Some(play) = self.play.as_mut() {
+            play.pointer_lock = false;
+        }
+        self.set_pointer_locked(false);
+    }
+
+    /// Whether the pointer is locked to the game now, as scripts read it from the next step.
+    pub fn set_pointer_locked(&mut self, locked: bool) {
+        if self.input.pointer_locked != locked {
+            self.input = std::sync::Arc::new(bayleaf_script::Input { pointer_locked: locked, ..(*self.input).clone() });
         }
     }
 
@@ -348,11 +489,25 @@ impl Session {
     }
 
     fn log(&mut self, level: Level, text: String) {
-        self.console.push(ConsoleLine { level, text });
+        self.push_line(ConsoleLine { level, text, message: None });
+    }
+
+    /// Writes a line the engine words itself to the console (see [`ConsoleLine::message`]).
+    pub(crate) fn say(&mut self, level: Level, message: bayleaf_core::message::Message) {
+        self.push_line(ConsoleLine { level, text: message.to_string(), message: Some(message) });
+    }
+
+    fn push_line(&mut self, line: ConsoleLine) {
+        self.console.push(line);
         if self.console.len() > CONSOLE_LIMIT {
             let excess = self.console.len() - CONSOLE_LIMIT;
             self.console.drain(..excess);
         }
+    }
+
+    /// Lets `scene.render` draw the game's interfaces (see [`InterfacePainter`]).
+    pub fn set_interface_painter(&mut self, painter: Box<dyn InterfacePainter>) {
+        self.interface_painter = Some(painter);
     }
 
     /// Limits file access to the given folders (automation), or lifts the limit with `None`.
@@ -413,16 +568,61 @@ impl Session {
         }
     }
 
+    /// The Game view drew a frame at `at` (wall seconds): for the Frame Readout while it shows.
+    pub fn profile_shown(&mut self, at: f64, stats: profiler::DrawnStats) {
+        self.profiler.frame_shown(at, stats);
+    }
+
     /// The prefabs open on their own (`prefab.open`), outermost first, by their paths in the
     /// project; empty while the scene itself is edited.
     pub fn open_prefabs(&self) -> Vec<String> {
         self.prefab_edits.iter().map(|e| e.source.clone()).collect()
     }
 
+    /// The scenes the editor holds, each with whether it has unsaved changes and its undo and redo
+    /// steps: the open one and those underneath open prefabs.
+    fn scenes_held(&mut self) -> Vec<(&mut Scene, &mut bool, &mut Vec<HistoryStep>, &mut Vec<HistoryStep>)> {
+        let mut held = vec![(&mut self.scene, &mut self.dirty, &mut self.undo, &mut self.redo)];
+        held.extend(self.prefab_edits.iter_mut().map(prefab_cmds::PrefabEdit::underneath));
+        held
+    }
+
+    /// Whether the pack names the scenes the editor holds list may change with `change` (to rename
+    /// or drop a pack): each changed list is checked, and nothing changes.
+    pub(crate) fn check_listed_packs(&self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), CommandError> {
+        let held = std::iter::once(&self.scene).chain(self.prefab_edits.iter().map(prefab_cmds::PrefabEdit::scene));
+        for scene in held {
+            if let Some(settings) = changed_packs(scene, change) {
+                settings.validate().map_err(CommandError::BadParams)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes the pack names the scenes the editor holds list with `change` (to rename or drop a
+    /// pack): the open scene, those underneath open prefabs, and their undo and redo steps, so
+    /// going back a step does not bring an old name back. A scene that changes has unsaved changes.
+    pub(crate) fn change_listed_packs(&mut self, change: &dyn Fn(&mut Vec<String>)) -> Result<(), CommandError> {
+        for (scene, dirty, undo, redo) in self.scenes_held() {
+            if let Some(settings) = changed_packs(scene, change) {
+                scene.set_settings(settings)?;
+                *dirty = true;
+            }
+            for step in undo.iter_mut().chain(redo.iter_mut()) {
+                step.before.change_listed_packs(change);
+            }
+        }
+        Ok(())
+    }
+
     /// Refuses a command that needs the scene itself while a prefab is open.
     fn no_prefab_open(&self, what: &str) -> Result<(), CommandError> {
         match self.prefab_edits.last() {
-            Some(edit) => Err(CommandError::Failed(format!("{what}: the prefab {} is open; save it and go back first (prefab.close)", edit.source))),
+            Some(edit) => Err(CommandError::Said(crate::msg!(
+                "{what}: the prefab {source} is open; save it and go back first (prefab.close)",
+                what = what,
+                source = edit.source
+            ))),
             None => Ok(()),
         }
     }
@@ -448,6 +648,10 @@ impl Session {
     /// problems with files that cannot be read are returned.
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) -> Vec<String> {
         self.scene = scene;
+        // Its height maps are read again from their files.
+        self.terrain.clear();
+        #[cfg(feature = "terrain")]
+        self.forget(|s| matches!(s, Snapshot::Terrain(..)));
         self.set_scene_path(path);
         let mut problems = prefab_cmds::refresh_all(self);
         self.dirty = false;
@@ -553,7 +757,7 @@ impl Session {
 }
 
 pub(crate) type RunFn = fn(&mut Session, &Value) -> Result<Value, CommandError>;
-pub(crate) type EnabledFn = fn(&Session) -> Result<(), String>;
+pub(crate) type EnabledFn = fn(&Session) -> Result<(), Message>;
 
 /// What a front end has to ask the user for before running a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -625,6 +829,9 @@ pub struct CommandInfo {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<String>,
+    /// Why it is disabled, as the engine worded it, for a front end to show in its own language.
+    #[serde(skip)]
+    pub disabled_message: Option<Message>,
 }
 
 /// Registry of every command the engine knows.
@@ -638,11 +845,15 @@ impl CommandRegistry {
         let mut commands = builtin::commands();
         commands.extend(scene_cmds::commands());
         commands.extend(play::commands());
+        commands.extend(play_lighting::commands());
         commands.extend(sound::commands());
         commands.extend(stream::commands());
         commands.extend(export::commands());
         commands.extend(lighting_cmds::commands());
+        commands.extend(bake_cmds::commands());
+        commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
+        commands.extend(game_text::commands());
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());
         commands.extend(graph_cmds::commands());
@@ -650,6 +861,9 @@ impl CommandRegistry {
         commands.extend(prefab_cmds::commands());
         commands.extend(code_scripts::commands());
         commands.extend(asset_info::commands());
+        commands.extend(uses::commands());
+        commands.extend(packs::commands());
+        commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
         commands.extend(interface::commands());
@@ -657,8 +871,13 @@ impl CommandRegistry {
         commands.extend(timeline_cmds::commands());
         commands.extend(timeline_play::commands());
         commands.extend(tile_cmds::commands());
+        commands.extend(sequence_cmds::commands());
         commands.extend(animation::commands());
+        commands.extend(behaviour::commands());
         commands.extend(modules::commands());
+        commands.extend(layers::commands());
+        commands.extend(terrain_cmds::commands());
+        commands.extend(spline_cmds::commands());
         Self { commands }
     }
 
@@ -679,7 +898,8 @@ impl CommandRegistry {
                     params: c.params,
                     prompt: c.prompt,
                     enabled: state.is_ok(),
-                    disabled_reason: state.err(),
+                    disabled_reason: state.as_ref().err().map(ToString::to_string),
+                    disabled_message: state.err(),
                 }
             })
             .collect()
@@ -710,6 +930,18 @@ impl CommandRegistry {
                 Snapshot::graph(doc.id, &doc.graph)
             }
             Mutates::Timeline => Snapshot::timeline(session.timeline.as_ref().ok_or_else(|| CommandError::Failed(timeline_cmds::NO_TIMELINE.to_owned()))?),
+            // A stroke's later calls merge into its first undo step, which already holds the map as
+            // it was: they need no copy of the whole map.
+            #[cfg(feature = "terrain")]
+            Mutates::Terrain => {
+                let path = terrain_cmds::target(session, params)?;
+                let joins = merge_key.is_some()
+                    && session.undo.last().is_some_and(|s| s.merge_key.as_deref() == merge_key && matches!(&s.before, Snapshot::Terrain(p, _) if *p == path));
+                if joins { Snapshot::Terrain(path, Vec::new()) } else { terrain_cmds::snapshot(session, path)? }
+            }
+            // Every terrain command refuses without the module.
+            #[cfg(not(feature = "terrain"))]
+            Mutates::Terrain => return (spec.run)(session, params),
         };
         match (spec.run)(session, params) {
             // A timeline edit that changed nothing is no undo step.
@@ -750,6 +982,14 @@ impl CommandRegistry {
                     open.graph = graph;
                 } else if let (Ok(timeline), Some(open)) = (before.to_timeline(), session.timeline.as_mut()) {
                     open.timeline = timeline;
+                } else {
+                    #[cfg(feature = "terrain")]
+                    // A stroke's later call kept no copy; it fails before changing the map.
+                    if let Snapshot::Terrain(path, bytes) = &before
+                        && !bytes.is_empty()
+                    {
+                        terrain_cmds::revert_failed(session, path, bytes);
+                    }
                 }
                 Err(error)
             }
@@ -763,13 +1003,13 @@ fn parse<T: DeserializeOwned>(params: &Value) -> Result<T, CommandError> {
     serde_json::from_value(value).map_err(|e| CommandError::BadParams(e.to_string()))
 }
 
-fn always(_: &Session) -> Result<(), String> {
+fn always(_: &Session) -> Result<(), crate::Message> {
     Ok(())
 }
 
 /// For commands that would lose or save play-mode state: scene files, undo and redo.
-fn not_playing(session: &Session) -> Result<(), String> {
-    if session.is_playing() { Err("stop play mode first".to_owned()) } else { Ok(()) }
+fn not_playing(session: &Session) -> Result<(), crate::Message> {
+    if session.is_playing() { Err(crate::msg!("stop play mode first")) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -777,3 +1017,11 @@ mod tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(test)]
+#[cfg(feature = "terrain")]
+mod terrain_tests;
+
+#[cfg(test)]
+#[cfg(feature = "splines")]
+mod spline_tests;

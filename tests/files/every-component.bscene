@@ -19,6 +19,7 @@
         "mesh": {"shape": "sphere", "color": [0.8, 0.1, 0.2, 1], "metallic": 0.25, "roughness": 0.5, "material": "materials/a.bmaterial", "model": "models/a.glb", "shading": "flat"},
         "camera": {"projection": "orthographic", "fov": 60, "size": 5.5, "near": 0.1, "far": 1000, "postProcessing": "post/cam.bpost", "pixelsPerUnit": 16},
         "tags": ["enemy", "boss", ""],
+        "layer": 5,
         "scripts": [
           {"module": "scripts/spinner.wasm", "properties": {
             "speed": 3,
@@ -43,10 +44,13 @@
         "directionalLight": {"color": [1, 0.96, 0.9], "intensity": 3},
         "pointLight": {"color": [1, 0.95, 0.85], "intensity": 8, "range": 8, "shadows": true},
         "spotLight": {"color": [1, 1, 1], "intensity": 12, "range": 12, "angle": 45, "softness": 0.3},
-        "light2d": {"kind": "spot", "color": [1, 0.8, 0.5], "intensity": 1.5, "radius": 6, "falloff": 0.75, "angle": 50, "softness": 0.2},
+        "light2d": {"kind": "spot", "color": [1, 0.8, 0.5], "intensity": 1.5, "radius": 6, "falloff": 0.75, "angle": 50, "softness": 0.2, "shadows": "soft"},
         "environment": {"skyColor": [0.18, 0.36, 0.72], "horizonColor": [0.62, 0.72, 0.82], "groundColor": [0.22, 0.2, 0.18], "ambient": 1, "showSky": false},
         "effectsArea": {"postProcessing": "post/cave.bpost", "size": [4, 3, 8], "fadeDistance": 1.5, "strength": 0.75, "priority": -2},
-        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true},
+        "bakedLightArea": {"size": [6, 3, 6], "spacing": 1.5, "bounces": 3, "rays": 64, "baked": "scenes/cave light.bbake"},
+        "decal": {"image": "ui/marker.png", "color": [0.4, 0.3, 0.2, 0.9], "size": [2, 1, 0.5], "roughness": 0.6},
+        "sprite": {"color": [1, 1, 1, 0.5], "size": [2, 1], "image": "ui/marker.png", "layer": 2, "order": -1, "overlay": true, "slices": {"left": 4, "right": 4, "top": 6, "bottom": 2, "pixelsPerUnit": 16, "tile": true}, "region": {"x": 1, "y": 2, "width": 30, "height": 20}, "material": "materials/glow.bmaterial"},
+        "shadowCaster2d": {},
         "tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [0.5, 0.5], "color": [1, 1, 1, 1], "layer": -1, "order": 3, "cells": [[-2, -1, 4], [0, -1, 5], [1, 0, 0]]},
         "spriteAnimation": {"sheet": "tiles/hero.btileset", "clips": [{"name": "Walk", "frames": [0, 1, 2, 1], "rate": 8, "events": [{"frame": 1, "event": "step"}]}, {"name": "Idle", "frames": [3], "rate": 1}], "clip": "Walk", "playing": true, "looping": false, "speed": 1.5, "states": "hero.banim"}
       }
@@ -60,8 +64,9 @@
         "rigidBody": {"kind": "kinematic", "mass": 2.5, "gravityScale": -1, "lockRotation": true},
         "collider": {"shape": "capsule", "size": [0.5, 2, 0.5], "offset": [0, 0.5, 0], "friction": 0.7, "restitution": 0.1, "trigger": false},
         "rigidBody2d": {"kind": "dynamic", "mass": 3, "gravityScale": 0.5, "lockRotation": false},
-        "collider2d": {"shape": "polygon", "size": [1, 1], "offset": [0.25, 0], "points": [[0, 0], [1, 0], [1, 1], [0, 1]], "friction": 0.2, "restitution": 0.5, "trigger": true},
+        "collider2d": {"shape": "polygon", "size": [1, 1], "offset": [0.25, 0], "points": [[0, 0], [1, 0], [1, 1], [0, 1]], "friction": 0.2, "restitution": 0.5, "trigger": true, "oneWay": true, "oneWayAngle": 15},
         "characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3},
+        "characterBody2d": {"height": 1.2, "radius": 0.3, "maxSlope": 40, "stepHeight": 0.25},
         "joint": {"kind": "slider", "connected": "Lights", "anchor": [0, 1, 0], "axis": [1, 0, 0], "limited": true, "lower": -2, "upper": 2, "motorSpeed": 0.5, "motorForce": 10},
         "joint2d": {"kind": "slider", "connected": "Lights", "anchor": [0.5, 1], "angle": 30, "limited": true, "lower": -2, "upper": 2, "motorSpeed": 0.5, "motorForce": 10},
         "playerControl": {"speed": 5, "jumpSpeed": 6, "turnToMove": false, "camera": "none", "cameraDistance": 6, "cameraHeight": -3},
@@ -83,12 +88,20 @@
         "audioSource": {"clip": "sounds/hum.ogg", "volume": 0.8, "looping": true, "playOnStart": true, "spatial": false, "range": 30},
         "interface": {"layout": "ui/hud.bui", "visible": true, "order": -5, "space": "world", "size": [2, 1], "pointsPerUnit": 200, "faceCamera": true},
         "streamedArea": {"scene": "scenes/far.bscene", "loadDistance": 100.5, "keepMargin": 20},
+        "navigationArea": {"size": [30, 8, 30], "flat": false, "sideView": true, "jumpHeight": 2.5, "jumpDistance": 4, "agentRadius": 0.5, "agentHeight": 2, "maxSlope": 35, "stepHeight": 0.3, "cellSize": 0.25, "baked": "scenes/main navigation.bnav"},
+        "navigationAgent": {"speed": 4, "acceleration": 10, "radius": 0.5, "stoppingDistance": 0.2, "avoidOthers": false, "faceMovement": true},
+        "navigationLink": {"kind": "door", "end": [0, 0.5, -3], "bothWays": false, "open": true},
+        "navigationObstacle": {"shape": "round", "size": [1.5, 2, 1.5], "cutPaths": false},
+        "spline": {"points": [{"position": [0, 0, 0], "in": [-1, 0, 0], "out": [1, 0.5, 0], "mode": "free", "roll": 15}, {"position": [4, 1e-7, -2.5], "in": [0, 0, 1], "out": [0, 0, -1], "mode": "corner"}], "closed": true},
+        "followSpline": {"spline": "Effects", "speed": -3.5, "start": 2, "repeat": "backAndForth", "facing": "flat"},
+        "spreadAlongSpline": {"spline": "", "model": "models/post.glb", "prefab": "prefabs/door.bprefab", "color": [1, 0.5, 0, 1], "spacing": 0.5, "start": 1, "align": false, "scale": 2},
+        "bendAlongSpline": {"spline": "Effects", "model": "models/rail.glb", "material": "materials/steel.bmaterial", "color": [0.5, 0.5, 0.6, 1], "fit": "stretch", "scale": [0.5, 2], "collides": true},
         "particleEmitter": {
           "playing": true, "looping": true, "duration": 5, "rate": 10, "burst": 3, "maxParticles": 500, "shape": "surface", "radius": 0.2, "angle": 25,
           "boxSize": [1, 1, 1], "lifetime": [1.5, 2.5], "speed": [1, 2], "gravity": 0.000001, "drag": 0, "startSize": 0.2, "middleSize": 0.25, "endSize": 0.1,
           "startColor": [1, 1, 1, 1], "middleColor": [1, 1, 1, 0.8], "endColor": [1, 1, 1, 0],
           "sizeKeys": [{"at": 0, "size": 0.1}, {"at": 1, "size": 0.3}], "colorKeys": [{"at": 0.5, "color": [1, 0.5, 0, 1]}],
-          "spin": [-90, 90], "render": "mesh", "image": "", "flipbookColumns": 2, "flipbookRows": 2, "meshShape": "quad", "material": "", "blend": "additive", "space": "local"
+          "spin": [-90, 90], "render": "mesh", "image": "", "flipbookColumns": 2, "flipbookRows": 2, "meshShape": "quad", "material": "", "blend": "additive", "space": "local", "layer": 3, "order": -2
         }
       }
     },

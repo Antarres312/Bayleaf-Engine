@@ -1,8 +1,9 @@
 //! The Scene view's tool palette: tool buttons on an edge of the view, a column on the sides and
 //! a row on the top and bottom, dragged by its grip to any place on any edge.
 //!
-//! Move, Rotate and Scale are always there; tools for what the selected object has join them:
-//! Edit Collider for a Collider or Collider 2D, and Paint, Erase and Pick Tile for a Tile Map.
+//! Move, Rotate, Scale and Bounds are always there; tools for what the selected object has join them:
+//! Edit Collider for a Collider or Collider 2D, Paint, Erase and Pick Tile for a Tile Map, Sculpt
+//! Terrain and Paint Terrain for a Terrain, and Paint Scatter for a Scatter.
 //! Each tool also has a key while the view has focus, and the Inspector edits the same values by
 //! keyboard. Edit Collider puts grips on the collider's sides (and a polygon's corners); dragging
 //! one changes the collider through `scene.component.set`, as one undo step per drag.
@@ -10,6 +11,7 @@
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DMat4, Vec3};
 use bayleaf_engine::scene::components::{Collider, Collider2d, ColliderShape, ColliderShape2d, SceneComponent, TileMap};
+use bayleaf_engine::scene::terrain::{Scatter, Terrain};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 
 use crate::Editor;
@@ -24,6 +26,8 @@ use crate::theme;
 pub(crate) enum Tool {
     /// Dragging the selected object's handles moves, turns or resizes it.
     Handles(gizmo::Tool),
+    /// Grips on the selected object's bounds size it from the other side; its inside moves it.
+    Bounds,
     /// Grips on the selected object's collider resize it and move its sides.
     Collider,
     /// Dragging over the selected Tile Map in the 2D view paints the brush's tile.
@@ -32,6 +36,14 @@ pub(crate) enum Tool {
     Erase,
     /// A click on a cell makes its tile the brush's.
     PickTile,
+    /// Dragging over the selected Terrain raises, lowers, smooths or flattens its ground.
+    SculptTerrain,
+    /// Dragging over the selected Terrain paints one of its material layers.
+    PaintTerrain,
+    /// Dragging over the selected Scatter's ground places its things.
+    PaintScatter,
+    /// Grips on the selected Spline's points and handles move them; clicks choose, add and remove points.
+    Spline,
 }
 
 impl Tool {
@@ -40,10 +52,15 @@ impl Tool {
             Tool::Handles(gizmo::Tool::Move) => "Move Tool",
             Tool::Handles(gizmo::Tool::Rotate) => "Rotate Tool",
             Tool::Handles(gizmo::Tool::Scale) => "Scale Tool",
+            Tool::Bounds => "Bounds Tool",
             Tool::Collider => "Edit Collider",
             Tool::Paint => "Paint Tiles",
             Tool::Erase => "Erase Tiles",
             Tool::PickTile => "Pick Tile",
+            Tool::SculptTerrain => "Sculpt Terrain",
+            Tool::PaintTerrain => "Paint Terrain",
+            Tool::PaintScatter => "Paint Scatter",
+            Tool::Spline => "Edit Spline",
         }
     }
 
@@ -52,10 +69,19 @@ impl Tool {
             Tool::Handles(gizmo::Tool::Move) => "Drag the handles on the selected object to move it",
             Tool::Handles(gizmo::Tool::Rotate) => "Drag the rings on the selected object to turn it",
             Tool::Handles(gizmo::Tool::Scale) => "Drag the handles on the selected object to resize it",
+            Tool::Bounds => {
+                "Drag an edge or corner of the selected object to size it from the other side (Shift keeps proportions, Alt sizes from the centre); drag inside to move it"
+            }
             Tool::Collider => "Drag the grips on the collider's sides to resize it; Ctrl goes in tenths",
             Tool::Paint => "In the 2D view, drag over the tile map to paint the chosen tile; right-drag erases",
             Tool::Erase => "In the 2D view, drag over the tile map to empty its cells",
             Tool::PickTile => "Click a cell of the tile map to paint with its tile",
+            Tool::SculptTerrain => "Drag over the terrain to shape its ground as the Terrain card says; the right button the other way",
+            Tool::PaintTerrain => "Drag over the terrain to paint the layer the Terrain card picks",
+            Tool::PaintScatter => "Drag over the ground to place the Scatter card's layer; the right button takes them away",
+            Tool::Spline => {
+                "Drag a point or a handle to move it (Alt: a handle alone); click a point to choose it, Ctrl+click to add one after it, Alt+click a point to remove it. Keys: [ and ] choose, Insert adds, Backspace removes"
+            }
         }
     }
 
@@ -63,10 +89,15 @@ impl Tool {
     pub fn key(self) -> egui::Key {
         match self {
             Tool::Handles(tool) => tool.key(),
+            Tool::Bounds => egui::Key::T,
             Tool::Collider => egui::Key::C,
             Tool::Paint => egui::Key::B,
-            Tool::Erase => egui::Key::E,
+            Tool::Erase => egui::Key::X,
             Tool::PickTile => egui::Key::I,
+            Tool::SculptTerrain => egui::Key::H,
+            Tool::PaintTerrain => egui::Key::P,
+            Tool::PaintScatter => egui::Key::K,
+            Tool::Spline => egui::Key::N,
         }
     }
 }
@@ -124,6 +155,13 @@ pub(crate) fn grips(shape: &Shape) -> Vec<Grip> {
                 ColliderShape::Box => Vec3::from(c.size) * 0.5,
                 ColliderShape::Sphere => Vec3::splat(c.size[0] * 0.5),
                 ColliderShape::Capsule => Vec3::new(c.size[0], c.size[1], c.size[0]) * 0.5,
+                // A model's shape is sized by the model, not by dragging.
+                // A plane's sides along its two axes; none along the axis it faces.
+                ColliderShape::Plane => {
+                    let normal = c.plane.normal();
+                    return sides(center, Vec3::from(c.extent()) * 0.5, 3).into_iter().filter(|g| g.axis != normal).collect();
+                }
+                ColliderShape::Mesh | ColliderShape::Convex => return Vec::new(),
             };
             sides(center, half, 3)
         }
@@ -161,12 +199,15 @@ pub(crate) fn dragged(shape: &Shape, grip: Grip, to: Vec3, snap: bool) -> Shape 
             let a = grip.axis;
             match c.shape {
                 ColliderShape::Box => (c.offset[a], c.size[a]) = side(c.offset[a], c.size[a]),
+                ColliderShape::Plane if a != c.plane.normal() => (c.offset[a], c.size[a]) = side(c.offset[a], c.size[a]),
+                ColliderShape::Plane => {}
                 ColliderShape::Sphere => c.size = [across(c.offset[a]); 3],
                 ColliderShape::Capsule if a == 1 => c.size[1] = across(c.offset[1]),
                 ColliderShape::Capsule => {
                     let width = across(c.offset[a]);
                     (c.size[0], c.size[2]) = (width, width);
                 }
+                ColliderShape::Mesh | ColliderShape::Convex => {}
             }
             Shape::Three(c)
         }
@@ -205,6 +246,7 @@ const GRIP_REACH: f32 = 9.0;
 /// The tools the palette offers now: the handles always, and what the selection has.
 pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
     let mut tools: Vec<Tool> = gizmo::Tool::ALL.iter().map(|t| Tool::Handles(*t)).collect();
+    tools.push(Tool::Bounds);
     if editor.session.is_playing() {
         return tools;
     }
@@ -214,6 +256,16 @@ pub(crate) fn offered(editor: &Editor) -> Vec<Tool> {
         }
         if editor.session.scene().get::<TileMap>(id).is_some() {
             tools.extend([Tool::Paint, Tool::Erase, Tool::PickTile]);
+        }
+        let ground = bayleaf_engine::modules::is_on(&editor.session, "terrain");
+        if ground && editor.session.scene().get::<Terrain>(id).is_some() {
+            tools.extend([Tool::SculptTerrain, Tool::PaintTerrain]);
+        }
+        if ground && editor.session.scene().get::<Scatter>(id).is_some() {
+            tools.push(Tool::PaintScatter);
+        }
+        if crate::spline_tool::selected(editor).is_some() {
+            tools.push(Tool::Spline);
         }
     }
     tools
@@ -226,6 +278,16 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
     let brush = &editor.tiles.brush;
     let chosen = if view.collider_edit {
         Tool::Collider
+    } else if view.spline_edit {
+        Tool::Spline
+    } else if view.bounds_tool {
+        Tool::Bounds
+    } else if let Some(kind) = view.terrain_tool {
+        match kind {
+            crate::terrain_brush::Kind::Sculpt => Tool::SculptTerrain,
+            crate::terrain_brush::Kind::Paint => Tool::PaintTerrain,
+            crate::terrain_brush::Kind::Scatter => Tool::PaintScatter,
+        }
     } else if brush.painting && view.picking_tile {
         Tool::PickTile
     } else if brush.painting && brush.erase {
@@ -238,17 +300,29 @@ pub(crate) fn current(view: &SceneView, editor: &Editor) -> Tool {
     if offered.contains(&chosen) { chosen } else { Tool::Handles(view.tool) }
 }
 
-/// Makes `tool` the one in use. The tile tools look at the map straight on, in the 2D view.
+/// Makes `tool` the one in use. The tile tools look at the map straight on, in the 2D view; the
+/// ground brushes in the 3D view.
 pub(crate) fn choose(view: &mut SceneView, editor: &mut Editor, tool: Tool) {
     let brush = &mut editor.tiles.brush;
     view.collider_edit = tool == Tool::Collider;
+    view.spline_edit = tool == Tool::Spline;
+    view.bounds_tool = tool == Tool::Bounds;
     view.picking_tile = tool == Tool::PickTile;
+    view.terrain_tool = match tool {
+        Tool::SculptTerrain => Some(crate::terrain_brush::Kind::Sculpt),
+        Tool::PaintTerrain => Some(crate::terrain_brush::Kind::Paint),
+        Tool::PaintScatter => Some(crate::terrain_brush::Kind::Scatter),
+        _ => None,
+    };
+    if view.terrain_tool.is_some() {
+        view.orbit.flat = false;
+    }
     brush.painting = matches!(tool, Tool::Paint | Tool::Erase | Tool::PickTile);
     match tool {
         Tool::Handles(t) => view.tool = t,
         Tool::Paint => brush.erase = false,
         Tool::Erase => brush.erase = true,
-        Tool::Collider | Tool::PickTile => {}
+        Tool::Bounds | Tool::Collider | Tool::PickTile | Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter | Tool::Spline => {}
     }
     if brush.painting {
         view.orbit.flat = true;
@@ -344,10 +418,20 @@ pub(crate) fn nudged(place: PalettePlace, key: egui::Key) -> PalettePlace {
     }
 }
 
-/// Whether a gap separates `a` from the next tool `b`: between the handles, the collider's tool
-/// and the tile tools.
+/// Whether a gap separates `a` from the next tool `b`: between the tools every object has, the
+/// collider's tool, the tile tools and the ground brushes.
 fn gap_between(a: Tool, b: Tool) -> bool {
-    matches!(a, Tool::Handles(_)) != matches!(b, Tool::Handles(_)) || is_tile(a) != is_tile(b)
+    group(a) != group(b)
+}
+
+fn group(tool: Tool) -> u8 {
+    match tool {
+        Tool::Handles(_) | Tool::Bounds => 0,
+        Tool::Collider => 1,
+        Tool::Paint | Tool::Erase | Tool::PickTile => 2,
+        Tool::SculptTerrain | Tool::PaintTerrain | Tool::PaintScatter => 3,
+        Tool::Spline => 4,
+    }
 }
 
 /// The palette at its place on an edge of `view_rect` (a row on the top or bottom edge, a column
@@ -441,10 +525,6 @@ pub(crate) fn palette(ui: &mut egui::Ui, view: &mut SceneView, editor: &mut Edit
     area
 }
 
-fn is_tile(tool: Tool) -> bool {
-    matches!(tool, Tool::Paint | Tool::Erase | Tool::PickTile)
-}
-
 /// One tool's button: its picture, filled in the accent colour while it is in use.
 fn tool_button(ui: &mut egui::Ui, tool: Tool, on: bool) -> egui::Response {
     let t = theme::tokens(ui);
@@ -506,6 +586,14 @@ fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
             painter.line_segment([small.right_top(), r.right_top()], stroke);
             arrow_head(r.right_top(), vec2(1.0, -1.0).normalized());
         }
+        Tool::Bounds => {
+            let shape = r.shrink(2.0);
+            painter.rect_stroke(shape, 0.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.8)), egui::StrokeKind::Middle);
+            for at in [shape.left_top(), shape.right_top(), shape.left_bottom(), shape.right_bottom()] {
+                painter.rect_stroke(Rect::from_center_size(at, vec2(4.5, 4.5)), 0.0, stroke, egui::StrokeKind::Middle);
+            }
+            painter.circle_filled(shape.center(), 1.6, stroke.color);
+        }
         Tool::Collider => {
             let shape = r.shrink(2.0);
             painter.rect_stroke(shape, 2.0, stroke, egui::StrokeKind::Middle);
@@ -531,6 +619,57 @@ fn draw_icon(painter: &egui::Painter, tool: Tool, r: Rect, stroke: Stroke) {
             painter.circle_stroke(c, w * 0.6, stroke);
             for dir in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
                 painter.line_segment([c + dir * w * 0.3, c + dir * w], stroke);
+            }
+        }
+        Tool::SculptTerrain => {
+            // A hill, and an arrow up from it.
+            let hill: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = i as f32 / 16.0;
+                    pos2(r.left() + x * r.width(), r.bottom() - (x * std::f32::consts::PI).sin() * h * 0.9)
+                })
+                .collect();
+            painter.add(egui::Shape::line(hill, stroke));
+            let top = pos2(c.x, r.top());
+            painter.line_segment([pos2(c.x, c.y + h * 0.1), top], stroke);
+            arrow_head(top, vec2(0.0, -1.0));
+        }
+        Tool::PaintTerrain => {
+            // Ground in two shades, and a brush's round tip over it.
+            let ground = Rect::from_min_max(pos2(r.left(), c.y + h * 0.3), r.max);
+            painter.rect_filled(Rect::from_min_max(ground.min, pos2(c.x, ground.bottom())), 1.0, stroke.color);
+            painter.rect_stroke(ground, 1.0, Stroke::new(1.0, stroke.color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            painter.circle_stroke(pos2(c.x + w * 0.35, r.top() + h * 0.5), w * 0.45, stroke);
+        }
+        Tool::Spline => {
+            // A curve through three points.
+            let (a, b, d) = (pos2(r.left(), r.bottom()), pos2(c.x, r.top() + h * 0.4), pos2(r.right(), r.top()));
+            let curve: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let u = 1.0 - t;
+                    let p = a.to_vec2() * (u * u) + b.to_vec2() * (2.0 * u * t) + d.to_vec2() * (t * t);
+                    p.to_pos2()
+                })
+                .collect();
+            painter.add(egui::Shape::line(curve, stroke));
+            for at in [a, d] {
+                painter.rect_filled(Rect::from_center_size(at, vec2(4.5, 4.5)), 0.0, stroke.color);
+            }
+            painter.circle_stroke(b, 2.2, stroke);
+        }
+        Tool::PaintScatter => {
+            // Three little trees.
+            for (x, s) in [(-0.55, 0.7), (0.0, 1.0), (0.55, 0.8)] {
+                let base = pos2(c.x + x * w, r.bottom());
+                let tip = pos2(base.x, r.bottom() - r.height() * s);
+                let half = w * 0.28;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![tip, pos2(base.x + half, base.y - 2.0), pos2(base.x - half, base.y - 2.0)],
+                    stroke.color,
+                    Stroke::NONE,
+                ));
+                painter.line_segment([pos2(base.x, base.y - 2.0), base], stroke);
             }
         }
     }

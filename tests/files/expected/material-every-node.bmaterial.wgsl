@@ -63,7 +63,7 @@ fn surface(s: SurfaceIn) -> Surface {
     let n49_vector = vec3<f32>(n23_factor, n42_result, n41_result);
     let n50_result = (n48_result + n49_vector);
     let n14_z = (n13_result).z;
-    return Surface(n46_result, 0.25f, n53_result, n50_result, n14_z, s.normal);
+    return Surface(n46_result, 0.25f, n53_result, n50_result, n14_z, s.normal, 1.0);
 }
 const USES_LIGHTS: bool = true;
 const CUSTOM_LIGHTING: bool = false;

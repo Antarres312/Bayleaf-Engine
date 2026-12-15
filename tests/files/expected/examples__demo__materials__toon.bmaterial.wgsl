@@ -14,7 +14,7 @@ fn surface(s: SurfaceIn) -> Surface {
     let n12_result = (n11_color * vec3<f32>(0.5f));
     let n13_result = (n12_result * n9_color);
     let n14_result = (n10_result + n13_result);
-    return Surface(vec3<f32>(0.0), 0.0, 1.0, n14_result, 1.0f, s.normal);
+    return Surface(vec3<f32>(0.0), 0.0, 1.0, n14_result, 1.0f, s.normal, 1.0);
 }
 const USES_LIGHTS: bool = true;
 const CUSTOM_LIGHTING: bool = true;

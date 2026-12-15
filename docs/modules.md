@@ -1,7 +1,7 @@
 # Modules
 
 Status: rules decided 2026-12-07 (see Decisions at the end). Step 1 of the order of work is built:
-the manifest (`crates/engine/src/modules.rs`), the project's list and Project Settings > Modules.
+the manifest (`crates/engine/src/modules.rs`), the project's list and the Modules window.
 Step 2 is under way: sprites have their own drawing path (2a below).
 
 A project chooses which modules it uses. A module is a part of the engine that a game may not need:
@@ -12,7 +12,39 @@ always there. A game exported from a project carries only the modules that proje
 Today's modules are `render3d` (3D Drawing), `render2d` (2D Drawing), `physics` (3D Physics),
 `physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
 also a cargo feature of `bayleaf-engine` (the drawing ones on by default). The editor and the player are built with all of them; a
-project turns them on and off in Project Settings > Modules or with `project.modules.set`.
+project turns them on and off in the Modules window (Window > Modules…) or with `project.modules.set`.
+
+## The Modules window
+
+Window > Modules… (also Project Settings > Modules > Open Modules…) opens a window of its own:
+
+- Along the top, the title, what modules are, how many of all of them are on ("4 of 13 on"), and
+  a search that narrows the list by a module's name, description, area or components, saying how
+  many match.
+- Below, every module under its area (the manifest's `area`: 3D, 2D, World, Gameplay, Sound, with
+  how many of each are on), each a card: its name, its one-line description, a line on what it
+  needs and how many components, graph nodes and commands it adds, and on the right a switch with
+  the word On or Off beside it. A card warns when the module is off and objects of the open scene
+  keep its components, and marks a module this build of the editor lacks ("Not in this build":
+  it does nothing here, but a project may still turn it on for an exported game whose player has
+  it).
+- On the right, the details of the module last switched, clicked or reached by the keyboard: whether
+  it is on, its description, how many objects of the scene use it, what it needs, what needs it,
+  and its components, graph nodes and commands by name.
+- At the bottom, what the last change did, and Close.
+
+A switch changes the project at once through `project.modules.set`, as Project Settings changes
+its settings at once; there is no Apply. Turning on a module brings what it needs, and the window
+says so ("Tile Maps is on, with 2D Drawing, which it needs."). Turning off a module that others
+that are on need asks first, naming them ("Turning off 2D Drawing also turns off 2D Lights, Tile
+Maps, Sprite Animation, which need it."), with Turn Off, which turns them all off, and Keep On.
+Outside a project, or in play mode, the switches are off limits and the window says why.
+
+Each switch is a switch to screen readers, named after its module, with its state; Tab moves
+through the search and the switches, Space or Enter flips one, Esc answers a question with Keep On
+and otherwise closes the window. The question takes the keyboard on Turn Off and gives it back to
+the switch once answered; what a change did, the question and the search's count are said through
+live regions.
 
 Until each module is split into its own crates (rule 1), its manifest names what it adds (component
 keys, visual script node kinds, command ids) and the core lists that hold them consult it: Add
@@ -51,8 +83,8 @@ The core builds, runs and passes its tests with no module on (Principle 2 in `do
    tiles on its Presets tab and every module on its Modules tab, with the chosen one's details on
    the right, above the project's name, folder and Create. "Add a sample game" also writes the starting point's small
 game into `sample/` and opens it (3D and Large World: a ball rolling to gems; 2D: a sprite
-walking and jumping to coins by lamp light); Empty has none. Project Settings >
-   Modules turns them on and off, saying what each one adds and what needs it; the command
+walking and jumping to coins by lamp light); Empty has none. The Modules window
+   turns them on and off, saying what each one adds and what needs it; the command
    `project.modules.set` does the same for agents and the CLI.
 4. **A module that is off is gone from the editor, not from the files.**
    - Its components are not in Add Component, its nodes not in the node menu, its kinds not in the
@@ -82,9 +114,9 @@ skeletons):
 |---|---|
 | `render2d` 2D Drawing | Sprites and sprite sheets, layers and order in a layer, a 2D camera (orthographic, pixel snapping), 2D materials. The Scene view's 2D mode: a flat view of the XY plane, 2D move, rotate and scale handles. |
 | `tilemap` Tile Maps | Tile sets from images, painting tiles in the Scene view, tile collision shapes for `physics2d` |
-| `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one |
-| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon) and joints in the XY plane, 2D ray and shape casts |
-| `lights2d` 2D Lights | Point, spot and global lights for sprites in the world; 2D shadows later |
+| `animation2d` Sprite Animation | Frame clips from sprite sheets, played by a state graph like the 3D one; sheets packed from rendered frames (`asset.sequence.import`) |
+| `physics2d` 2D Physics | Rigid bodies, colliders (box, circle, capsule, polygon; solid from one side or all) and joints in the XY plane, 2D ray and shape casts |
+| `lights2d` 2D Lights | Point, spot and global lights for sprites in the world; hard or soft shadows from Shadow Casters 2D |
 
 The 3D set splits the same way: `render3d` (meshes, lit materials, shadows, sky, lighting assets),
 `physics` (3D), `animation` (skeletons), `particles`, `streaming`.
@@ -99,15 +131,22 @@ stand behind a 3D wall) or in screen layers over it, as each sprite's layer says
 interface draws last. A 2D camera sees the world on the XY plane; a 3D camera can look at sprites
 in the world too.
 
-## Other modules planned
+## Other modules
 
-- `splines` Splines: curves of points with handles, edited in the Scene view; nodes and SDK calls
-  that sample a point, a direction or a length along one; objects that follow or spread along one.
-- Later candidates: navigation, cinematic cameras, terrain.
+- `splines` Splines (built): curves of points with handles, edited in the Scene view (Edit Spline
+  tool) and the Inspector, with a handle mode and a roll per point; the Spline, Follow Spline,
+  Spread Along Spline and Bend Along Spline components; the `spline.*` commands (snapping points
+  to the ground needs a physics module, and a bent model collides only with one); the Point on
+  Spline and Spline Length nodes and `Object::spline_at` in Rust.
+  The engine's `splines` feature (`crates/spline`); it needs no other module, and works in 2D
+  games too (a spline on the XY plane).
+- `navigation` Navigation: walkable ground baked from colliders into a Navigation Area's `.bnav`
+  file, paths on it, agents that follow them and avoid each other, jump and door links; 2D and 3D.
+- Later candidates: cinematic cameras, terrain.
 
 ## Order of work
 
-1. The manifest, the project's module list and Project Settings > Modules, with today's features
+1. The manifest, the project's module list and Project Settings > Modules (since the Modules window), with today's features
    (`physics`, `gameplay`, `audio`, `streaming`) as the first modules; scenes that use a module
    that is off keep their data and say so.
 2. Split drawing into the base, `render3d` and `render2d`, with the 2D camera and sprites, in parts:
@@ -151,14 +190,27 @@ in the world too.
      world; on the plane a joint holds only what a 2D body can move, so it never fights the
      body's own locks. Shape casts: `physics.castShape` moves a ball, a box or a capsule through
      the worlds (2D colliders meet it turned only about Z, at any depth), and scripts' rays take a
-     radius (Cast Ray's Radius, `sweep`): a ball that 2D colliders meet as a circle.
+     radius (Cast Ray's Radius, `sweep`): a ball that 2D colliders meet as a circle. Areas:
+     `physics.overlap` gives every collider a ball, a box or a capsule touches where it stands, and
+     `all` on `physics.raycast` and `physics.castShape` every one met along the way, nearest first;
+     scripts ask the same of the colliders as the step began (`overlap`, `raycast_all`; the For
+     Each Object Within Radius, For Each Object in Box and For Each Ray Hit nodes), and these meet
+     colliders only, not meshes or sprites without one. Layers: each object is on one of 32 (the
+     `layer` component, scene format 37; Default without it, Player and Triggers built in, the
+     rest named in Project Settings > Layers), and a table there says which layers meet. Bodies,
+     characters and triggers on layers that do not meet pass through each other, in both worlds;
+     queries look on the layers they are given (`layers` on `physics.raycast`, `physics.castShape`
+     and `physics.overlap`; the Layers setting of the For Each nodes; `layer_mask` in the ABI).
+     `scene.object.setLayer` moves objects, and scripts read and change layers (Layer Of, Set
+     Layer, `layer_of`, `layer_set`).
    - 3b (built). `lights2d` 2D Lights: the Light 2D (scene format 32) lights sprites in the world
      by their place on the XY plane: a point light over a circle of its radius, a spot over a cone
      along its object's X, of its angle and softness, a global light everywhere. Falloff sets how
      much of the radius fades. Once a scene has a Light 2D, sprites in the world show only the light
      they get (dark where none reaches); a scene without one draws sprites as before, and overlay
      sprites are never lit. A frame takes the 32 lights nearest the camera. The Scene view shows a
-     selected light's circle or cone. Shadows cast by 2D shapes come later.
+     selected light's circle or cone. A sprite's or tile set's normal map turns its pixels toward
+     or away from point and spot lights. Shadows cast by 2D shapes come later.
    - 3c (built). `tilemap` Tile Maps: a tile set (`.btileset`) cuts an image into tiles and marks
      which are solid; the Tile Map component (scene format 33) paints them onto a grid of cells
      that draws in the 2D path like sprites (layer and order) and whose solid tiles are fixed
@@ -174,8 +226,12 @@ in the world too.
      commands, animation states (`.banim`) and the animation script nodes work on sprites, playing
      clips by name, and frame events reach scripts. The Inspector card builds clips from the sheet's
      palette by keyboard or pointer and shows the clip moving. The 2D starting point turns it on.
-4. Players built per set, then per project at export.
-5. `splines`.
+4. Players built per set, then per project at export. (Done: the player's cargo features are the
+   modules; `cargo xtask players` builds a 2D game's and a 3D game's player beside the editor, and
+   export takes the smallest that holds the project's modules, reading the list each player carries
+   in its program; a native export builds its player with just the project's modules; a player
+   refuses a game that uses a module it lacks.)
+5. `splines`. (Done: see `docs/roadmap.md`, M15 Splines.)
 
 ## Decisions (2026-12-07)
 

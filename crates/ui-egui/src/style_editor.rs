@@ -161,11 +161,7 @@ pub(crate) fn show(ui: &mut egui::Ui, style: &mut StyleSheet) -> bool {
         style.rules.push(Rule { kind: Some(Kind::Button), class: None, name: None, set: Default::default() });
         done = true;
     }
-    ui.label(
-        egui::RichText::new(tl("Within each kind of rule (kind, then class, then name) later rules win; an element's own style comes last."))
-            .small()
-            .color(t.text_muted),
-    );
+    crate::hint::info(ui, tl("Rule order"), tl("Within each kind of rule (kind, then class, then name) later rules win; an element's own style comes last."));
     ui.add_space(theme::SECTION_GAP);
     done
 }

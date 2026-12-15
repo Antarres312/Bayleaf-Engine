@@ -83,6 +83,12 @@
         "bind": "game:score"
       },
       {
+        "kind": "button",
+        "name": "Quit",
+        "text": "Quit",
+        "bind": "text:menu/quit-game_2.Label"
+      },
+      {
         "kind": "list",
         "name": "Scores",
         "value": 30.0,

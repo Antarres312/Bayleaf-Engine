@@ -41,7 +41,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, at: [f
 }
 
 /// A name for a new variable or property that nothing uses yet: `stem`, `stem2`, …
-fn free_name(stem: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn free_name(stem: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|n| if n == 1 { stem.to_owned() } else { format!("{stem}{n}") }).find(|name| !taken(name)).unwrap_or_else(|| stem.to_owned())
 }
 
@@ -55,14 +55,7 @@ fn place(editor: &mut Editor, kind: &str, at: [f32; 2], name: &str) {
 fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
     theme::headed(t, "Variables").show(ui, |ui| {
         if graph.variables.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("Numbers, whole numbers, vectors, true/false, text, objects and colours this script keeps, per object."))
-                        .small()
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
+            crate::hint::info(ui, tl("Variables"), tl("Numbers, whole numbers, vectors, true/false, text, objects and colours this script keeps, per object."));
         }
         for variable in &graph.variables {
             ui.push_id(("variable", &variable.name), |ui| {
@@ -166,7 +159,7 @@ fn field_size(ui: &egui::Ui, count: usize) -> [f32; 2] {
 
 /// An editor for a starting value of `ty`; a file's is chosen from `files` (the project's files of
 /// its kind) or dropped from the Project panel. Returns the new value when it changed.
-fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, files: &[String]) -> Option<Value> {
+pub(crate) fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, files: &[String]) -> Option<Value> {
     // Fields are sized to the row here; the theme's least width for a control would wrap them.
     ui.spacing_mut().interact_size.x = 32.0;
     match ty {
@@ -196,7 +189,7 @@ fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, 
         }
         VariableType::WholeNumber => {
             let mut v = start.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
-            let field = ui.add_sized(field_size(ui, 1), egui::DragValue::new(&mut v).speed(0.1)).wrap_drag();
+            let field = ui.add_sized(field_size(ui, 1), crate::number::whole(&mut v, |d| d.speed(0.1))).wrap_drag();
             ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(crate::i18n::tf("Start of {name}", &[("name", name)])));
             field.changed().then(|| json!(v))
         }
@@ -229,7 +222,7 @@ fn start_editor(ui: &mut egui::Ui, ty: VariableType, start: &Value, name: &str, 
 
 /// The project's files a value of `ty` may name: its prefabs, sounds, materials or data files; none
 /// for the types that are not files.
-fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
+pub(crate) fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
     match ty {
         VariableType::Prefab => editor.project.prefab_files(),
         VariableType::Sound => editor.project.sound_files(),
@@ -245,12 +238,7 @@ fn files_for(editor: &Editor, ty: VariableType) -> Vec<String> {
 fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at: [f32; 2], panel: &mut ScriptPanel) {
     theme::headed(t, "Properties").show(ui, |ui| {
         if graph.properties.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("Values set per object in the Inspector: numbers, text, objects and more.")).small().color(t.text_muted),
-                )
-                .wrap(),
-            );
+            crate::hint::info(ui, tl("Properties"), tl("Values set per object in the Inspector: numbers, text, objects and more."));
         }
         for property in &graph.properties {
             ui.push_id(("property", &property.name), |ui| {
@@ -368,10 +356,7 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
     use bayleaf_engine::graph::{Function, Param};
     theme::headed(t, "Functions").show(ui, |ui| {
         if graph.functions.is_empty() {
-            ui.add(
-                egui::Label::new(egui::RichText::new(tl("Actions this script runs from several places, with inputs and outputs.")).small().color(t.text_muted))
-                    .wrap(),
-            );
+            crate::hint::info(ui, tl("Functions"), tl("Actions this script runs from several places, with inputs and outputs."));
         }
         for function in &graph.functions {
             ui.push_id(("function", &function.name), |ui| {
@@ -531,14 +516,7 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
     use bayleaf_engine::graph::Param;
     theme::headed(t, "Events").show(ui, |ui| {
         if graph.events.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tl("Named happenings with values that other scripts, the interface or this script trigger on an object."))
-                        .small()
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
+            crate::hint::info(ui, tl("Events"), tl("Named happenings with values that other scripts, the interface or this script trigger on an object."));
         }
         for event in &graph.events {
             ui.push_id(("event", &event.name), |ui| {
@@ -768,7 +746,7 @@ fn shape_hint(shape: Shape) -> &'static str {
 const ROW_LABEL_WIDTH: f32 = 62.0;
 
 /// A row's label, at the left of [`ROW_LABEL_WIDTH`].
-fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
+pub(crate) fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
     ui.allocate_ui_with_layout(egui::vec2(ROW_LABEL_WIDTH, ROW_HEIGHT - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(ROW_LABEL_WIDTH);
         ui.add(egui::Label::new(egui::RichText::new(tl(label)).color(t.text_muted)).truncate());
@@ -1021,9 +999,7 @@ fn inspector_options(
                         options.choices = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
                     }
                 });
-                ui.label(
-                    egui::RichText::new(tl("One per line: a whole number is chosen by its place (0 first), a text by its words.")).small().color(t.text_muted),
-                );
+                crate::hint::info(ui, tl("Choices"), tl("One per line: a whole number is chosen by its place (0 first), a text by its words."));
             }
         }
         show_when(ui, t, graph, property, &mut options);
@@ -1080,7 +1056,9 @@ fn show_when(ui: &mut egui::Ui, t: &Tokens, graph: &Graph, property: &bayleaf_en
                 let mut number = value.as_f64().unwrap_or(0.0);
                 let whole = other.ty == VariableType::WholeNumber;
                 if ui
-                    .add(egui::DragValue::new(&mut number).speed(if whole { 0.1 } else { 0.05 }).max_decimals(if whole { 0 } else { 3 }))
+                    .add(crate::number::stepped(&mut number, if whole { 1.0 } else { 0.05 }, |d| {
+                        d.speed(if whole { 0.1 } else { 0.05 }).max_decimals(if whole { 0 } else { 3 })
+                    }))
                     .wrap_drag()
                     .labelled_by(label)
                     .changed()

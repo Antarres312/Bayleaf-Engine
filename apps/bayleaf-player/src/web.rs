@@ -113,8 +113,17 @@ async fn begin() -> Result<(), String> {
     log::info!("game opened; starting the renderer");
     let options = eframe::WebOptions { wgpu_options: bayleaf_ui_egui::wgpu_configuration(), ..Default::default() };
     let player = super::Player::new(session, failure, false, None);
+    let element: web_sys::Element = canvas.clone().into();
     eframe::WebRunner::new()
-        .start(canvas, options, Box::new(move |_| Ok(Box::new(player) as Box<dyn eframe::App>)))
+        .start(
+            canvas,
+            options,
+            Box::new(move |cc| {
+                // Screen readers hear the game's interface through a hidden copy of it in the page.
+                super::access::page::start(&cc.egui_ctx, &element);
+                Ok(Box::new(player) as Box<dyn eframe::App>)
+            }),
+        )
         .await
         .map_err(|e| format!("The game could not start in this browser: {}", said(e)))?;
     log::info!("game running");

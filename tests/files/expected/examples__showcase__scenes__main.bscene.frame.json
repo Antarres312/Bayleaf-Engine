@@ -80,7 +80,20 @@
         1.0
       ],
       "material": true,
-      "mesh": null,
+      "mesh": {
+        "indices": 6,
+        "max": [
+          0.5,
+          0.0,
+          0.5
+        ],
+        "min": [
+          -0.5,
+          0.0,
+          -0.5
+        ],
+        "vertices": 4
+      },
       "metallic": 0.0,
       "model": [
         20.0,
@@ -187,6 +200,8 @@
       "textures": [
         null,
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -264,6 +279,8 @@
       "textures": [
         null,
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -328,6 +345,8 @@
           128,
           128
         ],
+        null,
+        null,
         null,
         null
       ],
@@ -394,6 +413,8 @@
           128
         ],
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -459,6 +480,8 @@
           128
         ],
         null,
+        null,
+        null,
         null
       ],
       "transparent": false,
@@ -479,7 +502,20 @@
         1.0
       ],
       "material": false,
-      "mesh": null,
+      "mesh": {
+        "indices": 3072,
+        "max": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "min": [
+          -0.5,
+          -0.5,
+          -0.5
+        ],
+        "vertices": 561
+      },
       "metallic": 0.10000000149011612,
       "model": [
         0.699999988079071,

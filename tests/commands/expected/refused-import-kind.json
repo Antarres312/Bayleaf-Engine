@@ -1,5 +1,5 @@
 {
-  "error": "door.btimeline: .btimeline files cannot be brought in; models are glTF (.glb, .gltf) or OBJ, images PNG, JPEG or OpenEXR, sounds WAV, OGG, FLAC, MP3, AIF, AIFF, OPUS, M4A, AAC",
+  "error": "door.btimeline: .btimeline files cannot be brought in; models are glTF (.glb, .gltf), OBJ or FBX, images PNG, JPEG or OpenEXR, sounds WAV, OGG, FLAC, MP3, AIF, AIFF, OPUS, M4A, AAC",
   "failedStep": 1,
   "results": [
     {

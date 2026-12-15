@@ -14,6 +14,29 @@ struct Body {
     /// The transform the last step wrote for a dynamic body; a different one at the next step
     /// means a script or a command moved the object, and the body goes there.
     placed: Option<Transform>,
+    /// A dynamic body's or character's place and turn before its last step, which frames between
+    /// steps show it coming from; none until it steps after being made or moved.
+    before: Option<(DVec3, DQuat)>,
+    /// A walking character, moved by its controller rather than by forces.
+    character: Option<Walker>,
+}
+
+/// A character's controller and what scripts and Player Control asked of it.
+/// What a character carries along each axis: X and Y, on the 2D plane.
+const CARRY_PLANE: DVec3 = DVec3::new(1.0, 1.0, 0.0);
+
+struct Walker {
+    controller: ctl::KinematicCharacterController,
+    shape: rp::SharedShape,
+    /// Walking velocity along X and Y, world units per second.
+    walk: DVec3,
+    /// Velocity it carries from step to step, world units per second: jumps, falls and pushes.
+    carried: DVec3,
+    /// How strongly gravity pulls it (1 as the world's gravity).
+    gravity_scale: f64,
+    /// Fastest it falls along gravity; 0 for no limit.
+    max_fall: f64,
+    grounded: bool,
 }
 
 pub(crate) struct World {
@@ -22,7 +45,8 @@ pub(crate) struct World {
     owners: HashMap<rp::ColliderHandle, StableId>,
     events: Receiver<rp::CollisionEvent>,
     collector: rp::ChannelEventCollector,
-    /// Time not yet stepped.
+    /// The game's time not yet stepped; below zero, how far the world is ahead of the game. The
+    /// world steps ahead, and frames show its moving bodies between their last two steps.
     pending: f32,
     /// Joints made, by the object whose Joint 2D asked for them, with the settings they were made with.
     joints: HashMap<StableId, (rp::ImpulseJointHandle, Joint2d)>,
@@ -32,6 +56,37 @@ pub(crate) struct World {
     tile_sets: TileSets,
     /// A fixed body for each Tile Map with solid tiles, and the map it was made from.
     maps: HashMap<StableId, (rp::RigidBodyHandle, TileMap)>,
+    /// Which layers meet which.
+    layers: crate::LayerTable,
+    /// One-way colliders, by the way their solid side faces in the collider's own frame
+    /// (radians from its X).
+    one_way: HashMap<rp::ColliderHandle, f64>,
+}
+
+/// How far, in radians, a contact's normal may lean from a one-way collider's solid side and
+/// still hold: a body landing on a ledge a little aslant lands; one meeting it from below or
+/// from the side passes.
+const ONE_WAY_SPREAD: f64 = 1.0;
+
+/// The contacts of one-way colliders: those of bodies coming from their solid side hold, others
+/// are dropped until the two are apart again (so a body halfway through goes on through).
+struct OneWay<'a>(&'a HashMap<rp::ColliderHandle, f64>);
+
+impl rp::PhysicsHooks for OneWay<'_> {
+    fn modify_solver_contacts(&self, context: &mut rp::ContactModificationContext) {
+        let turn = |handle| context.colliders.get(handle).map_or(0.0, |c| wide(c.position().rotation.angle()));
+        // Rapier's contact normal points out of the first collider, in its own frame.
+        let local = if let Some(&side) = self.0.get(&context.collider1) {
+            side
+        } else if let Some(&side) = self.0.get(&context.collider2) {
+            // The second's solid side, seen from the first, turned round.
+            turn(context.collider2) + side - turn(context.collider1) + std::f64::consts::PI
+        } else {
+            return;
+        };
+        let (sin, cos) = local.sin_cos();
+        context.update_as_oneway_platform(rp::Vector::new(real(cos), real(sin)), real(ONE_WAY_SPREAD));
+    }
 }
 
 /// X and Y of a vector.
@@ -42,6 +97,11 @@ fn vector(v: DVec3) -> rp::Vector {
 /// A vector of the plane, at Z 0.
 fn from_vector(v: rp::Vector) -> DVec3 {
     DVec3::new(wide(v.x), wide(v.y), 0.0)
+}
+
+/// A body's place (at the object's Z, `depth`) and its turn about Z.
+fn place_of(rb: &rp::RigidBody, depth: f64) -> (DVec3, DQuat) {
+    (from_vector(rb.translation()).with_z(depth), DQuat::from_rotation_z(wide(rb.rotation().angle())))
 }
 
 /// How far a turn `rotation` turns X about Z, in radians.
@@ -58,14 +118,17 @@ fn pose_of(world: DMat4) -> (rp::Pose, DVec3, f64) {
 }
 
 impl World {
-    /// A world with the X and Y of `gravity`; Tile Maps' solid tiles come from `tile_sets`.
-    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], tile_sets: TileSets) -> Self {
+    /// A world with the X and Y of `gravity`, where the layers meet as `layers` says; Tile Maps'
+    /// solid tiles come from `tile_sets`.
+    pub(crate) fn build(scene: &Scene, gravity: [f64; 3], tile_sets: TileSets, layers: crate::LayerTable) -> Self {
         let (collision_send, events) = channel();
         let (force_send, _) = channel();
         let (tear_send, _) = channel();
         let mut world = rp::PhysicsWorld::new();
         world.gravity = vector(DVec3::from(gravity));
         world.integration_parameters.dt = real(f64::from(STEP));
+        world.integration_parameters.num_solver_iterations = SOLVER_PASSES;
+        world.integration_parameters.num_internal_pgs_iterations = SOLVER_INNER_PASSES;
         let mut physics = Self {
             world,
             bodies: HashMap::new(),
@@ -77,13 +140,15 @@ impl World {
             ground: None,
             tile_sets,
             maps: HashMap::new(),
+            layers,
+            one_way: HashMap::new(),
         };
         #[cfg(not(target_arch = "wasm32"))]
         physics.world.set_thread_pool(crate::pool::shared());
         physics.sync_objects(scene);
         // Scene queries (raycasts) work before the first step: a step of no time fills them in.
         physics.world.integration_parameters.dt = real(0.0);
-        physics.world.step_with_events(&(), &physics.collector);
+        physics.world.step_with_events(&OneWay(&physics.one_way), &physics.collector);
         physics.world.integration_parameters.dt = real(f64::from(STEP));
         physics
     }
@@ -101,8 +166,14 @@ impl World {
             }
         }
         self.owners.retain(|handle, _| self.world.colliders.get(*handle).is_some());
+        self.one_way.retain(|handle, _| self.world.colliders.get(*handle).is_some());
         for (id, world) in scene.world_matrices() {
             if self.bodies.contains_key(&id) {
+                continue;
+            }
+            let (pose, scale, depth) = pose_of(world);
+            if let Some(character) = scene.get::<CharacterBody2d>(id) {
+                self.add_character(id, character, pose, scale, depth);
                 continue;
             }
             let body = scene.get::<RigidBody2d>(id);
@@ -110,7 +181,6 @@ impl World {
             if body.is_none() && collider.is_none() {
                 continue;
             }
-            let (pose, scale, depth) = pose_of(world);
             let (kind, mass, gravity_scale, lock_rotation) = body.map_or((BodyKind::Static, 1.0, 1.0, false), |b| (b.kind, b.mass, b.gravity_scale, b.lock_rotation));
             let builder = match kind {
                 BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
@@ -122,18 +192,26 @@ impl World {
             .ccd_enabled(kind == BodyKind::Dynamic);
             let builder = if lock_rotation { builder.lock_rotations() } else { builder };
             let handle = self.world.bodies.insert(builder);
-            let shape = collider_for(&collider.cloned().unwrap_or_default(), scale.abs());
+            let settings = collider.cloned().unwrap_or_default();
+            let shape = collider_for(&settings, scale.abs());
             let collider_handle = self.world.insert_collider(shape.mass(real(f64::from(mass))), Some(handle));
             self.owners.insert(collider_handle, id);
-            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None });
+            if settings.one_way && !settings.trigger {
+                // A mirrored object (a negative scale) mirrors its solid side too.
+                let [x, y] = settings.solid_side();
+                self.one_way.insert(collider_handle, (y * scale.y.signum()).atan2(x * scale.x.signum()));
+            }
+            self.bodies.insert(id, Body { handle, kind, scale, depth, placed: None, before: None, character: None });
         }
         self.sync_tile_maps(scene);
         self.sync_joints(scene);
+        self.sync_layers(scene);
     }
 
     /// A fixed body for each Tile Map with solid tiles, made again when its cells change; none for
-    /// maps that are gone or have no solid tile. Each row's run of solid cells side by side is one
-    /// rectangle.
+    /// maps that are gone or have no solid tile. Only the layers that collide count; on a square
+    /// grid each row's run of solid cells side by side is one rectangle, on the others each solid
+    /// cell is its diamond or hexagon.
     fn sync_tile_maps(&mut self, scene: &Scene) {
         let mut stale: Vec<StableId> = self.maps.iter().filter(|(id, (_, made))| scene.get::<TileMap>(**id) != Some(made)).map(|(id, _)| *id).collect();
         stale.sort_unstable();
@@ -149,19 +227,26 @@ impl World {
             }
             let Some(map) = scene.get::<TileMap>(id) else { continue };
             let Some(tiles) = self.tile_sets.get(&map.tile_set).cloned() else { continue };
-            let runs = solid_runs(map, &tiles);
-            if runs.is_empty() {
+            let pieces = bayleaf_scene::tile_grid::solid_pieces(map, &tiles);
+            if pieces.is_empty() {
                 continue;
             }
             let (pose, scale, _) = pose_of(world);
             let handle = self.world.bodies.insert(rp::RigidBodyBuilder::fixed().pose(pose));
-            let (w, h) = (f64::from(map.cell_size[0]) * scale.x.abs(), f64::from(map.cell_size[1]) * scale.y.abs());
-            for (y, from, to) in runs {
-                let length = f64::from(to - from + 1);
-                let centre = DVec3::new((f64::from(from) + length * 0.5) * w, (f64::from(y) + 0.5) * h, 0.0);
-                let collider = rp::ColliderBuilder::cuboid(real(length * w * 0.5), real(h * 0.5))
-                    .translation(vector(centre))
-                    .active_events(rp::ActiveEvents::COLLISION_EVENTS);
+            let (sx, sy) = (scale.x.abs(), scale.y.abs());
+            for piece in pieces {
+                let collider = match piece {
+                    bayleaf_scene::tile_grid::SolidPiece::Box(lo, hi) => {
+                        let centre = DVec3::new((lo[0] + hi[0]) * 0.5 * sx, (lo[1] + hi[1]) * 0.5 * sy, 0.0);
+                        rp::ColliderBuilder::cuboid(real((hi[0] - lo[0]) * 0.5 * sx), real((hi[1] - lo[1]) * 0.5 * sy)).translation(vector(centre))
+                    }
+                    bayleaf_scene::tile_grid::SolidPiece::Outline(corners) => {
+                        let corners: Vec<rp::Vector> = corners.iter().map(|c| vector(DVec3::new(c[0] * sx, c[1] * sy, 0.0))).collect();
+                        let Some(shape) = rp::ColliderBuilder::convex_hull(&corners) else { continue };
+                        shape
+                    }
+                }
+                .active_events(rp::ActiveEvents::COLLISION_EVENTS);
                 let collider_handle = self.world.insert_collider(collider, Some(handle));
                 self.owners.insert(collider_handle, id);
             }
@@ -174,6 +259,7 @@ impl World {
         self.follow_moves(scene);
         for (id, body) in &self.bodies {
             if body.kind == BodyKind::Kinematic
+                && body.character.is_none()
                 && let Some(world) = scene.world_matrix(*id)
                 && let Some(rb) = self.world.bodies.get_mut(body.handle)
             {
@@ -181,23 +267,36 @@ impl World {
             }
         }
         self.pending = (self.pending + dt.max(0.0)).min(STEP * MAX_STEPS_PER_FRAME as f32);
-        while self.pending >= STEP {
-            self.world.step_with_events(&(), &self.collector);
+        while self.pending > STEP_SLACK {
+            for body in self.bodies.values_mut() {
+                if body.kind == BodyKind::Dynamic || body.character.is_some() {
+                    body.before = self.world.bodies.get(body.handle).map(|rb| place_of(rb, body.depth));
+                }
+            }
+            self.walk_characters();
+            self.world.step_with_events(&OneWay(&self.one_way), &self.collector);
             self.pending -= STEP;
         }
+        let ahead = (-self.pending).max(0.0);
         for (id, body) in &mut self.bodies {
-            if body.kind != BodyKind::Dynamic {
+            if body.kind != BodyKind::Dynamic && body.character.is_none() {
                 continue;
             }
             let Some(rb) = self.world.bodies.get(body.handle) else { continue };
-            let rotation = DQuat::from_rotation_z(wide(rb.rotation().angle()));
-            let translation = from_vector(rb.translation()).with_z(body.depth);
+            let (translation, rotation) = shown(body.before, place_of(rb, body.depth), ahead);
             let world = DMat4::from_scale_rotation_translation(body.scale, rotation, translation);
             let local = match scene.parent(*id).and_then(|p| scene.world_matrix(p)) {
                 Some(parent) => parent.inverse() * world,
                 None => world,
             };
-            let transform = Transform::from_matrix(local);
+            let mut transform = Transform::from_matrix(local);
+            // A character only moves: its turn and size stay as the scene (and Player Control) set them.
+            if body.character.is_some()
+                && let Some(own) = scene.get::<Transform>(*id)
+            {
+                transform.rotation = own.rotation;
+                transform.scale = own.scale;
+            }
             if transform.is_finite() {
                 body.placed = Some(transform.clone());
                 let _ = scene.set(*id, transform);
@@ -232,6 +331,7 @@ impl World {
                 continue;
             }
             body.placed = None;
+            body.before = None;
             let Some(world) = scene.world_matrix(*id) else { continue };
             let (pose, _, depth) = pose_of(world);
             body.depth = depth;
@@ -287,29 +387,139 @@ impl World {
             .fold(0.0, f64::max)
     }
 
-    /// Characters walk only in the 3D world.
-    pub(crate) fn walk(&mut self, _: StableId, _: [f32; 3]) -> bool {
-        false
+    /// A Character 2D's capsule body, moved by a character controller on the plane.
+    fn add_character(&mut self, id: StableId, character: &CharacterBody2d, pose: rp::Pose, scale: DVec3, depth: f64) {
+        let radius = f64::from(character.radius);
+        let half = (f64::from(character.height) * 0.5 - radius).max(0.0);
+        let shape = rp::SharedShape::capsule_y(real(half), real(radius));
+        let handle = self.world.bodies.insert(rp::RigidBodyBuilder::kinematic_position_based().pose(pose));
+        let collider = rp::ColliderBuilder::new(shape.clone()).active_events(rp::ActiveEvents::COLLISION_EVENTS);
+        let collider_handle = self.world.insert_collider(collider, Some(handle));
+        self.owners.insert(collider_handle, id);
+        let slope = real(f64::from(character.max_slope).to_radians());
+        let controller = ctl::KinematicCharacterController {
+            up: rp::Vector::new(real(0.0), real(1.0)),
+            max_slope_climb_angle: slope,
+            min_slope_slide_angle: slope,
+            autostep: Some(ctl::CharacterAutostep {
+                max_height: ctl::CharacterLength::Absolute(real(f64::from(character.step_height))),
+                min_width: ctl::CharacterLength::Absolute(real(radius * 0.5)),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(ctl::CharacterLength::Absolute(real(0.05))),
+            ..ctl::KinematicCharacterController::default()
+        };
+        let walker = Walker { controller, shape, walk: DVec3::ZERO,
+            carried: DVec3::ZERO,
+            gravity_scale: f64::from(character.gravity_scale),
+            max_fall: f64::from(character.max_fall_speed),
+            grounded: false,
+        };
+        self.bodies.insert(id, Body { handle, kind: BodyKind::Kinematic, scale, depth, placed: None, before: None, character: Some(walker) });
     }
 
-    /// Characters jump only in the 3D world.
-    pub(crate) fn jump(&mut self, _: StableId, _: f32) -> bool {
-        false
+    /// Moves every character by one step: its walking velocity, its jump and gravity, stopped and
+    /// slid by what it meets.
+    fn walk_characters(&mut self) {
+        let dt = f64::from(STEP);
+        let gravity = from_vector(self.world.gravity);
+        let mut moves = Vec::new();
+        for body in self.bodies.values_mut() {
+            let Some(walker) = body.character.as_mut() else { continue };
+            let Some(rb) = self.world.bodies.get(body.handle) else { continue };
+            walker.carried = carry(walker.carried, gravity, walker.gravity_scale, walker.max_fall, dt);
+            let desired = (walker.walk + walker.carried).with_z(0.0) * dt;
+            // The character meets only what its layer meets.
+            let groups = rb.colliders().first().and_then(|c| self.world.colliders.get(*c)).map(|c| c.collision_groups());
+            let pose = *rb.position();
+            // One-way colliders it is moving out of through their solid side, or is inside, let it by.
+            let passing: Vec<rp::ColliderHandle> = self
+                .one_way
+                .iter()
+                .filter(|(handle, side)| {
+                    let Some(collider) = self.world.colliders.get(**handle) else { return false };
+                    let (sin, cos) = (wide(collider.position().rotation.angle()) + **side).sin_cos();
+                    desired.x * cos + desired.y * sin > 0.0
+                        || intersection_test(&pose, &*walker.shape, collider.position(), collider.shape()).is_ok_and(|hit| hit.intersecting)
+                })
+                .map(|(handle, _)| *handle)
+                .collect();
+            let solid = |handle: rp::ColliderHandle, _: &rp::Collider| !passing.contains(&handle);
+            let filter = rp::QueryFilter { groups, ..rp::QueryFilter::default().exclude_rigid_body(body.handle).exclude_sensors().predicate(&solid) };
+            let queries = self.world.query_pipeline_with_filter(filter);
+            let moved = walker.controller.move_shape(real(dt), &queries, &*walker.shape, &pose, vector(desired), |_| {});
+            walker.grounded = moved.grounded;
+            if moved.grounded && walker.carried.y < 0.0 {
+                walker.carried.y = 0.0;
+            }
+            walker.carried = after_blocked(walker.carried, desired, from_vector(moved.translation));
+            moves.push((body.handle, rb.translation() + moved.translation));
+        }
+        for (handle, target) in moves {
+            if let Some(rb) = self.world.bodies.get_mut(handle) {
+                rb.set_next_kinematic_translation(target);
+            }
+        }
     }
 
-    pub(crate) fn is_character(&self, _: StableId) -> bool {
-        false
+    /// Sets the walking velocity of a character (its X and Y). False when the object is not one.
+    pub(crate) fn walk(&mut self, id: StableId, velocity: [f32; 3]) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        walker.walk = DVec3::new(f64::from(velocity[0]), f64::from(velocity[1]), 0.0);
+        true
     }
 
+    /// Makes a character on the ground jump with an upward speed. False when it is not a character
+    /// or is in the air.
+    pub(crate) fn jump(&mut self, id: StableId, speed: f32) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        if !walker.grounded {
+            return false;
+        }
+        walker.carried.y = f64::from(speed);
+        walker.grounded = false;
+        true
+    }
+
+    /// A character's carried velocity: jumps, falls and pushes, without its walking.
+    pub(crate) fn character_velocity(&self, id: StableId) -> Option<[f32; 3]> {
+        self.bodies.get(&id).and_then(|b| b.character.as_ref()).map(|w| w.carried.as_vec3().to_array())
+    }
+
+    /// Every character's carried velocity.
+    pub(crate) fn character_velocities(&self) -> Vec<(StableId, [f32; 3])> {
+        self.bodies.iter().filter_map(|(id, b)| Some((*id, b.character.as_ref()?.carried.as_vec3().to_array()))).collect()
+    }
+
+    /// Sets a character's carried velocity, or adds to it. False when the object is not one.
+    pub(crate) fn set_character_velocity(&mut self, id: StableId, velocity: [f32; 3], add: bool) -> bool {
+        let Some(walker) = self.bodies.get_mut(&id).and_then(|b| b.character.as_mut()) else { return false };
+        let velocity = CARRY_PLANE * DVec3::from(velocity.map(f64::from));
+        walker.carried = if add { walker.carried + velocity } else { velocity };
+        if walker.carried.y > 0.0 {
+            walker.grounded = false;
+        }
+        true
+    }
+
+    pub(crate) fn is_character(&self, id: StableId) -> bool {
+        self.bodies.get(&id).is_some_and(|b| b.character.is_some())
+    }
+
+    /// Characters standing on something.
     pub(crate) fn grounded(&self) -> Vec<StableId> {
-        Vec::new()
+        self.bodies.iter().filter(|(_, b)| b.character.as_ref().is_some_and(|w| w.grounded)).map(|(id, _)| *id).collect()
     }
 
     /// Moves a body to a world place at once (its X, Y and turn about Z; it keeps the new Z), stopping it.
     pub(crate) fn teleport(&mut self, id: StableId, world: DMat4) -> bool {
         let Some(body) = self.bodies.get_mut(&id) else { return false };
+        if let Some(walker) = body.character.as_mut() {
+            walker.carried = DVec3::ZERO;
+        }
         let (pose, _, depth) = pose_of(world);
         body.depth = depth;
+        body.before = None;
         let Some(rb) = self.world.bodies.get_mut(body.handle) else { return false };
         rb.set_position(pose, true);
         rb.set_next_kinematic_position(pose);
@@ -318,20 +528,20 @@ impl World {
     }
 
     /// The first collider a ray from `origin` along `direction` (unit length) hits within `max`,
-    /// leaving out `skip`'s own body and triggers: the object, the distance and the surface normal.
-    /// The ray goes along its X and Y on the plane, and the distance is still measured along
-    /// `direction`.
-    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: Option<StableId>) -> Option<(StableId, f64, DVec3)> {
-        let filter = self.filter(skip);
+    /// leaving out triggers and what `leave` names: the object, the distance and the surface
+    /// normal. The ray goes along its X and Y on the plane, and the distance is still measured
+    /// along `direction`.
+    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, leave: crate::Leave<'_>) -> Option<(StableId, f64, DVec3)> {
+        let keep = self.keeper(leave);
         let (planar, along) = planar(direction)?;
         let ray = rp::Ray::new(vector(origin), vector(planar));
-        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max * along), true, filter)?;
+        let (collider, hit) = self.world.cast_ray_and_get_normal(&ray, real(max * along), true, self.query_filter(leave, &keep))?;
         Some((*self.owners.get(&collider)?, wide(hit.time_of_impact) / along, from_vector(hit.normal)))
     }
 
     /// The first collider a shape hits when it moves from `origin` along `direction` (unit length)
-    /// up to `max`, turned only about Z as `rotation` turns its X, leaving out `skip`'s own body and
-    /// triggers: the object, the distance its centre went, where it touched (at the depth its
+    /// up to `max`, turned only about Z as `rotation` turns its X, leaving out triggers and what
+    /// `leave` names: the object, the distance its centre went, where it touched (at the depth its
     /// centre has then) and the collider's normal there. A ball is a circle here, a box its outline.
     pub(crate) fn shape_cast(
         &self,
@@ -340,15 +550,11 @@ impl World {
         rotation: DQuat,
         direction: DVec3,
         max: f64,
-        skip: Option<StableId>,
+        leave: crate::Leave<'_>,
     ) -> Option<(StableId, f64, DVec3, DVec3)> {
-        let filter = self.filter(skip);
+        let keep = self.keeper(leave);
         let (planar, along) = planar(direction)?;
-        let cast = match shape {
-            CastShape::Ball(r) => rp::SharedShape::ball(real(r)),
-            CastShape::Box(half) => rp::SharedShape::cuboid(real(half.x), real(half.y)),
-            CastShape::Capsule(half, r) => rp::SharedShape::capsule_y(real(half), real(r)),
-        };
+        let cast = shared_shape(shape);
         let pose = rp::Pose::new(vector(origin), real(turn_about_z(rotation)));
         let options = ShapeCastOptions {
             max_time_of_impact: real(max * along),
@@ -356,19 +562,68 @@ impl World {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let (collider, hit) = self.world.cast_shape(&pose, vector(planar), &*cast, options, filter)?;
+        let (collider, hit) = self.world.cast_shape(&pose, vector(planar), &*cast, options, self.query_filter(leave, &keep))?;
         let distance = wide(hit.time_of_impact) / along;
         let point = from_vector(hit.witness1).with_z(origin.z + direction.z * distance);
         let normal = from_vector(hit.normal1).normalize_or_zero();
         Some((*self.owners.get(&collider)?, distance, point, normal))
     }
 
-    /// What queries leave out: triggers, and `skip`'s own body.
-    fn filter(&self, skip: Option<StableId>) -> rp::QueryFilter<'static> {
-        let filter = rp::QueryFilter::default().exclude_sensors();
-        match skip.and_then(|id| self.bodies.get(&id)) {
+    /// The objects whose colliders a shape at `centre`, turned only about Z as `rotation` turns
+    /// its X, touches or holds at any Z, leaving out triggers and what `leave` names. A ball is a
+    /// circle here, a box its outline. An object with several colliders comes once.
+    pub(crate) fn overlap(&self, shape: CastShape, centre: DVec3, rotation: DQuat, leave: crate::Leave<'_>) -> Vec<StableId> {
+        let keep = self.keeper(leave);
+        let shape = shared_shape(shape);
+        let pose = rp::Pose::new(vector(centre), real(turn_about_z(rotation)));
+        let mut found: Vec<StableId> =
+            self.world.intersect_shape(pose, &*shape, self.query_filter(leave, &keep)).filter_map(|(c, _)| self.owners.get(&c).copied()).collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// Every collider a ray from `origin` along `direction` (unit length) meets within `max`,
+    /// going along its X and Y on the plane, leaving out triggers and what `leave` names: the
+    /// object, the distance along `direction` and the surface normal where it first meets each,
+    /// in no order.
+    pub(crate) fn raycast_all(&self, origin: DVec3, direction: DVec3, max: f64, leave: crate::Leave<'_>) -> Vec<(StableId, f64, DVec3)> {
+        let keep = self.keeper(leave);
+        let Some((planar, along)) = planar(direction) else { return Vec::new() };
+        let ray = rp::Ray::new(vector(origin), vector(planar));
+        self.world
+            .intersect_ray(ray, real(max * along), true, self.query_filter(leave, &keep))
+            .filter_map(|(c, _, hit)| Some((*self.owners.get(&c)?, wide(hit.time_of_impact) / along, from_vector(hit.normal))))
+            .collect()
+    }
+
+    /// Whether a query keeps a collider: on one of the layers `leave` looks on, and not one of the
+    /// objects it leaves out.
+    fn keeper<'a>(&'a self, leave: crate::Leave<'a>) -> impl Fn(rp::ColliderHandle, &rp::Collider) -> bool + 'a {
+        move |handle, collider| {
+            collider.collision_groups().memberships.bits() & leave.filter.layers != 0 && self.owners.get(&handle).is_none_or(|id| !leave.objects.contains(id))
+        }
+    }
+
+    /// What a query looks at: no triggers, not the body `leave` skips, and what `keep` keeps.
+    fn query_filter<'a>(&self, leave: crate::Leave<'_>, keep: &'a impl Fn(rp::ColliderHandle, &rp::Collider) -> bool) -> rp::QueryFilter<'a> {
+        let filter = rp::QueryFilter::default().exclude_sensors().predicate(keep);
+        match leave.filter.skip.and_then(|id| self.bodies.get(&id)) {
             Some(body) => filter.exclude_rigid_body(body.handle),
             None => filter,
+        }
+    }
+
+    /// Puts every collider, a Tile Map's too, in its object's layer, with the layers that layer meets.
+    fn sync_layers(&mut self, scene: &Scene) {
+        let table = self.layers;
+        for (handle, id) in &self.owners {
+            let want = layer_groups(&table, Layer::of(scene, *id));
+            if let Some(collider) = self.world.colliders.get_mut(*handle)
+                && collider.collision_groups() != want
+            {
+                collider.set_collision_groups(want);
+            }
         }
     }
 
@@ -378,19 +633,20 @@ impl World {
     }
 }
 
-/// Each row's runs of solid cells side by side, as (row, first column, last column).
-fn solid_runs(map: &TileMap, tiles: &TileSet) -> Vec<(i32, i32, i32)> {
-    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
-    for &[x, y, tile] in &map.cells {
-        if !tiles.is_solid(tile as u32) {
-            continue;
-        }
-        match runs.last_mut() {
-            Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
-            _ => runs.push((y, x, x)),
-        }
+/// The Rapier shape a query asks with, on the plane.
+fn shared_shape(shape: CastShape) -> rp::SharedShape {
+    match shape {
+        CastShape::Ball(r) => rp::SharedShape::ball(real(r)),
+        CastShape::Box(half) => rp::SharedShape::cuboid(real(half.x), real(half.y)),
+        CastShape::Capsule(half, r) => rp::SharedShape::capsule_y(real(half), real(r)),
     }
-    runs
+}
+
+/// The collision groups of a collider on `layer`: it is in that layer and meets the layers the
+/// table says it meets.
+fn layer_groups(table: &crate::LayerTable, layer: u8) -> rp::InteractionGroups {
+    let bit = 1u32.checked_shl(u32::from(layer)).unwrap_or(0);
+    rp::InteractionGroups::new(rp::Group::from_bits_retain(bit), rp::Group::from_bits_retain(table.meets_of(layer)), rp::InteractionTestMode::And)
 }
 
 /// A direction's way across the plane (unit length) and how far it goes on the plane for each
@@ -421,6 +677,7 @@ fn collider_for(shape: &Collider2d, scale: DVec3) -> rp::ColliderBuilder {
             rp::ColliderBuilder::convex_hull(&corners).unwrap_or_else(|| rectangle(w, h))
         }
     };
+    let builder = if shape.one_way { builder.active_hooks(rp::ActiveHooks::MODIFY_SOLVER_CONTACTS) } else { builder };
     builder
         .translation(vector(offset))
         .friction(real(f64::from(shape.friction)))
@@ -483,6 +740,9 @@ fn joint_data(settings: &Joint2d, world1: DMat4, world2: Option<DMat4>) -> rp::G
         }
     };
     drive(&mut data, settings);
+    // The two bodies pass through each other: touching where they are joined (planks side by
+    // side, a door in its frame), their contacts would fight the joint and shake them.
+    data.contacts_enabled = false;
     data
 }
 

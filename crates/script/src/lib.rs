@@ -122,6 +122,12 @@ pub enum AnimationAction {
     Trigger {
         name: String,
     },
+    /// Hold a morph target of the object's model at `weight`, or (`None`) give it back to its
+    /// animations and the file.
+    Morph {
+        name: String,
+        weight: Option<f32>,
+    },
 }
 
 /// What scripts read of the animated objects: each one's animation state, and its joints' places in
@@ -140,6 +146,39 @@ pub struct AnimatedView {
     pub names: Arc<[String]>,
     /// Each joint's place in the world: position, rotation (Euler degrees, X then Y then Z), scale.
     pub joints: Vec<[f32; 9]>,
+}
+
+/// A behaviour tree value as scripts read and set it: whole numbers and true or false read as
+/// numbers (true is 1), and a number set on them is rounded or tested against zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TreeValue {
+    Number(f64),
+    Vector([f32; 3]),
+    /// An object, or none.
+    Object(Option<StableId>),
+}
+
+/// What a script asks of an object's behaviour tree (`tree_*` host functions), done after the step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BehaviourRequest {
+    /// Set a tree value.
+    Set { name: String, value: TreeValue },
+    /// Finish the Run Function task the tree waits on, as succeeded or failed.
+    Finish { succeeded: bool },
+}
+
+/// What scripts read of the objects running behaviour trees: each one's tree values, as the last
+/// step left them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BehaviourView {
+    pub objects: HashMap<StableId, Vec<(String, TreeValue)>>,
+}
+
+impl BehaviourView {
+    /// The value `name` of the tree on `object`, when it has one.
+    pub fn value(&self, object: StableId, name: &str) -> Option<TreeValue> {
+        self.objects.get(&object)?.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    }
 }
 
 /// What a script asks of a Particle Emitter.
@@ -187,6 +226,17 @@ pub struct Input {
     pub over_interface: bool,
     /// The first connected gamepad, if any.
     pub pad: Option<Pad>,
+    /// How far the pointer moved over the game view since the last step, in the units of
+    /// `pointer` (+Y up); 0 while it is outside the view.
+    pub motion: [f32; 2],
+    /// Mouse wheel notches this step, +up (away from the player); 0 while the pointer is outside
+    /// the view.
+    pub wheel: f32,
+    /// How far the mouse itself moved since the last step, in about pixels (+Y up), unclamped and
+    /// also while the pointer is held: 0 while the pointer is outside the view and not locked.
+    pub motion_raw: [f32; 2],
+    /// The pointer is locked to the game: hidden and held, with only `motion_raw` moving.
+    pub pointer_locked: bool,
 }
 
 /// A gamepad: sticks and triggers (by [`PAD_AXES`]) and the buttons held (bit i: [`PAD_BUTTONS`][i]).
@@ -229,16 +279,26 @@ pub enum Request {
     Destroy(StableId),
     /// Push a physics body by an impulse (world space). `by` is the asking script's object.
     Push { by: StableId, object: StableId, impulse: [f32; 3] },
+    /// Lock the pointer to the game (hide and hold it) or free it.
+    PointerLock { by: StableId, on: bool },
     /// Set a physics body's velocity (world units per second).
     SetVelocity { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Set a character's walking velocity (world units per second).
     Walk { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Make a character on the ground jump with an upward speed.
     Jump { by: StableId, object: StableId, speed: f32 },
+    /// Set a character's carried velocity (jumps, falls, pushes), or add to it.
+    CharacterVelocity { by: StableId, object: StableId, velocity: [f32; 3], add: bool },
+    /// Send the object's Navigation Agent to a point (world space) along a path.
+    MoveTo { by: StableId, object: StableId, to: [f32; 3] },
+    /// Stop the object's Navigation Agent where it is.
+    StopMoving { by: StableId, object: StableId },
     /// Start, stop or burst the object's Particle Emitter.
     Particles { by: StableId, object: StableId, action: ParticleAction },
     /// Play, fade or stop a clip, or set a parameter, of the object's animation.
     Animation { by: StableId, object: StableId, action: AnimationAction },
+    /// Set a value of the object's behaviour tree, or finish the task it waits on.
+    Behaviour { by: StableId, object: StableId, request: BehaviourRequest },
     /// Change an element of the object's Interface (an empty `element`: the whole interface).
     Interface { by: StableId, object: StableId, element: String, change: InterfaceChange },
     /// Play the object's Audio Source.
@@ -256,7 +316,52 @@ pub enum Request {
     /// Set a field of a component (`pointLight`, `intensity`): a number takes `value[0]`, true/false
     /// whether it is not 0, a vector or colour its first parts from `value`.
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
+    /// Put an object on a layer, 0 to 31.
+    SetLayer { by: StableId, object: StableId, layer: u8 },
+    /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
+    /// component's field.
+    SetLighting { by: StableId, field: String, value: [f32; 3] },
 }
+
+/// Finds a path on the baked navigation from one world point to another: its corners, the first
+/// where it starts; `None` when there is no way.
+pub type PathFinder = Box<dyn Fn([f64; 3], [f64; 3]) -> Option<Vec<[f64; 3]>> + Send + Sync>;
+
+/// What navigation tells scripts as a step begins: each Navigation Agent's status (1 moving, 2
+/// arrived, 3 no path; idle agents are left out), and paths on the baked ground.
+#[derive(Default)]
+pub struct NavigationView {
+    pub status: HashMap<StableId, i32>,
+    pub paths: Option<PathFinder>,
+}
+
+/// A place on a Spline, in world space, and how long the whole spline is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplineSample {
+    pub position: [f64; 3],
+    /// Along the spline, unit length.
+    pub direction: [f32; 3],
+    /// Square to the direction, as near to world +Y as that allows.
+    pub up: [f32; 3],
+    pub length: f64,
+}
+
+/// Samples the Spline of an object at a distance along it in world units (round again on a closed
+/// one, held at the ends of an open one); `None` when the object has no Spline.
+pub type SplineSampler = Box<dyn Fn(StableId, f64) -> Option<SplineSample> + Send + Sync>;
+
+/// What the splines module tells scripts as a step begins: a way to sample the scene's Splines.
+/// Without the module (or with it turned off) there is none, and every object reads as having no
+/// Spline.
+#[derive(Default)]
+pub struct SplineView {
+    pub sample: Option<SplineSampler>,
+}
+
+/// The values of the scene's lighting scripts read and set (`lighting_get`, `lighting_set`), by
+/// their names: colours, numbers, true/false, and the sun's rotation in degrees.
+pub const LIGHTING_FIELDS: &[&str] =
+    &["skyColor", "horizonColor", "groundColor", "ambient", "fogDistance", "showSky", "sun", "sunColor", "sunIntensity", "sunRotation"];
 
 /// Named numbers the game keeps while it plays: the game's own, each player's (a player is an
 /// object with Player Control), the saved ones that last from one play to the next, and how the
@@ -338,6 +443,57 @@ pub fn data_key(path: &str) -> String {
     let path = path.replace('\\', "/");
     path.trim_start_matches("./").to_owned()
 }
+
+/// The game's text in its languages (`text_get`) and the language it plays in now, which scripts
+/// read and change (`language_get`, `language_set`); shared by every script of a play session.
+#[derive(Debug, Default)]
+pub struct GameText {
+    texts: bayleaf_scene::text::GameTexts,
+    language: std::sync::Mutex<String>,
+    /// A script changed the language since the engine last asked ([`GameText::take_changed`]).
+    changed: std::sync::atomic::AtomicBool,
+}
+
+impl GameText {
+    /// The texts of every table, in `language` to start with.
+    pub fn new(texts: bayleaf_scene::text::GameTexts, language: String) -> Self {
+        Self { texts, language: std::sync::Mutex::new(language), changed: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    pub fn texts(&self) -> &bayleaf_scene::text::GameTexts {
+        &self.texts
+    }
+
+    /// The language the game plays in now.
+    pub fn language(&self) -> String {
+        self.language.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Plays in `code` from now on, written as the project writes it; false (and no change) when
+    /// the project does not offer it.
+    pub fn set_language(&self, code: &str) -> bool {
+        let Some(offered) = self.texts.offered(code) else { return false };
+        let mut language = self.language.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *language != offered {
+            offered.clone_into(&mut language);
+            self.changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Whether the language changed since the last call.
+    pub fn take_changed(&self) -> bool {
+        self.changed.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `key`'s text in the language now (else the default language's, else the key).
+    pub fn text(&self, key: &str) -> String {
+        self.texts.text(key, &self.language())
+    }
+}
+
+/// The game's text, shared by every script of a play session.
+pub type SharedText = Arc<GameText>;
 
 /// The state shared by every script of a play session.
 pub type SharedState = Arc<std::sync::Mutex<GameState>>;
@@ -515,23 +671,25 @@ struct Layout {
     players: Vec<StableId>,
     script_names: Vec<Vec<String>>,
     shapes: Vec<Option<ShapeSpec>>,
+    /// Each object's layer.
+    layers: Vec<u8>,
 }
 
 impl Layout {
     /// The layout `kept` holds while the scene's structure is the same, else a new one (kept too).
-    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, tile_sets: &TileSets) -> Arc<Layout> {
+    fn current(scene: &Scene, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> Arc<Layout> {
         match kept {
             Some(layout) if layout.structure == scene.structure() && layout.ids.len() == scene.object_count() => Arc::clone(layout),
             _ => {
                 let ids: Vec<StableId> = scene.world_matrices().into_iter().map(|(id, _)| id).collect();
-                let layout = Arc::new(Layout::of(scene, ids, tile_sets));
+                let layout = Arc::new(Layout::of(scene, ids, files));
                 *kept = Some(Arc::clone(&layout));
                 layout
             }
         }
     }
 
-    fn of(scene: &Scene, ids: Vec<StableId>, tile_sets: &TileSets) -> Self {
+    fn of(scene: &Scene, ids: Vec<StableId>, files: &ShapeFiles) -> Self {
         let names: Vec<Arc<str>> = ids.iter().map(|id| Arc::from(scene.name(*id).unwrap_or_default())).collect();
         let mut by_name = bayleaf_core::hash::IdMap::with_capacity_and_hasher(names.len(), Default::default());
         for (i, name) in names.iter().enumerate() {
@@ -556,7 +714,8 @@ impl Layout {
                         .unwrap_or_default()
                 })
                 .collect(),
-            shapes: ids.iter().map(|id| shape_spec(scene, *id, tile_sets)).collect(),
+            shapes: ids.iter().map(|id| shape_spec(scene, *id, files)).collect(),
+            layers: ids.iter().map(|id| bayleaf_scene::components::Layer::of(scene, *id)).collect(),
             ids,
         }
     }
@@ -581,14 +740,20 @@ struct WorldView {
     scripts: HashMap<StableId, Vec<ScriptValues>>,
     /// What changes only with the scene's structure.
     layout: Option<Arc<Layout>>,
+    /// The project's layer names, by number (empty for a layer without one).
+    layer_names: Arc<[String]>,
+    /// The scene's lighting as the step began, by the names in [`LIGHTING_FIELDS`].
+    lighting: Arc<serde_json::Value>,
+    /// The gravity physics uses, in world units per second squared; zeros when no physics world runs.
+    gravity: [f32; 3],
 }
 
 impl WorldView {
     /// `scripts` is `Some` when scripts read or set component fields: then their values come along.
     /// `kept` is the layout of an earlier step, used again while the scene's structure is the same,
     /// and replaced when it is not.
-    fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>, tile_sets: &TileSets) -> Self {
-        let layout = Layout::current(scene, kept, tile_sets);
+    fn of(scene: &Scene, scripts: Option<HashMap<StableId, Vec<ScriptValues>>>, kept: &mut Option<Arc<Layout>>, files: &ShapeFiles) -> Self {
+        let layout = Layout::current(scene, kept, files);
         let mut view = Self {
             transforms: vec![[0.0; 9]; layout.ids.len()],
             positions: vec![[0.0; 3]; layout.ids.len()],
@@ -646,65 +811,83 @@ impl WorldView {
         self.layout().and_then(|l| l.by_name.get(name)).map_or(0, |i| *i as i32 + 1)
     }
 
-    /// The nearest shape a ray hits within `max`, other than `skip`: its index and the distance.
+    /// The nearest collider a ray hits within `max`, other than `skip`: its index and the distance.
+    /// Rays meet colliders only (a character's capsule, a collider's shape, a Tile Map's solid
+    /// tiles), not a mesh or sprite without one, as physics does.
     fn raycast(&self, origin: DVec3, direction: DVec3, max: f64, skip: StableId) -> Option<(usize, f64)> {
-        let layout = self.layout()?;
-        let mut best: Option<(usize, f64)> = None;
-        let worlds = self.worlds();
-        for (index, spec) in layout.shapes.iter().enumerate() {
-            let (Some(spec), Some(world)) = (spec, worlds.get(index)) else { continue };
-            if layout.ids[index] == skip {
-                continue;
-            }
-            let (pose, shape) = spec.placed(*world);
-            if pose.determinant().abs() < 1e-12 {
-                continue;
-            }
-            // In the shape's own space; the ray's parameter stays the world distance.
-            let inverse = pose.inverse();
-            let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
-            if let Some(t) = shape.hit(o, d).filter(|t| *t <= max)
-                && best.is_none_or(|(_, b)| t < b)
-            {
-                best = Some((index, t));
-            }
-        }
-        best
+        self.hits(origin, direction, 0.0, max, skip, u32::MAX).first().map(|(index, t, _)| (*index, *t))
     }
 
-    /// The nearest shape a ball of `radius` hits when it moves from `origin` along `direction`
+    /// The nearest collider a ball of `radius` hits when it moves from `origin` along `direction`
     /// (unit length) up to `max`, other than `skip`: its index, the distance the ball's centre went
     /// and where it touched. A ball that starts touching a shape hits it at 0. 2D shapes, endless
     /// along Z, meet it as a circle. A ball of radius 0 is a ray.
     fn sweep(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId) -> Option<(usize, f64, DVec3)> {
-        if radius <= 0.0 {
-            return self.raycast(origin, direction, max, skip).map(|(index, t)| (index, t, origin + direction * t));
-        }
-        let layout = self.layout()?;
+        self.hits(origin, direction, radius.max(0.0), max, skip, u32::MAX).first().copied()
+    }
+
+    /// Each collider's shape (a character's capsule, a collider's, a Tile Map's solid tiles) in a
+    /// pose that only moves and turns, other than `skip`'s: its index, the pose's inverse, the pose
+    /// and the shape.
+    /// Only objects on the layers `layers` has bits for count.
+    fn colliders(&self, skip: StableId, layers: u32) -> impl Iterator<Item = (usize, DMat4, DMat4, RayShape)> + '_ {
+        let layout = self.layout();
         let worlds = self.worlds();
-        let placed = |index: usize| {
-            let (spec, world) = (layout.shapes.get(index)?.as_ref()?, worlds.get(index)?);
-            let (pose, shape) = spec.rigid(*world);
-            // A rigid pose keeps lengths, so the ball stays round and the distance stays the world's.
-            (pose.determinant().abs() >= 1e-12).then(|| (pose.inverse(), pose, shape))
-        };
-        let mut best: Option<(usize, f64)> = None;
-        for (index, id) in layout.ids.iter().enumerate() {
-            if *id == skip {
-                continue;
-            }
-            let Some((inverse, _, shape)) = placed(index) else { continue };
-            let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
-            if let Some(t) = shape.swept_hit(o, d, radius).filter(|t| *t <= max)
-                && best.is_none_or(|(_, b)| t < b)
-            {
-                best = Some((index, t));
-            }
-        }
-        let (index, t) = best?;
-        let (inverse, pose, shape) = placed(index)?;
-        let centre = inverse.transform_point3(origin + direction * t);
-        Some((index, t, pose.transform_point3(shape.closest(centre))))
+        layout.into_iter().flat_map(move |layout| {
+            layout.shapes.iter().enumerate().filter_map(move |(index, spec)| {
+                let spec = spec.as_ref()?;
+                let on = layout.layers.get(index).and_then(|l| 1u32.checked_shl(u32::from(*l))).unwrap_or(0);
+                if layout.ids.get(index) == Some(&skip) || on & layers == 0 {
+                    return None;
+                }
+                let (pose, shape) = spec.placed(*worlds.get(index)?);
+                (pose.determinant().abs() >= 1e-12).then(|| (index, pose.inverse(), pose, shape))
+            })
+        })
+    }
+
+    /// The colliders (not triggers) that `area` touches or holds,
+    /// other than `skip`'s, on the layers `layers` has bits for: their indices, in hierarchy order.
+    fn overlap(&self, area: &Area, skip: StableId, layers: u32) -> Vec<usize> {
+        self.colliders(skip, layers)
+            .filter(|(_, inverse, _, shape)| {
+                let area = area.moved(*inverse);
+                match shape {
+                    RayShape::Pieces(pieces) => pieces.iter().any(|piece| area.meets(piece)),
+                    shape => area.meets(shape),
+                }
+            })
+            .map(|(index, ..)| index)
+            .collect()
+    }
+
+    /// Every collider (not a trigger) a ray, or a ball of `radius`
+    /// along it, meets within `max`, other than `skip`'s: its index, the distance and where it
+    /// first touched, nearest first. Only colliders on the layers `layers` has bits for count.
+    fn hits(&self, origin: DVec3, direction: DVec3, radius: f64, max: f64, skip: StableId, layers: u32) -> Vec<(usize, f64, DVec3)> {
+        let mut hits: Vec<(usize, f64, DVec3)> = self
+            .colliders(skip, layers)
+            .filter_map(|(index, inverse, pose, shape)| {
+                let (o, d) = (inverse.transform_point3(origin), inverse.transform_vector3(direction));
+                let t = if radius > 0.0 { shape.swept_hit(o, d, radius) } else { shape.hit(o, d) }.filter(|t| *t <= max)?;
+                let point = if radius > 0.0 { pose.transform_point3(shape.closest(o + d * t)) } else { origin + direction * t };
+                Some((index, t, point))
+            })
+            .collect();
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        hits
+    }
+
+    /// The layer of the object at `index`.
+    fn layer(&self, index: usize) -> u8 {
+        self.layout().and_then(|l| l.layers.get(index)).copied().unwrap_or(0)
+    }
+
+    /// The number of the layer named `name` (letter case aside).
+    fn layer_named(&self, name: &str) -> Option<u8> {
+        let name = name.trim();
+        let found = self.layer_names.iter().position(|n| !n.is_empty() && n.eq_ignore_ascii_case(name))?;
+        u8::try_from(found).ok()
     }
 
     /// The handles of the objects that are `kind` (a component or a script, see `kind_key`), in
@@ -873,19 +1056,30 @@ struct HostState<L> {
     seeds: HashMap<String, DeclaredProperty>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    /// Characters' carried velocities, for `character_velocity`.
+    carried: Arc<Velocities>,
+    /// Agents' statuses and paths, for `nav_status` and `nav_path`.
+    navigation: Arc<NavigationView>,
+    /// The scene's Splines in world space, for `spline_sample`.
+    splines: Arc<SplineView>,
     animation: Arc<AnimationView>,
+    behaviour: Arc<BehaviourView>,
     /// Interface elements as they show, for `ui_value` and `ui_text`.
     interface: Arc<InterfaceValues>,
     input_maps: actions::SharedInput,
     state: SharedState,
     /// The project's data files as play read them when it started.
     data: SharedData,
+    /// The game's text and the language it plays in, for `text_get` and `language_*`.
+    text: SharedText,
     transform: [f32; 9],
     transform_changed: bool,
     properties: Properties,
     time: f64,
     input: Arc<Input>,
     logs: Vec<String>,
+    /// The calls that did nothing this script was already told about, once each.
+    told: HashSet<String>,
     /// Set by a host function that detected a guest error, so the trap message says why.
     fault: Option<String>,
     /// This object's value of a native script, when the module is one built into the game.
@@ -1166,17 +1360,23 @@ impl<L> HostState<L> {
             seeds: HashMap::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            carried: Arc::new(Velocities::new()),
+            navigation: Arc::default(),
+            splines: Arc::default(),
             animation: Arc::new(AnimationView::default()),
+            behaviour: Arc::new(BehaviourView::default()),
             interface: Arc::new(InterfaceValues::new()),
             input_maps: actions::SharedInput::default(),
             state: SharedState::default(),
             data: SharedData::default(),
+            text: crate::SharedText::default(),
             transform,
             transform_changed: false,
             properties,
             time,
             input: Arc::clone(input),
             logs: Vec::new(),
+            told: HashSet::new(),
             fault: None,
             native: None,
             limits,
@@ -1352,8 +1552,11 @@ enum RayShape {
     Stadium(DVec3, f64, f64),
     /// A 2D polygon's outline.
     Polygon(Outline),
-    /// Several boxes: a Tile Map's solid tiles.
-    Boxes(Arc<[(DVec3, DVec3)]>),
+    /// Several shapes: a Tile Map's solid tiles.
+    Pieces(Arc<[RayShape]>),
+    /// A model's shape, at the scale given. Rays meet its triangles (or its convex shape); swept
+    /// balls and areas meet the box around it.
+    Model(Arc<bayleaf_assets::collision::ColliderMesh>, DVec3),
 }
 
 /// The smallest `t >= 0` where the ray `o + t d` is inside the box from `lo` to `hi`.
@@ -1406,7 +1609,7 @@ impl RayShape {
     fn hit(&self, o: DVec3, d: DVec3) -> Option<f64> {
         match *self {
             RayShape::Box(lo, hi) => box_hit(o, d, lo, hi),
-            RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| box_hit(o, d, *lo, *hi)).reduce(f64::min),
+            RayShape::Pieces(ref pieces) => pieces.iter().filter_map(|piece| piece.hit(o, d)).reduce(f64::min),
             RayShape::Disc(center, r) => disc_hit(o, d, center, r),
             RayShape::Stadium(center, half, r) => {
                 let ends = [disc_hit(o, d, center + DVec3::Y * half, r), disc_hit(o, d, center - DVec3::Y * half, r)];
@@ -1414,6 +1617,13 @@ impl RayShape {
                 ends.into_iter().chain([side]).flatten().reduce(f64::min)
             }
             RayShape::Polygon(ref corners) => polygon_hit(o, d, corners),
+            RayShape::Model(ref model, scale) => {
+                // In the model's own space the ray's parameter stays the same.
+                if scale.min_element() < 1e-12 {
+                    return None;
+                }
+                model.ray((o / scale).to_array(), (d / scale).to_array())
+            }
             RayShape::Sphere(r) => sphere_hit(o, d, DVec3::ZERO, r),
             RayShape::Capsule(half, r) => {
                 // The side (an upright cylinder between the ends), then the two end spheres.
@@ -1445,7 +1655,11 @@ impl RayShape {
     fn swept_hit(&self, o: DVec3, d: DVec3, r: f64) -> Option<f64> {
         match *self {
             RayShape::Box(lo, hi) => rounded_box_hit(o, d, lo, hi, r),
-            RayShape::Boxes(ref boxes) => boxes.iter().filter_map(|(lo, hi)| rounded_box_hit(o, d, *lo, *hi, r)).reduce(f64::min),
+            RayShape::Pieces(ref pieces) => pieces.iter().filter_map(|piece| piece.swept_hit(o, d, r)).reduce(f64::min),
+            RayShape::Model(ref model, scale) => {
+                let (lo, hi) = model_box(model, scale);
+                rounded_box_hit(o, d, lo, hi, r)
+            }
             RayShape::Sphere(s) => sphere_hit(o, d, DVec3::ZERO, s + r),
             RayShape::Capsule(half, s) => RayShape::Capsule(half, s + r).hit(o, d),
             RayShape::Disc(center, s) => disc_hit(o, d, center, s + r),
@@ -1481,8 +1695,12 @@ impl RayShape {
         }
         match *self {
             RayShape::Box(lo, hi) => p.clamp(lo, hi),
-            RayShape::Boxes(ref boxes) => {
-                boxes.iter().map(|(lo, hi)| p.clamp(*lo, *hi)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
+            RayShape::Model(ref model, scale) => {
+                let (lo, hi) = model_box(model, scale);
+                p.clamp(lo, hi)
+            }
+            RayShape::Pieces(ref pieces) => {
+                pieces.iter().map(|piece| piece.closest(p)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
             }
             RayShape::Sphere(r) => toward(DVec3::ZERO, p, r),
             RayShape::Capsule(half, r) => toward(DVec3::new(0.0, p.y.clamp(-half, half), 0.0), p, r),
@@ -1507,6 +1725,68 @@ impl RayShape {
             }
         }
     }
+}
+
+/// An area scripts ask about: a ball, a box or an upright capsule, where it stands.
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    kind: AreaKind,
+    /// Where its centre is and how it is turned (only moves and turns).
+    pose: DMat4,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AreaKind {
+    Ball(f64),
+    /// Half its size.
+    Box(DVec3),
+    /// Half its straight part's height, and its radius.
+    Capsule(f64, f64),
+}
+
+impl Area {
+    /// The same area in the space `to` takes it into (a pose that only moves and turns).
+    fn moved(&self, to: DMat4) -> Area {
+        Area { kind: self.kind, pose: to * self.pose }
+    }
+
+    /// The point of the area nearest to `p`: `p` itself when it is inside.
+    fn closest(&self, p: DVec3) -> DVec3 {
+        let local = self.pose.inverse().transform_point3(p);
+        let near = match self.kind {
+            AreaKind::Ball(r) => RayShape::Sphere(r).closest(local),
+            AreaKind::Box(half) => local.clamp(-half, half),
+            AreaKind::Capsule(half, r) => RayShape::Capsule(half, r).closest(local),
+        };
+        self.pose.transform_point3(near)
+    }
+
+    /// True when the area and a convex shape (in the same space) touch or overlap. Steps back and
+    /// forth between the nearest points of each, which closes in on a point of both when they
+    /// meet, and stops still apart when they do not.
+    fn meets(&self, shape: &RayShape) -> bool {
+        const NEAR: f64 = 1e-4;
+        let mut p = self.pose.transform_point3(DVec3::ZERO);
+        for _ in 0..128 {
+            let on_shape = shape.closest(p);
+            let on_area = self.closest(on_shape);
+            let gap = on_shape.distance(on_area);
+            if gap <= NEAR {
+                return true;
+            }
+            if on_area.distance(p) < 1e-9 {
+                return false;
+            }
+            p = on_area;
+        }
+        false
+    }
+}
+
+/// The box around a model's shape at `scale`.
+fn model_box(model: &bayleaf_assets::collision::ColliderMesh, scale: DVec3) -> (DVec3, DVec3) {
+    let (lo, hi) = (DVec3::from(model.min.map(f64::from)) * scale, DVec3::from(model.max.map(f64::from)) * scale);
+    (lo.min(hi), lo.max(hi))
 }
 
 /// The nearer of two hits.
@@ -1577,8 +1857,8 @@ fn sphere_hit(o: DVec3, d: DVec3, center: DVec3, r: f64) -> Option<f64> {
 }
 
 /// What a ray hits on an object apart from where it is (that comes from its world matrix each step):
-/// a character's capsule or a collider's shape (triggers are left out, as physics leaves them
-/// out), else its mesh shape or sprite.
+/// a character's capsule or a collider's shape. Triggers are left out, as physics leaves them out,
+/// and so are meshes and sprites without a collider.
 #[derive(Clone)]
 enum ShapeSpec {
     /// A character's capsule: its height and radius, unscaled.
@@ -1588,75 +1868,61 @@ enum ShapeSpec {
     /// A 2D collider's shape, size and offset (X and Y), and a polygon's outline before its scale
     /// and offset.
     Collider2d(bayleaf_scene::components::ColliderShape2d, DVec3, DVec3, Outline),
-    /// A mesh's or sprite's box: its half size, in the object's own (scaled) space.
-    Half(DVec3),
-    /// A Tile Map's solid tiles, as boxes (each a row's run of them) in the object's own (scaled)
-    /// space, endless along Z as 2D bodies are.
-    Tiles(Arc<[(DVec3, DVec3)]>),
+    /// A Mesh or Convex collider's model shape and offset, scaled by the object's world scale.
+    Model(Arc<bayleaf_assets::collision::ColliderMesh>, DVec3),
+    /// A Tile Map's solid tiles in the object's own space, endless along Z as 2D bodies are: on a
+    /// square grid boxes (each a row's run of them), on the others each cell's outline.
+    Tiles(Arc<[bayleaf_scene::tile_grid::SolidPiece]>),
 }
 
 /// Tile sets by the path Tile Maps give them ([`ScriptHost::set_tile_sets`]).
 pub type TileSets = HashMap<String, Arc<bayleaf_scene::tiles::TileSet>>;
 
-/// A Tile Map's solid tiles as boxes, a row's run of neighbours in one, in the map's own space;
-/// `None` when it has none (or its tile set is not known).
-fn solid_tiles(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
-    let map = scene.get::<bayleaf_scene::components::TileMap>(id)?;
-    let tiles = tile_sets.get(&map.tile_set)?;
-    let (w, h) = (f64::from(map.cell_size[0]), f64::from(map.cell_size[1]));
-    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
-    for &[x, y, tile] in &map.cells {
-        if u32::try_from(tile).is_ok_and(|t| tiles.is_solid(t)) {
-            match runs.last_mut() {
-                Some((row, _, last)) if *row == y && *last + 1 == x => *last = x,
-                _ => runs.push((y, x, x)),
-            }
-        }
-    }
-    let boxes: Vec<(DVec3, DVec3)> = runs
-        .into_iter()
-        .map(|(y, from, to)| {
-            let lo = DVec3::new(f64::from(from) * w, f64::from(y) * h, 0.0);
-            let hi = DVec3::new(f64::from(to + 1) * w, f64::from(y + 1) * h, 0.0);
-            (lo.min(hi).with_z(f64::NEG_INFINITY), lo.max(hi).with_z(f64::INFINITY))
-        })
-        .collect();
-    (!boxes.is_empty()).then(|| ShapeSpec::Tiles(boxes.into()))
+pub use bayleaf_assets::collision::ColliderModels;
+
+/// What colliders' shapes are read from besides the scene: Tile Maps' tile sets and the models
+/// Mesh and Convex Colliders take their shapes from.
+#[derive(Clone, Default)]
+struct ShapeFiles {
+    tile_sets: TileSets,
+    models: ColliderModels,
 }
 
-fn shape_spec(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
-    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, Mesh, Shape, Sprite, convex_outline};
+/// A Tile Map's solid tiles on its layers that collide, in the map's own space; `None` when it has
+/// none (or its tile set is not known).
+fn solid_tiles(scene: &Scene, id: StableId, tile_sets: &TileSets) -> Option<ShapeSpec> {
+    let map = scene.get::<bayleaf_scene::components::TileMap>(id)?;
+    let pieces = bayleaf_scene::tile_grid::solid_pieces(map, tile_sets.get(&map.tile_set)?);
+    (!pieces.is_empty()).then(|| ShapeSpec::Tiles(pieces.into()))
+}
+
+fn shape_spec(scene: &Scene, id: StableId, files: &ShapeFiles) -> Option<ShapeSpec> {
+    use bayleaf_scene::components::{CharacterBody, Collider, Collider2d, ColliderShape, Mesh, convex_outline};
     if let Some(c) = scene.get::<CharacterBody>(id) {
         return Some(ShapeSpec::Character(f64::from(c.height), f64::from(c.radius)));
     }
     if let Some(c) = scene.get::<Collider>(id) {
-        return (!c.trigger).then(|| ShapeSpec::Collider(c.shape, DVec3::from(c.size.map(f64::from)), DVec3::from(c.offset.map(f64::from))));
+        let offset = DVec3::from(c.offset.map(f64::from));
+        // A model collider whose model is missing is a box of its size, as physics makes it.
+        let model = c.model_key(scene.get::<Mesh>(id)).and_then(|key| files.models.get(&key));
+        return (!c.trigger).then(|| match model {
+            Some(model) => ShapeSpec::Model(Arc::clone(model), offset),
+            None if c.shape.from_model() => ShapeSpec::Collider(ColliderShape::Box, DVec3::from(c.size.map(f64::from)), offset),
+            None => ShapeSpec::Collider(c.shape, DVec3::from(c.extent().map(f64::from)), offset),
+        });
     }
     if let Some(c) = scene.get::<Collider2d>(id) {
         let outline: Outline = convex_outline(&c.points).unwrap_or_default().into();
         let flat = |v: [f32; 2]| DVec3::new(f64::from(v[0]), f64::from(v[1]), 0.0);
         return (!c.trigger).then(|| ShapeSpec::Collider2d(c.shape, flat(c.size), flat(c.offset), outline));
     }
-    if scene.get::<bayleaf_scene::components::TileMap>(id).is_some() {
-        return solid_tiles(scene, id, tile_sets);
-    }
-    let half = if let Some(mesh) = scene.get::<Mesh>(id) {
-        // A mesh with a model counts as its shape's unit box; models do not keep their exact size here.
-        match mesh.shape {
-            Shape::Plane => DVec3::new(0.5, 0.001, 0.5),
-            Shape::Quad => DVec3::new(0.5, 0.5, 0.001),
-            Shape::Cube | Shape::Sphere => DVec3::splat(0.5),
-        }
-    } else {
-        let sprite = scene.get::<Sprite>(id)?;
-        DVec3::new(f64::from(sprite.size[0]) * 0.5, f64::from(sprite.size[1]) * 0.5, 0.001)
-    };
-    Some(ShapeSpec::Half(half))
+    scene.get::<bayleaf_scene::components::TileMap>(id).is_some().then(|| solid_tiles(scene, id, &files.tile_sets)).flatten()
 }
 
 impl ShapeSpec {
-    /// The shape where the object's world matrix puts it, and the pose it is in. Colliders are sized
-    /// as physics sizes them: by the object's world scale, without skewing.
+    /// The shape where the object's world matrix puts it, in a pose that only moves and turns (so a
+    /// ball keeps its shape against it and distances stay the world's). Colliders are sized as
+    /// physics sizes them: by the object's world scale, without skewing.
     fn placed(&self, world: DMat4) -> (DMat4, RayShape) {
         use bayleaf_scene::components::ColliderShape;
         let unscaled = || {
@@ -1669,7 +1935,7 @@ impl ShapeSpec {
                 let (pose, scale) = unscaled();
                 let (size, pose) = (size * scale, pose * DMat4::from_translation(offset * scale));
                 match shape {
-                    ColliderShape::Box => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
+                    ColliderShape::Box | ColliderShape::Mesh | ColliderShape::Convex | ColliderShape::Plane => (pose, RayShape::Box(-size * 0.5, size * 0.5)),
                     ColliderShape::Sphere => (pose, RayShape::Sphere(size.max_element() * 0.5)),
                     ColliderShape::Capsule => {
                         let r = size.x.max(size.z) * 0.5;
@@ -1696,27 +1962,25 @@ impl ShapeSpec {
                 };
                 (pose, shape)
             }
-            ShapeSpec::Half(half) => (world, RayShape::Box(-half, half)),
-            ShapeSpec::Tiles(ref boxes) => (world, RayShape::Boxes(Arc::clone(boxes))),
-        }
-    }
-
-    /// As [`placed`](Self::placed), in a pose that only moves and turns: a mesh's or sprite's box
-    /// takes the object's world scale into its size, so a ball keeps its shape against it.
-    fn rigid(&self, world: DMat4) -> (DMat4, RayShape) {
-        match *self {
-            ShapeSpec::Half(half) => {
-                let (scale, rotation, translation) = world.to_scale_rotation_translation();
-                let half = half * scale.abs();
-                (DMat4::from_rotation_translation(rotation, translation), RayShape::Box(-half, half))
+            ShapeSpec::Model(ref model, offset) => {
+                let (pose, scale) = unscaled();
+                (pose * DMat4::from_translation(offset * scale), RayShape::Model(Arc::clone(model), scale))
             }
-            ShapeSpec::Tiles(ref boxes) => {
-                let (scale, rotation, translation) = world.to_scale_rotation_translation();
-                let scale = scale.with_z(1.0);
-                let scaled: Arc<[(DVec3, DVec3)]> = boxes.iter().map(|(lo, hi)| ((*lo * scale).min(*hi * scale), (*lo * scale).max(*hi * scale))).collect();
-                (DMat4::from_rotation_translation(rotation, translation), RayShape::Boxes(scaled))
+            ShapeSpec::Tiles(ref pieces) => {
+                use bayleaf_scene::tile_grid::SolidPiece;
+                let (pose, scale) = unscaled();
+                let scaled: Arc<[RayShape]> = pieces
+                    .iter()
+                    .map(|piece| match piece {
+                        SolidPiece::Box(lo, hi) => {
+                            let (lo, hi) = (DVec3::new(lo[0] * scale.x, lo[1] * scale.y, 0.0), DVec3::new(hi[0] * scale.x, hi[1] * scale.y, 0.0));
+                            RayShape::Box(lo.min(hi).with_z(f64::NEG_INFINITY), lo.max(hi).with_z(f64::INFINITY))
+                        }
+                        SolidPiece::Outline(corners) => RayShape::Polygon(corners.iter().map(|c| [c[0] * scale.x, c[1] * scale.y]).collect()),
+                    })
+                    .collect();
+                (pose, RayShape::Pieces(scaled))
             }
-            _ => self.placed(world),
         }
     }
 }

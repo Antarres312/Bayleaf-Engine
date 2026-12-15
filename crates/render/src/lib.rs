@@ -7,24 +7,33 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod bake;
+pub mod clusters;
+pub mod decal;
 mod extract;
 mod gpu;
 mod headless;
+pub mod image_stream;
 pub mod material;
+pub mod merge;
+pub mod particle_system;
 pub mod path;
 mod post;
+pub mod sky_light;
+pub mod splat;
 mod timing;
 pub use post::PostSettings;
 mod mesh;
 
 pub use bayleaf_assets as assets;
 pub use extract::{
-    AssetSource, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, Light2dItem, LightItem, LightKind, MAX_LIGHTS, MAX_LIGHTS_2D,
-    NoAssets, Ray, ShadowSettings, Skin, Sky, SpriteOrder, Viewport, WHOLE_IMAGE, bounds, camera_object, extract, extract_with, followed_worlds, game_camera,
-    joint_matrix, material_preview, nearest_hit, object_bounds, object_camera, pick, post_settings, scene_camera, skeleton_lines, skin_for,
+    AssetSource, BakedLightItem, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, Light2dItem, LightItem, LightKind, Look,
+    MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D, NoAssets, Ray, ShadowSettings, Skin, Sky, SkyImage, SpriteOrder, Viewport, WHOLE_IMAGE, at_detail, bounds,
+    camera_object, extract, extract_with, followed_worlds, game_camera, joint_matrix, material_preview, nearest_hit, object_bounds, object_camera, pick,
+    post_settings, push_parts, scene_camera, skeleton_lines, skin_for,
 };
 pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer, SAMPLE_COUNTS, supported_samples, usable_samples};
-pub use headless::{HeadlessGpu, Image};
+pub use headless::{HeadlessGpu, Image, native_backends};
 pub use material::{CompiledMaterial, MaterialLibrary};
 pub use wgpu;
 

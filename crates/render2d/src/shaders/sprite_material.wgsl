@@ -1,0 +1,56 @@
+// A sprite with a material graph: the graph's `surface` works out each pixel from what the sprite
+// gives it (its colour times its image as the object's colour, its place, its texture coordinates
+// across it), and the 2D path lights it as it lights other sprites: a sprite in the world takes the
+// light of the scene's 2D lights once it has a Light 2D; an overlay keeps its own colours. Emission
+// adds light that no 2D light gives; Custom Lighting Output shows its colour as it is. The graph's
+// images are in slots 0 to 3; the sprite's own image in slot 4.
+
+@group(2) @binding(0) var t0: texture_2d<f32>;
+@group(2) @binding(1) var t1: texture_2d<f32>;
+@group(2) @binding(2) var t2: texture_2d<f32>;
+@group(2) @binding(3) var t3: texture_2d<f32>;
+@group(2) @binding(4) var material_sampler: sampler;
+@group(2) @binding(5) var image: texture_2d<f32>;
+
+// @material
+
+// @surface
+
+fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    let texel = textureSampleGrad(image, material_sampler, inside_frame(in, image_uv(in), textureDimensions(image, 0)), dx, dy);
+    let view = normalize(globals.camera_pos.xyz - in.world_pos);
+    // A sprite is flat: it faces the camera's side of the XY plane.
+    let normal = vec3<f32>(0.0, 0.0, select(-1.0, 1.0, view.z >= 0.0));
+    let clip = globals.view_proj * vec4<f32>(in.world_pos, 1.0);
+    let screen = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    let none = vec3<f32>(0.0);
+    let s = surface(SurfaceIn(in.world_pos, normal, view, in.color * texel, vec4<f32>(0.0, 1.0, 0.0, 1.0), globals.camera_pos.w, in.across, in.across, vec4<f32>(0.0), vec4<f32>(0.0), normal, none, 1.0, none, screen));
+    var color = max(s.base, vec3<f32>(0.0));
+    if (CUSTOM_LIGHTING) {
+        color = max(s.emissive, vec3<f32>(0.0));
+    } else {
+        if (lit && globals.ambient2d.w > 0.5) {
+            color = color * light_2d(in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
+        }
+        color = color + max(s.emissive, vec3<f32>(0.0));
+    }
+    if (globals.fog.w > 0.0) {
+        let hidden = 1.0 - exp(-globals.fog.w * distance(globals.camera_pos.xyz, in.world_pos));
+        color = mix(color, globals.fog.rgb, hidden);
+    }
+    return vec4<f32>(color, clamp(s.alpha, 0.0, 1.0));
+}
+
+// Overlays: their own colours.
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return material_shade(in, false);
+}
+
+// Sprites in the world: lit by 2D lights where the scene has them.
+@fragment
+fn fs_lit(in: VertexOut) -> @location(0) vec4<f32> {
+    return material_shade(in, true);
+}

@@ -1,7 +1,8 @@
 //! Bringing files into a project: `asset.import` copies models, images and sounds from outside
 //! (a drop from the system, or an agent) into a folder of the project, checking first that each
 //! can be read, so nothing half-imported stays behind. Models and images get import settings beside
-//! them (`asset.importSettings.get`/`.set`). `scene.file.place` puts a model or sound in the scene
+//! them, starting with the project's import defaults (`asset.importSettings.get`/`.set`,
+//! `.applyDefaults`). `scene.file.place` puts a model or sound in the scene
 //! as an object, and `scene.image.apply` makes an image an object's look.
 
 use std::path::{Path, PathBuf};
@@ -51,15 +52,15 @@ fn not_importable(path: &Path) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     match extension.as_str() {
-        "fbx" | "dae" | "blend" | "3ds" | "stl" | "ply" => {
-            format!("{name}: .{extension} models are not read yet; export the model as glTF (.glb) or OBJ and bring that in")
+        "dae" | "blend" | "3ds" | "stl" | "ply" => {
+            format!("{name}: .{extension} models are not read yet; export the model as glTF (.glb), OBJ or FBX and bring that in")
         }
         "ktx2" | "hdr" | "webp" | "tga" | "bmp" | "tif" | "tiff" | "gif" | "dds" | "psd" => {
             format!("{name}: .{extension} images are not read yet; save it as PNG, JPEG or OpenEXR")
         }
         "" => format!("{name}: a file without an extension cannot be brought in"),
         _ => format!(
-            "{name}: .{extension} files cannot be brought in; models are glTF (.glb, .gltf) or OBJ, images PNG, JPEG or OpenEXR, sounds {}",
+            "{name}: .{extension} files cannot be brought in; models are glTF (.glb, .gltf), OBJ or FBX, images PNG, JPEG or OpenEXR, sounds {}",
             SOUND_EXTENSIONS.iter().map(|e| e.to_ascii_uppercase()).collect::<Vec<_>>().join(", ")
         ),
     }
@@ -113,28 +114,35 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "asset.import",
             "Import Files",
-            "{files: [path], folder?}: copies models (.glb, .gltf with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+            "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
             Mutates::No,
             asset_import,
         ),
         spec(
             "asset.importSettings.get",
             "Import Settings",
-            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
+            "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
             Mutates::No,
             import_settings_get,
         ),
         spec(
             "asset.importSettings.set",
             "Set Import Settings",
-            "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+            "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
             Mutates::No,
             import_settings_set,
         ),
         spec(
+            "asset.importSettings.applyDefaults",
+            "Apply Import Defaults",
+            "{folder?, kinds?: [\"image\" | \"model\" | \"sound\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model and sound in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
+            Mutates::No,
+            apply_defaults,
+        ),
+        spec(
             "scene.file.place",
             "Place File",
-            "{path, parent?, index?, position?: [x, y, z]}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). Returns {id}",
+            "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
             Mutates::Scene,
             file_place,
         ),
@@ -145,11 +153,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::Scene,
             image_apply,
         ),
+        spec(
+            "scene.mesh.materialGraph",
+            "Material Graph from Model",
+            "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
+            Mutates::Scene,
+            crate::model_material::mesh_material_graph,
+        ),
     ]
 }
 
 /// `path` as scenes name it: relative to the project folder, with `/`.
-fn relative(session: &Session, path: &Path) -> String {
+pub(crate) fn relative(session: &Session, path: &Path) -> String {
     let base = session.script_dir();
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let (base, path) = (canonical(&base), canonical(path));
@@ -164,7 +179,7 @@ fn in_project(session: &Session, path: &Path) -> bool {
 
 /// A path in `folder` named `stem` (and `extension`, if any) that is not taken: "Crate", then
 /// "Crate 2", "Crate 3"...
-fn free_path(folder: &Path, stem: &str, extension: Option<&str>) -> Result<PathBuf, CommandError> {
+pub(crate) fn free_path(folder: &Path, stem: &str, extension: Option<&str>) -> Result<PathBuf, CommandError> {
     let name = |n: usize| {
         let stem = if n == 1 { stem.to_owned() } else { format!("{stem} {n}") };
         match extension {
@@ -175,7 +190,7 @@ fn free_path(folder: &Path, stem: &str, extension: Option<&str>) -> Result<PathB
     (1..1000)
         .map(|n| folder.join(name(n)))
         .find(|p| !p.exists() && !settings_path(p).exists())
-        .ok_or_else(|| CommandError::Failed(format!("{} has too many files named {stem}", folder.display())))
+        .ok_or_else(|| CommandError::Said(crate::msg!("{folder} has too many files named {stem}", folder = folder.display(), stem = stem)))
 }
 
 #[derive(Deserialize)]
@@ -233,14 +248,19 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
             } else {
                 copy_in(session, plan, &folder, &mut created)?
             };
-            if let Some(settings) = ImportSettings::defaults_for(&path)
+            let mut entry = json!({ "path": relative(session, &path), "kind": plan.kind.word(), "source": plan.source });
+            // It starts with the project's import defaults.
+            if let Some((settings, note)) = project_defaults_for(session, &path)
                 && !settings_path(&path).exists()
             {
                 let at = session.allowed(&settings_path(&path), Access::Write)?;
-                std::fs::write(&at, settings.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", at.display())))?;
+                std::fs::write(&at, settings.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {at}: {e}", at = at.display(), e = e)))?;
                 created.push(at);
+                if let Some(note) = note {
+                    entry["note"] = json!(note);
+                }
             }
-            imported.push(json!({ "path": relative(session, &path), "kind": plan.kind.word(), "source": plan.source }));
+            imported.push(entry);
         }
         Ok(())
     })();
@@ -261,7 +281,7 @@ fn asset_import(session: &mut Session, params: &Value) -> Result<Value, CommandE
 /// Copies one checked file (and what it names beside it) into `folder`; a model with files beside
 /// it gets a folder of its own, so their names cannot clash with others.
 fn copy_in(session: &Session, plan: &Planned, folder: &Path, created: &mut Vec<PathBuf>) -> Result<PathBuf, CommandError> {
-    let failed = |what: &Path, e: std::io::Error| CommandError::Failed(format!("cannot copy {}: {e}", what.display()));
+    let failed = |what: &Path, e: std::io::Error| CommandError::Said(crate::msg!("cannot copy {what}: {e}", what = what.display(), e = e));
     let stem = plan.source.file_stem().map_or_else(|| "Imported".to_owned(), |s| s.to_string_lossy().into_owned());
     let file_name = plan.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let extension = plan.source.extension().map(|e| e.to_string_lossy().into_owned());
@@ -330,7 +350,7 @@ struct SetParams {
 fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SetParams = parse(params)?;
     let file = settings_target(session, &p.path, Access::Write)?;
-    let mut settings = ImportSettings::defaults_for(&file).ok_or_else(|| CommandError::Failed("no import settings for this file".to_owned()))?;
+    let mut settings = ImportSettings::defaults_for(&file).ok_or_else(|| CommandError::Said(crate::msg!("no import settings for this file")))?;
     let given = p.settings.as_object().ok_or_else(|| CommandError::BadParams("settings must be an object".to_owned()))?;
     // Only the section for the file's kind; it may leave out values, which keep the defaults.
     for (key, value) in given {
@@ -357,8 +377,8 @@ fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, C
     if let Some(image) = &settings.image
         && image.compression != bayleaf_render::assets::import::Compression::None
     {
-        let bytes = std::fs::read(&file).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", file.display())))?;
-        let pixels = bayleaf_render::assets::decode_image(&bytes).map_err(|e| CommandError::Failed(format!("{}: {e}", file.display())))?;
+        let bytes = std::fs::read(&file).map_err(|e| CommandError::Said(crate::msg!("cannot read {file}: {e}", file = file.display(), e = e)))?;
+        let pixels = bayleaf_render::assets::decode_image(&bytes).map_err(|e| CommandError::Said(crate::msg!("{file}: {e}", file = file.display(), e = e)))?;
         if !pixels.width.is_multiple_of(4) || !pixels.height.is_multiple_of(4) {
             return Err(CommandError::BadParams(format!(
                 "block compression needs sides that are multiples of 4; {} is {} x {}",
@@ -372,8 +392,112 @@ fn import_settings_set(session: &mut Session, params: &Value) -> Result<Value, C
         streamable(&file).map_err(CommandError::BadParams)?;
     }
     let path = settings_path(&file);
-    std::fs::write(&path, settings.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, settings.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(json!({ "path": path }))
+}
+
+/// The project's import defaults for `file`, fitted to it: block compression only for an image whose
+/// sides are multiples of 4, streaming only for a sound that can stream. With what did not fit.
+fn project_defaults_for(session: &Session, file: &Path) -> Option<(ImportSettings, Option<&'static str>)> {
+    use bayleaf_render::assets::import::Compression;
+    let mut settings = crate::project_cmds::settings_of(session).import.settings_for(file)?;
+    let mut note = None;
+    if let Some(image) = settings.image.as_mut()
+        && image.compression != Compression::None
+    {
+        let pixels = std::fs::read(file).ok().and_then(|bytes| bayleaf_render::assets::decode_image(&bytes).ok());
+        if !pixels.is_some_and(|p| p.width.is_multiple_of(4) && p.height.is_multiple_of(4)) {
+            image.compression = Compression::None;
+            note = Some("kept without block compression, which needs sides that are multiples of 4");
+        }
+    }
+    if let Some(sound) = settings.sound.as_mut()
+        && sound.stream
+        && streamable(file).is_err()
+    {
+        sound.stream = false;
+        note = Some("decoded whole when first played, as this kind of sound cannot stream");
+    }
+    Some((settings, note))
+}
+
+/// Most files one `asset.importSettings.applyDefaults` looks at.
+const MAX_APPLIED: usize = 10_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyDefaultsParams {
+    #[serde(default)]
+    folder: Option<PathBuf>,
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
+}
+
+fn apply_defaults(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: ApplyDefaultsParams = parse(params)?;
+    if session.project_dir().is_none() {
+        return Err(CommandError::Said(crate::msg!("open a project first: the defaults are the project's")));
+    }
+    let kinds: Vec<Kind> = match &p.kinds {
+        None => vec![Kind::Image, Kind::Model, Kind::Sound],
+        Some(words) => words
+            .iter()
+            .map(|w| [Kind::Image, Kind::Model, Kind::Sound].into_iter().find(|k| k.word() == w))
+            .collect::<Option<_>>()
+            .ok_or_else(|| CommandError::BadParams("kinds holds \"image\", \"model\" or \"sound\"".to_owned()))?,
+    };
+    let base = session.script_dir();
+    let folder = session.allowed(&p.folder.as_ref().map_or_else(|| base.clone(), |f| base.join(f)), Access::Read)?;
+    if !folder.is_dir() {
+        return Err(CommandError::BadParams(format!("{} is not a folder", folder.display())));
+    }
+    if !in_project(session, &folder) {
+        return Err(CommandError::BadParams(format!("{} is not inside the project", folder.display())));
+    }
+    // Every file of the folder and the folders in it, hidden folders left out.
+    let mut files = Vec::new();
+    let mut waiting = vec![folder];
+    while let Some(dir) = waiting.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| CommandError::Said(crate::msg!("cannot read {dir}: {e}", dir = dir.display(), e = e)))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                waiting.push(path);
+            } else if Kind::of(&path).is_some_and(|k| kinds.contains(&k)) {
+                files.push(path);
+                if files.len() > MAX_APPLIED {
+                    return Err(CommandError::BadParams(format!("more than {MAX_APPLIED} files: pick a smaller folder")));
+                }
+            }
+        }
+    }
+    files.sort();
+    let mut changed = Vec::new();
+    for file in files {
+        let Some((defaults, note)) = project_defaults_for(session, &file) else { continue };
+        let current = ImportSettings::read_for(&file).map_err(CommandError::Failed)?.unwrap_or_else(|| defaults.clone());
+        let wanted = ImportSettings {
+            model: defaults.model.clone().or(current.model.clone()),
+            image: defaults.image.clone().or(current.image.clone()),
+            sound: defaults.sound.clone().or(current.sound.clone()),
+            ..defaults
+        };
+        let path = settings_path(&file);
+        if wanted == current && path.is_file() {
+            continue;
+        }
+        let at = session.allowed(&path, Access::Write)?;
+        std::fs::write(&at, wanted.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {at}: {e}", at = at.display(), e = e)))?;
+        let mut entry = json!({ "path": relative(session, &file) });
+        if let Some(note) = note {
+            entry["note"] = json!(note);
+        }
+        changed.push(entry);
+    }
+    Ok(json!({ "changed": changed }))
 }
 
 /// Sets each field of `from` on `into` (both objects).
@@ -397,6 +521,8 @@ struct PlaceParams {
     index: Option<usize>,
     #[serde(default)]
     position: Option<[f64; 3]>,
+    #[serde(default, rename = "asObjects")]
+    as_objects: Option<bool>,
 }
 
 fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -410,21 +536,52 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     }
     let name = file.file_stem().map_or_else(|| "Object".to_owned(), |s| s.to_string_lossy().into_owned());
     let named = relative(session, &file);
-    let (component, value) = match Kind::of(&file) {
-        Some(Kind::Model) => ("mesh", json!({ "model": named })),
-        Some(Kind::Sound) => ("audioSource", json!({ "clip": named })),
+    let as_objects = p
+        .as_objects
+        .unwrap_or_else(|| bayleaf_render::assets::import::ImportSettings::read_for(&file).ok().flatten().and_then(|s| s.model).is_some_and(|m| m.objects));
+    if as_objects && Kind::of(&file) == Some(Kind::Model) {
+        // One object for each node, linked to the file as a prefab copy is to its file.
+        let mut notes = Vec::new();
+        let objects = crate::model_objects::objects(session, &named, &mut notes)?;
+        let id = *session.scene.import(&objects, p.parent, p.index)?.first().ok_or_else(|| CommandError::Said(crate::msg!("the model has no nodes")))?;
+        let linked = session.scene.set(id, bayleaf_scene::components::Prefab::new(named.clone())).map_err(CommandError::from);
+        if let Err(problem) = linked.and_then(|()| crate::model_objects::place_root(session, id, p.position)) {
+            let _ = session.scene.delete_object(id);
+            return Err(problem);
+        }
+        if notes.is_empty() {
+            return Ok(json!({ "id": id }));
+        }
+        for note in &notes {
+            session.log_line(crate::Level::Info, note.clone());
+        }
+        return Ok(json!({ "id": id, "notes": notes }));
+    }
+    let parts: Vec<(&str, Value)> = match Kind::of(&file) {
+        Some(Kind::Model) => vec![("mesh", json!({ "model": named }))],
+        Some(Kind::Sound) => vec![("audioSource", json!({ "clip": named }))],
         Some(Kind::Image) => return Err(CommandError::BadParams("an image is not placed on its own: apply it to an object with scene.image.apply".to_owned())),
-        None => return Err(CommandError::BadParams(format!("{} is not a model or a sound", file.display()))),
+        None if file.extension().is_some_and(|e| e.eq_ignore_ascii_case(bayleaf_scene::tiles::EXTENSION)) => {
+            let set = bayleaf_scene::tiles::TileSet::load(&file)?;
+            if set.clips.is_empty() {
+                vec![("tileMap", json!({ "tileSet": named }))]
+            } else {
+                vec![("sprite", json!({ "size": placed_size(&set) })), ("spriteAnimation", json!({ "sheet": named }))]
+            }
+        }
+        None => return Err(CommandError::BadParams(format!("{} is not a model, a sound or a tile set", file.display()))),
     };
     let id = session.scene.create_object(p.parent, &name)?;
     let made = (|| -> Result<(), CommandError> {
         if p.index.is_some() {
             session.scene.reparent(id, p.parent, p.index)?;
         }
-        session.scene.add_component(id, component)?;
-        let mut current = session.scene.component(id, component)?;
-        merge(&mut current, &value)?;
-        session.scene.set_component(id, component, current)?;
+        for (component, value) in &parts {
+            session.scene.add_component(id, component)?;
+            let mut current = session.scene.component(id, component)?;
+            merge(&mut current, value)?;
+            session.scene.set_component(id, component, current)?;
+        }
         if let Some(position) = p.position {
             let mut transform = session.scene.component(id, "transform")?;
             transform["position"] = json!(position);
@@ -437,6 +594,14 @@ fn file_place(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return Err(problem);
     }
     Ok(json!({ "id": id }))
+}
+
+/// A sprite sheet's frame in scene units: its pixels over its pixels per unit, or its longer side
+/// one unit when that is not set.
+fn placed_size(set: &bayleaf_scene::tiles::TileSet) -> [f32; 2] {
+    let [w, h] = set.tile_size.map(|s| s as f32);
+    let per_unit = if set.pixels_per_unit > 0.0 { set.pixels_per_unit } else { w.max(h) };
+    [w / per_unit, h / per_unit]
 }
 
 #[derive(Deserialize)]
@@ -466,7 +631,8 @@ fn image_apply(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let stem = image.file_stem().map_or_else(|| "Image".to_owned(), |s| s.to_string_lossy().into_owned());
     let folder = image.parent().unwrap_or(Path::new("."));
     let material = session.allowed(&free_path(folder, &stem, Some(bayleaf_render::material::CATALOG.extension))?, Access::Write)?;
-    std::fs::write(&material, image_material(&named)?).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", material.display())))?;
+    std::fs::write(&material, image_material(&named)?)
+        .map_err(|e| CommandError::Said(crate::msg!("cannot write {material}: {e}", material = material.display(), e = e)))?;
     let material_named = relative(session, &material);
     mesh["material"] = json!(material_named);
     if let Err(problem) = session.scene.set_component(p.id, "mesh", mesh) {
@@ -480,9 +646,9 @@ fn image_apply(session: &mut Session, params: &Value) -> Result<Value, CommandEr
 fn image_material(image: &str) -> Result<String, CommandError> {
     use bayleaf_graph::{Graph, Link, PinRef};
     let catalog = &bayleaf_render::material::CATALOG;
-    let broken = |e: bayleaf_graph::GraphError| CommandError::Failed(format!("cannot make the material: {e}"));
+    let broken = |e: bayleaf_graph::GraphError| CommandError::Said(crate::msg!("cannot make the material: {e}", e = e));
     let mut graph = Graph::new(catalog);
-    let output = graph.nodes.iter().find(|n| n.kind == "output").map(|n| n.id).ok_or_else(|| CommandError::Failed("the material has no output".to_owned()))?;
+    let output = graph.nodes.iter().find(|n| n.kind == "output").map(|n| n.id).ok_or_else(|| CommandError::Said(crate::msg!("the material has no output")))?;
     let texture = graph.add_node(catalog, "texture", [80.0, 40.0]).map_err(broken)?;
     graph.set_value(catalog, texture, "image", json!(image)).map_err(broken)?;
     graph.connect(catalog, Link { from: PinRef::new(texture, "color"), to: PinRef::new(output, "baseColor") }).map_err(broken)?;

@@ -1,0 +1,322 @@
+{
+  "format": "bayleaf.scene",
+  "version": 60,
+  "objects": [
+    {
+      "id": "00000000000000000000000000000a01",
+      "parent": null,
+      "components": {
+        "name": "Square Map",
+        "tileMap": {
+          "cellSize": [
+            1.0,
+            1.0
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "grid": "square",
+          "layer": 0,
+          "order": 0,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  0,
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ],
+                [
+                  2,
+                  0,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  100
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Ground",
+              "visible": true
+            },
+            {
+              "cells": [
+                [
+                  1,
+                  0,
+                  16
+                ]
+              ],
+              "collides": false,
+              "color": [
+                0.20000000298023224,
+                0.20000000298023224,
+                0.4000000059604645,
+                0.5
+              ],
+              "name": "Shade",
+              "visible": true
+            },
+            {
+              "cells": [
+                [
+                  2,
+                  1,
+                  5
+                ]
+              ],
+              "collides": false,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Hidden",
+              "visible": false
+            }
+          ],
+          "tileSet": "tiles.btileset"
+        },
+        "transform": {
+          "position": [
+            -6.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000a02",
+      "parent": null,
+      "components": {
+        "name": "Isometric Map",
+        "tileMap": {
+          "cellSize": [
+            2.0,
+            1.0
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "grid": "isometric",
+          "layer": 1,
+          "order": 0,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  0,
+                  1,
+                  102
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Layer 1",
+              "visible": true
+            }
+          ],
+          "tileSet": "tiles.btileset"
+        },
+        "transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000a03",
+      "parent": null,
+      "components": {
+        "name": "Pointy Hex Map",
+        "tileMap": {
+          "cellSize": [
+            0.8659999966621399,
+            1.0
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "grid": "hexPointyTop",
+          "layer": 0,
+          "order": 1,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  0,
+                  0,
+                  2
+                ],
+                [
+                  0,
+                  1,
+                  2
+                ],
+                [
+                  1,
+                  1,
+                  3
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Layer 1",
+              "visible": true
+            }
+          ],
+          "tileSet": "tiles.btileset"
+        },
+        "transform": {
+          "position": [
+            4.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000000000000000000000000a04",
+      "parent": null,
+      "components": {
+        "name": "Flat Hex Map",
+        "tileMap": {
+          "cellSize": [
+            1.0,
+            0.8659999966621399
+          ],
+          "color": [
+            0.5,
+            0.800000011920929,
+            0.30000001192092896,
+            1.0
+          ],
+          "grid": "hexFlatTop",
+          "layer": 0,
+          "order": 2,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  0,
+                  0,
+                  4
+                ],
+                [
+                  1,
+                  0,
+                  4
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Layer 1",
+              "visible": true
+            }
+          ],
+          "tileSet": ""
+        },
+        "transform": {
+          "position": [
+            7.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

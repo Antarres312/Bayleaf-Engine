@@ -5,11 +5,13 @@
 
 use std::collections::HashMap;
 
+mod particles;
+
 use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, Placed,
-    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
+    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
 
@@ -47,6 +49,8 @@ struct Path3d {
     shadow_pipeline: wgpu::RenderPipeline,
     /// This frame's lights that cast shadows, with their faces.
     views: Vec<ShadowView>,
+    /// Particle systems the GPU moves.
+    particles: particles::ParticlePath,
 }
 
 impl Path3d {
@@ -91,7 +95,7 @@ impl Path3d {
         let shadow_pipeline = shadow_pipeline(device, &shadow_pass_layout, &shadow_shader);
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf mesh shader"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(DEFAULT_SURFACE).into()),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(device, DEFAULT_SURFACE).into()),
         });
         let layout = layouts.scene;
         let mut pipelines = HashMap::new();
@@ -119,6 +123,7 @@ impl Path3d {
             shadow_group,
             shadow_pipeline,
             views: Vec::new(),
+            particles: particles::ParticlePath::new(device, layouts),
         }
     }
 
@@ -131,7 +136,7 @@ impl Path3d {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bayleaf material shader"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(&material.surface).into()),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(device, &material.surface).into()),
         });
         let samples = self.samples;
         let pipelines = (mesh_pipeline(device, &self.layout, &shader, false, samples), mesh_pipeline(device, &self.layout, &shader, true, samples));
@@ -210,7 +215,8 @@ impl Path3d {
 }
 
 impl DrawPath for Path3d {
-    fn prepare(&mut self, device: &wgpu::Device, layouts: &Layouts<'_>, frame: &Frame) {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layouts<'_>, frame: &Frame) {
+        self.particles.prepare(device, queue, frame);
         // The shadow map as large as the settings ask, with a layer for each face the frame's
         // shadow-casting lights use (a sun one per cascade, a point light six).
         let settings = frame.shadows.clamped();
@@ -222,7 +228,8 @@ impl DrawPath for Path3d {
             self.shadow_layers = views;
             self.shadow_size = settings.resolution;
         }
-        for material in frame.items.iter().filter_map(|i| i.material.as_deref()) {
+        // Sprites' materials are the 2D path's.
+        for material in frame.items.iter().filter(|i| i.sprite.is_none()).filter_map(|i| i.material.as_deref()) {
             self.prepare_material(device, material);
         }
         self.settle_checks();
@@ -267,18 +274,27 @@ impl DrawPath for Path3d {
         globals.lights = lights;
     }
 
-    /// Opaque shapes grouped by material, mesh and images; transparent ones back to front.
+    /// Opaque shapes grouped by material, mesh and images, those the camera sees first and then,
+    /// while a light casts shadows, the rest (which only cast shadows); transparent ones the camera
+    /// sees, back to front.
     fn items<'a>(&self, stage: Stage, frame: &'a Frame) -> Vec<&'a DrawItem> {
         let shapes = || frame.items.iter().filter(|i| i.sprite.is_none());
+        let view_proj = frame.camera.view_proj();
         match stage {
             Stage::Opaque => {
-                let mut opaque: Vec<&DrawItem> = shapes().filter(|i| !i.is_transparent()).collect();
-                opaque.sort_by_key(|i| (material_key(i), mesh_key(i), i.part, texture_key(i)));
-                opaque
+                let key = |i: &&DrawItem| (material_key(i), mesh_key(i), i.part, texture_key(i));
+                let (mut seen, mut unseen): (Vec<&DrawItem>, Vec<&DrawItem>) = shapes().filter(|i| !i.is_transparent()).partition(|i| in_view(i, view_proj));
+                seen.sort_by_key(key);
+                if self.views.is_empty() {
+                    unseen.clear();
+                }
+                unseen.sort_by_key(key);
+                seen.extend(unseen);
+                seen
             }
             Stage::Transparent => {
                 let eye = frame.camera.position;
-                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent()).collect();
+                let mut transparent: Vec<&DrawItem> = shapes().filter(|i| i.is_transparent() && in_view(i, view_proj)).collect();
                 transparent.sort_by(|a, b| distance(b.model, eye).total_cmp(&distance(a.model, eye)));
                 transparent
             }
@@ -310,10 +326,17 @@ impl DrawPath for Path3d {
             pass.set_bind_group(0, shared.globals, &[]);
             pass.set_bind_group(1, &self.shadow_face_group, &[(face as u64 * FACE_STRIDE) as u32]);
             pass.set_vertex_buffer(1, shared.instances.slice(..));
+            // Only the shapes this face sees, in runs of one mesh drawn as one instanced call.
+            let seen: Vec<bool> = opaque.iter().map(|i| in_view(i, faces[face])).collect();
             let mut start = 0usize;
             while start < opaque.len() {
                 let head = opaque[start];
-                let run = opaque[start..].iter().take_while(|i| (mesh_key(i), i.part) == (mesh_key(head), head.part)).count();
+                if !seen[start] {
+                    start += 1;
+                    continue;
+                }
+                let run =
+                    opaque[start..].iter().zip(&seen[start..]).take_while(|(i, seen)| **seen && (mesh_key(i), i.part) == (mesh_key(head), head.part)).count();
                 if let Some(mesh) = shared.mesh(head) {
                     let at = first + start as u32;
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -338,6 +361,9 @@ impl DrawPath for Path3d {
                 }
             }
             Stage::Opaque => {
+                // The shapes the camera sees come first; the rest only cast shadows.
+                let view_proj = shared.frame.camera.view_proj();
+                let items = &items[..items.partition_point(|i| in_view(i, view_proj))];
                 // Runs of opaque items that share a material, a mesh and images are drawn as one instanced call.
                 self.draw_runs(pass, shared, items, first, drawn, |path, key| path.pipeline(key, false));
                 // Outlines of the opaque shapes whose material has one: their back faces, grown.
@@ -361,6 +387,8 @@ impl DrawPath for Path3d {
                         drawn.1 += u64::from(indices(item, mesh).len() as u32 / 3);
                     }
                 }
+                // Particle systems on the GPU after the blended shapes, each in one call.
+                self.particles.draw(pass, shared.frame, drawn);
             }
             Stage::World | Stage::Overlay => {}
         }
@@ -398,26 +426,33 @@ struct ShadowView {
 
 /// The lights that cast shadows, as many as `settings` allow (sun-like lights come first, then the
 /// nearest), with their faces: a directional light is seen orthographically so the map covers every
-/// drawn shape (or in cascades by view depth), a spot light through its cone, a point light through
-/// six faces around it.
+/// shape the camera sees (or in cascades by view depth), and reaches back to every shape that can
+/// shadow them; a spot light through its cone, a point light through six faces around it.
 fn shadow_views(frame: &Frame, settings: &bayleaf_render::ShadowSettings) -> Vec<ShadowView> {
     let size = settings.resolution.max(1) as f32;
     let mut views = Vec::new();
-    for (index, light) in frame.lights.iter().enumerate().filter(|(_, l)| l.shadows).take(settings.lights as usize) {
+    for (index, light) in frame.lights.iter().take(MAX_LIGHTS).enumerate().filter(|(_, l)| l.shadows).take(settings.lights as usize) {
         let view = match light.kind {
             LightKind::Directional => {
-                let Some((center, radius)) = bayleaf_render::path::item_bounds(frame.items.iter().filter(|i| !i.unlit)) else { continue };
-                let radius = radius.max(0.5);
+                let Some((scene_center, scene_radius)) = bayleaf_render::path::item_bounds(frame.items.iter().filter(|i| !i.unlit)) else { continue };
+                // What the camera sees is what the map covers: shapes far out of view (falling away
+                // below a level, say) would otherwise spread it ever thinner.
+                let view_proj = frame.camera.view_proj();
+                let (center, radius) =
+                    bayleaf_render::path::item_bounds(frame.items.iter().filter(|i| !i.unlit && in_view(i, view_proj))).unwrap_or((scene_center, scene_radius));
+                let (radius, scene_radius) = (radius.max(0.5), scene_radius.max(0.5));
                 let dir = light.direction.normalize_or(Vec3::NEG_Y);
-                // Cascades follow the camera in a large scene, or when the shadow reaches less far than the scene.
+                // Cascades follow the camera over a large view, or when the shadow reaches less far than it.
                 let large = settings.cascades > 1 && radius > CASCADE_MIN_RADIUS;
                 let limited = settings.reach > 0.0 && settings.reach < frame.camera.position.distance(center) + radius;
                 if (large || limited) && frame.camera.proj.w_axis.w == 0.0 {
-                    cascades(frame, index, dir, center, radius, settings)
+                    cascades(frame, index, dir, (center, radius), (scene_center, scene_radius), settings)
                 } else {
-                    let eye = center - dir * radius * 2.0;
+                    // Back along the light past every shape of the scene that can shadow the view.
+                    let back = center.distance(scene_center) + scene_radius + radius;
+                    let eye = center - dir * back;
                     let view = Mat4::look_at_rh(eye, center, up_for(dir));
-                    let matrix = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.01, radius * 4.0) * view;
+                    let matrix = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.01, back + radius) * view;
                     // One texel of world size: the box width 2r maps to 2 in x.
                     let texel = 2.0 / matrix.x_axis.truncate().length().max(1e-6) / size;
                     // Depth per world unit along the light: the length of the matrix's depth row.
@@ -462,16 +497,42 @@ fn cascade_splits(count: u32) -> &'static [f32] {
     }
 }
 
+/// Whether any of `item`'s box is inside the view `view_proj` sees (by its eight corners: a box is
+/// out of view only when all of them are past the same side).
+fn in_view(item: &DrawItem, view_proj: Mat4) -> bool {
+    let (lo, hi) = item.local_bounds();
+    let corners = (0..8).map(|i| {
+        let local = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        view_proj * (item.model * local.extend(1.0))
+    });
+    let mut outside = [true; 6];
+    for c in corners {
+        let sides = [c.x < -c.w, c.x > c.w, c.y < -c.w, c.y > c.w, c.z < 0.0, c.z > c.w];
+        for (out, side) in outside.iter_mut().zip(sides) {
+            *out &= side;
+        }
+    }
+    !outside.contains(&true)
+}
+
 /// Shadow maps for a sun, one per cascade: each covers a slice of what the camera sees, nearer
 /// slices smaller, so shadows close by stay sharp in a large world. They reach to the far side of
-/// the scene, or as far as the settings say.
-fn cascades(frame: &Frame, index: usize, dir: Vec3, scene_center: Vec3, scene_radius: f32, settings: &bayleaf_render::ShadowSettings) -> ShadowView {
+/// what it sees (`seen`, a centre and radius), or as far as the settings say, and back along the
+/// light to every shape of the scene (`scene`).
+fn cascades(
+    frame: &Frame,
+    index: usize,
+    dir: Vec3,
+    seen: (Vec3, f32),
+    (scene_center, scene_radius): (Vec3, f32),
+    settings: &bayleaf_render::ShadowSettings,
+) -> ShadowView {
     let camera = &frame.camera;
     let forward = camera.view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
     let inverse = camera.view_proj().inverse();
     let rays: Vec<Vec3> =
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(x, y)| inverse.project_point3(Vec3::new(*x, *y, 1.0)) - camera.position).collect();
-    let mut far = (camera.position.distance(scene_center) + scene_radius).max(1.0);
+    let mut far = (camera.position.distance(seen.0) + seen.1).max(1.0);
     if settings.reach > 0.0 {
         far = far.min(settings.reach);
     }
@@ -605,23 +666,38 @@ fn mesh_pipeline_build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, sha
     })
 }
 
-/// The built-in surface: the mesh component's colour, metallic and roughness.
-const DEFAULT_SURFACE: &str = "fn surface(s: SurfaceIn) -> Surface {
-    let image = textureSample(t0, material_sampler, s.uv);
-    // glTF images: roughness in green and metallic in blue (t1), a tangent-space normal map (t2).
-    // Both hold plain numbers, not colours, and are bound to be read as stored.
-    let metal_rough = textureSample(t1, material_sampler, s.uv).rgb;
-    let mapped = textureSample(t2, material_sampler, s.uv).rgb * 2.0 - vec3<f32>(1.0);
-    let normal = bl_normal_map(s.normal, s.position, s.uv, mapped);
-    return Surface(s.color.rgb * image.rgb, s.params.x * metal_rough.b, s.params.y * metal_rough.g, vec3<f32>(0.0), s.color.a * image.a, normal);
+/// The built-in surface: the mesh component's colour, metallic and roughness, and a model's own
+/// material's images.
+const DEFAULT_SURFACE: &str = "// The texture coordinates image slot `slot` reads: the second set when its bit says so.
+fn bl_slot_uv(s: SurfaceIn, slot: u32) -> vec2<f32> {
+    return select(s.uv, s.uv2, ((u32(s.look.x) >> slot) & 1u) == 1u);
+}
+fn surface(s: SurfaceIn) -> Surface {
+    let image = textureSample(t0, material_sampler, bl_slot_uv(s, 0u));
+    // glTF images: roughness in green and metallic in blue (t1), a tangent-space normal map (t2),
+    // occlusion in red (t3). They hold plain numbers, not colours, and are bound to be read as
+    // stored. The light given off is a colour (t4).
+    let metal_rough = textureSample(t1, material_sampler, bl_slot_uv(s, 1u)).rgb;
+    let normal_uv = bl_slot_uv(s, 2u);
+    let mapped = textureSample(t2, material_sampler, normal_uv).rgb * 2.0 - vec3<f32>(1.0);
+    let normal = bl_normal_map(s.normal, s.position, normal_uv, mapped);
+    let occluded = textureSample(t3, material_sampler, bl_slot_uv(s, 3u)).r;
+    let glow = s.glow.rgb * textureSample(t4, material_sampler, bl_slot_uv(s, 4u)).rgb;
+    return Surface(s.color.rgb * image.rgb, s.params.x * metal_rough.b, s.params.y * metal_rough.g, glow, s.color.a * image.a, normal, 1.0 + s.glow.a * (occluded - 1.0));
 }
 const USES_LIGHTS: bool = false;
 const CUSTOM_LIGHTING: bool = false;
 const OUTLINE: vec4<f32> = vec4<f32>(0.0);";
 
-/// The mesh shader with `surface` filled in.
-fn mesh_source(surface: &str) -> String {
-    with_common(&include_str!("shaders/mesh.wgsl").replace("// @surface", surface))
+/// The mesh shader with `surface` filled in, reading the shadow map as `device` can.
+fn mesh_source(device: &wgpu::Device, surface: &str) -> String {
+    let shadow_tap = if shadow_compare_in_shader(device) { include_str!("shaders/shadow_tap_gl.wgsl") } else { include_str!("shaders/shadow_tap.wgsl") };
+    with_common(
+        &include_str!("shaders/mesh.wgsl")
+            .replace("// @shadow_tap", shadow_tap)
+            .replace("// @material", bayleaf_render::material::SURFACE_WGSL)
+            .replace("// @surface", surface),
+    )
 }
 
 fn material_key(item: &DrawItem) -> u64 {

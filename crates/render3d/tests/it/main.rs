@@ -27,7 +27,8 @@ fn object(scene: &mut Scene, component: &str, value: serde_json::Value, position
 }
 
 fn mesh(scene: &mut Scene, shape: &str, position: [f32; 3]) -> StableId {
-    object(scene, "mesh", json!({"shape": shape, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
+    let model = bayleaf_scene::components::Shape::named(shape).unwrap().model();
+    object(scene, "mesh", json!({"model": model, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5}), position, [0.0; 3])
 }
 
 const OPTIONS: FrameOptions = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
@@ -63,6 +64,36 @@ fn a_lit_cube_is_drawn_over_the_background() {
 }
 
 #[test]
+fn the_wind_sways_an_item_only_once_time_runs_and_terrain_normal_maps_are_valid_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    mesh(&mut scene, "cube", [0.0, 0.0, 0.0]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let still = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
+    let mut windy = extract(&scene, camera, OPTIONS);
+    for item in &mut windy.items {
+        item.look.wind = 1.0;
+    }
+    assert!(gpu.render(&windy, 64, 64).unwrap().pixels == still.pixels, "at time 0 it stands still");
+    windy.time = 0.8;
+    assert!(gpu.render(&windy, 64, 64).unwrap().pixels != still.pixels, "later the wind has moved it");
+
+    // A Terrain layer with a normal map: the splat material reads the maps' image in slot 4.
+    let mut layer = bayleaf_scene::terrain::TerrainLayer::new("Rock", [0.5, 0.5, 0.5, 1.0]);
+    layer.normal = "rock-normal.png".to_owned();
+    let material = Arc::new(bayleaf_render::splat::splat_material(&[layer]));
+    let bumps = bayleaf_assets::Image::new(3, 2, 2, vec![255, 128, 200, 255, 0, 128, 200, 255, 128, 255, 200, 255, 128, 0, 200, 255]);
+    let atlas = Arc::new(bayleaf_render::splat::normal_atlas(&[Some(&bumps)], 5));
+    let mut ground = extract(&scene, camera, OPTIONS);
+    for item in &mut ground.items {
+        item.material = Some(Arc::clone(&material));
+        item.textures = vec![None, None, None, None, Some(Arc::clone(&atlas))];
+    }
+    gpu.render(&ground, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the splat shader with normal maps: {e}\n{}", material.surface));
+}
+
+#[test]
 fn faces_turned_toward_the_light_are_brighter() {
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new();
@@ -87,6 +118,9 @@ impl bayleaf_render::AssetSource for Materials {
         None
     }
     fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
         None
     }
 }
@@ -160,7 +194,11 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
     assert!(frame.items[0].material.is_none());
     let id = scene.world_matrices()[0].0;
     scene
-        .set_component(id, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "red.bmaterial"}))
+        .set_component(
+            id,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "red.bmaterial"}),
+        )
         .unwrap();
     let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(Some("red.bmaterial"), Arc::clone(&red)));
     let image = gpu.render(&frame, 64, 64).unwrap();
@@ -184,7 +222,8 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
 /// A wide floor seen from above at an angle, with the given lights.
 fn floor_scene(lights: &[(&str, serde_json::Value, [f32; 3], [f32; 3])]) -> Scene {
     let mut scene = Scene::new();
-    let floor = object(&mut scene, "mesh", json!({"shape": "plane", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
+    let floor =
+        object(&mut scene, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0; 3], [0.0; 3]);
     scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]})).unwrap();
     for (component, value, position, rotation) in lights {
         object(&mut scene, component, value.clone(), *position, *rotation);
@@ -260,12 +299,55 @@ fn lights_2d_light_sprites_in_the_world_by_their_place_and_leave_overlays_alone(
 }
 
 #[test]
+fn a_shadow_caster_2d_stops_a_2d_light_behind_it_and_soft_shadows_blur_their_edge() {
+    let Some(gpu) = gpu() else { return };
+    // A white sprite over the flat view, a lamp at the left and a 1 by 2 box standing at the middle.
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64, y: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [10, 10]}), [0.0; 3], [0.0; 3]);
+    let wall = json!({"shape": "box", "size": [1, 2], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false});
+    let caster = object(&mut scene, "collider2d", wall, [0.0; 3], [0.0; 3]);
+    scene.add_component(caster, "shadowCaster2d").unwrap();
+    let light = |shadows: &str| json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 8, "falloff": 0.2, "angle": 60, "softness": 0.3, "shadows": shadows});
+    let lamp = object(&mut scene, "light2d", light("none"), [-3.0, 0.0, 0.0], [0.0; 3]);
+    let shade = |scene: &Scene, x: f64, y: f64| {
+        let image = gpu.render(&extract(scene, camera, OPTIONS), 64, 64).unwrap();
+        let (px, py) = at(x, y);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    // Behind the box and as far from the lamp beside it; and inside the box's outline.
+    let (behind, beside, inside) = ((2.0, 0.0), (-3.0, 4.5), (0.2, 0.0));
+    let open = shade(&scene, behind.0, behind.1);
+    assert!(open > 300, "without shadows the light passes the box: {open}");
+
+    scene.set_component(lamp, "light2d", light("hard")).unwrap();
+    let (dark, lit) = (shade(&scene, behind.0, behind.1), shade(&scene, beside.0, beside.1));
+    assert!(dark + 200 < lit, "behind the box is in its shadow, beside it is not: {dark} {lit}");
+    assert!(shade(&scene, inside.0, inside.1) > 300, "the box's own place stays lit");
+
+    // Just inside the shadow's top edge (the line from the lamp past the box's top left corner meets
+    // x = 2 at y = 2), a soft shadow lets some light in.
+    let hard_edge = shade(&scene, 2.0, 1.8);
+    scene.set_component(lamp, "light2d", light("soft")).unwrap();
+    let soft_edge = shade(&scene, 2.0, 1.8);
+    assert!(soft_edge > hard_edge + 30, "a soft edge blurs: hard {hard_edge}, soft {soft_edge}");
+    assert!(shade(&scene, behind.0, behind.1) + 200 < lit, "deep behind the box it is still dark");
+}
+
+#[test]
 fn a_shape_casts_a_shadow_from_the_sun_unless_shadows_are_off() {
     let Some(gpu) = gpu() else { return };
     let sun = |shadows: bool| ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": shadows}), [0.0, 5.0, 0.0], [-90.0, 0.0, 0.0]);
     let render = |shadows: bool| {
         let mut scene = floor_scene(&[sun(shadows)]);
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [3.0, 2.0, 0.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [3.0, 2.0, 0.0],
+            [0.0; 3],
+        );
         // From the side, so the floor under the cube is visible.
         let camera = CameraView::look_at(Vec3::new(3.0, 6.0, 9.0), Vec3::new(3.0, 0.0, 0.0), 50.0, 1.0);
         let frame = extract(&scene, camera, OPTIONS);
@@ -343,12 +425,17 @@ fn render_with_files(
     materials: &mut bayleaf_render::MaterialLibrary,
     camera: CameraView,
 ) -> bayleaf_render::Image {
+    gpu.render(&frame_with_files(scene, dir, materials, camera), 64, 64).unwrap()
+}
+
+/// The frame of `scene` with its files read from `dir`, which must all be there.
+fn frame_with_files(scene: &Scene, dir: &std::path::Path, materials: &mut bayleaf_render::MaterialLibrary, camera: CameraView) -> bayleaf_render::Frame {
     let mut cache = bayleaf_assets::AssetCache::new();
     let allow = |p: &std::path::Path| Ok(p.to_path_buf());
     let mut assets = bayleaf_render::FileAssets { base: dir.to_path_buf(), materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
     let frame = extract_with(scene, camera, OPTIONS, &mut assets);
     assert!(assets.warnings.is_empty(), "{:?}", assets.warnings);
-    gpu.render(&frame, 64, 64).unwrap()
+    frame
 }
 
 #[test]
@@ -372,11 +459,14 @@ fn sprites_show_their_image_and_materials_read_images() {
     graph.set_value(&CATALOG, texture, "image", json!("stripes.png")).unwrap();
     link(&mut graph, texture, "color", out, "emissive");
     std::fs::write(dir.join("striped.bmaterial"), graph.to_json()).unwrap();
+    // The quad's file, as a project holds it.
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(dir.join("shapes/Quad.glb"), bayleaf_assets::shapes::glb("Quad").unwrap()).unwrap();
     let mut scene = Scene::new();
     object(
         &mut scene,
         "mesh",
-        json!({"shape": "quad", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "striped.bmaterial"}),
+        json!({"model": "shapes/Quad.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "striped.bmaterial"}),
         [0.0; 3],
         [0.0; 3],
     );
@@ -393,13 +483,7 @@ fn meshes_draw_their_model_and_are_picked_by_its_box() {
     let Some(gpu) = gpu() else { return };
     let dir = asset_folder("model");
     let mut scene = Scene::new();
-    let wall = object(
-        &mut scene,
-        "mesh",
-        json!({"shape": "cube", "color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 0.9, "model": "wall.gltf"}),
-        [0.0; 3],
-        [0.0; 3],
-    );
+    let wall = object(&mut scene, "mesh", json!({"color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 0.9, "model": "wall.gltf"}), [0.0; 3], [0.0; 3]);
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 50.0, 1.0);
     let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
@@ -455,7 +539,13 @@ fn a_spot_light_casts_a_shadow_when_asked() {
     let render = |shadows: bool| {
         let spot = json!({"color": [1, 1, 1], "intensity": 60, "range": 12, "angle": 80, "softness": 0.1, "shadows": shadows});
         let mut scene = floor_scene(&[("spotLight", spot, [0.0, 6.0, 0.0], [-90.0, 0.0, 0.0])]);
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 3.0, 0.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [0.0, 3.0, 0.0],
+            [0.0; 3],
+        );
         let camera = CameraView::look_at(Vec3::new(0.0, 7.0, 7.0), Vec3::ZERO, 60.0, 1.0);
         let frame = extract(&scene, camera, OPTIONS);
         // Straight under the cube, and beside its shadow but still in the cone.
@@ -477,7 +567,13 @@ fn a_sun_shadow_ends_at_the_shadow_distance() {
     // A cube far from the camera: about 16 units away.
     let render = |reach: f32| {
         let mut scene = floor_scene(std::slice::from_ref(&sun));
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 2.0, -5.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [0.0, 2.0, -5.0],
+            [0.0; 3],
+        );
         let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 9.0), Vec3::new(0.0, 0.0, -3.0), 50.0, 1.0);
         let options = FrameOptions { shadows: ShadowSettings { reach, ..ShadowSettings::DEFAULT }, ..OPTIONS };
         let frame = extract(&scene, camera, options);
@@ -498,7 +594,13 @@ fn as_many_lights_cast_shadows_as_the_settings_allow() {
         let mut scene =
             floor_scene(&[("spotLight", spot.clone(), [-5.0, 6.0, 0.0], [-90.0, 0.0, 0.0]), ("spotLight", spot, [5.0, 6.0, 0.0], [-90.0, 0.0, 0.0])]);
         for x in [-5.0, 5.0] {
-            object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [x, 3.0, 0.0], [0.0; 3]);
+            object(
+                &mut scene,
+                "mesh",
+                json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+                [x, 3.0, 0.0],
+                [0.0; 3],
+            );
         }
         let camera = CameraView::look_at(Vec3::new(0.0, 12.0, 12.0), Vec3::ZERO, 70.0, 1.0);
         let options = FrameOptions { shadows: ShadowSettings { lights, ..ShadowSettings::DEFAULT }, ..OPTIONS };
@@ -581,7 +683,7 @@ fn a_normal_map_bends_the_light_toward_its_right_and_up() {
     let lit = |name: &str, normal: [u8; 3], light_rotation: [f32; 3]| {
         let dir = normal_mapped_square(name, normal);
         let mut scene = Scene::new();
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "square.gltf"}), [0.0; 3], [0.0; 3]);
+        object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "square.gltf"}), [0.0; 3], [0.0; 3]);
         object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], light_rotation);
         let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 40.0, 1.0);
         let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
@@ -637,7 +739,7 @@ fn a_model_with_two_materials_draws_each_part_in_its_own() {
 
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new();
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": "two.gltf"}), [0.0; 3], [0.0; 3]);
+    object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": "two.gltf"}), [0.0; 3], [0.0; 3]);
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3, "shadows": false}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 50.0, 1.0);
     let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
@@ -654,8 +756,20 @@ fn a_point_light_casts_shadows_all_around_it() {
         let bulb = json!({"color": [1, 1, 1], "intensity": 80, "range": 14, "shadows": shadows});
         let mut scene = floor_scene(&[("pointLight", bulb, [0.0, 3.0, 0.0], [0.0; 3])]);
         // One cube below the light, one off to the side: their shadows fall on different faces.
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 1.5, 0.0], [0.0; 3]);
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [2.0, 1.0, 0.0], [0.0; 3]);
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [0.0, 1.5, 0.0],
+            [0.0; 3],
+        );
+        object(
+            &mut scene,
+            "mesh",
+            json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+            [2.0, 1.0, 0.0],
+            [0.0; 3],
+        );
         let frame = extract(&scene, top_down(), OPTIONS);
         let image = gpu.render(&frame, 96, 96).unwrap();
         let at = |p: Vec3| {
@@ -678,7 +792,7 @@ fn smooth_surfaces_mirror_the_sky_and_rough_ones_blur_it() {
     let centre = |roughness: f32| {
         let mut scene = Scene::new();
         let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
-        scene.set_component(ball, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 1, "roughness": roughness})).unwrap();
+        scene.set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": roughness})).unwrap();
         // A red horizon between a blue top and a green ground, no lights.
         let env = json!({"skyColor": [0.0, 0.0, 1.0], "horizonColor": [1.0, 0.0, 0.0], "groundColor": [0.0, 1.0, 0.0], "ambient": 1, "showSky": true});
         object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
@@ -699,9 +813,21 @@ fn a_small_shape_near_the_camera_casts_a_sharp_shadow_in_a_large_world() {
     let floor = scene.world_matrices()[0].0;
     scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [400, 1, 400]})).unwrap();
     // A small box a little above the ground, close to the camera, and a far one that widens the scene.
-    let small = object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 0.6, 0.0], [0.0; 3]);
+    let small = object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+        [0.0, 0.6, 0.0],
+        [0.0; 3],
+    );
     scene.set_component(small, "transform", json!({"position": [0, 0.6, 0], "rotation": [0, 0, 0], "scale": [0.4, 0.4, 0.4]})).unwrap();
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [150.0, 0.5, -150.0], [0.0; 3]);
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+        [150.0, 0.5, -150.0],
+        [0.0; 3],
+    );
     let camera = CameraView::look_at(Vec3::new(0.0, 2.5, 3.0), Vec3::new(0.0, 0.0, 0.0), 50.0, 1.0);
     let frame = extract(&scene, camera, OPTIONS);
     let image = gpu.render(&frame, 128, 128).unwrap();
@@ -783,6 +909,9 @@ impl bayleaf_render::AssetSource for OneLighting {
     fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
         None
     }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
     fn lighting(&mut self, _: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
         Some(Arc::clone(&self.0))
     }
@@ -810,7 +939,11 @@ fn sphere_row(gpu: &HeadlessGpu, material: Arc<bayleaf_render::CompiledMaterial>
     let mut scene = Scene::new();
     let id = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
     scene
-        .set_component(id, "mesh", json!({"shape": "sphere", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}))
+        .set_component(
+            id,
+            "mesh",
+            json!({"model": "shapes/Sphere.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}),
+        )
         .unwrap();
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0; 3], [0.0, -60.0, 0.0]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
@@ -865,7 +998,7 @@ fn post_processing_effects_each_change_the_picture_as_they_say() {
     use bayleaf_render::PostSettings;
     // A bright orange cube in the middle on a grey floor, under a sun, against a grey background.
     let mut scene = floor_scene(&[("directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0, 5.0, 0.0], [-60.0, 20.0, 0.0])]);
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0, 0.5, 0.0], [0.0; 3]);
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0, 0.5, 0.0], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 2.5, 4.0), Vec3::new(0.0, 0.3, 0.0), 50.0, 1.0);
     let base = extract(&scene, camera, OPTIONS);
     let render = |post: PostSettings| {
@@ -939,11 +1072,22 @@ fn post_processing_effects_each_change_the_picture_as_they_say() {
 fn a_target_without_multisampling_draws_the_same_scene_with_harder_edges() {
     let Some(gpu) = gpu() else { return };
     let mut scene = floor_scene(&[("directionalLight", json!({"color": [1, 1, 1], "intensity": 2}), [0.0, 5.0, 0.0], [-60.0, 20.0, 0.0])]);
-    object(&mut scene, "mesh", json!({"shape": "cube", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}), [0.0, 0.5, 0.0], [0.0, 30.0, 0.0]);
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [1.0, 0.5, 0.1, 1], "metallic": 0, "roughness": 0.6}),
+        [0.0, 0.5, 0.0],
+        [0.0, 30.0, 0.0],
+    );
     let camera = CameraView::look_at(Vec3::new(0.0, 2.5, 4.0), Vec3::new(0.0, 0.3, 0.0), 50.0, 1.0);
     let frame = extract(&scene, camera, OPTIONS);
     let four = gpu.render_with_samples(&frame, 96, 96, 4).unwrap();
     let one = gpu.render_with_samples(&frame, 96, 96, 1).unwrap();
+    if !gpu.supported_samples().contains(&4) {
+        // A device without multisampling (OpenGL) draws a target asked for 4 samples with 1.
+        assert_eq!(four.pixels, one.pixels, "a device without multisampling draws without it");
+        return;
+    }
     let centre = camera_pixel(&frame.camera, Vec3::new(0.0, 0.5, 0.5), 96);
     let light = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
     assert!(light(one.pixel(centre.0, centre.1).unwrap()).abs_diff(light(four.pixel(centre.0, centre.1).unwrap())) <= 6, "the same scene");
@@ -1037,6 +1181,28 @@ fn a_data_image_draws_its_numbers_and_a_compressed_one_keeps_its_colour() {
 }
 
 #[test]
+fn an_image_s_light_above_1_is_drawn_and_not_its_clipped_preview() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    mesh(&mut scene, "cube", [0.0, 0.0, 0.0]);
+    // A dim light, so a surface brighter than white still draws below white.
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 0.3}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let with = |id: u64, light: f32| {
+        let bits = half::f16::from_f32(light).to_bits();
+        let one = half::f16::from_f32(1.0).to_bits();
+        let image =
+            bayleaf_assets::Image { light: Some([bits, bits, bits, one].repeat(16).into()), ..bayleaf_assets::Image::new(id, 4, 4, [255u8; 4].repeat(16)) };
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.items[0].textures = vec![Some(Arc::new(image))];
+        gpu.render(&frame, 64, 64).unwrap().pixel(32, 32).unwrap()
+    };
+    let (dark, white, bright) = (with(21, 0.05), with(23, 1.0), with(25, 3.0));
+    assert!(brightness(dark) + 30 < brightness(white), "the light is drawn, not the white preview: {dark:?} {white:?}");
+    assert!(brightness(bright) > brightness(white) + 20, "light above 1 is kept: {bright:?} {white:?}");
+}
+
+#[test]
 fn a_model_animation_moves_the_model_from_frame_to_frame() {
     let Some(gpu) = gpu() else { return };
     let dir = asset_folder("animated");
@@ -1061,8 +1227,7 @@ fn a_model_animation_moves_the_model_from_frame_to_frame() {
     std::fs::write(dir.join("slide.gltf"), gltf.to_string()).unwrap();
 
     let mut scene = Scene::new();
-    let wall =
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "slide.gltf"}), [0.0; 3], [0.0; 3]);
+    let wall = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "slide.gltf"}), [0.0; 3], [0.0; 3]);
     scene.add_component(wall, "modelAnimation").unwrap();
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [0.0; 3]);
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 60.0, 1.0);
@@ -1126,7 +1291,9 @@ fn a_material_shader_the_gpu_refuses_is_reported_without_waiting_on_the_gpu() {
     broken.key ^= 1;
     let mut scene = Scene::new();
     let id = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
-    scene.set_component(id, "mesh", json!({"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"})).unwrap();
+    scene
+        .set_component(id, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"}))
+        .unwrap();
     let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
     let frame = extract_with(&scene, camera, OPTIONS, &mut Materials(None, Arc::new(broken)));
     let refused = gpu.render(&frame, 32, 32);
@@ -1138,8 +1305,7 @@ fn a_skinned_model_bends_on_the_gpu_as_on_the_cpu() {
     let dir = asset_folder("skinned");
     bayleaf_assets::fixtures::skinned_arm(&dir).unwrap();
     let mut scene = Scene::new();
-    let wall =
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
+    let wall = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
     scene.add_component(wall, "modelAnimation").unwrap();
     scene.set_component(wall, "modelAnimation", json!({"animation": "Stretch", "playing": true, "looping": false, "speed": 1})).unwrap();
     object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [0.0; 3]);
@@ -1217,13 +1383,71 @@ fn sprites_draw_by_layer_and_order_and_an_overlay_shows_over_3d_shapes() {
     }
 }
 
+/// A folder with `frame.png`, 4 by 3 pixels read sharp: red corners, green edges between them,
+/// and a middle row of blue then yellow.
+fn frame_image(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-frame-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (r, g, b, y) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]);
+    let rows: [[[u8; 4]; 4]; 3] = [[r, g, g, r], [g, b, y, g], [r, g, g, r]];
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 4, 3);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(rows.as_flattened().as_flattened()).unwrap();
+    }
+    std::fs::write(dir.join("frame.png"), bytes).unwrap();
+    let sharp = json!({"format": "bayleaf.import", "version": 3, "image": {"mipmaps": false, "sharp": true}});
+    std::fs::write(dir.join("frame.png.bimport"), sharp.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn a_sprite_cut_in_nine_keeps_its_corners_and_stretches_or_repeats_the_rest() {
+    let Some(gpu) = gpu() else { return };
+    let dir = frame_image("slices");
+    // A sprite 10 by 6 units over the flat view of a 12 unit square, its borders 1 pixel a unit.
+    let camera = CameraView::flat(DVec3::ZERO, 6.0, 1.0);
+    let colour = |slices: serde_json::Value, x: f64, y: f64| {
+        let mut scene = Scene::new();
+        let sprite = json!({"color": [1, 1, 1, 1], "size": [10, 6], "image": "frame.png", "slices": slices});
+        object(&mut scene, "sprite", sprite, [0.0; 3], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let (px, py) = camera_pixel(&camera, camera.relative_point(DVec3::new(x, y, 0.0)), 64);
+        image.pixel(px, py).unwrap()
+    };
+    let cut = |tile: bool| json!({"left": 1, "right": 1, "top": 1, "bottom": 1, "pixelsPerUnit": 1, "tile": tile});
+    let whole = json!({"left": 0, "right": 0, "top": 0, "bottom": 0, "pixelsPerUnit": 1, "tile": false});
+    let is = |p: [u8; 4], want: [bool; 3]| (0..3).all(|c| (p[c] > 150) == want[c]);
+    let (red, green, blue, yellow) = ([true, false, false], [false, true, false], [false, false, true], [true, true, false]);
+
+    // A unit in from the sprite's left: the cut keeps the 1 pixel border a unit wide, so its left
+    // edge is passed; the whole image stretched still shows its first column there (2.5 units wide).
+    let stretched = colour(cut(false), -3.5, 0.0);
+    assert!(is(stretched, blue), "past the left edge, the middle: {stretched:?}");
+    let uncut = colour(whole, -3.5, 0.0);
+    assert!(is(uncut, green), "the whole image stretched: still the left column: {uncut:?}");
+    let corner = colour(cut(false), 4.6, 2.6);
+    assert!(is(corner, red), "the top right corner keeps its unit: {corner:?}");
+    let edge = colour(cut(false), 0.5, -2.6);
+    assert!(is(edge, green), "the bottom edge between the corners: {edge:?}");
+
+    // The middle's two columns stretch over its 8 units, or repeat every 2.
+    let (stretched, repeated) = (colour(cut(false), -2.5, 0.0), colour(cut(true), -2.5, 0.0));
+    assert!(is(stretched, blue), "stretched, still the middle's first column: {stretched:?}");
+    assert!(is(repeated, yellow), "repeated, its second column: {repeated:?}");
+    let again = colour(cut(true), -1.5, 0.0);
+    assert!(is(again, blue), "and then its first again: {again:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     let dir = asset_folder("follow");
     bayleaf_assets::fixtures::skinned_arm(&dir).unwrap();
     let mut scene = Scene::new();
-    let arm =
-        object(&mut scene, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
+    let arm = object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"}), [0.0; 3], [0.0; 3]);
     scene.add_component(arm, "modelAnimation").unwrap();
     scene.set_component(arm, "modelAnimation", json!({"animation": "Stretch", "playing": true, "looping": false, "speed": 1})).unwrap();
     // A sword in the hand: half a unit above the Hand joint.
@@ -1252,4 +1476,598 @@ fn an_object_following_a_joint_moves_with_it_and_the_skeleton_can_be_drawn() {
     scene.remove_component(sword, "followJoint").unwrap();
     assert!(sword_at(&scene, 0.9).0.x.abs() < 1e-3);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A 2 x 2 square facing +Z named `name` in `dir`, with normals, both sets of texture coordinates,
+/// vertex colours `color` and `material`; `images` are PNG files of one colour each beside it.
+fn material_square(dir: &std::path::Path, name: &str, color: [f32; 4], material: serde_json::Value, images: &[(&str, [u8; 4])]) {
+    for (file, pixel) in images {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(pixel).unwrap();
+        }
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    let positions: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let mut bin: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend([[0.0f32, 0.0, 1.0]; 4].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend([[0.0f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    bin.extend([color; 4].iter().flatten().flat_map(|f| f.to_le_bytes()));
+    for i in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend(i.to_le_bytes());
+    }
+    std::fs::write(dir.join(format!("{name}.bin")), &bin).unwrap();
+    let textures: Vec<serde_json::Value> = (0..images.len()).map(|i| json!({"source": i})).collect();
+    let sources: Vec<serde_json::Value> = images.iter().map(|(file, _)| json!({"uri": file})).collect();
+    let gltf = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "extensionsUsed": ["KHR_materials_emissive_strength", "KHR_materials_unlit"],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 2, "COLOR_0": 3}, "indices": 4, "material": 0}]}],
+        "materials": [material],
+        "textures": textures,
+        "images": sources,
+        "buffers": [{"uri": format!("{name}.bin"), "byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 128, "byteLength": 64},
+            {"buffer": 0, "byteOffset": 192, "byteLength": 12}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ]
+    });
+    std::fs::write(dir.join(format!("{name}.gltf")), gltf.to_string()).unwrap();
+}
+
+#[test]
+fn a_model_s_material_hides_its_back_cuts_by_alpha_glows_and_darkens_where_occluded() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-model-material-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let grey = |extra: serde_json::Value| {
+        let mut material = json!({"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.6, 0.6, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}});
+        material.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        material
+    };
+    let white = [1.0; 4];
+    material_square(&dir, "two-sided", white, grey(json!({"doubleSided": true})), &[]);
+    material_square(&dir, "one-sided", white, grey(json!({})), &[]);
+    let see_through = |cutoff: f32| json!({"pbrMetallicRoughness": {"baseColorFactor": [0.6, 0.6, 0.6, 0.4], "metallicFactor": 0.0, "roughnessFactor": 0.9}, "alphaMode": "MASK", "alphaCutoff": cutoff});
+    material_square(&dir, "cut", white, see_through(0.5), &[]);
+    material_square(&dir, "kept", white, see_through(0.2), &[]);
+    material_square(
+        &dir,
+        "glowing",
+        white,
+        grey(json!({"emissiveFactor": [1.0, 0.0, 0.0], "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 3.0}}})),
+        &[],
+    );
+    material_square(&dir, "blue", [0.1, 0.2, 1.0, 1.0], grey(json!({})), &[]);
+    material_square(&dir, "occluded", white, grey(json!({"occlusionTexture": {"index": 0, "texCoord": 1}})), &[("dark.png", [0, 0, 0, 255])]);
+    material_square(&dir, "unlit", white, grey(json!({"extensions": {"KHR_materials_unlit": {}}})), &[]);
+
+    let front = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    let behind = CameraView::look_at(Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO, 40.0, 1.0);
+    let draw = |model: Option<&str>, camera: &CameraView, lit: bool| {
+        let mut scene = Scene::new();
+        if let Some(model) = model {
+            object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.9, "model": format!("{model}.gltf")}), [0.0; 3], [0.0; 3]);
+        }
+        if lit {
+            object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 2, "shadows": false}), [0.0; 3], [0.0; 3]);
+        }
+        render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), *camera).pixel(32, 32).unwrap()
+    };
+    let (empty_front, empty_behind) = (draw(None, &front, true), draw(None, &behind, true));
+
+    assert_ne!(draw(Some("two-sided"), &behind, true), empty_behind, "a two-sided material shows from behind");
+    assert_eq!(draw(Some("one-sided"), &behind, true), empty_behind, "a one-sided material hides its back");
+    assert_ne!(draw(Some("one-sided"), &front, true), empty_front, "and shows its front");
+
+    assert_eq!(draw(Some("cut"), &front, true), empty_front, "alpha below the cutoff leaves the pixel out");
+    let (kept, opaque) = (draw(Some("kept"), &front, true), draw(Some("one-sided"), &front, true));
+    assert!(kept.iter().zip(opaque).all(|(a, b)| a.abs_diff(b) <= 2), "alpha at the cutoff or above covers fully, as opaque: {kept:?} against {opaque:?}");
+
+    let (plain, glowing) = (draw(Some("one-sided"), &front, false), draw(Some("glowing"), &front, false));
+    assert!(glowing[0] > plain[0] + 60 && glowing[0] > glowing[1] + 60, "light given off shows in its colour without lights: {glowing:?} from {plain:?}");
+
+    let blue = draw(Some("blue"), &front, true);
+    assert!(blue[2] > blue[0] + 40, "vertex colours tint the surface: {blue:?}");
+
+    let occluded = draw(Some("occluded"), &front, false);
+    assert!(brightness(occluded) + 30 < brightness(plain), "occlusion darkens the light from all around: {occluded:?} against {plain:?}");
+
+    let (unlit_dark, unlit_lit) = (draw(Some("unlit"), &front, false), draw(Some("unlit"), &front, true));
+    assert_eq!(unlit_dark, unlit_lit, "an unlit material does not change with the light");
+    assert!(brightness(unlit_dark) > brightness(plain), "and shows its colour as it is: {unlit_dark:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_texture_transform_turns_a_model_s_image_counter_clockwise() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("texture-transform");
+    // A quarter turn, then moved right by one: u' = 1 - v, v' = u. The red and blue halves of the
+    // image (left and right) land on the bottom and top of the square.
+    let material = json!({
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0, "extensions": {"KHR_texture_transform": {"rotation": std::f32::consts::FRAC_PI_2, "offset": [1.0, 0.0]}}},
+            "metallicFactor": 0.0
+        },
+        "extensions": {"KHR_materials_unlit": {}}
+    });
+    material_square(&dir, "turned", [1.0; 4], material, &[]);
+    let path = dir.join("turned.gltf");
+    let mut gltf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    gltf["textures"] = json!([{"source": 0}]);
+    gltf["images"] = json!([{"uri": "stripes.png"}]);
+    gltf["extensionsUsed"] = json!(["KHR_materials_unlit", "KHR_texture_transform"]);
+    std::fs::write(&path, gltf.to_string()).unwrap();
+    let mut scene = Scene::new();
+    object(&mut scene, "mesh", json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "turned.gltf"}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 40.0, 1.0);
+    let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let (top, bottom) = (image.pixel(24, 24).unwrap(), image.pixel(24, 40).unwrap());
+    assert!(top[2] > top[0] + 100, "the image's right half is on top: {top:?}");
+    assert!(bottom[0] > bottom[2] + 100, "and its left half at the bottom: {bottom:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_sprite_s_normal_map_turns_its_pixels_toward_or_away_from_2d_lights() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("normals");
+    // Two pixels: the left one turned left, the right one turned right (45° each).
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[38, 128, 218, 255, 218, 128, 218, 255]).unwrap();
+    }
+    std::fs::write(dir.join("bump.png"), png_bytes).unwrap();
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let at = |x: f64| camera_pixel(&camera, camera.relative_point(DVec3::new(x, 0.0, 0.0)), 64);
+    // A grey sprite 4 wide, lit by a point light off to its left.
+    let shade = |normal: &str, scale_x: f32| {
+        let mut scene = Scene::new();
+        let sprite = object(&mut scene, "sprite", json!({"color": [0.4, 0.4, 0.4, 1], "size": [4, 2], "normal": normal}), [0.0; 3], [0.0; 3]);
+        scene.set_component(sprite, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [scale_x, 1, 1]})).unwrap();
+        let light = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 10, "falloff": 0.2, "angle": 60, "softness": 0.3});
+        object(&mut scene, "light2d", light, [-4.0, 0.0, 0.0], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let ((lx, ly), (rx, ry)) = (at(-1.0), at(1.0));
+        (brightness(image.pixel(lx, ly).unwrap()), brightness(image.pixel(rx, ry).unwrap()))
+    };
+    let (left, right) = shade("", 1.0);
+    assert!(left > 100 && left.abs_diff(right) < 15, "without a normal map both halves take the same light: {left} {right}");
+    let (toward, away) = shade("bump.png", 1.0);
+    assert!(toward > left + 30, "the pixel turned toward the light takes more than a flat one: {toward} {left}");
+    assert!(away + 60 < right, "the pixel turned away takes less: {away} {right}");
+    // Mirrored, its pixels swap sides and their normals turn with them: the left side still faces the light.
+    let (toward, away) = shade("bump.png", -1.0);
+    assert!(toward > away + 100, "a mirrored sprite's normals turn with it: {toward} {away}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_shape_far_out_of_view_leaves_the_sun_s_shadows_in_view_as_sharp() {
+    let Some(gpu) = gpu() else { return };
+    let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-70.0, 20.0, 0.0]);
+    let mut scene = floor_scene(&[sun]);
+    object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}), [0.0, 0.5, 0.0], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 9.0), Vec3::ZERO, 50.0, 1.0);
+    let before = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
+    // A box fallen far below the level, nowhere near the view.
+    object(
+        &mut scene,
+        "mesh",
+        json!({"model": "shapes/Cube.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.9}),
+        [40.0, -3000.0, 0.0],
+        [0.0; 3],
+    );
+    let after = gpu.render(&extract(&scene, camera, OPTIONS), 64, 64).unwrap();
+    let changed = (0..64)
+        .flat_map(|y| (0..64).map(move |x| (x, y)))
+        .filter(|(x, y)| brightness(before.pixel(*x, *y).unwrap()).abs_diff(brightness(after.pixel(*x, *y).unwrap())) > 30)
+        .count();
+    assert!(changed < 8, "{changed} pixels of the view changed with a box far out of it");
+}
+
+#[test]
+fn a_shape_out_of_view_is_not_drawn_but_still_casts_its_shadow_into_it() {
+    let Some(gpu) = gpu() else { return };
+    // A sun at 45 degrees toward -z, over a floor the camera looks straight down at.
+    let sun = ("directionalLight", json!({"color": [1, 1, 1], "intensity": 1.5, "shadows": true}), [0.0, 5.0, 0.0], [-45.0, 0.0, 0.0]);
+    let camera = top_down();
+    let render = |pillar: bool| {
+        let mut scene = floor_scene(std::slice::from_ref(&sun));
+        if pillar {
+            // Twenty units tall, beyond the view's edge: its shadow reaches across the middle.
+            let id = mesh(&mut scene, "cube", [0.0, 10.0, 12.0]);
+            scene.set_component(id, "transform", json!({"position": [0, 10, 12], "rotation": [0, 0, 0], "scale": [1, 20, 1]})).unwrap();
+        }
+        let frame = extract(&scene, camera, OPTIONS);
+        gpu.render_counted(&frame, 64, 64, bayleaf_render::DEFAULT_SAMPLES).unwrap()
+    };
+    let (without, drawn_without) = render(false);
+    let (with, drawn_with) = render(true);
+    assert_eq!(drawn_with.triangles, drawn_without.triangles, "the pillar out of view is not drawn");
+    let frame = extract(&floor_scene(&[]), camera, OPTIONS);
+    let (middle, aside) = (camera_pixel(&frame.camera, Vec3::ZERO, 64), camera_pixel(&frame.camera, Vec3::new(3.0, 0.0, 0.0), 64));
+    let at = |image: &bayleaf_render::Image, (x, y): (u32, u32)| brightness(image.pixel(x, y).unwrap());
+    assert!(at(&with, aside) > at(&with, middle) + 60, "its shadow falls across the middle: {} beside {}", at(&with, middle), at(&with, aside));
+    assert!(at(&without, middle).abs_diff(at(&without, aside)) < 30, "and only its");
+}
+
+#[test]
+fn copies_of_one_shape_and_look_draw_in_one_call() {
+    let Some(gpu) = gpu() else { return };
+    let camera = CameraView::look_at(Vec3::new(0.0, 8.0, 14.0), Vec3::ZERO, 60.0, 1.0);
+    let drawn = |count: i32| {
+        let mut scene = Scene::new();
+        for i in 0..count {
+            mesh(&mut scene, "cube", [(i % 6) as f32 * 1.5 - 4.0, 0.0, (i / 6) as f32 * 1.5 - 3.0]);
+        }
+        gpu.render_counted(&extract(&scene, camera, OPTIONS), 64, 64, bayleaf_render::DEFAULT_SAMPLES).unwrap().1
+    };
+    let (one, many) = (drawn(1), drawn(30));
+    assert_eq!(many.draw_calls, one.draw_calls, "thirty cubes alike are one instanced call");
+    assert_eq!(many.triangles, one.triangles * 30, "and every one of them is drawn");
+}
+
+#[test]
+fn every_one_of_many_small_lights_lights_the_floor_it_reaches_and_not_between() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 128, 128);
+    // Seven rows of seven small lights low over the floor, far more than light every point; then
+    // the same lights moved to between where they were, drawn by the same renderer.
+    for shift in [0.0, 1.0] {
+        let spots: Vec<Vec3> = (0..49).map(|i| Vec3::new((i % 7) as f32 * 2.0 - 6.0 + shift, 0.5, (i / 7) as f32 * 2.0 - 6.0 + shift)).collect();
+        let lights: Vec<_> = spots.iter().map(|p| ("pointLight", json!({"color": [1, 1, 1], "intensity": 5, "range": 0.9}), p.to_array(), [0.0; 3])).collect();
+        let frame = extract(&floor_scene(&lights), top_down(), OPTIONS);
+        assert_eq!(frame.lights.len(), 49, "every light reaches the frame");
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        let image = gpu.read_back(&target).unwrap();
+        let at = |p: Vec3| {
+            let (x, y) = camera_pixel(&frame.camera, p, 128);
+            brightness(image.pixel(x, y).unwrap())
+        };
+        for spot in &spots {
+            let (under, between) = (at(spot.with_y(0.0)), at(Vec3::new(spot.x - 1.0, 0.0, spot.z - 1.0)));
+            assert!(under > between + 60, "the light at {spot} lights the floor under it ({under}), not where it was or between ({between})");
+        }
+    }
+}
+
+/// A lighting asset and the one image it names as its sky.
+struct SkyAssets(Arc<bayleaf_scene::lighting::Lighting>, Arc<bayleaf_assets::Image>);
+
+impl bayleaf_render::AssetSource for SkyAssets {
+    fn material(&mut self, _: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, path: &str) -> Option<Arc<bayleaf_assets::Image>> {
+        (path == self.0.sky_image).then(|| Arc::clone(&self.1))
+    }
+    fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn lighting(&mut self, _: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+#[test]
+fn an_image_of_the_surroundings_is_the_sky_lights_shapes_from_its_bright_side_and_is_mirrored() {
+    let Some(gpu) = gpu() else { return };
+    // A panorama with light brighter than 1: red to the right (+X), blue to the left.
+    let (w, h) = (64u32, 32u32);
+    let mut light = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let d = bayleaf_render::sky_light::direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            let c = if d.x > 0.0 { [1.2, 0.02, 0.02] } else { [0.02, 0.02, 1.2] };
+            light.extend([c[0], c[1], c[2], 1.0].map(|v: f32| half::f16::from_f32(v).to_bits()));
+        }
+    }
+    let image = Arc::new(bayleaf_assets::Image { light: Some(light.into()), ..bayleaf_assets::Image::new(7, w, h, vec![255; (w * h * 4) as usize]) });
+    let render = |turn: f32, metallic: f32, roughness: f32| {
+        let mut scene = Scene::new();
+        let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
+        scene.set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": metallic, "roughness": roughness})).unwrap();
+        let mut settings = scene.settings().clone();
+        settings.lighting = "around.blight".to_owned();
+        scene.set_settings(settings).unwrap();
+        let mut lighting = bayleaf_scene::lighting::Lighting { sky_image: "around.exr".to_owned(), sky_turn: turn, ..Default::default() };
+        lighting.sun.enabled = false;
+        let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+        let mut frame = extract_with(&scene, camera, OPTIONS, &mut SkyAssets(Arc::new(lighting), Arc::clone(&image)));
+        assert!(frame.sky_image.is_some(), "the lighting's image reaches the frame");
+        frame.lights.clear();
+        gpu.render(&frame, 64, 64).unwrap()
+    };
+    let red = |p: [u8; 4]| i32::from(p[0]) - i32::from(p[2]);
+    let matte = render(0.0, 0.0, 1.0);
+    let (right, left) = (matte.pixel(40, 32).unwrap(), matte.pixel(24, 32).unwrap());
+    assert!(red(right) > 60 && red(left) < -60, "a matte ball is red where it faces the red side, blue where it faces the blue: {right:?} {left:?}");
+    let (sky_right, sky_left) = (matte.pixel(60, 4).unwrap(), matte.pixel(3, 4).unwrap());
+    assert!(red(sky_right) > 60 && red(sky_left) < -60, "the image is the sky: {sky_right:?} {sky_left:?}");
+    let turned = render(180.0, 0.0, 1.0);
+    let (right, left) = (turned.pixel(40, 32).unwrap(), turned.pixel(24, 32).unwrap());
+    assert!(red(right) < -60 && red(left) > 60, "turned half way round, the sides swap: {right:?} {left:?}");
+    let mirror = render(0.0, 1.0, 0.05);
+    let (right, left) = (mirror.pixel(38, 32).unwrap(), mirror.pixel(26, 32).unwrap());
+    assert!(red(right) > 60 && red(left) < -60, "a mirror ball reflects each side where it turns to it: {right:?} {left:?}");
+}
+
+#[test]
+fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let ball = mesh(&mut scene, "sphere", [0.0, 0.0, 0.0]);
+    scene.set_component(ball, "mesh", json!({"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1})).unwrap();
+    // A wide roof just over the ball, facing both ways, under a bright sky and no lights.
+    for (y, flip) in [(0.8, 1.0), (0.801, -1.0)] {
+        let roof = mesh(&mut scene, "plane", [0.0, y, 0.0]);
+        scene.set_component(roof, "transform", json!({"position": [0, y, 0], "rotation": [0, 0, 0], "scale": [30, flip, 30]})).unwrap();
+    }
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [0, 0, 0], "ambient": 2, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 40.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    frame.lights.clear();
+    let top = camera_pixel(&frame.camera, Vec3::new(0.0, 0.42, 0.25), 64);
+    let even = gpu.render(&frame, 64, 64).unwrap();
+    // The light baked in a box around the ball.
+    let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::IDENTITY), [4.0, 1.4, 4.0]);
+    let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128 };
+    let baked = Arc::new(bayleaf_render::bake::bake(&frame, to_frame, settings));
+    frame.baked_light = Some(bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked });
+    let roofed = gpu.render(&frame, 64, 64).unwrap();
+    let (even, roofed) = (brightness(even.pixel(top.0, top.1).unwrap()), brightness(roofed.pixel(top.0, top.1).unwrap()));
+    assert!(even > roofed + 80, "the even light lights the ball's top ({even}); the baked light knows the roof hides the sky ({roofed})");
+}
+
+#[test]
+fn a_decal_colours_the_floor_inside_its_box_only_and_takes_the_light_where_it_lies() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "mesh", json!({"model": "shapes/Plane.glb", "color": [0.9, 0.9, 0.9, 1], "metallic": 0, "roughness": 1})).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [10, 1, 10]})).unwrap();
+    // A red decal 2 by 2, cast straight down from just above the floor.
+    let decal = json!({"color": [1, 0, 0, 1], "size": [2, 2, 1], "roughness": 1});
+    object(&mut scene, "decal", decal, [-1.5, 0.3, 0.0], [-90.0, 0.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 0.01), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let (inside, outside) = (camera_pixel(&frame.camera, Vec3::new(-1.5, 0.0, 0.0), 64), camera_pixel(&frame.camera, Vec3::new(1.5, 0.0, 0.0), 64));
+    let lit = gpu.render(&frame, 64, 64).unwrap();
+    let wide = |p: [u8; 4]| p.map(u32::from);
+    let (red, bare) = (wide(lit.pixel(inside.0, inside.1).unwrap()), wide(lit.pixel(outside.0, outside.1).unwrap()));
+    assert!(red[0] > red[1] + 60 && red[0] > red[2] + 60, "red where the decal lies: {red:?}");
+    assert!(bare[0].abs_diff(bare[1]) < 20, "the floor beside it is bare: {bare:?}");
+    // With the light dimmed, so is the decal.
+    for light in &mut frame.lights {
+        light.radiance *= 0.2;
+    }
+    let dim = wide(gpu.render(&frame, 64, 64).unwrap().pixel(inside.0, inside.1).unwrap());
+    assert!(dim[0] + 40 < red[0], "the decal is lit like the floor: {dim:?} against {red:?}");
+}
+
+#[test]
+fn particles_on_the_gpu_are_drawn_where_their_motion_takes_them_while_they_live() {
+    use bayleaf_render::particle_system::{GpuParticle, Motion, OVER_LIFE_STEPS, ParticleRing, ParticleSystem};
+    let Some(gpu) = gpu() else { return };
+    let scene = Scene::new();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let start = |position: [f32; 3], velocity: [f32; 3], life: f32| GpuParticle { position, born: 0.0, velocity, life, rotation: 0.0, spin: 0.0 };
+    // One that has moved from the left a unit to the right; one at the right whose life is over.
+    let mut ring = ParticleRing { slots: vec![GpuParticle::EMPTY; 4], started: 2 };
+    ring.slots[0] = start([-2.5, 0.0, 0.0], [1.0, 0.0, 0.0], 5.0);
+    ring.slots[1] = start([1.5, 0.0, 0.0], [0.0, 0.0, 0.0], 0.5);
+    let mut over_life = vec![[1.0, 0.0, 0.0, 1.0]; OVER_LIFE_STEPS];
+    over_life.extend(vec![[0.8, 0.0, 0.0, 0.0]; OVER_LIFE_STEPS]);
+    let mut system = ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::from_translation(-frame.camera.origin.as_vec3()),
+        time: 1.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(over_life),
+        over_life_key: 1,
+        image: Arc::new(bayleaf_render::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive: false,
+        stretched: false,
+    };
+    frame.particle_systems.push(system.clone());
+    let red = |p: [u8; 4]| u32::from(p[0]) > u32::from(p[1]) + 80 && u32::from(p[0]) > u32::from(p[2]) + 80;
+    let at = |image: &bayleaf_render::Image, point: Vec3| {
+        let (x, y) = camera_pixel(&frame.camera, point, 64);
+        image.pixel(x, y).unwrap()
+    };
+    // One renderer for both frames, so the second writes only the new particle.
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let first = gpu.read_back(&target).unwrap();
+    assert!(red(at(&first, Vec3::new(-1.5, 0.0, 0.0))), "the moving one is where it got to: {:?}", at(&first, Vec3::new(-1.5, 0.0, 0.0)));
+    assert!(!red(at(&first, Vec3::new(-2.5, 0.0, 0.0))), "and no longer where it started");
+    assert!(!red(at(&first, Vec3::new(1.5, 0.0, 0.0))), "the one whose life is over is not drawn");
+    // A particle started later is written to the GPU and drawn too.
+    let mut ring = (*system.ring).clone();
+    ring.slots[2] = start([0.0, 1.5, 0.0], [0.0, 0.0, 0.0], 5.0);
+    ring.started = 3;
+    system.ring = Arc::new(ring);
+    frame.particle_systems = vec![system];
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    let second = gpu.read_back(&target).unwrap();
+    assert!(red(at(&second, Vec3::new(0.0, 1.5, 0.0))), "the new one shows: {:?}", at(&second, Vec3::new(0.0, 1.5, 0.0)));
+    assert!(red(at(&second, Vec3::new(-1.5, 0.0, 0.0))), "and the first stays");
+}
+
+#[test]
+fn a_large_image_keeps_on_the_gpu_only_the_sizes_the_camera_needs() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [16, 1, 16]})).unwrap();
+    // Black and white a pixel each: grey in every smaller size, so only the full size shows it.
+    let side = 2048u32;
+    let pixels = (0..side * side).flat_map(|i| if (i % side + i / side).is_multiple_of(2) { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+    let checker = Arc::new(bayleaf_render::assets::Image::new(77, side, side, pixels));
+    let frame_from = |height: f32| {
+        let mut frame = extract(&scene, CameraView::look_at(Vec3::new(0.0, height, 0.01), Vec3::ZERO, 60.0, 1.0), OPTIONS);
+        for item in &mut frame.items {
+            item.textures = vec![Some(checker.clone())];
+            item.unlit = true;
+            item.color = Vec4::ONE;
+        }
+        frame
+    };
+    let (far, near) = (frame_from(200.0), frame_from(0.1));
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let full = u64::from(side * side * 4);
+    renderer.render(&gpu.device, &gpu.queue, &target, &far);
+    let far_bytes = renderer.stats().image_bytes;
+    assert!(far_bytes < full / 8, "far away, a small size of it is enough: {far_bytes} bytes");
+    // Near, the finer sizes come a step a frame, until the full one shows each pixel.
+    for _ in 0..6 {
+        renderer.render(&gpu.device, &gpu.queue, &target, &near);
+    }
+    let near_bytes = renderer.stats().image_bytes;
+    assert!(near_bytes >= full, "near, the full size is on the GPU: {near_bytes} bytes");
+    let spread = |picture: &bayleaf_render::Image| {
+        let levels: Vec<u32> = (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).map(|(x, y)| brightness(picture.pixel(x, y).unwrap())).collect();
+        levels.iter().max().unwrap() - levels.iter().min().unwrap()
+    };
+    let shown = spread(&gpu.read_back(&target).unwrap());
+    assert!(shown > 400, "the pixels of the full size show, black and white: spread {shown}");
+    // A single picture (a render to a file) starts with the size it needs.
+    let once = spread(&gpu.render(&near, 64, 64).unwrap());
+    assert!(once > 400, "a single picture near shows the full size: spread {once}");
+    // Far again for a while, the finer sizes are let go.
+    for _ in 0..=bayleaf_render::image_stream::KEEP_FRAMES + 2 {
+        renderer.render(&gpu.device, &gpu.queue, &target, &far);
+    }
+    let after = renderer.stats().image_bytes;
+    assert!(after < near_bytes / 8, "the sizes no longer needed are let go: {after} bytes");
+}
+
+#[test]
+fn still_shapes_draw_merged_in_fewer_calls_and_look_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let scene_with = |still: bool| {
+        let mut scene = Scene::new();
+        for i in 0..9u8 {
+            let (x, z) = (10.0 + f32::from(i % 3) * 1.5, f32::from(i / 3) * 1.5 - 1.5);
+            let shape = ["cube", "sphere", "plane"][usize::from(i % 3)];
+            let id = mesh(&mut scene, shape, [x, 0.0, z]);
+            let value = json!({"model": bayleaf_scene::components::Shape::named(shape).unwrap().model(), "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.5, "still": still});
+            scene.set_component(id, "mesh", value).unwrap();
+            scene.set_component(id, "transform", json!({"position": [x, 0.0, z], "rotation": [0, 20.0 * f32::from(i), 0], "scale": [1, 1, 1]})).unwrap();
+        }
+        object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+        scene
+    };
+    let camera = CameraView::look_at(Vec3::new(11.5, 5.0, 6.0), Vec3::new(11.5, 0.0, 0.0), 50.0, 1.0);
+    let draw = |still: bool| {
+        let frame = extract(&scene_with(still), camera, OPTIONS);
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        let target = bayleaf_render::RenderTarget::new(&gpu.device, 96, 96);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        (gpu.read_back(&target).unwrap(), renderer.stats().draw_calls)
+    };
+    let ((apart, apart_calls), (merged, merged_calls)) = (draw(false), draw(true));
+    assert!(merged_calls < apart_calls, "merged in fewer calls: {merged_calls} against {apart_calls}");
+    let differing = (0..96)
+        .flat_map(|y| (0..96).map(move |x| (x, y)))
+        .filter(|(x, y)| brightness(apart.pixel(*x, *y).unwrap()).abs_diff(brightness(merged.pixel(*x, *y).unwrap())) > 24)
+        .count();
+    assert!(differing < 96 * 96 / 100, "the same picture: {differing} pixels differ");
+    let lit = (0..96).flat_map(|y| (0..96).map(move |x| (x, y))).filter(|(x, y)| brightness(merged.pixel(*x, *y).unwrap()) > 150).count();
+    assert!(lit > 96 * 96 / 10, "the shapes are drawn: {lit} bright pixels");
+}
+
+#[test]
+fn a_sprite_s_material_works_out_its_colour_and_sprites_sharing_one_draw_in_one_call() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("sprite-material");
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 2.0), Vec3::ZERO, 50.0, 1.0);
+    // Green, whatever the sprite's image.
+    let mut green = Graph::new(&CATALOG);
+    let out = green.nodes[0].id;
+    green.set_value(&CATALOG, out, "baseColor", json!([0, 1, 0])).unwrap();
+    std::fs::write(dir.join("green.bmaterial"), green.to_json()).unwrap();
+    // The sprite's own colour times its image, read through Object Color.
+    let mut own = Graph::new(&CATALOG);
+    let out = own.nodes[0].id;
+    let color = own.add_node(&CATALOG, "objectColor", [0.0, 0.0]).unwrap();
+    link(&mut own, color, "color", out, "baseColor");
+    std::fs::write(dir.join("own.bmaterial"), own.to_json()).unwrap();
+    let sprite = |material: &str| json!({"color": [1, 1, 1, 1], "size": [2, 2], "image": "stripes.png", "material": material});
+
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", sprite("green.bmaterial"), [0.0; 3], [0.0; 3]);
+    let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let [r, g, b, _] = image.pixel(14, 32).unwrap();
+    assert!(g > 200 && r < 60 && b < 60, "the material's green, not the image's red: {r} {g} {b}");
+
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", sprite("own.bmaterial"), [0.0; 3], [0.0; 3]);
+    let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+    let [lr, _, lb, _] = image.pixel(14, 32).unwrap();
+    let [rr, _, rb, _] = image.pixel(50, 32).unwrap();
+    assert!(lr > 200 && lb < 60 && rb > 200 && rr < 60, "the image shows through Object Color: left {lr},{lb} right {rr},{rb}");
+
+    // Sprites sharing a material draw together: three take the calls one takes.
+    let calls = |count: u8| {
+        let mut scene = Scene::new();
+        for i in 0..count {
+            object(&mut scene, "sprite", sprite("green.bmaterial"), [f32::from(i) * 0.2 - 0.2, 0.0, 0.0], [0.0; 3]);
+        }
+        let frame = frame_with_files(&scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+        renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+        renderer.stats().draw_calls
+    };
+    assert_eq!(calls(3), calls(1), "one instanced call for the sprites of one material");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn every_material_node_works_in_the_sprite_shader() {
+    let Some(gpu) = gpu() else { return };
+    let material = Arc::new(compile(&every_node_material()).unwrap());
+    let mut scene = Scene::new();
+    object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [2, 2], "material": "every.bmaterial"}), [0.0; 3], [0.0; 3]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    // Given straight to the path: read from a file, a material with light nodes is left out of
+    // sprites, but its shader must still be one the GPU takes.
+    let mut frame = extract(&scene, camera, OPTIONS);
+    let item = frame.items.iter_mut().find(|i| i.sprite.is_some()).unwrap();
+    item.material = Some(Arc::clone(&material));
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 32, 32);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    renderer.render(&gpu.device, &gpu.queue, &target, &frame);
+    assert!(!renderer.refused(&material), "{:?}", renderer.material_error());
 }

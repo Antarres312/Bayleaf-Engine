@@ -111,3 +111,133 @@ fn recording_keys_what_the_scene_view_moves_and_the_ruler_shows_the_pose() {
     assert!(!harness.state().session.is_dirty(), "the prefab itself did not change");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The Lamp part with keys of its Position at `times`, made through commands.
+fn keyed(name: &str, times: &[f32]) -> (Harness<'static, Editor>, std::path::PathBuf, bayleaf_core::StableId) {
+    let (mut harness, dir) = lamp(name);
+    let lamp = harness.state().session.scene().children(None)[0];
+    for (i, time) in times.iter().enumerate() {
+        let value = json!([0.0, i as f64 * 2.0, 0.0]);
+        harness.state_mut().dispatch(
+            "timeline.key.set",
+            &json!({ "part": lamp, "track": { "component": "transform", "field": "position" }, "time": time, "value": value, "ease": "linear" }),
+            None,
+        );
+    }
+    harness.run();
+    (harness, dir, lamp)
+}
+
+fn drag(harness: &mut Harness<'static, Editor>, from: egui::Pos2, to: egui::Pos2) {
+    harness.hover_at(from);
+    harness.run();
+    harness.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(from + (to - from) * step as f32 / 4.0);
+        harness.run();
+    }
+    harness.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    harness.run();
+}
+
+#[test]
+fn a_box_selects_keys_which_stretch_by_keyboard_and_the_settings_beside_the_lanes_change_them() {
+    let (mut harness, dir, _) = keyed("box", &[0.0, 0.5, 1.5]);
+    let lane = harness.get_by_label("Keys of Position").rect();
+    let second = harness.get_by_label_contains("Key of Position at 0.50 seconds").rect();
+    let settings = harness.get_by_label_contains("Select a key to change it here").rect();
+    assert!(
+        settings.left() > lane.left() + lane.width() / 2.0 || settings.top() > lane.bottom(),
+        "the key's settings are beside the lanes: {settings:?} {lane:?}"
+    );
+    // From above the lane's start to past the second key: the first two keys are in the box.
+    drag(&mut harness, egui::pos2(lane.left() + 1.0, lane.top() - 2.0), egui::pos2(second.right() + 6.0, lane.bottom() - 2.0));
+    assert!(harness.query_all_by_label_contains("2 keys selected").next().is_some(), "the box picked the keys in it");
+    harness.get_by_label_contains("Key of Position at 0.00 seconds").focus();
+    harness.run();
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::CloseBracket);
+    let times = key_times(&harness);
+    assert!(times[1] > 0.55 && times[2] == 1.5, "] stretches the selected keys from the earliest, and leaves the others: {times:?}");
+    harness.query_all_by_label("Eases Step").next().unwrap().click();
+    harness.run();
+    let eases: Vec<Ease> = harness.state().session.timeline().unwrap().timeline.parts[0].tracks[0].keys.iter().map(|k| k.ease).collect();
+    assert_eq!(eases, [Ease::Step, Ease::Step, Ease::Linear], "the settings change every selected key");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_ruler_zooms_along_time_and_the_bar_under_the_lanes_scrolls() {
+    use egui_kittest::kittest::NodeT;
+    let (mut harness, dir, _) = keyed("zoom", &[0.0, 1.9]);
+    let room = |harness: &Harness<'static, Editor>| harness.get_by_label("Visible time").accesskit_node().max_numeric_value().unwrap_or(0.0);
+    assert!(room(&harness) < 1e-6, "at first the whole length shows");
+    harness.get_by_label("Playhead").focus();
+    harness.run();
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Plus);
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Plus);
+    assert!(room(&harness) > 0.5, "+ zooms in, so only part of the length shows");
+    assert!(harness.query_by_label_contains("Key of Position at 1.90 seconds").is_none(), "a key out of view is not drawn");
+    harness.get_by_label("Visible time").focus();
+    harness.run();
+    for _ in 0..20 {
+        press(&mut harness, egui::Modifiers::NONE, egui::Key::ArrowRight);
+    }
+    assert!(harness.query_by_label_contains("Key of Position at 1.90 seconds").is_some(), "the bar scrolls along time to it");
+    harness.get_by_label("Playhead").focus();
+    harness.run();
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Num0);
+    assert!(room(&harness) < 1e-6, "0 shows the whole length again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn parts_fold_and_the_curve_view_shapes_a_key_with_its_handles() {
+    let (mut harness, dir, _) = keyed("curves", &[0.0, 1.0]);
+    harness.get_by_label("Tracks of Lamp").click();
+    harness.run();
+    assert!(harness.query_by_label("Position, 2 keys").is_none(), "folding the part hides its tracks");
+    harness.get_by_label("Tracks of Lamp").click();
+    harness.run();
+    harness.get_by_label("Tracks of Transform").click();
+    harness.run();
+    assert!(harness.query_by_label("Position, 2 keys").is_none(), "and so does folding its component");
+    harness.get_by_label("Tracks of Transform").click();
+    harness.run();
+
+    harness.get_by_label("Position, 2 keys").click();
+    harness.get_by_label("Curves").click();
+    harness.run();
+    harness.get_by_label_contains("Key of Position at 0.00 seconds").click();
+    harness.run();
+    harness.get_by_label("First handle of the key at 0.00 seconds").focus();
+    harness.run();
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::ArrowUp);
+    let key = harness.state().session.timeline().unwrap().timeline.parts[0].tracks[0].keys[0].clone();
+    assert_eq!(key.ease, Ease::Curve, "moving a handle makes the key follow its curve");
+    assert!(key.handles()[1] > 0.0, "Up raised the first handle: {:?}", key.curve);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_key_is_edited_in_place_and_recording_adds_a_track_from_the_inspector() {
+    let (mut harness, dir, lamp) = keyed("in place", &[0.0]);
+    harness.get_by_label_contains("Key of Position at 0.00 seconds").focus();
+    harness.run();
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(harness.query_by_label("Done").is_some(), "Enter opens the key's settings in place");
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Escape);
+    assert!(harness.query_by_label("Done").is_none(), "Escape closes them");
+
+    harness.get_by_label("Record").click();
+    harness.run();
+    let bulb = harness.state().session.scene().children(Some(lamp))[0];
+    harness.state_mut().select_only(Some(bulb));
+    harness.run();
+    harness.get_by_label("Add Track for Scale").click();
+    harness.run();
+    let doc = harness.state().session.timeline().unwrap();
+    let scale = Target::field("transform", "scale");
+    assert!(doc.timeline.parts.iter().any(|p| p.track(&scale).is_some_and(|t| t.keys.len() == 1)), "the field's track was added with a key at the playhead");
+    std::fs::remove_dir_all(&dir).ok();
+}

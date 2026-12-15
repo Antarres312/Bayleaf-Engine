@@ -41,7 +41,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         if line.level == Level::Error {
                             ui.label(egui::RichText::new(tl("Error")).strong().color(t.error));
                         }
-                        ui.add(egui::Label::new(egui::RichText::new(&line.text).monospace()).truncate());
+                        // A line the engine worded shows in the editor's language; script output as written.
+                        let text = line.message.as_ref().map_or_else(|| line.text.clone(), crate::i18n::said);
+                        ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
                     });
                 }
             },

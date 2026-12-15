@@ -1,11 +1,17 @@
 {
   "error": "invalid params: the object has neither a mesh nor a sprite to show the image",
-  "failedStep": 2,
+  "failedStep": 3,
   "results": [
     {
       "name": "p",
       "path": "$out/p",
       "scene": "$out/p/scenes/main.bscene"
+    },
+    {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
     },
     {
       "imported": [

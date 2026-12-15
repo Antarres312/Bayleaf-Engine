@@ -10,7 +10,10 @@ mod keyframes;
 
 fn harness() -> Harness<'static, Editor> {
     // The size of a typical editor window, so panels have their real widths.
-    let mut harness = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
     harness.run();
     harness
 }
@@ -73,6 +76,50 @@ fn dragging_a_row_onto_another_makes_it_a_child() {
     let roots = scene.children(None);
     assert_eq!(roots.len(), 1, "the dragged object left the root");
     assert_eq!(scene.children(roots.first().copied()).len(), 1);
+}
+
+/// Drags the hierarchy row `from` onto the middle of the row `to`.
+fn drag_row(harness: &mut Harness<'static, Editor>, from: &str, to: &str) {
+    let from = harness.get_by_label(from).rect().center();
+    let to = harness.get_by_label(to).rect().center();
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+}
+
+#[test]
+fn dragging_a_selected_row_moves_the_whole_selection_in_its_order_as_one_step() {
+    let mut harness = harness();
+    for name in ["Parent", "A", "B", "C"] {
+        create_named(&mut harness, name);
+    }
+    let id = |harness: &Harness<'static, Editor>, name: &str| {
+        let scene = harness.state().session.scene();
+        scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some(name)).unwrap()
+    };
+    let (parent, a, b, c) = (id(&harness, "Parent"), id(&harness, "A"), id(&harness, "B"), id(&harness, "C"));
+    harness.state_mut().select_only(Some(c));
+    harness.state_mut().toggle_selected(a);
+    harness.run();
+    drag_row(&mut harness, "C", "Parent");
+    let scene = harness.state().session.scene();
+    assert_eq!(scene.children(Some(parent)), [a, c], "both selected objects went in, in the hierarchy's order");
+    assert_eq!(scene.children(None), [parent, b], "the one not selected stayed");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(harness.state().session.scene().children(None), [parent, a, b, c], "one undo step puts both back");
+
+    // A row that is not selected moves on its own.
+    drag_row(&mut harness, "B", "Parent");
+    let scene = harness.state().session.scene();
+    assert_eq!(scene.children(Some(parent)), [b]);
+    assert_eq!(scene.children(None), [parent, a, c]);
 }
 
 #[test]
@@ -138,6 +185,25 @@ fn right_clicking_the_empty_hierarchy_adds_a_top_object_named_in_place_and_one_u
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run();
     assert_eq!(harness.state().session.scene().object_count(), 1, "one undo removes it");
+}
+
+#[test]
+fn a_ready_made_sphere_names_the_project_s_shape_file_and_says_when_the_engine_s_own_stands_in() {
+    let mut harness = harness();
+    create_named(&mut harness, "Parent");
+    let below = harness.get_by_label("Parent").rect().center() + egui::vec2(0.0, 120.0);
+    right_click_at(&mut harness, below);
+    harness.get_by_label("Sphere").click();
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let editor = harness.state();
+    let id = editor.selected.unwrap();
+    let mesh = editor.session.scene().component(id, "mesh").unwrap();
+    assert_eq!(mesh["model"], "shapes/Sphere.glb", "the sphere is the project's model file: {mesh}");
+    assert!(mesh.get("shape").is_none(), "a mesh has only its model: {mesh}");
+    // Without a project there is no such file: the Inspector says the engine's own sphere shows.
+    assert!(harness.query_all_by_label_contains("shapes/Sphere.glb is not there: the engine's own Sphere is shown").next().is_some());
 }
 
 #[test]
@@ -369,6 +435,51 @@ fn add_component_menu_lists_components_and_scripts_in_folders_by_their_menu_path
 }
 
 #[test]
+fn add_component_finds_by_typing_and_lists_what_was_added_lately_first() {
+    let mut harness = harness();
+    create_named(&mut harness, "Lamp");
+    let lamp = harness.state().selected.unwrap();
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.get_by_label("Search components").is_focused(), "the search field takes focus as the menu opens");
+    harness.get_by_label("Search components").type_text("point li");
+    harness.run();
+    assert!(harness.query_by_label("Point Light, in Light").is_some(), "the words find Point Light outside its folder, and say where it sits");
+    assert!(harness.query_by_label_contains("Rigid Body").is_none() && harness.query_by_label("Rendering").is_none(), "and nothing else");
+    assert!(harness.query_by_label_contains("result").is_some(), "screen readers hear how many");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().session.scene().component(lamp, "pointLight").is_ok(), "Enter adds the best match");
+
+    // Arrows move from the field into the results; typing goes back to the field.
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.get_by_label("Search components").value().unwrap_or_default().is_empty(), "it opens empty again");
+    harness.get_by_label("Search components").type_text("rigid");
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Rigid Body").next().is_some_and(|n| n.is_focused()), "the first result takes focus");
+    harness.get_by_label("Search components").type_text("x");
+    harness.run();
+    assert!(harness.get_by_label("Search components").is_focused(), "typing goes into the field");
+    assert!(harness.query_by_label("No components match").is_some(), "rigidx finds nothing, and says so");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Rendering").is_some(), "Escape clears the field: the folders are back");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Rendering").is_none(), "a second Escape closes the menu");
+
+    // On another object, what was added lately comes first.
+    create_named(&mut harness, "Torch");
+    harness.run_steps(2);
+    harness.get_by_label("Add Component").click();
+    harness.run();
+    assert!(harness.query_by_label("Recently added").is_some() && harness.query_by_label("Point Light, in Light").is_some(), "Point Light is offered at once");
+}
+
+#[test]
 fn agent_commands_are_confined_and_the_users_own_commands_are_not() {
     let base = std::env::temp_dir().join(format!("bayleaf-ui-agent-{}", std::process::id()));
     let (inside, outside) = (base.join("inside"), base.join("outside"));
@@ -510,7 +621,7 @@ fn buttons_at_the_end_of_inspector_rows_stay_inside_their_section() {
     // The demo's visual script declares properties; overriding one shows Reset at the end of its row.
     let bob = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo/scripts/bob.bscript");
     let params = json!({ "name": "Bobber", "components": {
-        "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "missing.bmaterial" },
+        "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "missing.bmaterial" },
         "scripts": [{ "module": bob.to_string_lossy().replace('\\', "/"), "properties": { "speed": 5.0 } }] } });
     harness.state_mut().dispatch("scene.object.create", &params, None);
     harness.run();
@@ -621,12 +732,70 @@ fn a_placed_prefab_is_marked_and_its_card_unlinks_it() {
 }
 
 #[test]
+fn a_mesh_s_morph_targets_are_held_by_their_rows_and_released() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-morphs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-morph.gltf"), dir.join("face.gltf")).unwrap();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    let mesh = json!({ "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf" });
+    editor.dispatch("scene.object.create", &json!({ "name": "Face", "components": { "mesh": mesh } }), None);
+    let id = editor.selected.unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Morph Targets").is_some());
+    assert!(harness.query_by_label("Release").is_none(), "nothing is held yet");
+    // A key on the Smile row's slider holds it there.
+    harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Smile").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    let held = harness.state().session.scene().component(id, "mesh").unwrap()["morphs"]["Smile"].as_f64();
+    assert!(held.is_some_and(|w| w > 0.25), "{held:?}");
+    harness.get_by_label("Release").click();
+    harness.run();
+    assert!(harness.state().session.scene().component(id, "mesh").unwrap().get("morphs").is_none(), "released, Smile follows the file again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_model_placed_as_objects_offers_reading_its_file_again_and_follows_it_when_exported_again() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-model-objects-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    for name in ["gltf-hierarchy.gltf", "gltf-hierarchy.bin"] {
+        std::fs::copy(files.join(name), dir.join(name)).unwrap();
+    }
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None);
+    let placed = editor.dispatch("scene.file.place", &json!({ "path": "gltf-hierarchy.gltf", "asObjects": true }), None).unwrap();
+    editor.selected = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).ok();
+    harness.run();
+    assert!(harness.query_by_label("Update from File").is_some(), "a model copy reads its file again");
+    assert!(harness.query_by_label("Apply").is_none() && harness.query_by_label("Open").is_none(), "a model is changed where it was made");
+
+    // Exported again with a new node: the editor notices within a second and brings it in.
+    let file = dir.join("gltf-hierarchy.gltf");
+    let mut gltf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    gltf["nodes"].as_array_mut().unwrap().push(json!({ "name": "Shed", "mesh": 0 }));
+    let added = gltf["nodes"].as_array().unwrap().len() - 1;
+    gltf["scenes"][1]["nodes"].as_array_mut().unwrap().push(json!(added));
+    std::fs::write(&file, gltf.to_string()).unwrap();
+    harness.state_mut().model_copies.next = 0.0;
+    harness.run();
+    assert!(harness.query_by_label_contains("Shed").is_some(), "the new node is an object in the hierarchy");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn meshes_pick_a_model_and_sprites_pick_an_image_from_the_project() {
     let mut harness = harness();
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Thing", "components": { "mesh": null, "sprite": null } }), None);
     harness.run();
     let shows = |harness: &Harness<'static, Editor>, label: &str, value: &str| harness.query_all_by_label(label).any(|n| n.value().as_deref() == Some(value));
-    assert!(shows(&harness, "Model", "None (the shape above)"), "the Mesh card offers a model");
+    assert!(shows(&harness, "Model", "shapes/Cube.glb"), "the Mesh card offers a model, a cube's file at first");
     assert!(shows(&harness, "Image", "None (plain colour)"), "the Sprite card offers an image");
     let id = harness.state().selected.unwrap();
     harness.state_mut().dispatch(
@@ -636,6 +805,55 @@ fn meshes_pick_a_model_and_sprites_pick_an_image_from_the_project() {
     );
     harness.run();
     assert!(harness.query_all_by_label_contains("Warning: cannot read").next().is_some(), "a missing image says so");
+}
+
+#[test]
+fn the_inspector_cuts_a_sprite_in_nine_and_makes_a_collider_2d_one_way() {
+    use bayleaf_engine::scene::components::{Collider2d, Sprite};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Panel", "components": { "sprite": null, "collider2d": null } }), None);
+    harness.run();
+    let id = harness.state().selected.unwrap();
+    for label in ["Slices", "Left", "Right", "Top", "Bottom", "Pixels Per Unit", "Region", "One Way Angle"] {
+        assert!(harness.query_by_label(label).is_some(), "the Inspector shows {label}");
+    }
+    let toggled = |harness: &Harness<'static, Editor>, label: &str| harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();
+    assert_eq!(toggled(&harness, "Tile"), Some(Toggled::False), "the edges stretch at first");
+    assert_eq!(toggled(&harness, "One Way"), Some(Toggled::False), "solid from every side at first");
+    // By keyboard, as the panel is long: focus each box and press Space.
+    for label in ["Tile", "One Way"] {
+        harness.get_by_role_and_label(Role::CheckBox, label).focus();
+        harness.run();
+        harness.key_press(egui::Key::Space);
+        harness.run();
+    }
+    let scene = harness.state().session.scene();
+    assert!(scene.get::<Sprite>(id).unwrap().slices.tile, "the sprite's edges and middle repeat now");
+    assert!(scene.get::<Collider2d>(id).unwrap().one_way, "the collider is solid from one side now");
+    assert!(harness.state().session.can_undo(), "each change is an undo step, made by a command");
+}
+
+#[test]
+fn a_light_2d_chooses_its_shadows_and_a_shadow_caster_2d_shows_its_card() {
+    use bayleaf_engine::scene::components::{Light2d, Shadows2d};
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "light2d": null } }), None);
+    harness.run();
+    let id = harness.state().selected.unwrap();
+    let shows = |harness: &Harness<'static, Editor>, value: &str| harness.query_all_by_label("Shadows").any(|n| n.value().as_deref() == Some(value));
+    assert!(shows(&harness, "None"), "a choice, none at first");
+    let id_value = json!(id);
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id_value, "component": "shadowCaster2d" }), None);
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Shadow Caster 2D").next().is_some(), "the caster has its card");
+    let mut light = serde_json::to_value(harness.state().session.scene().get::<Light2d>(id).unwrap()).unwrap();
+    light["shadows"] = json!("soft");
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": id_value, "component": "light2d", "value": light }), None);
+    harness.run();
+    assert_eq!(harness.state().session.scene().get::<Light2d>(id).unwrap().shadows, Shadows2d::Soft);
+    assert!(shows(&harness, "Soft"), "the choice shows it");
 }
 
 /// An editor whose project folder is a fresh temporary folder.
@@ -661,7 +879,7 @@ fn start_new(harness: &mut Harness<'static, Editor>, item: &str) {
 /// Opens the Create menu's group that holds `item` (Folder and Scene are in none).
 fn open_create_group(harness: &mut Harness<'static, Editor>, item: &str) {
     let group = match item {
-        "New Visual Script" | "New Rust Script" | "New Input Map" => "Gameplay",
+        "New Visual Script" | "New Rust Script" | "New Input Map" | "New Behaviour Tree" | "New Animation States" => "Gameplay",
         "New Material" | "New Lighting" | "New Post-processing" => "Rendering",
         "New Interface" | "New Interface Style" => "Interface",
         "New Data Shape" | "New Data File" | "New Enum" => "Data",
@@ -947,6 +1165,21 @@ fn play_raises_the_game_view_which_shows_the_state_and_stop_returns_to_the_scene
     assert!(harness.query_by_label("State").is_none() && harness.query_by_label("Grid").is_some(), "stop brings the Scene tab back");
 }
 
+/// kittest's GPU setup on the editor's one backend ([`bayleaf_render::native_backends`]): a
+/// second backend in the same process crashes some drivers.
+fn test_wgpu_setup() -> egui_wgpu::WgpuSetup {
+    let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
+        new.instance_descriptor.backends = bayleaf_render::native_backends();
+    }
+    setup
+}
+
+/// Pictures of a harness drawn with [`test_wgpu_setup`], the GPU started for the first one.
+fn lazy_renderer() -> egui_kittest::LazyRenderer {
+    egui_kittest::LazyRenderer::new(|| egui_kittest::wgpu::WgpuTestRenderer::from_setup(test_wgpu_setup()))
+}
+
 /// The GPU tests take turns: two D3D12 devices drawing at once from two threads crash inside the
 /// driver (an access violation, not a test failure), which Vulkan and the editor's one device do
 /// not do. A test holds its turn until it ends.
@@ -957,7 +1190,7 @@ static GPU_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn gpu_harness() -> Option<(std::sync::MutexGuard<'static, ()>, Harness<'static, Editor>)> {
     // A test that failed during its turn still lets the others have theirs.
     let turn = GPU_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let setup = test_wgpu_setup();
     let instance = pollster::block_on(setup.new_instance());
     let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
     let state = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::default())) {
@@ -1110,7 +1343,10 @@ fn with_a_gpu_the_game_tab_draws_the_game_through_the_scene_camera() {
 #[test]
 fn a_narrow_inspector_keeps_every_control_inside_its_panel() {
     // A small window leaves the Inspector about 230 points wide.
-    let mut harness = Harness::builder().with_size(egui::vec2(980.0, 760.0)).build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
+        .with_size(egui::vec2(980.0, 760.0))
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
     harness.run();
     let dir = std::env::temp_dir().join(format!("bayleaf-narrow-inspector-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -1179,7 +1415,7 @@ fn inspector_lists_sit_beside_their_labels_not_over_them() {
     };
     harness.state_mut().select_only(Some(cube));
     harness.run();
-    for label in ["Shape", "Shading", "Material", "Model"] {
+    for label in ["Shading", "Material", "Model"] {
         let at = harness
             .query_all(egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(label)))
             .next()
@@ -1354,6 +1590,23 @@ fn graphics_settings_change_the_shadow_maps_the_views_draw() {
 }
 
 #[test]
+fn import_settings_set_what_files_brought_in_start_with() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-import-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Import").click();
+    harness.run();
+    harness.get_by_label("Sharp Pixels").click();
+    harness.run();
+    let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
+    assert_eq!(settings["settings"]["import"]["image"]["sharp"], true, "the choice went through project.settings.set into the file");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn project_settings_list_their_categories_on_the_left_physics_first() {
     let mut harness = harness();
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-categories-{}", std::process::id()));
@@ -1375,6 +1628,48 @@ fn project_settings_list_their_categories_on_the_left_physics_first() {
     harness.get_by_label("Input").click();
     harness.run();
     assert!(harness.query_by_label("Edit the Input Map").is_some() && harness.query_by_label("Physics in play mode").is_none(), "Input shows its own settings");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn layers_are_named_and_kept_apart_in_project_settings_and_objects_go_on_them_in_the_inspector() {
+    use egui_kittest::kittest::{By, NodeT};
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-layers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Layers"))).next().unwrap().click();
+    harness.run();
+    let field = By::new().predicate(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Layer 3"));
+    harness.query_all(field.clone()).next().unwrap().focus();
+    harness.run();
+    harness.query_all(field).next().unwrap().type_text("Ghosts");
+    harness.run();
+    let layers =
+        |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap()["settings"]["layers"].clone();
+    assert!(layers(&mut harness)["names"].get("3").is_none(), "a name counts once the field is left");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(layers(&mut harness)["names"]["3"], "Ghosts");
+    harness.get_by_label("Default meets Ghosts").click();
+    harness.run();
+    assert_eq!(layers(&mut harness)["apart"], json!([[0, 3]]), "unticked, the two layers do not meet");
+    let other = harness.get_by_label("Ghosts meets Default").accesskit_node().toggled();
+    assert_eq!(other, Some(egui::accesskit::Toggled::False), "and the other row says so too");
+
+    let ground = {
+        let scene = harness.state().session.scene();
+        scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some("Ground")).unwrap()
+    };
+    harness.state_mut().select_only(Some(ground));
+    harness.run();
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Layer"))).next().unwrap().click();
+    harness.run();
+    harness.get_by_label("Ghosts").click();
+    harness.run();
+    assert_eq!(bayleaf_engine::scene::components::Layer::of(harness.state().session.scene(), ground), 3, "the choice went through scene.object.setLayer");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1505,7 +1800,7 @@ fn a_file_field_takes_a_dragged_file_of_its_kind_and_refuses_others() {
     harness.run();
     harness.state_mut().dispatch(
         "scene.object.create",
-        &json!({ "name": "Boulder", "components": { "mesh": { "shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 } } }),
+        &json!({ "name": "Boulder", "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 } } }),
         None,
     );
     harness.run();
@@ -1592,6 +1887,87 @@ fn dragging_a_script_property_from_its_default_keeps_going_and_reset_turns_on_an
     harness.get_by_label("Reset Height").click();
     harness.run();
     assert_eq!(height(&harness), None, "reset goes back to the default");
+}
+
+#[test]
+fn a_component_folds_on_a_double_click_of_its_title_and_on_enter_and_says_whether_it_is_open() {
+    // Frames as close as a real display's, so two clicks can be a double click.
+    let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(64)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+    harness.run();
+    add_empty_object(&mut harness);
+    let expanded = |harness: &Harness<'static, Editor>| egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Transform")).data().is_expanded();
+    assert_eq!(expanded(&harness), Some(true), "open, and screen readers hear so");
+    assert!(harness.query_by_label("Position").is_some());
+    harness.get_by_label("Transform").click();
+    harness.run();
+    assert!(harness.query_by_label("Position").is_some(), "one click leaves it open");
+    // Past the double-click time, so the next two clicks are a pair of their own.
+    harness.run_steps(40);
+    harness.get_by_label("Transform").click();
+    harness.step();
+    harness.get_by_label("Transform").click();
+    harness.run();
+    assert!(harness.query_by_label("Position").is_none(), "a double click folds it");
+    assert_eq!(expanded(&harness), Some(false));
+    harness.get_by_label("Transform").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Position").is_some(), "Enter on the title unfolds it");
+    assert_eq!(expanded(&harness), Some(true));
+}
+
+#[test]
+fn the_scale_link_keeps_proportions_is_a_toggle_by_keyboard_and_is_remembered() {
+    use egui::accesskit::Toggled;
+    let mut harness = harness();
+    add_empty_object(&mut harness);
+    let id = harness.state().selected.unwrap();
+    harness
+        .state_mut()
+        .dispatch(
+            "scene.component.set",
+            &json!({ "id": id.to_hex(), "component": "transform", "value": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 2, 4] } }),
+            None,
+        )
+        .unwrap();
+    harness.run();
+    let toggled = |harness: &Harness<'static, Editor>| egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Keep Proportions")).toggled();
+    assert_eq!(toggled(&harness), Some(Toggled::False), "a toggle, off at first");
+    keep_for_review(&picture(&mut harness), "scale-link-off");
+    harness.get_by_label("Keep Proportions").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(toggled(&harness), Some(Toggled::True), "Space turns it on, and screen readers hear it");
+    // Away from it, as it shows while on.
+    harness.get_by_label("Add Component").focus();
+    harness.run();
+    keep_for_review(&picture(&mut harness), "scale-link-on");
+    assert!(harness.state().personalization.link_scale, "the editor keeps the choice");
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert!(again.personalization.link_scale, "remembered with the editor's settings");
+
+    // Dragging Scale's X changes Y and Z by the same factor.
+    let field = harness.get_all_by_role_and_label(egui::accesskit::Role::SpinButton, "X").nth(2).unwrap().rect().center();
+    harness.hover_at(field);
+    harness.drag_at(field);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(field + egui::vec2(10.0 * step as f32, 0.0));
+        harness.run();
+    }
+    harness.drop_at(field + egui::vec2(40.0, 0.0));
+    harness.run();
+    let scale = harness.state().session.scene().get::<bayleaf_engine::scene::components::Transform>(id).unwrap().scale;
+    assert!(scale[0] > 1.0, "the drag grew X: {scale:?}");
+    assert!((scale[1] / scale[0] - 2.0).abs() < 1e-3 && (scale[2] / scale[0] - 4.0).abs() < 1e-3, "the proportions held: {scale:?}");
 }
 
 #[test]
@@ -1836,6 +2212,7 @@ fn an_unlinked_text_input_is_typed_in_the_node() {
 fn a_tab_maximises_its_panel_and_restores_the_layout() {
     // Frames of 1/60 s, so two clicks a few frames apart make a double-click.
     let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
         .with_size(egui::vec2(1440.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(60)
@@ -2101,6 +2478,7 @@ fn the_pseudo_language_marks_menus_tabs_cards_and_command_labels() {
     // Text the pseudo language marks went through translation; plain English did not. The marks
     // (U+27E6, U+27E7) need a math face that only a craft-fonts build embeds.
     let mut harness = Harness::builder()
+        .renderer(lazy_renderer())
         .with_size(egui::vec2(1440.0, 900.0))
         .allow_missing_glyphs()
         .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
@@ -2119,6 +2497,17 @@ fn the_pseudo_language_marks_menus_tabs_cards_and_command_labels() {
     harness.run();
     assert!(harness.query_by_role_and_label(egui::accesskit::Role::TextInput, "⟦Cell Size⟧").is_some(), "form fields");
     assert!(crate::i18n::looked_up().contains("Inspector"));
+
+    // The engine's own words go through translation as well, with what they hold kept; agents and
+    // the command line still read the English.
+    harness.state_mut().dispatch("play.start", &serde_json::Value::Null, None);
+    harness.step();
+    let started = harness.state().session.console().iter().find(|l| l.text.starts_with("Play mode started")).cloned().expect("play says it started");
+    let shown = crate::i18n::said(started.message.as_ref().expect("worded by the engine"));
+    assert!(shown.starts_with("⟦Play mode started") && shown.contains("0 of 0"), "{shown}");
+    harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
+    harness.state_mut().dispatch("scene.save", &serde_json::Value::Null, None);
+    assert!(harness.state().status.contains("⟦the scene has no file yet; use Save Scene As⟧"), "a worded failure: {}", harness.state().status);
 
     // Back in English, and an unknown language is English too.
     harness.key_press(egui::Key::Escape);
@@ -2343,6 +2732,22 @@ fn new_project_asks_for_a_place_a_starting_point_and_modules_in_its_own_window()
     harness.run();
     assert!(harness.query_by_label("On for this project").is_some(), "the details show the module just ticked, and that it is on");
 
+    // A click on the empty part of a module's tile, beside its box, shows it without ticking it.
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").scroll_to_me();
+    harness.run();
+    let beside = {
+        let rect = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").rect();
+        egui::pos2(rect.right() + 40.0, rect.center().y)
+    };
+    harness.hover_at(beside);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton { pos: beside, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    harness.run();
+    assert!(harness.query_by_label("Off for this project").is_some(), "the details show the module clicked, and that it is off");
+    let ticked = egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics")).toggled();
+    assert_eq!(ticked, Some(egui::accesskit::Toggled::False), "the click does not tick it");
+
     keep_for_review(&picture(&mut harness), "new-project");
 
     // A folder that is taken is refused, and the window stays to say why.
@@ -2381,14 +2786,22 @@ fn export_game_opens_its_own_window_that_checks_the_project_for_the_chosen_mode(
     harness.run();
     harness.query_all_by_label_contains("Export Game…").next().expect("File > Export Game").click();
     harness.run_steps(3);
-    assert!(harness.query_by_label_contains("How each script would run").is_some(), "the window lists the check's findings and scripts");
+    harness.query_all_by_label_contains("Check").next().expect("the Check tab, first of what names Check").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("How each script would run").is_some(), "the Check tab lists the check's findings and scripts");
 
     // Native says plainly what it gives up; a project with an error cannot export, and says why.
     std::fs::remove_file(dir.join("Game").join("scenes").join("main.bscene")).unwrap();
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scripts").click();
+    harness.run_steps(2);
     harness.query_all_by_label_contains("Native").next().expect("the modes").click();
     harness.run_steps(3);
+    let tab = harness.query_all_by_label_contains("Check: ").next().expect("the Check tab says how many errors it found");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&tab).label().is_some_and(|l| l.contains("error")), "in words");
+    tab.click();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("Warning: Native scripts run with no sandbox").next().is_some(), "warnings are named as warnings");
-    assert!(harness.query_all_by_label_contains("Error: The main scene").next().is_some(), "errors are named as errors, not only coloured");
+    assert!(harness.query_all_by_label_contains("Error: The start scene").next().is_some(), "errors are named as errors, not only coloured");
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("xported").next().is_none(), "nothing exports while the check finds errors");
@@ -2488,7 +2901,7 @@ fn the_scene_s_settings_name_a_lighting_asset_the_inspector_edits() {
     // The scene's row shows its settings: the starter project's lighting asset.
     harness.get_by_label("main scene").click();
     harness.run();
-    assert!(harness.query_by_label_contains("Scene Settings").is_some());
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Heading, "Scene Settings").is_some(), "the scene's settings show");
     harness.get_by_label("Edit lighting").click();
     harness.run();
     harness.run_steps(2);
@@ -2498,6 +2911,21 @@ fn the_scene_s_settings_name_a_lighting_asset_the_inspector_edits() {
     harness.run();
     let after = bayleaf_engine::scene::lighting::Lighting::load(&project.join("scenes/daylight.blight")).unwrap();
     assert_ne!(before.show_sky, after.show_sky, "unticking Show Sky changes the file");
+    // A panorama of the project's becomes the sky.
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("exr-rgb-half-zip.exr"), project.join("around.exr")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Image")))
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness.get_by_label("around.exr").click();
+    harness.run();
+    let after = bayleaf_engine::scene::lighting::Lighting::load(&project.join("scenes/daylight.blight")).unwrap();
+    assert_eq!(after.sky_image, "around.exr", "the chosen image is the lighting's sky");
 
     // Back on the scene: the engine's light, then New makes an asset beside the scene and uses it.
     harness.state_mut().dispatch("scene.settings.set", &json!({ "lighting": "" }), None);
@@ -2583,6 +3011,49 @@ fn the_script_panel_sets_how_a_property_shows_in_the_inspector() {
 }
 
 #[test]
+fn the_export_window_chooses_the_scenes_that_go_with_the_game_and_the_one_it_starts_with() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-scenes-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir.join("Game") }), None);
+    let scenes = dir.join("Game").join("scenes");
+    std::fs::copy(scenes.join("main.bscene"), scenes.join("menu.bscene")).unwrap();
+    harness.run();
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.query_all_by_label_contains("Export Game…").next().unwrap().click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scenes").click();
+    harness.run_steps(2);
+    let game = |harness: &Harness<'static, Editor>| bayleaf_engine::project_cmds::settings_of(&harness.state().session).game;
+
+    // The menu starts the game; it goes with it, whatever is ticked.
+    harness.get_by_label("Start scenes/menu.bscene").click();
+    harness.run_steps(3);
+    assert_eq!(game(&harness).start_scene, "scenes/menu.bscene", "kept in the project's settings");
+    assert!(harness.query_by_label_contains("The game starts with it").is_some(), "the details say what the chosen scene is");
+
+    // Only the scenes ticked go once Every Scene is off.
+    harness.get_by_label("Every scene, also ones added later").click();
+    harness.run_steps(3);
+    assert_eq!(game(&harness).scenes.map(|s| s.len()), Some(2), "the list starts as every scene there is");
+    harness.get_by_label("scenes/main.bscene").click();
+    harness.run_steps(3);
+    assert_eq!(game(&harness).scenes, Some(vec!["scenes/menu.bscene".to_owned()]), "the main scene is left out");
+    assert!(harness.query_by_label_contains("1 of 2 scenes go with the game").is_some());
+    assert!(
+        egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("scenes/menu.bscene")).is_disabled(),
+        "the start scene's box cannot be unticked"
+    );
+
+    // Esc closes the window, as New Project's does.
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.state().export_window.is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_export_window_keeps_its_width_for_every_mode() {
     let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-width-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -2592,6 +3063,8 @@ fn the_export_window_keeps_its_width_for_every_mode() {
     harness.get_by_label("File").click();
     harness.run();
     harness.query_all_by_label_contains("Export Game…").next().unwrap().click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Scripts").click();
     harness.run_steps(3);
     let choose = |harness: &Harness<'static, Editor>| harness.get_by_role_and_label(egui::accesskit::Role::Button, "Choose…").rect();
     let opened = choose(&harness);
@@ -2982,6 +3455,282 @@ fn the_interface_panel_edits_a_layout_from_its_tree_fields_and_preview() {
     });
     harness.run_steps(2);
     assert_eq!(harness.state().interface_view.selected, vec![1], "the Start button, picked in the preview");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_game_text_panel_edits_texts_by_language_and_says_which_are_missing() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-game-text-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "pl" }), None);
+    harness.run();
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "gameText", "folder": "", "name": "menu" }), None);
+    let file = dir.join("menu.btext");
+    harness.state_mut().open_game_text(&file);
+    harness.run_steps(2);
+    let read = || bayleaf_engine::scene::text::TextTable::load(&file).unwrap();
+
+    // The starter key's Polish text is missing, and its cell says so in words.
+    let cell = harness.get_by_label("menu.start in pl, missing");
+    cell.click();
+    harness.run();
+    harness.get_by_label("menu.start in pl, missing").type_text("Graj");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(read().get("menu.start", "pl"), Some("Graj"), "{}", harness.state().status);
+    assert!(harness.query_by_label("menu.start in pl").is_some(), "no longer missing");
+
+    // A new key; the keyboard focus goes to its first text.
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("menu.quit");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(read().texts.contains_key("menu.quit"), "{}", harness.state().status);
+    assert!(harness.get_by_label("menu.quit in en, missing").is_focused());
+
+    // Only Missing leaves the keys with a gap; Remove takes a key out of the table, once confirmed.
+    harness.get_by_label("Only Missing").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Key menu.start").is_none(), "every text of menu.start is there");
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove Key menu.quit, which cannot be undone").click();
+    harness.run_steps(3);
+    assert!(!read().texts.contains_key("menu.quit"), "{}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project with English and the languages `extra`, and a text table `menu.btext` holding `texts`
+/// (key, language, text), open in the Game Text panel. Gives the project's folder and the table.
+fn game_text(harness: &mut Harness<'static, Editor>, name: &str, extra: &[&str], texts: &[(&str, &str, &str)]) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    for language in extra {
+        harness.state_mut().dispatch("text.language.add", &json!({ "language": language }), None);
+    }
+    let mut table = bayleaf_engine::scene::text::TextTable::default();
+    for (key, language, text) in texts {
+        table.set(key, language, text);
+    }
+    let file = dir.join("menu.btext");
+    table.save(&file).unwrap();
+    harness.state_mut().open_game_text(&file);
+    harness.run_steps(2);
+    (dir, file)
+}
+
+fn game_text_of(file: &std::path::Path, key: &str, language: &str) -> Option<String> {
+    bayleaf_engine::scene::text::TextTable::load(file).unwrap().get(key, language).map(str::to_owned)
+}
+
+#[test]
+fn a_game_text_cell_takes_what_the_table_holds_and_keeps_a_text_that_could_not_be_written() {
+    use bayleaf_engine::scene::text::MAX_TEXT;
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-bytes", &["pl", "de"], &[("menu.start", "en", "Start")]);
+
+    // Each of these letters takes two bytes: fewer characters than the table's limit, more bytes.
+    let typed = "\u{142}".repeat(3000);
+    assert!(typed.chars().count() < MAX_TEXT && typed.len() > MAX_TEXT);
+    harness.get_by_label("menu.start in pl, missing").click();
+    harness.run();
+    harness.get_by_label("menu.start in pl, missing").type_text(&typed);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let stored = game_text_of(&file, "menu.start", "pl").unwrap_or_default();
+    assert!(!stored.is_empty() && stored.len() <= MAX_TEXT && typed.starts_with(&stored), "{}", harness.state().status);
+
+    // A text that cannot be written (its language went meanwhile) stays in its cell, which says so.
+    harness.get_by_label("menu.start in de, missing").click();
+    harness.run();
+    harness.get_by_label("menu.start in de, missing").type_text("Spielen");
+    harness.run();
+    harness.state_mut().dispatch("text.language.remove", &json!({ "language": "de" }), None);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "de"), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "de" }), None);
+    harness.run_steps(2);
+    harness.get_by_label("menu.start in de, not written").click();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "de").as_deref(), Some("Spielen"), "written once it can be: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn removing_a_game_text_key_asks_first_and_escape_keeps_it() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-remove", &[], &[("menu.quit", "en", "Quit"), ("menu.start", "en", "Start")]);
+    let has = |key: &str| bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.contains_key(key);
+    let confirm = "Remove Key menu.quit, which cannot be undone";
+
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    assert!(has("menu.quit"), "Remove asks first");
+    assert!(harness.get_by_label(confirm).is_focused(), "the confirm button takes the keyboard");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(has("menu.quit"), "Escape keeps the key");
+    assert!(harness.query_by_label(confirm).is_none(), "and closes the question");
+    assert!(harness.get_by_label("Remove key menu.quit").is_focused(), "and gives Remove the keyboard back");
+
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label(confirm).click();
+    harness.run_steps(3);
+    assert!(!has("menu.quit") && has("menu.start"), "{}", harness.state().status);
+    assert!(harness.get_by_label("Remove key menu.start").is_focused(), "the row now in its place takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_game_text_cell_writes_only_what_was_typed_in_it() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-outside", &["pl"], &[("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")]);
+
+    // The cell has the keyboard while the table changes elsewhere; leaving it untouched writes nothing.
+    harness.get_by_label("menu.start in pl").click();
+    harness.run();
+    let mut table = bayleaf_engine::scene::text::TextTable::load(&file).unwrap();
+    table.set("menu.start", "pl", "Zagraj");
+    table.save(&file).unwrap();
+    harness.state_mut().game_text_view.stale();
+    harness.run_steps(2);
+    harness.get_by_label("Search").click();
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "pl").as_deref(), Some("Zagraj"), "the change made elsewhere stays");
+
+    // Escape leaves a cell and a key as they were.
+    harness.get_by_label("menu.start in en").click();
+    harness.run();
+    harness.get_by_label("menu.start in en").type_text("Strat");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "en").as_deref(), Some("Start"), "Escape keeps the text");
+    harness.get_by_label("Key menu.start").click();
+    harness.run();
+    harness.get_by_label("Key menu.start").type_text("x");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(game_text_of(&file, "menu.start", "en").as_deref(), Some("Start"), "Escape keeps the key's name: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_game_text_panel_lets_go_of_a_table_of_another_project() {
+    let mut harness = harness();
+    let (dir, _) = game_text(&mut harness, "game-text-project-a", &[], &[("menu.start", "en", "Start")]);
+    assert!(harness.query_by_label("Key menu.start").is_some());
+    let other = std::env::temp_dir().join(format!("bayleaf-ui-game-text-project-b-{}", std::process::id()));
+    std::fs::remove_dir_all(&other).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": other }), None);
+    harness.state_mut().dispatch("text.language.add", &json!({ "language": "pl" }), None);
+    harness.run_steps(2);
+    assert!(harness.state().game_text_view.path.is_none(), "the table belongs to the other project");
+    assert!(harness.query_by_label("Key menu.start").is_none() && harness.query_by_label("menu.start in pl, missing").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn removing_the_last_game_text_key_gives_the_keyboard_to_the_new_key_and_a_new_key_to_its_text() {
+    let mut harness = harness();
+    let (dir, file) = game_text(&mut harness, "game-text-last", &[], &[("menu.quit", "en", "Quit")]);
+    harness.get_by_label("Remove key menu.quit").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove Key menu.quit, which cannot be undone").click();
+    harness.run_steps(4);
+    assert!(bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.is_empty(), "{}", harness.state().status);
+    assert!(harness.get_by_label("New key").is_focused(), "the keyboard goes to the new key's name");
+    harness.get_by_label("New key").type_text("menu.play");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(harness.get_by_label("menu.play in en, missing").is_focused(), "the new key's text takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn game_text_keeps_the_keyboard_where_the_person_is() {
+    let mut harness = harness();
+    let texts = [("a.one", "en", "One"), ("b.two", "en", "Two"), ("menu.start", "en", "Start"), ("menu.start", "pl", "Graj")];
+    let (dir, file) = game_text(&mut harness, "game-text-focus", &["pl"], &texts);
+
+    // A key added while the search hides it does not take the keyboard when the search lets it show.
+    harness.get_by_label("Search").click();
+    harness.run();
+    harness.get_by_label("Search").type_text("menu");
+    harness.run();
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("hud.score");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(bayleaf_engine::scene::text::TextTable::load(&file).unwrap().texts.contains_key("hud.score"), "{}", harness.state().status);
+    harness.get_by_label("Search").click();
+    harness.run();
+    for _ in 0.."menu".len() {
+        harness.key_press(egui::Key::Backspace);
+    }
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Key hud.score").is_some(), "the new key shows");
+    assert!(harness.get_by_label("Search").is_focused(), "the search keeps the keyboard");
+
+    // A key renamed with Tab: its row's next cell keeps the keyboard under the new name.
+    harness.get_by_label("Key menu.start").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("Key menu.start").type_text("menu.play");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert_eq!(game_text_of(&file, "menu.play", "en").as_deref(), Some("Start"), "{}", harness.state().status);
+    assert!(harness.get_by_label("menu.play in en").is_focused(), "the renamed row keeps the keyboard");
+
+    // With Only Missing, filling a row's last gap takes the row away; the row now in its place
+    // takes the keyboard.
+    harness.get_by_label("Only Missing").click();
+    harness.run_steps(2);
+    harness.get_by_label("a.one in pl, missing").click();
+    harness.run();
+    harness.get_by_label("a.one in pl, missing").type_text("Jeden");
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert_eq!(game_text_of(&file, "a.one", "pl").as_deref(), Some("Jeden"), "{}", harness.state().status);
+    assert!(harness.query_by_label("Key a.one").is_none(), "every text of a.one is there");
+    assert!(harness.get_by_label("Remove key b.two").is_focused(), "the next row takes the keyboard");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_game_text_table_draws_the_rows_in_view_and_the_keyboard_reaches_every_row() {
+    let mut harness = harness();
+    let keys: Vec<String> = (0..500).map(|n| format!("key.{n:03}")).collect();
+    let texts: Vec<(&str, &str, &str)> = keys.iter().map(|k| (k.as_str(), "en", "Text")).collect();
+    let (dir, _) = game_text(&mut harness, "game-text-long", &[], &texts);
+    let drawn = harness.query_all_by_label_contains("Key key.").count();
+    assert!(drawn > 0 && drawn < keys.len(), "{drawn} of {} rows drawn", keys.len());
+
+    // Tab goes on past the rows drawn at first: each row is a key, a text and Remove.
+    harness.get_by_label("Key key.000").click();
+    harness.run();
+    let past = drawn + 3;
+    for _ in 0..past * 3 {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+    }
+    assert!(harness.get_by_label(&format!("Key key.{past:03}")).is_focused(), "a row not drawn at first");
+
+    // A key added at the end takes the keyboard, its row scrolled into view.
+    harness.get_by_label("New key").click();
+    harness.run();
+    harness.get_by_label("New key").type_text("zz.last");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert!(harness.get_by_label("zz.last in en, missing").is_focused(), "{}", harness.state().status);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -3712,8 +4461,10 @@ fn the_interface_panels_keep_their_widths_while_the_mouse_moves_and_leave_the_pr
     for width in [1440.0_f32, 820.0] {
         let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-widths-{width}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
-        let mut harness =
-            Harness::builder().with_size(egui::vec2(width, 760.0)).build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
+        let mut harness = Harness::builder()
+            .renderer(lazy_renderer())
+            .with_size(egui::vec2(width, 760.0))
+            .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui, None), Editor::default());
         harness.run();
         harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
         harness.state_mut().dispatch("asset.create", &json!({ "kind": "interface", "folder": "", "name": "menu" }), None);
@@ -3842,7 +4593,7 @@ fn a_cards_menu_resets_it_from_the_keyboard_and_offers_reset_to_prefab_on_a_copy
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let mut harness = harness();
-    let mesh = |red: f32| json!({ "shape": "sphere", "color": [red, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1 });
+    let mesh = |red: f32| json!({ "model": "shapes/Sphere.glb", "color": [red, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1 });
     harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("room.bscene") }), None).unwrap();
     harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "mesh": mesh(0.1) } }), None).unwrap();
     harness.run();
@@ -3882,10 +4633,7 @@ fn a_cards_menu_resets_it_from_the_keyboard_and_offers_reset_to_prefab_on_a_copy
 #[test]
 fn a_native_build_shows_how_far_it_is_in_the_status_bar_and_says_how_it_went() {
     let mut harness = harness();
-    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::native_export::Progress { done: 3, total: 10, doing: "serde".to_owned() }));
-    let (sender, answer) = std::sync::mpsc::channel();
-    harness.state_mut().native_build =
-        Some(crate::export_window::Building { path: "out/My Game".to_owned(), progress: std::sync::Arc::clone(&progress), answer });
+    let (progress, _stop, sender) = running_export(&mut harness, bayleaf_engine::export::Step::Building, 3, 10);
     harness.run();
     assert!(harness.query_by_label_contains("3 of 10 parts").is_some(), "the status bar shows the parts built, with the Export window closed");
     if let Ok(mut now) = progress.lock() {
@@ -3893,9 +4641,10 @@ fn a_native_build_shows_how_far_it_is_in_the_status_bar_and_says_how_it_went() {
     }
     harness.run();
     assert!(harness.query_by_label_contains("7 of 10 parts").is_some(), "and follows the build");
-    sender.send(Ok(())).unwrap();
+    let result = json!({ "path": "out/My Game", "program": "out/My Game/My Game.exe" });
+    sender.send(Ok(bayleaf_engine::export::Finished { result, lines: Vec::new() })).unwrap();
     harness.run();
-    assert!(harness.state().native_build.is_none(), "a finished build is over");
+    assert!(harness.state().exports.running.is_none(), "a finished build is over");
     assert!(harness.state().status.contains("out/My Game"), "the status says where it went: {}", harness.state().status);
 }
 
@@ -4253,12 +5002,18 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
     harness.run_steps(2);
     harness.get_by_label("Modules").click();
     harness.run();
-    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "3D Physics").click();
+    // Project Settings > Modules opens the Modules window, where the modules are switched.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Open Modules…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "3D Physics").click();
     harness.run_steps(2);
     let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
     let physics = listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == "physics").unwrap().clone();
     assert_eq!(physics["on"], false, "the switch turns the module off in the project");
-    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the page says what the scene keeps of it");
+    assert!(harness.query_by_label_contains("1 object in this scene uses it").is_some(), "the window says what the scene keeps of it");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    harness.run();
+    assert!(harness.state().modules_window.is_none(), "Close closes the window");
 
     harness.state_mut().show_panel(crate::Panel::Inspector);
     harness.run_steps(2);
@@ -4270,6 +5025,56 @@ fn a_module_turned_off_in_project_settings_leaves_add_component_and_its_cards_sa
     harness.run();
     assert!(harness.query_by_label("Rendering").is_some(), "the menu is open");
     assert_eq!(physics_labels(&harness), before, "Add Component no longer offers the module's components");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_module_turned_on_later_brings_what_it_needs_and_its_colliders_join_add_component() {
+    for (start, module, folder, collider) in [("2d", "3D Physics", "Physics 3D", "Collider"), ("3d", "2D Physics", "Physics 2D", "Collider 2D")] {
+        let mut harness = harness();
+        let dir = std::env::temp_dir().join(format!("bayleaf-ui-later-{start}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": start }), None).unwrap();
+        create_named(&mut harness, "Crate");
+        let search = |harness: &mut Harness<'static, Editor>| {
+            harness.get_by_label("Add Component").click();
+            harness.run();
+            harness.get_by_label("Search components").type_text("collider");
+            harness.run();
+            let found = harness.query_by_label(&format!("{collider}, in {folder}")).is_some();
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+            found
+        };
+        assert!(!search(&mut harness), "a {start} project starts without {module}");
+
+        open_modules_window(&mut harness);
+        harness.get_by_role_and_label(egui::accesskit::Role::Switch, module).scroll_to_me();
+        harness.run();
+        let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, module);
+        assert!(!egui_kittest::kittest::NodeT::accesskit_node(&switch).is_disabled(), "{module} can be turned on in a {start} project");
+        switch.click();
+        harness.run_steps(2);
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+        harness.run();
+        harness.state_mut().show_panel(crate::Panel::Inspector);
+        harness.run_steps(2);
+        assert!(search(&mut harness), "{collider} is offered under {folder} at once");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A module that needs another brings it along.
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-later-needs-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "3d" }), None).unwrap();
+    open_modules_window(&mut harness);
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").scroll_to_me();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").click();
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "tilemap") && module_on(&mut harness, "render2d"), "Tile Maps came with 2D Drawing");
+    assert!(harness.query_by_label("Tile Maps is on, with 2D Drawing, which it needs.").is_some(), "and the window says so");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -4387,6 +5192,60 @@ fn an_image_is_cut_into_a_tile_set_whose_tiles_are_chosen_by_keyboard_and_marked
 }
 
 #[test]
+fn a_numbered_frame_makes_a_sprite_sheet_that_updates_from_its_frames_and_plays_its_clips() {
+    let (mut harness, dir) = project_harness("sequence");
+    let frame = |x0: usize| {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 8..16 {
+            for x in x0..x0 + 4 {
+                pixels[(y * 16 + x) * 4..][..4].copy_from_slice(&[40, 160, 220, 255]);
+            }
+        }
+        bayleaf_render::Image { width: 16, height: 16, pixels }
+    };
+    frame(4).write_png(&dir.join("walk_0001.png")).unwrap();
+    frame(6).write_png(&dir.join("walk_0002.png")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("walk_0001, Image").click();
+    harness.run();
+    assert!(harness.query_by_label("Frame 1 of the sequence walk").is_some(), "the card knows the frame's sequence");
+    harness.get_by_label("Stands on the frame's bottom edge").click();
+    harness.run();
+    harness.get_by_label("Make Sprite Sheet").click();
+    harness.run_steps(2);
+    let path = dir.join("walk.btileset");
+    let set = bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap();
+    assert_eq!(set.clips.len(), 1, "a clip for the sequence");
+    assert_eq!(set.clips[0].frames.len(), 2);
+    assert!(set.pivot[1].abs() < 1e-6, "standing on the bottom edge: {:?}", set.pivot);
+    assert!(harness.state().inspected_file.as_ref().is_some_and(|f| f.path == path), "the sheet takes the Inspector");
+
+    // Rendered again with a frame more.
+    frame(8).write_png(&dir.join("walk_0003.png")).unwrap();
+    harness.get_by_label("Update from Frames").click();
+    harness.run_steps(2);
+    assert_eq!(bayleaf_engine::scene::tiles::TileSet::load(&path).unwrap().clips[0].frames.len(), 3, "made again with the new frame");
+    assert!(harness.state().inspected_file.as_ref().is_some_and(|f| f.path == path), "still shown");
+
+    // Placed, its Sprite Animation plays the sheet's clips until they are copied in to change.
+    let placed = harness.state_mut().dispatch("scene.file.place", &json!({ "path": "walk.btileset" }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().inspected_file = None;
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Plays the sheet's clips: walk").is_some(), "the card says whose clips play");
+    harness.get_by_label("Edit Here").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let animation = harness.state().session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().unwrap();
+    assert_eq!(animation.clips.len(), 1, "copied in, to change");
+    assert!(harness.query_by_label("Plays the sheet's clips: walk").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_tile_map_card_counts_its_cells_and_fills_a_rectangle_without_a_mouse() {
     let (mut harness, dir) = project_harness("tile-map");
     bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();
@@ -4407,11 +5266,99 @@ fn a_tile_map_card_counts_its_cells_and_fills_a_rectangle_without_a_mouse() {
     harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
-    let cells = harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().cells.clone();
+    let cells = harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().tile_layers[0].cells.clone();
     assert_eq!(cells.len(), 6, "every cell of the rectangle ({})", harness.state().status);
     assert!(cells.iter().all(|c| c[2] == 3), "with the chosen tile");
     assert!(harness.query_by_label("6 cells painted").is_some());
     assert!(harness.query_by_label_contains("Filled from 0, 0 to 2, 1").is_some(), "what happened is read out");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_map_card_adds_a_layer_paints_on_it_and_hides_it_by_keyboard() {
+    use bayleaf_engine::scene::components::TileMap;
+    use egui_kittest::kittest::NodeT as _;
+    let (mut harness, dir) = project_harness("tile-layers");
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("tileset.create", &json!({ "image": "rock.png", "tileSize": [8, 8] }), None).unwrap();
+    let map = json!({ "tileSet": "rock.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1] });
+    editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None);
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    let id = harness.state().selected.unwrap();
+    let press = |harness: &mut Harness<'static, Editor>, label: &str, key: egui::Key| {
+        harness.get_by_label(label).focus();
+        harness.run();
+        harness.key_press(key);
+        harness.run_steps(2);
+    };
+    press(&mut harness, "Add Layer", egui::Key::Enter);
+    let layers = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<TileMap>(id).unwrap().tile_layers.clone();
+    assert_eq!(layers(&harness).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Layer 1", "Layer 2"]);
+    assert!(harness.get_by_label("Layer 2").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), "the new layer is the one painted on");
+    harness.state_mut().tiles.brush.tile = 2;
+    harness.run();
+    press(&mut harness, "Fill Cells", egui::Key::Enter);
+    let painted = layers(&harness);
+    assert!(painted[0].cells.is_empty() && painted[1].cells == [[0, 0, 2]], "the fill went to the chosen layer: {painted:?}");
+    press(&mut harness, "Visible: Layer 2", egui::Key::Space);
+    assert!(!layers(&harness)[1].visible, "the checkbox hides it");
+    assert_eq!(harness.get_by_label("Visible: Layer 2").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "and says so");
+    press(&mut harness, "Move Layer Down", egui::Key::Enter);
+    assert_eq!(layers(&harness)[0].name, "Layer 2", "moved under the other");
+    assert!(harness.get_by_label("Layer 2").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), "and still chosen");
+    press(&mut harness, "Remove Layer", egui::Key::Enter);
+    assert_eq!(layers(&harness).len(), 1);
+    assert!(harness.query_by_label("Remove Layer").is_some_and(|b| b.accesskit_node().is_disabled()), "the last layer stays");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_set_card_makes_a_joined_group_and_animates_the_chosen_tile_without_a_mouse() {
+    use bayleaf_engine::scene::tiles::{JoinKind, TileFrame, TileSet};
+    let (mut harness, dir) = project_harness("tile-rules");
+    bayleaf_render::Image { width: 32, height: 32, pixels: vec![120; 32 * 32 * 4] }.write_png(&dir.join("ground.png")).unwrap();
+    harness.state_mut().dispatch("tileset.create", &json!({ "image": "ground.png", "tileSize": [8, 8] }), None).unwrap();
+    let path = dir.join("ground.btileset");
+    harness.state_mut().inspect_file(path.clone());
+    harness.run_steps(2);
+    harness.get_by_label("Group name").focus();
+    harness.run();
+    harness.get_by_label("Group name").type_text("Grass");
+    harness.run();
+    harness.get_by_label("Add Group from Tile 0").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let set = TileSet::load(&path).unwrap();
+    assert_eq!(set.groups.len(), 1, "{}", harness.state().status);
+    assert_eq!((set.groups[0].name.as_str(), set.groups[0].kind, set.groups[0].tiles.len()), ("Grass", JoinKind::Sides, 16));
+    assert!(harness.query_by_label_contains("Tiles: tile 0 of 16, in the group Grass").is_some(), "the palette names a tile's group");
+
+    harness.get_by_label_contains("Tiles: tile 0 of 16").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    // The frame's tile steps up by one from the keyboard.
+    harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Shows tile").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.get_by_label("Add Frame").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let set = TileSet::load(&path).unwrap();
+    let frames = set.animation(1).map(|a| a.frames.clone());
+    assert_eq!(frames, Some(vec![TileFrame { tile: 1, seconds: 0.25 }]), "a frame for the chosen tile, showing the tile stepped to");
+    assert!(harness.query_by_label_contains("Tiles: tile 1 of 16, animated").is_some(), "the palette says it is animated");
+    harness.get_by_label("Remove frame 1").click();
+    harness.run_steps(2);
+    assert!(TileSet::load(&path).unwrap().animated.is_empty(), "its last frame removed, it is still");
+    harness.get_by_label("Remove Grass").click();
+    harness.run_steps(2);
+    assert!(TileSet::load(&path).unwrap().groups.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -4439,8 +5386,9 @@ fn with_a_gpu_dragging_over_the_2d_scene_view_paints_the_selected_tile_map_in_on
     }
     harness.drop_at(to);
     harness.run();
-    let cells =
-        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().cells.clone();
+    let cells = |harness: &Harness<'static, Editor>| {
+        harness.state().session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).unwrap().tile_layers[0].cells.clone()
+    };
     let painted = cells(&harness);
     assert!(painted.len() >= 2, "the drag painted a row of cells: {painted:?}");
     assert!(painted.windows(2).all(|p| p[0][1] == p[1][1] && p[1][0] == p[0][0] + 1), "side by side, with no gaps: {painted:?}");
@@ -4516,6 +5464,141 @@ fn with_a_gpu_the_scene_palette_offers_the_selections_tools_and_edit_collider_mo
 }
 
 #[test]
+fn with_a_gpu_the_bounds_tool_sizes_an_object_from_its_other_side_and_moves_it_from_inside() {
+    use bayleaf_engine::scene::components::Transform;
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    let made = editor
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Plank", "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [2, 1, 1] } } }),
+            None,
+        )
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_label("Bounds Tool").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "scene-bounds-tool");
+
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64, y: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, y, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let drag = |harness: &mut Harness<'static, Editor>, from: egui::Pos2, to: egui::Pos2| {
+        harness.hover_at(from);
+        harness.run();
+        harness.drag_at(from);
+        harness.run();
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run();
+        }
+        harness.drop_at(to);
+        harness.run();
+    };
+    let transform = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Transform>(id).unwrap().clone();
+
+    // The right edge, dragged one unit right: wider, with the left edge where it was.
+    let (from, to) = (on_screen(&harness, 1.0, 0.0), on_screen(&harness, 2.0, 0.0));
+    drag(&mut harness, from, to);
+    let wider = transform(&harness);
+    let left = wider.position[0] - f64::from(wider.scale[0]) / 2.0;
+    assert!(wider.scale[0] > 2.5 && (left + 1.0).abs() < 0.05, "the left edge stayed and the right one followed: {wider:?}");
+    assert_eq!(wider.scale[1], 1.0, "the height is untouched");
+    assert_eq!(harness.state().selected, Some(id), "dragging a grip keeps the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(transform(&harness).scale, [2.0, 1.0, 1.0], "the drag is one undo step");
+
+    // Inside, it moves.
+    let (from, to) = (on_screen(&harness, 0.2, 0.1), on_screen(&harness, 0.7, 0.6));
+    drag(&mut harness, from, to);
+    let moved = transform(&harness);
+    assert!((moved.position[0] - 0.5).abs() < 0.05 && (moved.position[1] - 0.5).abs() < 0.05, "{moved:?}");
+    assert_eq!(moved.scale, [2.0, 1.0, 1.0], "moving keeps the size");
+
+    // Flying with the right button goes on when the pointer passes over the grips.
+    let outside = on_screen(&harness, -2.5, 1.2);
+    let right = |harness: &Harness<'static, Editor>, pressed: bool| {
+        harness.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    };
+    harness.hover_at(outside);
+    harness.run();
+    right(&harness, true);
+    harness.run();
+    assert!(harness.state().scene_view.flying, "the right button flies");
+    for (x, y) in [(0.5, 0.5), (1.5, 0.5), (0.6, 0.4)] {
+        harness.hover_at(on_screen(&harness, x, y));
+        harness.run();
+        assert!(harness.state().scene_view.flying, "still flying over the plank's grips at {x}, {y}");
+    }
+    right(&harness, false);
+    harness.run();
+    assert_eq!(transform(&harness), moved, "flying over the grips leaves the object alone");
+
+    // With the view focused, W, E, R and T pick Move, Rotate, Scale and Bounds.
+    harness.get_by_label("Scene view").click();
+    harness.run();
+    let now = |harness: &Harness<'static, Editor>| crate::scene_tools::current(&harness.state().scene_view, harness.state());
+    for (key, tool) in [
+        (egui::Key::W, crate::scene_tools::Tool::Handles(crate::gizmo::Tool::Move)),
+        (egui::Key::E, crate::scene_tools::Tool::Handles(crate::gizmo::Tool::Rotate)),
+        (egui::Key::R, crate::scene_tools::Tool::Handles(crate::gizmo::Tool::Scale)),
+        (egui::Key::T, crate::scene_tools::Tool::Bounds),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        assert_eq!(now(&harness), tool, "{key:?}");
+    }
+}
+
+#[test]
+fn with_a_gpu_holding_the_right_button_flies_the_scene_view_and_keeps_the_keys_from_the_tools() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    harness.state_mut().scene_view.tool = crate::gizmo::Tool::Rotate;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let button = |harness: &Harness<'static, Editor>, pressed: bool| {
+        harness.event(egui::Event::PointerButton { pos: view.center(), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+    };
+    harness.hover_at(view.center());
+    harness.run();
+    button(&harness, true);
+    harness.run();
+    assert!(harness.state().scene_view.flying, "the right button flies");
+    let eye = harness.state().scene_view.orbit.eye();
+    let forward = (harness.state().scene_view.orbit.target - eye).normalize();
+    harness.key_down(egui::Key::W);
+    harness.run_steps(6);
+    harness.key_up(egui::Key::W);
+    harness.run();
+    let went = harness.state().scene_view.orbit.eye() - eye;
+    assert!(went.length() > 0.0 && went.normalize().dot(forward) > 0.99, "W flew forward: {went:?}");
+    assert_eq!(harness.state().scene_view.tool, crate::gizmo::Tool::Rotate, "W did not pick the Move tool while flying");
+    // The mouse turns the view where it stands.
+    let eye = harness.state().scene_view.orbit.eye();
+    let target = harness.state().scene_view.orbit.target;
+    harness.hover_at(view.center() + egui::vec2(60.0, 0.0));
+    harness.run();
+    let orbit = harness.state().scene_view.orbit;
+    assert!(orbit.eye().distance(eye) < 1e-3 && orbit.target.distance(target) > 0.01, "turned in place");
+
+    button(&harness, false);
+    harness.run();
+    assert!(!harness.state().scene_view.flying, "releasing gives the keys back");
+    harness.key_press(egui::Key::W);
+    harness.run();
+    assert_eq!(harness.state().scene_view.tool, crate::gizmo::Tool::Move, "W picks the Move tool again");
+}
+
+#[test]
 fn with_a_gpu_the_scene_palette_is_dragged_to_the_top_edge_and_lays_its_tools_in_a_row() {
     use crate::personalization::Edge;
     let Some((_turn, mut harness)) = gpu_harness() else { return };
@@ -4573,7 +5656,7 @@ fn the_theme_follows_the_system_unless_light_or_dark_is_chosen_in_preferences() 
     let kept = harness.state().personalization_text();
     let mut again = Editor::default();
     again.restore_personalization(&kept);
-    assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Light);
+    assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Always(crate::personalization::ThemeId::Light));
     again.restore_personalization(r#"{"treeLines": false}"#);
     assert_eq!(again.personalization.theme, crate::personalization::ThemeChoice::Auto);
     harness.get_by_label("Auto").click();
@@ -4637,5 +5720,1930 @@ fn a_sprite_animation_clip_is_built_from_its_sheets_tiles_by_keyboard() {
     let made = clips(&harness);
     assert_eq!(made[0].frames, vec![1]);
     assert!(made[0].events.is_empty(), "an event on a removed frame goes with it");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn player_control_says_in_the_inspector_when_its_object_has_no_character() {
+    let mut harness = harness();
+    create_named(&mut harness, "Hero");
+    let id = harness.state().selected.unwrap().to_hex();
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "playerControl" }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("no Character or Character 2D").is_some(), "the Player Control card says what it lacks");
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "characterBody" }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("no Character or Character 2D").is_none(), "and stops once it has one");
+}
+
+/// Three crates side by side in the 2D Scene view, with where each one shows on the screen.
+fn crates_in_a_row(harness: &mut Harness<'static, Editor>) -> Vec<(bayleaf_core::StableId, egui::Pos2)> {
+    let editor = harness.state_mut();
+    let ids: Vec<bayleaf_core::StableId> = [-2.0, 0.0, 2.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let made = editor
+                .dispatch(
+                    "scene.object.create",
+                    &json!({ "name": format!("Crate {i}"), "components": { "mesh": { "model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5 }, "transform": { "position": [x, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } } }),
+                    None,
+                )
+                .unwrap();
+            bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap()
+        })
+        .collect();
+    editor.select_only(None);
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 4.0);
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+    ids.into_iter()
+        .zip([-2.0, 0.0, 2.0])
+        .map(|(id, x)| {
+            let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, 0.0, 0.0)).extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            (id, view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height()))
+        })
+        .collect()
+}
+
+/// A click at `pos` with `modifiers` held.
+fn click_with(harness: &mut Harness<'static, Editor>, pos: egui::Pos2, modifiers: egui::Modifiers) {
+    harness.hover_at(pos);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+        harness.run();
+    }
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+}
+
+#[test]
+fn with_a_gpu_shift_click_in_the_scene_view_adds_to_the_selection_and_keeps_the_primary() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let crates = crates_in_a_row(&mut harness);
+    let [(a, at_a), (b, at_b), (c, at_c)]: [_; 3] = crates.try_into().unwrap();
+    let shift = egui::Modifiers::SHIFT;
+    click_with(&mut harness, at_a, egui::Modifiers::NONE);
+    assert_eq!(harness.state().selection(), vec![a]);
+    click_with(&mut harness, at_b, shift);
+    click_with(&mut harness, at_c, shift);
+    assert_eq!(harness.state().selected, Some(a), "the first stays the primary object");
+    assert_eq!(harness.state().selection(), vec![a, b, c], "Shift added the others");
+    click_with(&mut harness, at_b, shift);
+    assert_eq!(harness.state().selection(), vec![a, b, c], "Shift on a selected object leaves it in");
+    let empty = at_a + (at_b - at_a) / 2.0;
+    click_with(&mut harness, empty, shift);
+    assert_eq!(harness.state().selection(), vec![a, b, c], "Shift on nothing leaves the selection");
+    click_with(&mut harness, at_b, egui::Modifiers::COMMAND);
+    assert_eq!(harness.state().selection(), vec![a, c], "Ctrl still takes one out");
+    click_with(&mut harness, at_c, egui::Modifiers::NONE);
+    assert_eq!(harness.state().selection(), vec![c], "a click without keys selects only what it hits");
+}
+
+/// A drag from `from` to `to` with `modifiers` held; `escape` presses Escape halfway.
+fn drag_with(harness: &mut Harness<'static, Editor>, (from, to): (egui::Pos2, egui::Pos2), modifiers: egui::Modifiers, escape: bool) {
+    harness.hover_at(from);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+        if escape && step == 3 {
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+        }
+    }
+    harness.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+}
+
+#[test]
+fn with_a_gpu_a_left_drag_in_the_scene_view_selects_what_lies_inside_the_rectangle() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let crates = crates_in_a_row(&mut harness);
+    let [(a, at_a), (b, at_b), (c, at_c)]: [_; 3] = crates.try_into().unwrap();
+    let unit = (at_b.x - at_a.x) / 2.0;
+    let around = |left: egui::Pos2, right: egui::Pos2| (left + egui::vec2(-unit, -unit), right + egui::vec2(unit, unit));
+    let looks = |harness: &Harness<'static, Editor>| (harness.state().scene_view.orbit.eye(), harness.state().scene_view.orbit.target);
+    let view_before = looks(&harness);
+
+    // Around the first two, not the third.
+    drag_with(&mut harness, around(at_a, at_b), egui::Modifiers::NONE, false);
+    let mut selection = harness.state().selection();
+    selection.sort_by_key(|id| id.to_hex());
+    let mut expected = vec![a, b];
+    expected.sort_by_key(|id| id.to_hex());
+    assert_eq!(selection, expected, "the crates inside are selected, the one outside is not");
+    assert_eq!(harness.state().selected, Some(b), "the nearest to the camera, straight under it, is the primary object");
+    assert_eq!(looks(&harness), view_before, "drawing the rectangle does not move the view");
+    assert!(harness.query_by_label("2 objects selected").is_some(), "screen readers hear how many");
+
+    // Shift adds; a crate only half inside is left out.
+    drag_with(&mut harness, (at_c + egui::vec2(-unit, -unit), at_c + egui::vec2(0.0, unit)), egui::Modifiers::SHIFT, false);
+    assert_eq!(harness.state().selection().len(), 2, "half of the third crate is not enough: {:?}", harness.state().selection());
+    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::SHIFT, false);
+    assert_eq!(harness.state().selection().len(), 3, "with Shift it adds");
+    assert_eq!(harness.state().selected, Some(b), "and keeps the primary object");
+
+    // Without Shift it replaces; Escape drops the rectangle.
+    drag_with(&mut harness, around(at_c, at_c), egui::Modifiers::NONE, false);
+    assert_eq!(harness.state().selection(), vec![c]);
+    drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::NONE, true);
+    assert_eq!(harness.state().selection(), vec![c], "Escape left the selection as it was");
+    assert_eq!(looks(&harness), view_before, "no rectangle moved the view");
+
+    // With Alt the left drag moves the view instead (in 2D it pans), and selects nothing.
+    let eye = harness.state().scene_view.orbit.eye();
+    drag_with(&mut harness, around(at_a, at_c), egui::Modifiers::ALT, false);
+    assert!(harness.state().scene_view.orbit.eye().distance(eye) > 1e-3, "Alt and a drag move the view");
+    assert_eq!(harness.state().selection(), vec![c], "and leave the selection");
+}
+
+#[test]
+fn with_a_gpu_the_right_button_orbits_as_a_turntable_when_the_preference_says_so() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    harness.state_mut().personalization.right_drag = crate::personalization::RightDrag::Turntable;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let right_drag = |harness: &mut Harness<'static, Editor>, modifiers: egui::Modifiers| {
+        harness.hover_at(view.center());
+        harness.run();
+        harness.event(egui::Event::ModifiersChanged(modifiers));
+        harness.event(egui::Event::PointerButton { pos: view.center(), button: egui::PointerButton::Secondary, pressed: true, modifiers });
+        harness.run();
+        for step in 1..=6 {
+            harness.hover_at(view.center() + egui::vec2(12.0 * step as f32, 0.0));
+            harness.run();
+            assert!(!harness.state().scene_view.flying, "a turntable does not fly");
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: view.center() + egui::vec2(72.0, 0.0),
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers,
+        });
+        harness.run();
+        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        harness.run();
+    };
+    let (eye, target) = (harness.state().scene_view.orbit.eye(), harness.state().scene_view.orbit.target);
+    right_drag(&mut harness, egui::Modifiers::NONE);
+    let orbit = harness.state().scene_view.orbit;
+    assert!(orbit.target.distance(target) < 1e-5 && orbit.eye().distance(eye) > 0.01, "the eye circled the point it looks at");
+    assert!((orbit.eye().distance(orbit.target) - eye.distance(target)).abs() < 1e-3, "at the same distance");
+    let target = orbit.target;
+    right_drag(&mut harness, egui::Modifiers::SHIFT);
+    assert!(harness.state().scene_view.orbit.target.distance(target) > 0.01, "with Shift it pans");
+}
+
+#[test]
+fn with_a_gpu_the_frame_readout_shows_over_the_game_with_the_rows_chosen_and_hides_again() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-frame-readout-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    // The readout is a group named with its values (the status bar also says "Frame Readout: done").
+    let readout = |harness: &Harness<'static, Editor>| {
+        harness
+            .query_all_by_label_contains("Frame Readout:")
+            .find(|n| egui_kittest::kittest::NodeT::accesskit_node(n).role() == egui::accesskit::Role::Group)
+            .map(|n| (n.rect(), egui_kittest::kittest::NodeT::accesskit_node(&n).label().unwrap_or_default()))
+    };
+    assert!(readout(&harness).is_none(), "hidden at first");
+
+    harness.get_by_label("Frame Readout").click();
+    harness.run_steps(4);
+    let view = harness.get_by_label("Game view, playing").rect();
+    let (shown, said) = readout(&harness).expect("the readout shows");
+    assert!(
+        view.contains_rect(shown) && shown.center().x > view.center().x && shown.center().y < view.center().y,
+        "in the picture's top right corner: {shown:?} in {view:?}"
+    );
+    assert!(said.contains("Frame rate") && said.contains("slowest") && !said.contains("Draw calls"), "only the frame rows at first: {said}");
+    let said = harness.state_mut().dispatch("profile.readout", &json!({}), None).unwrap();
+    assert!(said["shown"] == true && said["frames"].as_u64().unwrap() > 0, "agents get the same numbers: {said}");
+
+    harness.get_by_label("Readout Rows").click();
+    harness.run_steps(2);
+    harness.get_by_label("Draw calls").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(readout(&harness).is_some_and(|(_, said)| said.contains("Draw calls")), "the row chosen joins it");
+    keep_for_review(&picture(&mut harness), "game-frame-readout");
+
+    harness.get_by_label("Frame Readout").click();
+    harness.run_steps(2);
+    assert!(readout(&harness).is_none() && !harness.state().session.profiler().is_watching(), "hidden again, and nothing is gathered");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_mesh_drawing_a_model_by_its_own_material_offers_that_material_as_a_graph() {
+    let (mut harness, dir) = project_harness("model-material");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets/gltf-material.gltf");
+    std::fs::copy(source, dir.join("leaf.gltf")).unwrap();
+    let placed = harness.state_mut().dispatch("scene.file.place", &json!({ "path": "leaf.gltf" }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    harness.get_by_label("Material Graph from Model").click();
+    harness.run();
+    let material = harness.state().session.scene().component(id, "mesh").unwrap()["material"].as_str().unwrap_or_default().to_owned();
+    assert!(material.ends_with(".bmaterial") && dir.join(&material).is_file(), "the mesh uses the new graph: {material:?}");
+    // With a material of its own chosen, the button is gone; the Edit button opens it instead.
+    assert!(harness.query_by_label("Material Graph from Model").is_none());
+    assert!(harness.query_by_label("Edit material").is_some());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_baked_light_area_s_card_bakes_its_light_into_a_file_it_then_names() {
+    let (mut harness, dir) = project_harness("bake-light");
+    let area = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
+    let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Area", "components": { "bakedLightArea": area } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("yard.bscene") }), None).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Light").click();
+    harness.run();
+    let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::BakedLightArea>(id).unwrap().baked.clone();
+    assert!(baked.ends_with(".bbake") && dir.join(&baked).is_file(), "the area names the light it baked: {baked:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_file_field_searches_the_whole_project_in_its_popup_and_the_keyboard_picks() {
+    let (mut harness, dir) = project_harness("asset-search");
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    for path in ["art/forest/ground.png", "art/rock.png", "interface/button.png"] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::copy(files.join("flat-bc1.png"), dir.join(path)).unwrap();
+    }
+    harness.state_mut().project.rescan_soon();
+    let made = harness
+        .state_mut()
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Mark", "components": { "decal": {"color": [1, 1, 1, 1], "size": [1, 1, 1], "roughness": 0.8} } }),
+            None,
+        )
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(3);
+    let image = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::components::Decal>(id).unwrap().image.clone();
+
+    // The field opens a popup that lists the image files of every folder of the project.
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Image")))
+        .next()
+        .expect("the Decal card's image field")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_some(), "the popup searches");
+    for path in ["art/forest/ground.png", "art/rock.png", "interface/button.png"] {
+        assert!(harness.query_by_label(path).is_some(), "{path} is listed, from its own folder");
+    }
+    assert!(harness.query_by_label_contains("3 files in the project").is_some());
+
+    // Up and Down move one row at a time, and Up from the first row goes back to the search box.
+    let focused = |harness: &Harness<'static, Editor>| {
+        harness
+            .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+            .next()
+            .and_then(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).label())
+    };
+    let first_file = harness.state().project.image_files().first().cloned();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(focused(&harness).as_deref(), Some("None (plain colour)"), "Down from the search box reaches the first row");
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(focused(&harness), first_file, "the next Down reaches the next row, none skipped");
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert_eq!(focused(&harness).as_deref(), Some("Search the project"), "Up from the first row stays in the popup");
+
+    // The search narrows the list to the files that hold its words, wherever in the path.
+    harness.get_by_label("Search the project").type_text("forest");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("art/rock.png").is_none(), "a file without the word is left out");
+    assert!(harness.query_by_label("art/forest/ground.png").is_some(), "a file whose folder holds it stays");
+    assert!(harness.query_by_label_contains("1 of 3 files").is_some(), "the count follows the search");
+
+    // Down goes into the list and Enter picks; the popup closes and the choice is kept.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    let focused = harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()
+        .and_then(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).label());
+    assert_eq!(focused.as_deref(), Some("art/forest/ground.png"), "Down moves the keyboard's focus onto the first file");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(image(&harness), "art/forest/ground.png", "the file picked by keyboard is the decal's");
+    assert!(harness.query_by_label("Search the project").is_none(), "picking closes the popup");
+
+    // Focus is back on the field: Enter opens it again, and Esc closes it without a change.
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_some(), "Enter on the field opens it");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_none(), "Esc closes it");
+    assert_eq!(image(&harness), "art/forest/ground.png");
+
+    // A popup left open while its field goes away does not come back open with the field.
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    harness.state_mut().select_only(None);
+    harness.run_steps(2);
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Search the project").is_none(), "the field comes back closed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_navigation_area_s_card_bakes_the_walkable_ground_and_the_scene_view_draws_it() {
+    let (mut harness, dir) = project_harness("bake-navigation");
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let floor = json!({"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]});
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Floor", "components": { "collider": collider, "transform": floor } }), None).unwrap();
+    let made = harness
+        .state_mut()
+        .dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "navigationArea": {"size": [6, 2, 6]} } }), None)
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("yard.bscene") }), None).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    assert!(bayleaf_engine::navigation::overlay(&harness.state().session).areas.is_empty(), "nothing baked yet");
+    // The card is taller than the panel: the button is scrolled to, as a user would.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Navigation").scroll_to_me();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Bake Navigation").click();
+    harness.run();
+    let baked = harness.state().session.scene().get::<bayleaf_engine::scene::components::NavigationArea>(id).unwrap().baked.clone();
+    assert!(baked.ends_with(".bnav") && dir.join(&baked).is_file(), "the area names the ground it baked: {baked:?}");
+    let overlay = bayleaf_engine::navigation::overlay(&harness.state().session);
+    assert!(overlay.areas.iter().any(|a| !a.cells.is_empty()), "the baked file holds walkable ground to draw");
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Navigation").click();
+    harness.run();
+    assert!(harness.state().scene_view.show_navigation, "the overlay is on and drawn");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_decal_s_card_lays_an_image_of_the_project() {
+    let (mut harness, dir) = project_harness("decal");
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("flat-bc1.png"), dir.join("mark.png")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    let made = harness
+        .state_mut()
+        .dispatch(
+            "scene.object.create",
+            &json!({ "name": "Mark", "components": { "decal": {"color": [1, 1, 1, 1], "size": [1, 1, 1], "roughness": 0.8} } }),
+            None,
+        )
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(3);
+    harness
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Image")))
+        .next()
+        .expect("the Decal card offers an image")
+        .click();
+    harness.run();
+    harness.get_by_label("mark.png").click();
+    harness.run();
+    let image = harness.state().session.scene().get::<bayleaf_engine::scene::components::Decal>(id).unwrap().image.clone();
+    assert_eq!(image, "mark.png", "the chosen image is the decal's");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_info_icon_is_named_holds_its_explanation_and_opens_by_keyboard() {
+    let mut harness = harness();
+    harness.run();
+    let controls = "Drag: select an area";
+    assert!(harness.query_by_label_contains(controls).is_none(), "the scene view's controls are not on screen");
+    let described = egui_kittest::kittest::By::new()
+        .predicate(|n| n.label().as_deref() == Some("About Scene view controls") && n.description().is_some_and(|d| d.contains(controls)));
+    assert!(harness.query_all(described).next().is_some(), "screen readers hear the explanation");
+    harness.get_by_label("About Scene view controls").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label_contains(controls).is_some(), "Enter on the icon opens the explanation");
+}
+
+#[test]
+fn f1_opens_the_editor_guide() {
+    let mut harness = harness();
+    crate::dock::set_open(&mut harness.state_mut().dock, crate::Panel::Guide, false);
+    harness.run();
+    assert!(harness.query_by_label("Snapping").is_none(), "closed, the guide shows nothing");
+    harness.key_press(egui::Key::F1);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Editor Guide").next().is_some(), "the guide opens as a panel");
+    assert!(harness.query_by_label("Snapping").is_some(), "with its sections");
+}
+
+#[test]
+fn with_a_gpu_a_locked_pointer_is_held_by_the_focused_game_view_and_esc_frees_it() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-pointer-lock-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    // Asks for the lock once; keeps whether it is locked, and counts the steps Escape is held for.
+    let locker = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "pointer_lock" (func $lock (param i32) (result i32)))
+            (import "bayleaf" "pointer_locked" (func $locked (result i32)))
+            (import "bayleaf" "key_down" (func $key (param i32 i32) (result i32)))
+            (import "bayleaf" "state_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "locked")
+            (data (i32.const 120) "Escape")
+            (global $asked (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $asked)) (then (global.set $asked (i32.const 1)) (drop (call $lock (i32.const 1)))))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 6) (f64.convert_i32_u (call $locked))))
+              (if (call $key (i32.const 120) (i32.const 6))
+                (then
+                  (drop (call $get (i32.const 0) (i32.const 0) (i32.const 120) (i32.const 6) (i32.const 200)))
+                  (drop (call $set (i32.const 0) (i32.const 0) (i32.const 120) (i32.const 6) (f64.add (f64.load (i32.const 200)) (f64.const 1))))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("locker.wasm"), locker).unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Looker", "components": { "scripts": [{ "module": "locker.wasm" }] } }), None);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let value = |harness: &Harness<'static, Editor>, name: &str| harness.state().session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(0.0);
+    let held = |harness: &Harness<'static, Editor>| harness.state().game_view.pointer_lock.is_held();
+    assert!(harness.state().session.pointer_lock_wanted(), "the game asked for the lock");
+    assert!(!held(&harness) && value(&harness, "locked") == 0.0, "the view does not have the focus yet");
+
+    // A click gives the view the focus, and it holds the pointer.
+    harness.get_by_label("Game view, playing").click();
+    harness.run_steps(4);
+    assert!(held(&harness) && value(&harness, "locked") == 1.0, "the focused view holds it, and the game reads it");
+
+    // Tab still moves the focus away, and the pointer goes with it; the game still wants it.
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(4);
+    assert!(!harness.get_by_label("Game view, playing").is_focused(), "the focus left the view");
+    assert!(!held(&harness) && value(&harness, "locked") == 0.0, "away from the view, the pointer is free");
+    assert!(harness.state().session.pointer_lock_wanted());
+
+    // Back in the view, Esc frees it for good; the game never sees that Esc.
+    harness.get_by_label("Game view, playing").click();
+    harness.run_steps(4);
+    assert!(held(&harness));
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(!held(&harness) && !harness.state().session.pointer_lock_wanted(), "Esc frees the pointer");
+    assert_eq!(value(&harness, "locked"), 0.0, "the game reads it free");
+    assert_eq!(value(&harness, "Escape"), 0.0, "the Esc that freed it is not the game's");
+    harness.state_mut().dispatch("play.stop", &json!({}), None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn shift_ctrl_and_alt_reach_the_game_as_held_keys() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-modifiers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    // Counts the steps Shift is held for, and those Alt is.
+    let counter = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "key_down" (func $key (param i32 i32) (result i32)))
+            (import "bayleaf" "state_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "Shift")
+            (data (i32.const 120) "Alt")
+            (func $bump (param $at i32) (param $len i32)
+              (drop (call $get (i32.const 0) (i32.const 0) (local.get $at) (local.get $len) (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (local.get $at) (local.get $len) (f64.add (f64.load (i32.const 200)) (f64.const 1)))))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (call $key (i32.const 100) (i32.const 5)) (then (call $bump (i32.const 100) (i32.const 5))))
+              (if (call $key (i32.const 120) (i32.const 3)) (then (call $bump (i32.const 120) (i32.const 3))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("counter.wasm"), counter).unwrap();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Keys", "components": { "scripts": [{ "module": "counter.wasm" }] } }), None);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(2);
+    let value = |harness: &Harness<'static, Editor>, name: &str| harness.state().session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(0.0);
+    assert_eq!(value(&harness, "Shift"), 0.0);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    harness.run_steps(4);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run_steps(2);
+    assert!(value(&harness, "Shift") > 0.0, "Shift held reads as held: {}", harness.state().status);
+    assert_eq!(value(&harness, "Alt"), 0.0, "Alt was not held");
+    harness.state_mut().dispatch("play.stop", &json!({}), None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_behaviour_tree_keeps_values_and_shows_what_each_node_does_while_playing() {
+    let base = std::env::temp_dir().join(format!("bayleaf-ui-tree-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    let mut harness = graph_harness("behaviour");
+    harness.get_by_label("Add Value").click();
+    harness.run();
+    harness.get_by_label("Number").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables.first().map(|v| v.name.as_str()), Some("number"));
+    harness.get_by_label("Get number").click();
+    harness.run();
+    assert!(graph(&harness).nodes.iter().any(|n| n.kind == "value" && n.values["name"] == "number"), "Get places a Tree Value node of it");
+
+    // Under the starting Selector, a Wait; the tree saved and run by an object.
+    let find = |kind: &str| graph(&harness).nodes.iter().find(|n| n.kind == kind).map(|n| n.id).unwrap();
+    let (root, selector) = (find("root"), find("selector"));
+    assert!(harness.query_by_label_contains("the Root has no child").is_some(), "a Root with nothing under it says so");
+    let editor = harness.state_mut();
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": root, "pin": "child" }, "to": { "node": selector, "pin": "parent" } }), None);
+    let wait = editor.dispatch("graph.node.add", &json!({ "kind": "wait", "position": [260, 200] }), None).unwrap()["node"].clone();
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": selector, "pin": "children" }, "to": { "node": wait, "pin": "parent" } }), None);
+    editor.dispatch("graph.save", &json!({ "path": base.join("guard.bbehaviour") }), None);
+    editor.dispatch("scene.object.create", &json!({ "name": "Guard", "components": { "behaviourTree": { "tree": "guard.bbehaviour", "rate": 10 } } }), None);
+    editor.dispatch("scene.saveAs", &json!({ "path": base.join("guard.bscene") }), None);
+    harness.run();
+    assert!(harness.query_by_label_contains(", running").is_none(), "no marks before play");
+
+    harness.state_mut().dispatch("play.start", &serde_json::Value::Null, None);
+    harness.state_mut().dispatch("play.step", &serde_json::Value::Null, None);
+    // Play brings the game forward; the graph's tab comes back to watch the tree.
+    harness.run_steps(1);
+    let open = harness.state().session.graph().map_or(0, |g| g.id);
+    harness.state_mut().show_panel(crate::Panel::Graph(open));
+    harness.run_steps(2);
+    assert!(harness.query_by_label(&format!("Wait node {wait}, running")).is_some(), "the Wait says it runs");
+    assert!(harness.query_by_label_contains("Object whose tree to follow: Guard").is_some(), "the panel follows the object running it");
+    // The Guard (selected when made) shows its own tree values in the Inspector.
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("Tree Values Now").is_some() && harness.query_all_by_label("number").next().is_some(),
+        "the Inspector shows the tree's values"
+    );
+    harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
+    harness.run();
+    assert!(harness.query_by_label_contains(", running").is_none(), "the marks go when play stops");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn packs_are_named_in_project_settings_and_files_picked_together_are_tagged_from_the_project_panel() {
+    use egui_kittest::kittest::{By, NodeT};
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-packs-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::write(dir.join("art/a.png"), b"").unwrap();
+    std::fs::write(dir.join("art/b.png"), b"").unwrap();
+    harness.state_mut().dispatch("pack.create", &json!({ "name": "Forest" }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Packs"))).next().unwrap().click();
+    harness.run();
+    let field = By::new().predicate(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Name a new pack"));
+    harness.query_all(field.clone()).next().unwrap().focus();
+    harness.run();
+    harness.query_all(field).next().unwrap().type_text("Caves");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let packs = |harness: &mut Harness<'static, Editor>| harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap()["packs"].clone();
+    assert_eq!(packs(&mut harness)[1]["name"], "Caves", "the pack went through pack.create into the project file");
+    // The switch's name starts with the pack shown beside it.
+    harness.get_by_label("Forest, a pack Caves builds on").click();
+    harness.run_steps(2);
+    assert_eq!(packs(&mut harness)[1]["buildsOn"], json!(["Forest"]), "the switch went through pack.buildsOn");
+
+    // Two files picked together (a click, then Ctrl+Space on the other) are tagged at once.
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    harness.get_by_label("b, Image").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
+    harness.run();
+    harness.get_by_label("b, Image").click_secondary();
+    harness.run();
+    harness.get_by_label("Packs of 2 Files").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    let tagged =
+        |harness: &mut Harness<'static, Editor>, file: &str| harness.state_mut().dispatch("pack.of", &json!({ "path": file }), None).unwrap()["tagged"].clone();
+    assert_eq!((tagged(&mut harness, "art/a.png"), tagged(&mut harness, "art/b.png")), (json!(["Forest"]), json!(["Forest"])));
+
+    // The Inspector shows a file's packs and takes a tag off.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("a, Image, in Forest").click();
+    harness.run_steps(2);
+    let switch = "Forest, a pack to tag this file with";
+    assert_eq!(harness.get_by_label(switch).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label(switch).click();
+    harness.run_steps(2);
+    assert_eq!(tagged(&mut harness, "art/a.png"), json!([]), "the switch went through pack.tag");
+
+    // The scene's settings list the packs it needs.
+    harness.get_by_label("main scene").click();
+    harness.run_steps(2);
+    harness.get_by_label("Caves, a pack the scene needs").click();
+    harness.run();
+    assert_eq!(harness.state().session.scene().settings().packs, ["Caves"], "the switch went through scene.settings.set");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An editor with a new project in a temporary folder that holds `art/a.png`, `art/b.png` and
+/// `art/c.png` and names `packs`.
+fn packs_harness(name: &str, packs: &[&str]) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-packs-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    for file in ["a", "b", "c"] {
+        std::fs::write(dir.join(format!("art/{file}.png")), b"").unwrap();
+    }
+    for pack in packs {
+        harness.state_mut().dispatch("pack.create", &json!({ "name": pack }), None);
+    }
+    harness.run();
+    (harness, dir)
+}
+
+/// Tags `file` with `pack` the way an agent would, and has the editor read the packs again.
+fn tag_with(harness: &mut Harness<'static, Editor>, file: &str, pack: &str) {
+    harness.state_mut().dispatch("pack.tag", &json!({ "files": [file], "pack": pack }), None);
+    harness.state_mut().packs.forget();
+    harness.run();
+}
+
+fn open_pack_settings(harness: &mut Harness<'static, Editor>) {
+    use egui_kittest::kittest::By;
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.query_all(By::new().predicate(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Packs"))).next().unwrap().click();
+    harness.run_steps(2);
+}
+
+fn pack_names(harness: &mut Harness<'static, Editor>) -> Vec<String> {
+    let list = harness.state_mut().dispatch("pack.list", &json!({}), None).unwrap();
+    list["packs"].as_array().map(|packs| packs.iter().filter_map(|p| p["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+fn tags_of(harness: &mut Harness<'static, Editor>, file: &str) -> serde_json::Value {
+    harness.state_mut().dispatch("pack.of", &json!({ "path": file }), None).unwrap()["tagged"].clone()
+}
+
+#[test]
+fn deleting_a_pack_asks_in_place_first_and_escape_or_cancel_keeps_it() {
+    let (mut harness, dir) = packs_harness("delete", &["Forest"]);
+    tag_with(&mut harness, "art/a.png", "Forest");
+    open_pack_settings(&mut harness);
+    let delete = "Delete the pack Forest";
+    let confirm = "Delete Pack Forest, which cannot be undone";
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Delete only asks");
+    assert!(harness.query_by_label_contains("This cannot be undone").is_some(), "the question says what is lost");
+    assert!(harness.get_by_label(confirm).is_focused(), "the button that deletes takes the keyboard");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_by_label(confirm).is_none(), "Escape closes the question");
+    assert!(harness.get_by_label(delete).is_focused(), "and gives the keyboard back to Delete");
+    assert_eq!((pack_names(&mut harness), tags_of(&mut harness, "art/a.png")), (vec!["Forest".to_owned()], json!(["Forest"])), "the pack and its tags stay");
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    harness.get_by_label("Cancel, keep the pack Forest").click();
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Cancel keeps it");
+
+    harness.get_by_label(delete).click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(pack_names(&mut harness).is_empty(), "confirming deletes it through pack.delete");
+    assert_eq!(tags_of(&mut harness, "art/a.png"), json!([]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_open_delete_question_leaves_escape_to_the_field_that_has_the_keyboard() {
+    let (mut harness, dir) = packs_harness("delete-escape", &["Forest", "Caves"]);
+    open_pack_settings(&mut harness);
+    harness.get_by_label("Delete the pack Forest").click();
+    harness.run_steps(2);
+    let field = "Name of the pack Caves";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest", "Caves"], "Escape in the other pack's name keeps its old name");
+    assert!(harness.query_by_label("Delete Pack Forest, which cannot be undone").is_some(), "and leaves the question open");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn escape_in_a_packs_name_keeps_the_old_name_and_enter_renames_it() {
+    let (mut harness, dir) = packs_harness("rename", &["Forest"]);
+    open_pack_settings(&mut harness);
+    let field = "Name of the pack Forest";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(pack_names(&mut harness), ["Forest"], "Escape keeps the old name");
+    assert!(harness.query_by_label(field).is_some_and(|f| !f.is_focused()), "and leaves the field");
+
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let names = pack_names(&mut harness);
+    assert!(names.len() == 1 && names[0] != "Forest", "Enter renames it: {names:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_pack_filter_follows_a_renamed_pack_and_lets_go_of_a_deleted_one() {
+    let (mut harness, dir) = packs_harness("filter", &["Forest", "Caves"]);
+    tag_with(&mut harness, "art/a.png", "Forest");
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("a, Image, in Forest").is_some(), "a tile's name says which packs hold its file, as a list row's does");
+    harness.get_by_label("Every pack, the pack whose files show").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("b, Image").is_none(), "only the files Forest holds show");
+
+    open_pack_settings(&mut harness);
+    let field = "Name of the pack Forest";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Woods");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let renamed = pack_names(&mut harness).into_iter().find(|n| n != "Caves").unwrap();
+    assert_ne!(renamed, "Forest");
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    assert!(harness.query_by_label(&format!("{renamed}, the pack whose files show")).is_some(), "the filter follows the renamed pack");
+    assert!(harness.query_by_label(&format!("a, Image, in {renamed}")).is_some() && harness.query_by_label("b, Image").is_none(), "and still shows its files");
+
+    // Deleted by an agent: the filter lets go of it, rather than showing no files.
+    harness.state_mut().dispatch("pack.delete", &json!({ "name": renamed }), None);
+    harness.state_mut().packs.forget();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Every pack, the pack whose files show").is_some(), "every file shows again");
+    assert!(harness.query_by_label("b, Image").is_some() && harness.query_by_label("No files").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn files_picked_together_that_are_then_deleted_are_left_out_when_the_rest_are_tagged() {
+    let (mut harness, dir) = packs_harness("picked", &["Forest"]);
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().project.delete_permanently = true;
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    for tile in ["b, Image", "c, Image"] {
+        harness.get_by_label(tile).focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
+        harness.run();
+    }
+    // c has the keyboard: Delete asks, and Enter confirms.
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(!dir.join("art/c.png").exists(), "c is deleted");
+
+    harness.get_by_label("a, Image").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Packs of 3 Files").is_none(), "the deleted file is no longer picked");
+    harness.get_by_label("Packs of 2 Files").click();
+    harness.run();
+    harness.get_by_label("Forest").click();
+    harness.run_steps(2);
+    assert_eq!(
+        (tags_of(&mut harness, "art/a.png"), tags_of(&mut harness, "art/b.png")),
+        (json!(["Forest"]), json!(["Forest"])),
+        "the files still there are tagged"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_pack_check_starts_over_in_another_project() {
+    let (mut harness, dir) = packs_harness("check-a", &["Forest"]);
+    open_pack_settings(&mut harness);
+    let found = |harness: &Harness<'static, Editor>, text: &str| harness.query_all_by_label_contains(text).count() > 0;
+    assert!(found(&harness, "No scene lists the pack Forest"), "the check finds the pack no scene uses");
+
+    let other = std::env::temp_dir().join(format!("bayleaf-ui-packs-check-b-{}", std::process::id()));
+    std::fs::remove_dir_all(&other).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": other }), None);
+    harness.state_mut().dispatch("pack.create", &json!({ "name": "Caves" }), None);
+    harness.run_steps(2);
+    assert!(found(&harness, "Name of the pack Caves"), "the other project's packs show");
+    assert!(!found(&harness, "No scene lists the pack Forest"), "what the check found in the first project does not stay");
+    assert!(found(&harness, "No scene lists the pack Caves"), "the check runs again for the other project");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn when_what_the_packs_hold_cannot_be_worked_out_the_packs_still_show_and_say_why() {
+    let (mut harness, dir) = packs_harness("problem", &["Forest"]);
+    open_pack_settings(&mut harness);
+    // As when a folder of the project cannot be read: the packs are read, what they hold is not.
+    harness.state_mut().packs.problem = Some("cannot read art: access is denied".to_owned());
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Name of the pack Forest").is_some(), "the packs still show, to rename, delete or tag");
+    assert!(harness.query_all_by_label_contains("cannot be worked out: cannot read art").count() > 0, "with why what they hold is not shown");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_interface_file_pickers_offer_only_what_the_element_takes() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-interface-pickers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("png-rgba8.png"), dir.join("picture.png")).unwrap();
+    std::fs::copy(files.join("exr-rgb-half-zip.exr"), dir.join("sky.exr")).unwrap();
+    let card = json!({ "format": "bayleaf.interface", "version": 1, "root": { "kind": "panel", "name": "Card" } });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "card.bui", "layout": card }), None);
+    let menu = json!({
+        "format": "bayleaf.interface", "version": 1,
+        "root": { "kind": "column", "name": "Menu", "children": [
+            { "kind": "image", "name": "Logo" },
+            { "kind": "part", "name": "Badge", "layout": "card.bui" }
+        ] }
+    });
+    harness.state_mut().dispatch("ui.layout.set", &json!({ "path": "menu.bui", "layout": menu }), None);
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    harness.state_mut().open_interface(&dir.join("menu.bui"));
+    harness.run_steps(2);
+    let field = |harness: &Harness<'static, Editor>, name: &str| {
+        harness
+            .query_all(egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(name)))
+            .next()
+            .expect("the file field")
+            .click();
+    };
+
+    // An Image takes a PNG or a JPEG, so an EXR of the project is not offered.
+    harness.get_by_label("Image: Logo").click();
+    harness.run_steps(2);
+    field(&harness, "Image");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("picture.png").is_some(), "the project's PNG is offered");
+    assert!(harness.query_by_label("sky.exr").is_none(), "an EXR, which an interface image cannot be, is not");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+
+    // A part always names its layout, so its picker has no empty choice.
+    harness.get_by_label("Part: Badge").click();
+    harness.run_steps(2);
+    let nones = |harness: &Harness<'static, Editor>| harness.query_all_by_label("None").count();
+    let closed = nones(&harness);
+    field(&harness, "Layout");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("card.bui").is_some(), "the layouts are offered");
+    assert_eq!(nones(&harness), closed, "no None row in a part's Layout picker");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The highest ground of object `id`'s Terrain, in world Y.
+fn terrain_highest(harness: &mut Harness<'static, Editor>, id: bayleaf_core::StableId) -> f64 {
+    let read = harness.state_mut().dispatch("terrain.get", &json!({ "id": id }), None).unwrap();
+    read["highest"].as_f64().unwrap()
+}
+
+#[test]
+fn a_terrain_card_makes_its_height_map_and_sculpts_without_a_mouse() {
+    let (mut harness, dir) = project_harness("terrain-card");
+    let made = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "terrain": {} } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Make Height Map").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let heights = harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Terrain>(id).unwrap().heights.clone();
+    assert!(!heights.is_empty() && dir.join(&heights).is_file(), "a height map beside the scene: {heights:?} ({})", harness.state().status);
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "flat at first");
+    harness.get_by_label("Sculpt Middle").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the middle is raised ({})", harness.state().status);
+    assert!(harness.query_by_label_contains("Sculpted: Raise").is_some(), "what happened is read out");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "undo flattens it again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Opens the file field (a combo box) labelled `name`.
+fn open_file_field(harness: &mut Harness<'static, Editor>, name: &'static str) {
+    let field = move || egui_kittest::kittest::By::new().predicate(move |n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(name));
+    harness.query_all(field()).next().expect("the file field").scroll_to_me();
+    // Until the scrolling has settled, so the click lands on the field.
+    harness.run_steps(20);
+    harness.query_all(field()).next().expect("the file field").click();
+    harness.run_steps(2);
+}
+
+#[test]
+fn a_terrains_height_map_is_picked_from_the_projects_files_and_its_heights_import_from_a_picture() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-terrain-pick-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 33, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.dispatch("terrain.create", &json!({ "name": "Spare", "resolution": 17, "path": "spare.bterrain" }), None).unwrap();
+    // A picture brighter toward its right edge.
+    let mut picture = Vec::new();
+    let mut encoder = png::Encoder::new(&mut picture, 8, 2);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0, 36, 72, 108, 144, 180, 216, 255, 0, 36, 72, 108, 144, 180, 216, 255]).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(dir.join("hill.png"), picture).unwrap();
+    editor.project.rescan_soon();
+    editor.select_only(Some(id));
+    harness.run_steps(3);
+    let heights =
+        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Terrain>(id).unwrap().heights.clone();
+    let own = heights(&harness);
+
+    // The map is chosen among the project's height maps, as other file fields are.
+    open_file_field(&mut harness, "Height Map");
+    assert!(harness.query_by_label("spare.bterrain").is_some(), "the project's other height map is offered");
+    harness.get_by_label("spare.bterrain").click();
+    harness.run_steps(2);
+    assert_eq!(heights(&harness), "spare.bterrain");
+    open_file_field(&mut harness, "Height Map");
+    harness.get_by_label(own.as_str()).click();
+    harness.run_steps(2);
+    assert_eq!(heights(&harness), own, "and back");
+
+    // Import Heights waits for a picture, then sets the ground from it in one step.
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Import Heights")).is_disabled(), "no picture chosen yet");
+    open_file_field(&mut harness, "Height Picture");
+    harness.get_by_label("hill.png").click();
+    harness.run_steps(2);
+    press_by_keyboard(&mut harness, "Import Heights");
+    assert!(terrain_highest(&mut harness, id) > 7.0, "the picture's white edge is the top ({})", harness.state().status);
+    assert_eq!(harness.state().terrain_brush.said, "Imported the heights");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "one undo step");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Presses the button labelled `label` by keyboard.
+fn press_by_keyboard(harness: &mut Harness<'static, Editor>, label: &str) {
+    harness.get_by_label(label).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+}
+
+/// A whole-number field changes from the keyboard and from a screen reader, by whole steps, though
+/// it drags slower than one unit a point.
+#[test]
+fn a_whole_number_field_steps_by_one_on_the_arrow_keys_and_a_screen_readers_increment() {
+    let (mut harness, dir) = project_harness("whole-number");
+    let editor = harness.state_mut();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 33, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.dispatch("scene.component.add", &json!({ "id": id, "component": "scatter" }), None).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    let start = harness.state().terrain_brush.count;
+    harness.get_by_label("A Dab Places").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    assert_eq!(harness.state().terrain_brush.count, start + 1, "Up adds one");
+    harness.key_press(egui::Key::ArrowDown);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(2);
+    assert_eq!(harness.state().terrain_brush.count, start - 1, "Down takes one away each time");
+    harness.get_by_label("A Dab Places").increment_accesskit();
+    harness.run_steps(2);
+    assert_eq!(harness.state().terrain_brush.count, start, "a screen reader's Increment adds one");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_terrain_and_scatter_cards_work_at_the_objects_middle_and_say_what_really_happened() {
+    let (mut harness, dir) = project_harness("terrain-middle");
+    let editor = harness.state_mut();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 33, "size": [16, 16], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.dispatch("scene.component.add", &json!({ "id": id, "component": "scatter" }), None).unwrap();
+    // Far from the world's origin, so a dab there would miss the ground.
+    let placed =
+        |scale: f64| json!({ "id": id, "component": "transform", "value": { "position": [100, 0, 50], "rotation": [0, 0, 0], "scale": [scale, 1, 1] } });
+    editor.dispatch("scene.component.set", &placed(1.0), None).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("the height map stays as it is").is_some(), "the card says what Chunk Cells changes");
+
+    press_by_keyboard(&mut harness, "Sculpt Middle");
+    assert!(terrain_at(&mut harness, id, [100.0, 50.0]) > 0.0, "raised at the terrain's middle ({})", harness.state().status);
+    assert_eq!(harness.state().terrain_brush.said, "Sculpted: Raise");
+    press_by_keyboard(&mut harness, "Place at Middle");
+    let painted = harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Scatter>(id).unwrap().painted.clone();
+    let reach = harness.state().terrain_brush.radius + 0.01;
+    assert!(!painted.is_empty(), "placed on the ground ({})", harness.state().status);
+    assert!(painted.iter().all(|p| p[1].abs() <= reach && p[3].abs() <= reach), "round the object's middle: {painted:?}");
+
+    // A command that fails is read out as failing, with its reason.
+    harness.state_mut().dispatch("scene.component.set", &placed(0.0), None).unwrap();
+    harness.run();
+    press_by_keyboard(&mut harness, "Paint Middle");
+    let said = harness.state().terrain_brush.said.clone();
+    assert!(said.contains("flattens it") && !said.contains("Painted"), "read out: {said}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_dragging_sculpt_terrain_over_the_ground_raises_it_in_one_step() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-terrain-drag-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 65, "size": [32, 32], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = false;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 12.0);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Paint Terrain").is_some() && harness.query_by_label("Paint Scatter").is_none(), "a Terrain's brushes, and no Scatter's");
+    harness.get_by_label("Sculpt Terrain").click();
+    // A small brush, so the drag is several dabs.
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let (from, to) = (view.center() - egui::vec2(240.0, 0.0), view.center() + egui::vec2(240.0, 0.0));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=8 {
+        harness.hover_at(from + (to - from) * (step as f32 / 8.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    keep_for_review(&picture(&mut harness), "scene-sculpt-terrain");
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the drag raised the ground ({})", harness.state().status);
+    assert_eq!(harness.state().selected, Some(id), "sculpting does not change the selection");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "the stroke is one undo step");
+    harness.get_by_label("Move Tool").click();
+    harness.run_steps(2);
+    assert!(harness.state().scene_view.terrain_tool.is_none(), "a handle tool ends sculpting");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A GPU harness with a saved scene in a new folder named `name`, and a small flat Terrain object
+/// selected, looked at from close by. Gives the folder and the object.
+fn ground_harness(harness: &mut Harness<'static, Editor>, name: &str) -> (std::path::PathBuf, bayleaf_core::StableId) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("s.bscene") }), None).unwrap();
+    let made = editor.dispatch("terrain.create", &json!({ "resolution": 65, "size": [8, 8], "height": 8 }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    // After the view first frames the scene, so it stays where the test puts it.
+    harness.run_steps(2);
+    let editor = harness.state_mut();
+    editor.scene_view.orbit.flat = false;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 15.0);
+    harness.run_steps(2);
+    (dir, id)
+}
+
+/// The ground of object `id`'s Terrain under world X and Z `at`.
+fn terrain_at(harness: &mut Harness<'static, Editor>, id: bayleaf_core::StableId, at: [f64; 2]) -> f64 {
+    let read = harness.state_mut().dispatch("terrain.sample", &json!({ "id": id, "points": [at] }), None).unwrap();
+    read["samples"][0]["y"].as_f64().unwrap()
+}
+
+/// Drags in the Scene view through `path` (offsets from its middle), a frame each step between.
+fn drag_through(harness: &mut Harness<'static, Editor>, path: &[egui::Vec2], mut between: impl FnMut(&mut Harness<'static, Editor>, usize)) {
+    let middle = harness.get_by_label("Scene view").rect().center();
+    harness.hover_at(middle + path[0]);
+    harness.run();
+    harness.drag_at(middle + path[0]);
+    harness.run();
+    for (i, pair) in path.windows(2).enumerate() {
+        between(harness, i);
+        for step in 1..=20 {
+            harness.hover_at(middle + pair[0] + (pair[1] - pair[0]) * (step as f32 / 20.0));
+            harness.run();
+        }
+    }
+    harness.drop_at(middle + path[path.len() - 1]);
+    harness.run();
+}
+
+#[test]
+fn with_a_gpu_another_ground_brush_chosen_mid_drag_starts_its_own_undo_step() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let (dir, id) = ground_harness(&mut harness, "terrain-switch");
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "scatter" }), None).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Sculpt Terrain").click();
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    let painted =
+        |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<bayleaf_engine::scene::terrain::Scatter>(id).unwrap().painted.len();
+    // Sculpting, then Paint Scatter chosen (as its key does) with the button still held.
+    drag_through(&mut harness, &[egui::vec2(-80.0, 0.0), egui::vec2(0.0, 0.0), egui::vec2(80.0, 0.0)], |harness, segment| {
+        if segment == 1 {
+            harness.state_mut().scene_view.terrain_tool = Some(crate::terrain_brush::Kind::Scatter);
+        }
+    });
+    assert!(terrain_highest(&mut harness, id) > 0.0 && painted(&harness) > 0, "both brushes did something ({})", harness.state().status);
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(painted(&harness), 0, "the first undo takes back the scattering");
+    assert!(terrain_highest(&mut harness, id) > 0.0, "and not the sculpting, a step of its own");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(terrain_highest(&mut harness, id), 0.0, "the second undo flattens the ground");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_a_stroke_ends_when_another_tool_is_chosen_mid_drag() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let (dir, id) = ground_harness(&mut harness, "terrain-tool-off");
+    harness.get_by_label("Sculpt Terrain").click();
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    // Sculpting on the left, then the Move tool chosen (as its key does) with the button still held.
+    drag_through(&mut harness, &[egui::vec2(-80.0, 0.0), egui::vec2(-60.0, 0.0), egui::vec2(-40.0, 0.0)], |harness, segment| {
+        if segment == 1 {
+            harness.state_mut().scene_view.terrain_tool = None;
+        }
+    });
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the first stroke raised the ground ({})", harness.state().status);
+    // Sculpt Terrain again, on the right: a stroke of its own, not the old one going on.
+    harness.state_mut().select_only(Some(id));
+    harness.state_mut().scene_view.terrain_tool = Some(crate::terrain_brush::Kind::Sculpt);
+    harness.run_steps(2);
+    drag_through(&mut harness, &[egui::vec2(40.0, 0.0), egui::vec2(80.0, 0.0)], |_, _| {});
+    assert_eq!(terrain_at(&mut harness, id, [0.0, 0.0]), 0.0, "no line from where the first stroke stopped");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert!(terrain_highest(&mut harness, id) > 0.0, "undo takes back the second stroke only");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_a_stroke_that_leaves_the_ground_goes_on_where_it_comes_back() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let (dir, id) = ground_harness(&mut harness, "terrain-leave");
+    harness.get_by_label("Sculpt Terrain").click();
+    harness.state_mut().terrain_brush.radius = 0.5;
+    harness.run_steps(2);
+    // In on the left, off past the left edge, round through the sky, back in on the right.
+    let path =
+        [egui::vec2(-40.0, 0.0), egui::vec2(-300.0, 0.0), egui::vec2(-300.0, -250.0), egui::vec2(300.0, -250.0), egui::vec2(300.0, 0.0), egui::vec2(40.0, 0.0)];
+    drag_through(&mut harness, &path, |_, _| {});
+    assert!(terrain_highest(&mut harness, id) > 0.0, "the drag raised the ground ({})", harness.state().status);
+    assert_eq!(terrain_at(&mut harness, id, [0.0, 0.0]), 0.0, "not between where it left the ground and where it came back");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_create_menu_makes_behaviour_trees_and_animation_states_and_opens_them_as_graphs() {
+    let (mut harness, dir) = project_harness("create-graphs");
+    for (item, field, name, file, domain) in [
+        ("New Behaviour Tree", "Name of the new behaviour tree", "Guard", "Guard.bbehaviour", "behaviour"),
+        ("New Animation States", "Name of the new animation states", "Hero", "Hero.banim", "animation"),
+    ] {
+        start_new(&mut harness, item);
+        let typed = harness.get_by_label(field);
+        assert!(typed.is_focused(), "the name field takes focus");
+        typed.type_text(name);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(dir.join(file).is_file(), "{file} is written");
+        let open = harness.state().session.graph().map(|g| (g.graph.domain.clone(), g.path.clone().and_then(|p| p.file_name().map(|n| n.to_owned()))));
+        assert_eq!(open, Some((domain.to_owned(), Some(file.into()))), "the new file opens as a graph of its kind");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An object named "Path" with a straight spline from x -2 to x 2, selected.
+fn spline_object(harness: &mut Harness<'static, Editor>) -> bayleaf_core::StableId {
+    let spline = json!({"points": [
+        {"position": [-2, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]},
+        {"position": [2, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}
+    ]});
+    let editor = harness.state_mut();
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Path", "components": { "spline": spline } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    id
+}
+
+fn spline_points(harness: &Harness<'static, Editor>, id: bayleaf_core::StableId) -> Vec<[f64; 3]> {
+    harness.state().session.scene().get::<bayleaf_engine::scene::spline::Spline>(id).unwrap().points.iter().map(|p| p.position).collect()
+}
+
+#[test]
+fn the_spline_card_chooses_adds_and_removes_points_by_keyboard_and_reads_out_what_it_did() {
+    let mut harness = harness();
+    let id = spline_object(&mut harness);
+    press_by_keyboard(&mut harness, "Add Point");
+    let points = spline_points(&harness, id);
+    assert_eq!(points.len(), 3, "added ({})", harness.state().status);
+    assert!(points[2][0] > 2.0, "with no point chosen, past the end: {points:?}");
+    assert!(harness.query_by_label_contains("Point 3 added").is_some(), "what happened is read out");
+
+    // The chosen point goes back by keyboard; a point added after it goes halfway to the next.
+    harness.get_by_label("Selected Point").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(2);
+    assert_eq!(harness.state().spline.chosen(id, 3), Some(1), "point 2 chosen");
+    press_by_keyboard(&mut harness, "Add Point");
+    let points = spline_points(&harness, id);
+    assert_eq!(points.len(), 4);
+    assert!(points[2][0] > points[1][0] && points[2][0] < points[3][0], "between its neighbours: {points:?}");
+    assert_eq!(harness.state().spline.chosen(id, 4), Some(2), "the new point is chosen");
+
+    press_by_keyboard(&mut harness, "Remove Point");
+    assert_eq!(spline_points(&harness, id).len(), 3);
+    assert!(harness.query_by_label_contains("Point 3 removed").is_some());
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(spline_points(&harness, id).len(), 4, "each button press is one undo step");
+}
+
+#[test]
+fn the_spline_card_sets_a_points_handles_and_roll_by_keyboard_and_reads_out_a_refused_snap() {
+    use bayleaf_engine::scene::spline::{HandleMode, Spline};
+    let mut harness = harness();
+    let id = spline_object(&mut harness);
+    let point = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Spline>(id).unwrap().points[1];
+    // Without a chosen point the last one's rows show; Corner points its handles at its neighbour.
+    press_by_keyboard(&mut harness, "Corner");
+    let corner = point(&harness);
+    assert_eq!(corner.mode, HandleMode::Corner, "({})", harness.state().status);
+    assert!(corner.in_handle[0] < -1.0 && corner.out_handle == [0.0; 3], "toward the point before it, none past the end: {corner:?}");
+    assert!(harness.query_by_label_contains("Point 2: Corner").is_some(), "what happened is read out");
+
+    harness.get_by_label("Roll").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    assert!(point(&harness).roll > 0.0, "the arrow keys roll the point: {:?}", point(&harness));
+
+    // Nothing below the spline: the refusal is read out on the card and nothing moves.
+    let before = harness.state().session.scene().get::<Spline>(id).cloned();
+    press_by_keyboard(&mut harness, "Snap to Ground");
+    assert_eq!(harness.state().session.scene().get::<Spline>(id).cloned(), before);
+    let said = harness.state().spline.said.clone();
+    assert!(!said.is_empty() && !said.contains("dropped"), "why it could not is read out: {said}");
+}
+
+#[test]
+fn a_spreads_copies_turn_into_child_objects_from_its_card_by_keyboard() {
+    let mut harness = harness();
+    let path = spline_object(&mut harness);
+    let editor = harness.state_mut();
+    let spread = json!({ "spline": "Path", "spacing": 1, "scale": 0.5 });
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Posts", "components": { "spreadAlongSpline": spread } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    harness.run_steps(2);
+    press_by_keyboard(&mut harness, "Turn Copies into Objects");
+    let scene = harness.state().session.scene();
+    assert_eq!(scene.children(Some(id)).len(), 5, "one object for each copy along the 4 long spline ({})", harness.state().status);
+    assert!(scene.get::<bayleaf_engine::scene::spline::SpreadAlongSpline>(id).is_none());
+    assert!(scene.get::<bayleaf_engine::scene::spline::Spline>(path).is_some(), "the spline stays");
+}
+
+#[test]
+fn with_a_gpu_edit_spline_drags_a_point_in_one_step_and_keys_choose_add_and_remove_points() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let id = spline_object(&mut harness);
+    let editor = harness.state_mut();
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_label("Edit Spline").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "edit-spline");
+
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64, y: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, y, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let (from, to) = (on_screen(&harness, 2.0, 0.0), on_screen(&harness, 2.0, 1.0));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let moved = spline_points(&harness, id)[1];
+    assert!((moved[1] - 1.0).abs() < 0.1 && (moved[0] - 2.0).abs() < 0.1, "the point followed the pointer: {moved:?}");
+    assert_eq!(harness.state().selected, Some(id), "dragging a point keeps the selection");
+    assert_eq!(harness.state().spline.chosen(id, 2), Some(1), "and chooses it");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(spline_points(&harness, id)[1], [2.0, 0.0, 0.0], "the drag is one undo step");
+
+    // By keyboard in the view: Insert adds after the chosen point, [ chooses the one before,
+    // Backspace removes it; each is read out.
+    harness.get_by_label("Scene view").focus();
+    harness.run();
+    harness.key_press(egui::Key::Insert);
+    harness.run_steps(2);
+    assert_eq!(spline_points(&harness, id).len(), 3, "Insert adds a point ({})", harness.state().status);
+    harness.key_press(egui::Key::OpenBracket);
+    harness.run_steps(2);
+    assert_eq!(harness.state().spline.chosen(id, 3), Some(1));
+    harness.key_press(egui::Key::Backspace);
+    harness.run_steps(2);
+    assert_eq!(spline_points(&harness, id).len(), 2, "Backspace removes the chosen point");
+    assert!(harness.query_by_label_contains("Point 2 removed").is_some(), "read out under the view");
+}
+
+#[test]
+fn a_sprite_card_picks_a_material_and_says_when_sprites_cannot_draw_it() {
+    let (mut harness, dir) = project_harness("sprite-material");
+    let catalog = &bayleaf_render::material::CATALOG;
+    let mut lit = bayleaf_engine::graph::Graph::new(catalog);
+    let out = lit.nodes[0].id;
+    let light = lit.add_node(catalog, "mainLight", [0.0, 0.0]).unwrap();
+    let link =
+        bayleaf_engine::graph::Link { from: bayleaf_engine::graph::PinRef::new(light, "color"), to: bayleaf_engine::graph::PinRef::new(out, "baseColor") };
+    lit.connect(catalog, link).unwrap();
+    std::fs::write(dir.join("lit.bmaterial"), lit.to_json()).unwrap();
+    std::fs::write(dir.join("plain.bmaterial"), bayleaf_engine::graph::Graph::new(catalog).to_json()).unwrap();
+    let sprite = json!({ "color": [1, 1, 1, 1], "size": [1, 1], "material": "plain.bmaterial" });
+    let editor = harness.state_mut();
+    editor.dispatch("scene.object.create", &json!({ "name": "Glow", "components": { "sprite": sprite } }), None).unwrap();
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Material").any(|n| n.value().as_deref() == Some("plain.bmaterial")), "the material is picked from the project");
+    assert!(harness.query_all_by_label_contains("Main Light").next().is_none());
+
+    let id = harness.state().selected.unwrap();
+    let lit = json!({ "color": [1, 1, 1, 1], "size": [1, 1], "material": "lit.bmaterial" });
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": id, "component": "sprite", "value": lit }), None).unwrap();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("Main Light").next().is_some(), "the card says why the sprite draws without it");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Project Settings open at Preferences, where the Theme section is.
+fn open_preferences(harness: &mut Harness<'static, Editor>) {
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Preferences").click();
+    harness.run_steps(2);
+}
+
+#[test]
+fn a_high_contrast_theme_is_chosen_from_its_tile_by_keyboard_and_the_editor_draws_with_it() {
+    use crate::personalization::{ThemeChoice, ThemeId};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    open_preferences(&mut harness);
+    let panel_fill = |harness: &Harness<'static, Editor>| harness.ctx.style_of(harness.ctx.theme()).visuals.panel_fill;
+    let before = panel_fill(&harness);
+    for (tile, id, kind) in [("Ink, high contrast", ThemeId::Ink, egui::Theme::Dark), ("Snow, high contrast", ThemeId::Snow, egui::Theme::Light)] {
+        assert_eq!(harness.get_by_role_and_label(Role::RadioButton, tile).accesskit_node().toggled(), Some(Toggled::False));
+        harness.get_by_role_and_label(Role::RadioButton, tile).focus();
+        harness.run();
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        assert_eq!(harness.state().personalization.theme, ThemeChoice::Always(id));
+        assert_eq!(harness.ctx.theme(), kind, "{tile} draws on egui's {kind:?} base, whatever the system says");
+        assert_eq!(crate::theme::tokens_for(&harness.ctx).panel, id.tokens().panel, "the tokens are {tile}'s");
+        assert_eq!(panel_fill(&harness), id.tokens().panel, "egui's own panels follow");
+        assert_eq!(harness.get_by_role_and_label(Role::RadioButton, tile).accesskit_node().toggled(), Some(Toggled::True), "the tile reads as chosen");
+    }
+    assert_ne!(panel_fill(&harness), before, "the colours changed");
+    // Kept with the editor's settings.
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert_eq!(again.personalization.theme, ThemeChoice::Always(ThemeId::Snow));
+}
+
+#[test]
+fn auto_goes_between_the_dark_and_the_light_theme_chosen_for_it_as_the_system_changes() {
+    use crate::personalization::{ThemeChoice, ThemeId};
+    use egui::accesskit::Role;
+    let mut harness = harness();
+    open_preferences(&mut harness);
+    for (combo, option, other_kind) in [("Dark theme", "Tide", "Linen"), ("Light theme", "Linen", "Tide")] {
+        harness.get_by_role_and_label(Role::ComboBox, combo).click();
+        harness.run_steps(2);
+        assert!(harness.query_by_role_and_label(Role::Button, other_kind).is_none(), "{combo} offers only themes of its kind");
+        harness.get_by_role_and_label(Role::Button, option).click();
+        harness.run_steps(2);
+    }
+    let mine = harness.state().personalization;
+    assert_eq!((mine.theme, mine.auto.dark, mine.auto.light), (ThemeChoice::Auto, ThemeId::Tide, ThemeId::Linen));
+    for (system, id) in [(egui::Theme::Dark, ThemeId::Tide), (egui::Theme::Light, ThemeId::Linen)] {
+        harness.input_mut().system_theme = Some(system);
+        harness.run_steps(2);
+        assert_eq!(harness.ctx.theme(), system);
+        assert_eq!(crate::theme::tokens_for(&harness.ctx).panel, id.tokens().panel, "Auto uses {id:?} while the system is {system:?}");
+        assert_eq!(harness.ctx.style_of(harness.ctx.theme()).visuals.panel_fill, id.tokens().panel);
+    }
+}
+
+#[test]
+fn with_a_gpu_the_editor_is_drawn_in_the_chosen_themes_own_colours() {
+    use crate::personalization::{ThemeChoice, ThemeId};
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    open_preferences(&mut harness);
+    for id in ThemeId::ALL {
+        harness.state_mut().personalization.theme = ThemeChoice::Always(id);
+        harness.run_steps(3);
+        let picture = picture(&mut harness);
+        keep_for_review(&picture, &format!("theme-{}", id.key()));
+        // The colour most of the window is drawn in is one of the theme's own backgrounds.
+        let mut counts = std::collections::HashMap::new();
+        for pixel in picture.rgba.as_chunks::<4>().0.iter().step_by(7) {
+            *counts.entry([pixel[0], pixel[1], pixel[2]]).or_insert(0usize) += 1;
+        }
+        let (most, _) = counts.into_iter().max_by_key(|(_, n)| *n).unwrap();
+        let t = id.tokens();
+        let backgrounds = [t.backdrop, t.panel, t.surface, t.field].map(|c| [c.r(), c.g(), c.b()]);
+        assert!(backgrounds.contains(&most), "{id:?}: the window is mostly {most:?}, not one of its backgrounds");
+    }
+}
+
+/// What a test holds of an export it says is running: how far it is, its stop, and where its answer goes.
+type HeldExport = (
+    std::sync::Arc<std::sync::Mutex<bayleaf_engine::export::Progress>>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::mpsc::Sender<Result<bayleaf_engine::export::Finished, bayleaf_engine::CommandError>>,
+);
+
+/// An export the test runs by hand: at `step`, with `done` of `total` parts.
+fn running_export(harness: &mut Harness<'static, Editor>, step: bayleaf_engine::export::Step, done: usize, total: usize) -> HeldExport {
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(bayleaf_engine::export::Progress { step, done, total, doing: "serde".to_owned() }));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (sender, answer) = std::sync::mpsc::channel();
+    harness.state_mut().exports.running = Some(crate::export_progress::Running {
+        started: std::time::Instant::now(),
+        progress: std::sync::Arc::clone(&progress),
+        stop: std::sync::Arc::clone(&stop),
+        answer,
+    });
+    (progress, stop, sender)
+}
+
+#[test]
+fn an_export_says_where_the_game_went_aloud_and_opens_its_folder() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-export-done-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir.join("Game") }), None);
+    harness.run();
+    let player = dir.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &bayleaf_engine::export::FORMATS].concat()).unwrap();
+    crate::export_progress::start(harness.state_mut(), &json!({ "folder": dir.join("out"), "player": player }));
+    assert!(harness.state().exports.running.is_some(), "it writes in the background");
+    for _ in 0..400 {
+        // One frame at a time: the export's thread finishes when it does.
+        harness.run_steps(1);
+        if harness.state().exports.running.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // The notice's first frame only sizes it.
+    harness.run();
+    assert!(harness.state().exports.running.is_none(), "the export finished: {}", harness.state().status);
+    let said = harness.query_all_by_label_contains("Export finished").next().expect("the editor says it finished");
+    let said = egui_kittest::kittest::NodeT::accesskit_node(&said);
+    assert_eq!(said.live(), egui::accesskit::Live::Polite, "and screen readers read it out");
+    let text = said.label().or_else(|| said.value()).unwrap_or_default();
+    assert!(text.contains(&dir.join("out").join("Game").display().to_string()), "with where the game is: {text}");
+    assert!(harness.query_by_label_contains("Took ").is_some(), "and how long it took");
+    let out = dir.join("out").join("Game");
+    let opened = harness.state().exports.opened.clone();
+    assert!(opened.len() == 1 && opened[0].starts_with(&out), "the game's folder is shown once: {opened:?}");
+    assert!(harness.state().session.console().iter().any(|l| l.text.starts_with("Exported")), "the console says so too");
+
+    harness.get_by_label("Open Folder").click();
+    harness.run();
+    assert_eq!(harness.state().exports.opened.len(), 2, "Open Folder shows it again");
+    harness.get_by_label("Dismiss").click();
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Export finished").next().is_none(), "the notice goes when dismissed");
+
+    // With Open the folder when done unticked, the next export opens nothing.
+    harness.state_mut().personalization.open_export_folder = false;
+    crate::export_progress::start(harness.state_mut(), &json!({ "folder": dir.join("again"), "player": player }));
+    for _ in 0..400 {
+        // One frame at a time: the export's thread finishes when it does.
+        harness.run_steps(1);
+        if harness.state().exports.running.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // The notice's first frame only sizes it.
+    harness.run();
+    assert!(harness.query_all_by_label_contains("Export finished").next().is_some(), "{}", harness.state().status);
+    assert_eq!(harness.state().exports.opened.len(), 2, "nothing more was opened");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_failed_export_says_why_with_the_build_log_to_copy_and_opens_nothing() {
+    let mut harness = harness();
+    let (_progress, _stop, sender) = running_export(&mut harness, bayleaf_engine::export::Step::Building, 3, 10);
+    harness.run();
+    let log = "the native player did not build:\nerror[E0425]: cannot find value `speed` in this scope\nerror: could not compile `mover`";
+    sender.send(Err(bayleaf_engine::CommandError::Failed(log.to_owned()))).unwrap();
+    harness.run();
+    let said = harness.query_all_by_label_contains("Export failed: the native player did not build").next().expect("the editor says why");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite);
+    assert!(harness.state().exports.opened.is_empty(), "no folder opens after a failure");
+    assert!(harness.query_by_label_contains("could not compile").is_none(), "the notice keeps the log for the Export window");
+
+    harness.get_by_label("Show Log").click();
+    harness.run_steps(3);
+    assert!(harness.state().export_window.is_some(), "Show Log opens the Export window");
+    assert!(harness.query_by_label_contains("error: could not compile `mover`").is_some(), "which shows the build's last lines");
+    harness.get_by_label("Copy Log").click();
+    harness.run_steps(2);
+    assert!(harness.state().status.contains("copied"), "{}", harness.state().status);
+}
+
+#[test]
+fn a_running_export_shows_its_step_in_the_status_bar_and_cancel_stops_it_where_it_can() {
+    use bayleaf_engine::export::Step;
+    let mut harness = harness();
+    let (progress, stop, sender) = running_export(&mut harness, Step::Reading, 2, 5);
+    harness.run();
+    let bar = harness.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Reading the game's files: 2 of 5");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&bar).numeric_value().is_some_and(|v| v > 0.0), "the bar exposes how far it is");
+    bar.click();
+    harness.run_steps(3);
+    assert!(harness.state().export_window.is_some(), "the status bar's progress opens the Export window");
+
+    // While the game's folder is written, Cancel cannot stop it, and says so.
+    if let Ok(mut now) = progress.lock() {
+        *now = bayleaf_engine::export::Progress { step: Step::Writing, ..Default::default() };
+    }
+    harness.run_steps(2);
+    let cancel = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&cancel).is_disabled(), "not while the folder is written");
+    if let Ok(mut now) = progress.lock() {
+        *now = bayleaf_engine::export::Progress { step: Step::Building, done: 1, total: 4, doing: String::new() };
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    harness.run_steps(2);
+    assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "Cancel asks the build to stop");
+    assert!(harness.query_by_label_contains("Stopping…").is_some());
+    sender.send(Err(bayleaf_engine::CommandError::Failed("the build was stopped".to_owned()))).unwrap();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label_contains("Export cancelled").next().is_some(), "it says it was cancelled, not that it failed");
+    assert!(harness.state().exports.opened.is_empty(), "and opens nothing");
+}
+
+/// Opens the Modules window from Window > Modules….
+fn open_modules_window(harness: &mut Harness<'static, Editor>) {
+    harness.get_by_label("Window").click();
+    harness.run();
+    harness.get_by_label("Modules…").click();
+    harness.run_steps(2);
+    assert!(harness.state().modules_window.is_some(), "Window > Modules… opens the window");
+}
+
+/// Whether the open project has the module `id` on.
+fn module_on(harness: &mut Harness<'static, Editor>, id: &str) -> bool {
+    let listed = harness.state_mut().dispatch("project.modules", &json!({}), None).unwrap();
+    listed["modules"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"] == true
+}
+
+/// A new project from the starting point `start`, with the Modules window open.
+fn modules_window_harness(start: &str, name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-modules-window-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": start }), None).unwrap();
+    harness.run();
+    open_modules_window(&mut harness);
+    (harness, dir)
+}
+
+#[test]
+fn the_modules_window_switches_a_module_by_keyboard_and_says_what_changed() {
+    let (mut harness, dir) = modules_window_harness("3d", "keys");
+    assert!(harness.get_by_label("Search modules").is_focused(), "the search takes the keyboard as the window opens");
+    // The header counts the modules on, out of every module.
+    let total = format!(" of {} on", bayleaf_engine::modules::MODULES.len());
+    let count = |harness: &Harness<'static, Editor>| {
+        let node = harness.get_by_label_contains(&total);
+        let node = egui_kittest::kittest::NodeT::accesskit_node(&node);
+        node.label().or_else(|| node.value()).unwrap_or_default()
+    };
+    let before = count(&harness);
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Sound");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&switch).toggled(), Some(egui::accesskit::Toggled::True), "the switch shows the module on");
+    switch.focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(!module_on(&mut harness, "audio"), "Space on the switch turns the module off");
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::Switch, "Sound");
+    assert!(switch.is_focused(), "the keyboard stays on the switch");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&switch).toggled(), Some(egui::accesskit::Toggled::False), "and it shows the module off");
+    let said = harness.get_by_label("Sound is off.");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the change is said to screen readers");
+    assert_ne!(count(&harness), before, "the count of modules on changed");
+    // The details follow the switch the keyboard is on: Sound's, with what it adds.
+    assert!(harness.query_by_label("Off for this project").is_some(), "the details show the module switched, and that it is off");
+    assert!(harness.query_all_by_label_contains("Audio Source").next().is_some(), "and its components");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "audio"), "Enter turns it on again");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().modules_window.is_none(), "Esc closes the window");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn turning_off_a_module_others_need_asks_and_names_them() {
+    let (mut harness, dir) = modules_window_harness("2d", "needs");
+    harness.get_by_role_and_label(egui::accesskit::Role::Switch, "2D Drawing").click();
+    harness.run_steps(2);
+    assert!(module_on(&mut harness, "render2d"), "nothing changes before the answer");
+    let asked = harness.get_by_label_contains("Turning off 2D Drawing also turns off 2D Lights, Tile Maps, Sprite Animation");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&asked).live(), egui::accesskit::Live::Polite, "the question is said to screen readers");
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Turn Off").is_focused(), "the answer takes the keyboard");
+    keep_for_review(&picture(&mut harness), "modules");
+
+    // Keep On leaves them all on and gives the keyboard back to the switch.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Keep On").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Turning off 2D Drawing").is_none(), "the question is gone");
+    assert!(module_on(&mut harness, "render2d") && module_on(&mut harness, "tilemap"));
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Switch, "2D Drawing").is_focused(), "the keyboard is back on the switch");
+
+    // Asked again and answered, it turns off with what needs it; what needs nothing stays.
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    for id in ["render2d", "lights2d", "tilemap", "animation2d"] {
+        assert!(!module_on(&mut harness, id), "{id} turned off");
+    }
+    assert!(module_on(&mut harness, "physics2d"), "2D Physics does not need 2D Drawing and stays on");
+    assert!(harness.query_by_label_contains("2D Drawing is off, with").is_some(), "the window says what turned off");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_modules_window_search_narrows_the_list_and_says_how_many_match() {
+    let (mut harness, dir) = modules_window_harness("3d", "search");
+    let switches = |harness: &Harness<'static, Editor>| harness.query_all_by_role(egui::accesskit::Role::Switch).count();
+    let all = switches(&harness);
+    harness.get_by_label("Search modules").type_text("tile");
+    harness.run_steps(2);
+    assert_eq!(switches(&harness), 1, "only Tile Maps is left");
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Switch, "Tile Maps").is_some());
+    let said = harness.get_by_label("1 module matches");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the count is said as the list narrows");
+    // A component's name finds its module too.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_label("Search modules").type_text("rigid body");
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Switch, "3D Physics").is_some(), "Rigid Body finds 3D Physics");
+    assert!(switches(&harness) < all);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_label("Search modules").type_text("nothing like this");
+    harness.run_steps(2);
+    assert_eq!(switches(&harness), 0);
+    assert!(harness.query_by_label("No modules match").is_some(), "the window says nothing matches");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A new project with an `art` folder, its files shown in the Project panel.
+fn folder_style_project(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-folder-style-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    (harness, dir)
+}
+
+/// Opens the focused folder's menu with Shift+F10, then `menu` in it and `entry` in that, each by
+/// moving the keyboard's focus to it and pressing Enter.
+fn choose_by_keyboard(harness: &mut Harness<'static, Editor>, menu: &str, entry: &str) {
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.run();
+    for label in [menu, entry] {
+        harness.get_by_label(label).focus();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    }
+}
+
+#[test]
+fn a_folder_takes_a_colour_and_a_badge_from_its_menu_by_keyboard_and_keeps_them_in_the_project() {
+    let (mut harness, dir) = folder_style_project("keys");
+    harness.get_by_label("art, Folder").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.run();
+    assert!(harness.query_by_label("Open Folder").is_some(), "Shift+F10 opens the folder's menu");
+    assert!(harness.get_by_label("Open Folder").is_focused(), "Shift+F10 opens the folder's menu with focus on its first entry");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.get_by_label("art, Folder").is_focused(), "Escape gives focus back to the folder");
+
+    choose_by_keyboard(&mut harness, "Colour", "Teal");
+    let folder = harness.get_by_label("art, Folder, Teal");
+    assert!(folder.is_focused(), "the folder takes the keyboard back, and its name now says its colour");
+    choose_by_keyboard(&mut harness, "Badge", "Star");
+    assert!(harness.get_by_label("art, Folder, Teal, Star badge").is_focused(), "and its badge");
+    assert!(harness.query_by_label("art, Teal, Star badge").is_some(), "the folder tree says the same");
+    harness.check_accessibility();
+    let styles = harness.state_mut().dispatch("project.folder.styles", &json!({}), None).unwrap();
+    assert_eq!(styles["folders"]["art"], json!({ "color": "teal", "badge": "star" }), "kept in the project file");
+
+    // The project opened again, in another editor, draws the folder the same.
+    let mut again = self::harness();
+    again.state_mut().dispatch("project.open", &json!({ "path": dir }), None);
+    again.run_steps(2);
+    assert!(again.query_by_label("art, Folder, Teal, Star badge").is_some(), "the style is the project's, not the editor's");
+
+    // Reset draws it as every folder again.
+    again.get_by_label("art, Folder, Teal, Star badge").focus();
+    again.run();
+    again.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    again.run();
+    again.get_by_label("Reset Colour and Badge").focus();
+    again.run();
+    again.key_press(egui::Key::Enter);
+    again.run();
+    assert!(again.get_by_label("art, Folder").is_focused());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn renaming_a_styled_folder_in_the_project_panel_keeps_its_colour() {
+    let (mut harness, dir) = folder_style_project("rename");
+    harness.state_mut().dispatch("project.folder.style", &json!({ "path": "art", "color": "pink" }), None).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    harness.get_by_label("art, Folder, Pink").focus();
+    harness.run();
+    harness.key_press(egui::Key::F2);
+    harness.run();
+    let field = harness.get_by_label("New name of art");
+    field.type_text("pictures");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("pictures, Folder, Pink").is_some(), "the colour went along with the new name");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_styled_folders_are_drawn_in_their_colours_with_their_badges() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-folder-look-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    let looks = [
+        ("red", "heart"),
+        ("orange", "flag"),
+        ("yellow", "lock"),
+        ("green", "tools"),
+        ("teal", "image"),
+        ("blue", "sound"),
+        ("purple", "code"),
+        ("pink", "scene"),
+        ("grey", "warning"),
+    ];
+    for (color, badge) in looks {
+        std::fs::create_dir_all(dir.join(color).join("inside")).unwrap();
+        harness.state_mut().dispatch("project.folder.style", &json!({ "path": color, "color": color, "badge": badge }), None).unwrap();
+    }
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let drawn = picture(&mut harness);
+    keep_for_review(&drawn, "folders-icons");
+    let teal = harness.get_by_label("teal, Folder, Teal, Image badge").rect();
+    let t = crate::theme::tokens_for(&harness.ctx);
+    let (_, front) = crate::folder_icon::shades(t, bayleaf_engine::folder_styles::FolderColor::Teal);
+    let mut found = false;
+    for y in teal.top() as u32..teal.bottom() as u32 {
+        for x in teal.left() as u32..teal.right() as u32 {
+            let at = ((y * drawn.width + x) * 4) as usize;
+            found |= drawn.rgba[at..at + 3] == [front.r(), front.g(), front.b()];
+        }
+    }
+    assert!(found, "the teal folder is drawn in the theme's teal");
+    harness.get_by_label("List").click();
+    harness.run_steps(2);
+    keep_for_review(&picture(&mut harness), "folders-list");
     std::fs::remove_dir_all(&dir).ok();
 }

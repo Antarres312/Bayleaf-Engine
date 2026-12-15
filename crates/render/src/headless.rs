@@ -51,14 +51,31 @@ pub struct HeadlessGpu {
     samples: Vec<u32>,
 }
 
+/// The one graphics backend a process looks for GPUs on: what `WGPU_BACKEND` names, else the
+/// first of Vulkan, DirectX 12 and Metal that has an adapter, and OpenGL only without them. One
+/// backend for the whole process, as some drivers (seen on a laptop with two GPUs) crash when
+/// Vulkan starts beside OpenGL, or Vulkan and DirectX 12 devices draw in one process.
+pub fn native_backends() -> wgpu::Backends {
+    if let Some(backends) = wgpu::Backends::from_env() {
+        return backends;
+    }
+    static CHOSEN: std::sync::OnceLock<wgpu::Backends> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        let primary = wgpu::Backends::PRIMARY;
+        let probe = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: primary, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let found: Vec<wgpu::Backend> = pollster::block_on(probe.enumerate_adapters(primary)).iter().map(|a| a.get_info().backend).collect();
+        [(wgpu::Backend::Vulkan, wgpu::Backends::VULKAN), (wgpu::Backend::Dx12, wgpu::Backends::DX12), (wgpu::Backend::Metal, wgpu::Backends::METAL)]
+            .into_iter()
+            .find(|(backend, _)| found.contains(backend))
+            .map_or(wgpu::Backends::GL, |(_, backends)| backends)
+    })
+}
+
 impl HeadlessGpu {
-    /// Picks a GPU, falling back to a software adapter when there is none. `WGPU_BACKEND` and
-    /// `WGPU_POWER_PREF` choose another, as they do for the editor's window.
+    /// Picks a GPU (on [`native_backends`]), falling back to a software adapter when there is
+    /// none. `WGPU_BACKEND` and `WGPU_POWER_PREF` choose another, as they do for the editor's window.
     pub fn new() -> Result<Self, RenderError> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        if let Some(backends) = wgpu::Backends::from_env() {
-            descriptor.backends = backends;
-        }
+        let descriptor = wgpu::InstanceDescriptor { backends: native_backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() };
         let instance = wgpu::Instance::new(descriptor);
         let chosen = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(), ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&chosen))
@@ -102,6 +119,11 @@ impl HeadlessGpu {
     /// [`Self::render`] with `samples` per pixel: 1 without multisampling. A count the GPU lacks
     /// draws with the most it has below it ([`crate::usable_samples`]).
     pub fn render_with_samples(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<Image, RenderError> {
+        self.render_counted(frame, width, height, samples).map(|(image, _)| image)
+    }
+
+    /// [`Self::render_with_samples`], with what drawing it took (draw calls and triangles).
+    pub fn render_counted(&self, frame: &Frame, width: u32, height: u32, samples: u32) -> Result<(Image, crate::RenderStats), RenderError> {
         let samples = crate::usable_samples(samples, &self.samples);
         let mut renderer = Renderer::with_samples(&self.device, samples, &self.paths);
         let target = RenderTarget::with_samples(&self.device, width, height, samples);
@@ -109,7 +131,7 @@ impl HeadlessGpu {
         if let Some(error) = renderer.material_error() {
             return Err(RenderError::Gpu(format!("a material shader was refused: {error}")));
         }
-        self.read_back(&target)
+        Ok((self.read_back(&target)?, renderer.stats()))
     }
 
     /// Reads what was last drawn into `target` back as pixels.

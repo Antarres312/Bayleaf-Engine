@@ -19,7 +19,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Create Asset",
             menu: "",
             shortcut: "",
-            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+            params: "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -80,6 +80,8 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
     {
         return Err(CommandError::BadParams("the project folder itself, or a folder holding it, is not renamed here".to_owned()));
     }
+    // A styled folder's colour and badge go along to its new name.
+    let styled = crate::folder_styles::before_change(session, &path);
     let name = p.name.trim();
     let renamed = if path.join("Cargo.toml").is_file() {
         // A Rust script: its crate, module and workspace entry follow the folder.
@@ -107,20 +109,24 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
         }
         // A name that differs only in case is a rename on any file system; anything else must be new.
         if renamed.exists() && !canonical(&renamed).eq(&canonical(&path)) {
-            return Err(CommandError::Failed(format!("{} already exists; pick another name", renamed.display())));
+            return Err(CommandError::Said(crate::msg!("{renamed} already exists; pick another name", renamed = renamed.display())));
         }
         let renamed = session.allowed(&renamed, Access::Write)?;
-        std::fs::rename(&path, &renamed).map_err(|e| CommandError::Failed(format!("cannot rename {}: {e}", path.display())))?;
+        std::fs::rename(&path, &renamed).map_err(|e| CommandError::Said(crate::msg!("cannot rename {path}: {e}", path = path.display(), e = e)))?;
         // Its import settings go with it.
         let settings = bayleaf_render::assets::import::settings_path(&path);
         if path.is_file() || renamed.is_file() {
             let moved = session.allowed(&bayleaf_render::assets::import::settings_path(&renamed), Access::Write)?;
             if settings.is_file() {
-                std::fs::rename(&settings, &moved).map_err(|e| CommandError::Failed(format!("cannot rename {}: {e}", settings.display())))?;
+                std::fs::rename(&settings, &moved)
+                    .map_err(|e| CommandError::Said(crate::msg!("cannot rename {settings}: {e}", settings = settings.display(), e = e)))?;
             }
         }
         renamed
     };
+    if let Some(from) = styled {
+        crate::folder_styles::carry(session, &from, &renamed);
+    }
     // The open scene and graph follow their files.
     let follow = |open: &Path| open.strip_prefix(&path).ok().map(|rest| if rest.as_os_str().is_empty() { renamed.clone() } else { renamed.join(rest) });
     if let Some(scene) = session.scene_path.clone().and_then(|s| follow(&s)) {
@@ -168,6 +174,7 @@ fn asset_kind(path: &Path) -> &'static str {
         Some("bmaterial") => "Material",
         Some("bscript") => "Visual Script",
         Some("banim") => "Animation States",
+        Some("bbehaviour") => "Behaviour Tree",
         Some("wasm") => "Script",
         Some("binput") => "Input Map",
         Some("blight") => "Lighting",
@@ -176,6 +183,7 @@ fn asset_kind(path: &Path) -> &'static str {
         Some("bstyle") => "Interface Style",
         Some("bshape") => "Data Shape",
         Some("bdata") => "Data File",
+        Some("btext") => "Game Text",
         Some("bproject") => "Project",
         Some(e) if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => "Model",
         Some(e) if bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&e) => "Image",
@@ -232,6 +240,8 @@ fn asset_delete(session: &mut Session, params: &Value) -> Result<Value, CommandE
     {
         return Err(CommandError::BadParams("the project folder itself, or a folder holding it, is never deleted".to_owned()));
     }
+    // A deleted folder's colour and badge go with it.
+    let styled = crate::folder_styles::before_change(session, &path);
     // Scripts in the deleted path leave the workspace first, so the others still build.
     let workspace = session.project_dir().map(|p| p.join(crate::code_scripts::WORKSPACE_MANIFEST)).filter(|m| m.is_file());
     if let Some(manifest) = &workspace {
@@ -243,7 +253,10 @@ fn asset_delete(session: &mut Session, params: &Value) -> Result<Value, CommandE
     } else {
         to_bin(&path).map_err(|e| format!("{e}; with no Recycle Bin, delete with permanent: true"))
     };
-    removed.map_err(|e| CommandError::Failed(format!("cannot delete {}: {e}", path.display())))?;
+    removed.map_err(|e| CommandError::Said(crate::msg!("cannot delete {path}: {e}", path = path.display(), e = e)))?;
+    if let Some(folder) = styled {
+        crate::folder_styles::forget(session, &folder);
+    }
     // Its import settings go with it.
     let settings = bayleaf_render::assets::import::settings_path(&path);
     if settings.is_file() && session.allowed(&settings, Access::Write).is_ok() {
@@ -291,6 +304,12 @@ pub enum AssetKind {
     /// A data file (`.bdata`), of the shape given, else with none chosen yet; `data.set` or the
     /// Inspector chooses one.
     DataFile,
+    /// A text table (`.btext`): the game's own text in its languages, starting with one key.
+    GameText,
+    /// Animation states (`.banim`): a graph of a model's states and the fades between them.
+    AnimationStates,
+    /// A behaviour tree (`.bbehaviour`): a graph that decides what a character does.
+    BehaviourTree,
 }
 
 impl AssetKind {
@@ -309,6 +328,9 @@ impl AssetKind {
             AssetKind::DataShape => Some(bayleaf_scene::data::SHAPE_EXTENSION),
             AssetKind::DataFile => Some(bayleaf_scene::data::DATA_EXTENSION),
             AssetKind::Enum => Some(bayleaf_scene::enums::EXTENSION),
+            AssetKind::GameText => Some(bayleaf_scene::text::TEXT_EXTENSION),
+            AssetKind::AnimationStates => Some(bayleaf_animation::states::CATALOG.extension),
+            AssetKind::BehaviourTree => Some(bayleaf_behaviour::CATALOG.extension),
         }
     }
 }
@@ -363,9 +385,9 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
     };
     let path = folder.join(file);
     if path.exists() {
-        return Err(CommandError::Failed(format!("{} already exists; pick another name", path.display())));
+        return Err(CommandError::Said(crate::msg!("{path} already exists; pick another name", path = path.display())));
     }
-    let failed = |e: std::io::Error| CommandError::Failed(format!("cannot write {}: {e}", path.display()));
+    let failed = |e: std::io::Error| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e));
     match p.kind {
         // Scripts were made above, by `script.new`.
         AssetKind::Folder | AssetKind::Script => std::fs::create_dir(&path).map_err(failed)?,
@@ -380,8 +402,19 @@ fn asset_create(session: &mut Session, params: &Value) -> Result<Value, CommandE
         AssetKind::DataShape => std::fs::write(&path, bayleaf_scene::data::DataShape::starter().to_text()).map_err(failed)?,
         AssetKind::DataFile => std::fs::write(&path, data.to_text()).map_err(failed)?,
         AssetKind::Enum => std::fs::write(&path, bayleaf_scene::enums::EnumList::starter().to_text()).map_err(failed)?,
+        AssetKind::GameText => std::fs::write(&path, starter_text(session).to_text()).map_err(failed)?,
+        AssetKind::AnimationStates => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_animation::states::CATALOG).to_json()).map_err(failed)?,
+        AssetKind::BehaviourTree => std::fs::write(&path, bayleaf_graph::Graph::new(&bayleaf_behaviour::CATALOG).to_json()).map_err(failed)?,
     }
     Ok(json!({ "path": path }))
+}
+
+/// A new text table: one key with its text in the project's default language, to change from.
+fn starter_text(session: &Session) -> bayleaf_scene::text::TextTable {
+    let mut table = bayleaf_scene::text::TextTable::default();
+    let language = crate::project_cmds::settings_of(session).text.default_language;
+    table.set("menu.start", &language, "Start");
+    table
 }
 
 /// A new style file: one rule for buttons, to change from.

@@ -151,14 +151,14 @@ fn field_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let p: FieldSetParams = parse(params)?;
     let path = path_of(session, &p.path, DATA_EXTENSION, Access::Write)?;
     let mut data = DataFile::load(&path)?;
-    let shape = shape_of(session, &data).map_err(|why| CommandError::Failed(format!("cannot set a field: {why}")))?;
+    let shape = shape_of(session, &data).map_err(|why| CommandError::Said(crate::msg!("cannot set a field: {why}", why = why)))?;
     let field = shape.field(&p.name).ok_or_else(|| CommandError::BadParams(format!("the shape {} has no field {}", data.shape, p.name)))?;
     match p.value {
         None => {
             data.values.remove(&p.name);
         }
         Some(value) => {
-            let declared = field.declared().ok_or_else(|| CommandError::Failed(format!("field {} has an unknown type", p.name)))?;
+            let declared = field.declared().ok_or_else(|| CommandError::Said(crate::msg!("field {name} has an unknown type", name = p.name)))?;
             if !declared.accepts(&value) {
                 return Err(CommandError::BadParams(format!("{} holds {}; that value is not one", p.name, field.code)));
             }
@@ -175,11 +175,11 @@ const MAX_DATA_FILES: usize = 4096;
 /// Every data file of the project as play reads it, by its path relative to the project folder
 /// (with `/`): each field of its shape with its value. Files that cannot be read, or whose shape
 /// cannot, are left out and said in the problems. Folders the session may not read are skipped.
-pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::DataValues>, Vec<String>) {
+pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::DataValues>, Vec<crate::Message>) {
     let (mut out, mut problems) = (HashMap::new(), Vec::new());
     let (files, complete) = project_files(session, DATA_EXTENSION, MAX_DATA_FILES);
     if !complete {
-        problems.push(format!("Only the first {MAX_DATA_FILES} data files are read."));
+        problems.push(crate::msg!("Only the first {max_data_files} data files are read.", max_data_files = MAX_DATA_FILES));
     }
     for (path, relative) in files {
         let read = DataFile::load(&path).map_err(|e| e.to_string()).and_then(|data| Ok((shape_of(session, &data)?, data)));
@@ -188,7 +188,7 @@ pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::Da
                 let values = data.resolved(&shape).into_iter().map(|(k, v)| (k, (v.ty, v.shape, v.value))).collect();
                 out.insert(relative, values);
             }
-            Err(why) => problems.push(format!("The data file {relative} is not read: {why}.")),
+            Err(why) => problems.push(crate::msg!("The data file {relative} is not read: {why}.", relative = relative, why = why)),
         }
     }
     (out, problems)

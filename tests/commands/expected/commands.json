@@ -70,7 +70,7 @@
     "label": "Render Image…",
     "menu": "",
     "shortcut": "",
-    "params": "{path?, width?, height?, camera?, grid?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side). camera: an object with a camera component; default: the first camera in the scene, else a view framing every object",
+    "params": "{path?, width?, height?, camera?, grid?, time?}; writes a PNG, or without a path returns it as {png: base64} (at most 2048 on a side), with the scene's particles and interfaces. camera: an object with a camera component; default: the first camera in the scene, else a view framing every object. time: the moment drawn, in seconds (0 to 600); default: the game's while it plays, else 0",
     "prompt": "none",
     "enabled": true
   },
@@ -219,6 +219,15 @@
     "enabled": true
   },
   {
+    "id": "scene.object.find",
+    "label": "Find Object",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, parent?: id}; the objects named exactly so, under parent when given, in hierarchy order; returns {id: the first, ids: every one}, or fails when there is none",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "scene.object.reparent",
     "label": "Move Object",
     "menu": "",
@@ -307,7 +316,7 @@
     "label": "Set Held Keys",
     "menu": "",
     "shortcut": "",
-    "params": "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}}; what scripts see as held, until the next call or the next editor frame",
+    "params": "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game}; what scripts see as held, until the next call or the next editor frame",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -363,7 +372,7 @@
     "label": "Cast Physics Ray",
     "menu": "",
     "shortcut": "",
-    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}",
+    "params": "{origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false, layers?: [name | number]}; the first collider or character hit (triggers left out), in play mode or in the scene as it is; 2D colliders are hit at any Z, by the ray's path across X and Y: {hit, object?, name?, distance?, point?, normal?}. With all, every one the ray meets, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}. With layers, only colliders on those layers (Project Settings > Layers) count",
     "prompt": "none",
     "enabled": true
   },
@@ -372,7 +381,16 @@
     "label": "Cast Physics Shape",
     "menu": "",
     "shortcut": "",
-    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], direction: [x, y, z], distance? = 1000, all? = false, layers?: [name | number]}; moves the shape from the origin and gives the first collider or character it touches (triggers left out), in play mode or in the scene as it is; a shape that starts touching one hits it at distance 0. 2D colliders are met at any Z by the shape turned only about Z, moving across X and Y: {hit, object?, name?, distance? (how far the shape's centre went), point? (where it touched), normal?}. With all, every one it touches on its way, each once, nearest first (at most 1,000): {hits: [{object, name, distance, point, normal}]}. With layers, only colliders on those layers count",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "physics.overlap",
+    "label": "Find Colliders in an Area",
+    "menu": "",
+    "shortcut": "",
+    "params": "{shape: \"ball\" | \"box\" | \"capsule\", radius? (ball, capsule), size?: [x, y, z] (box, whole size), height? (capsule, whole height), rotation?: [x, y, z] degrees, origin: [x, y, z], layers?: [name | number]}; every collider or character the shape touches or holds where it stands (triggers left out), in play mode or in the scene as it is, each object once in no set order (at most 1,000); 2D colliders are met at any Z by the shape turned only about Z: {objects: [{object, name}]}. With layers, only colliders on those layers count",
     "prompt": "none",
     "enabled": true
   },
@@ -411,7 +429,7 @@
     "label": "Play Status",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {playing, paused, time, scripts, running, console}",
+    "params": "none; returns {playing, paused, time, scripts, running, particles, pointerLock (the game asked to lock the pointer), console}",
     "prompt": "none",
     "enabled": true
   },
@@ -424,6 +442,16 @@
     "prompt": "none",
     "enabled": false,
     "disabledReason": "messages go to scripts while the game plays"
+  },
+  {
+    "id": "play.lighting",
+    "label": "Change Lighting While Playing",
+    "menu": "",
+    "shortcut": "",
+    "params": "{skyColor?, horizonColor?, groundColor?: [r, g, b] (0 to 1), ambient? (0 to 4), fogDistance? (0, or 0.1 to 100000), showSky?, sun?: bool, sunColor?, sunIntensity? (0 to 100), sunRotation?: [x, y, z] degrees}; changes those values of the scene's lighting until play stops, as scripts do (the lighting asset does not change); {} only reads it. Returns {lighting}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
   },
   {
     "id": "audio.playing",
@@ -504,7 +532,7 @@
     "label": "Export Game…",
     "menu": "File/Export Game…",
     "shortcut": "",
-    "params": "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped}",
+    "params": "{folder, platform?, mode?, player?}: writes the open project as a game into a new folder named after it inside folder: the player program under the game's name, and its scenes, assets and scripts in one file, game.pack, beside it (visual scripts compiled; Rust sources, build output and saved values left out; in native mode the pack is built into the program). platform is windows, linux, mac or web (default: this computer's); mode is how scripts run: interpreted, compiled or native (default: the project's choice for the platform); player is the program built on another system, or for the web the folder of the web player (default: the one cargo xtask web-player built). For the web the folder holds index.html, the web player and game.pack (the game's files in one file) instead. The game starts with Project Settings' game.startScene (else the main scene) and takes along the scenes game.scenes lists (else every scene). Refused, with the reasons, when project.export.check finds an error; returns {path, program, files, compiled, skipped, bytes} (bytes: the size of the game's folder)",
     "prompt": "dialog",
     "enabled": false,
     "disabledReason": "open a project first"
@@ -514,7 +542,7 @@
     "label": "Check Export",
     "menu": "",
     "shortcut": "",
-    "params": "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files}",
+    "params": "{platform?, mode?, player?}: whether the open project can be exported for platform with its scripts run in mode (defaults as for project.export), without writing anything; returns {platform, mode, ready, findings: [{severity: error|warning|note, message, file?}], scripts: [{path, kind, runs, note}], files, startScene, scenes: [{path, included, start}] (every scene of the project; Project Settings game.startScene and game.scenes choose them)}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first"
@@ -533,7 +561,7 @@
     "label": "Change Scene Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{lighting?, postProcessing?}: the lighting asset (.blight, relative to the project folder; empty for the engine's light) and the post-processing asset (.bpost; empty for none) the scene uses; returns the settings",
+    "params": "{lighting?, postProcessing?, packs?: [name]}: the lighting asset (.blight, relative to the project folder; empty for the engine's light) and the post-processing asset (.bpost; empty for none) the scene uses, and the content packs it needs (packs the project names; loading the scene loads those not loaded yet first); returns the settings",
     "prompt": "none",
     "enabled": true
   },
@@ -581,6 +609,63 @@
     "params": "{path, steps?}: writes a colour lookup image (.png) that changes no colour, steps (2 to 64, default 16) squares of steps by steps side by side, to recolour in an image editor and name in color.lookup; returns {path, relative} (relative to the project). Refuses a file that is already there",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "light.bake",
+    "label": "Bake Light",
+    "menu": "Object/Bake Light",
+    "shortcut": "",
+    "params": "{id?}: bakes the light of the Baked Light Area on object id, or of every one in the scene, from the scene as it stands (its shapes, lights and sky), into each area's baked file (.bbake: the one it names, else one beside the scene, which it then names); returns {baked: [{id, path, points, seconds}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "navigation.bake",
+    "label": "Bake Navigation",
+    "menu": "Object/Bake Navigation",
+    "shortcut": "",
+    "params": "{id?}: bakes the walkable ground of the Navigation Area on object id, or of every one in the scene, from the scene's colliders as they stand (3D colliders on the ground; 2D colliders when the area is flat), into each area's baked file (.bnav: the one it names, else one beside the scene, which it then names); returns {baked: [{id, path, cells, seconds}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "navigation.path",
+    "label": "Find Navigation Path",
+    "menu": "",
+    "shortcut": "",
+    "params": "{from: [x, y, z], to: [x, y, z]}: a way on the Navigation Areas' walkable ground (as baked; an area not baked yet is baked for the question, and while playing as play baked it) from one world point to the other, around what is in the way (and Navigation Obstacles that cut paths, where they are now) and across open Navigation Links; returns {found, points: [[x, y, z]], length, links: [index of each point reached across a link]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "navigation.agent.moveTo",
+    "label": "Move Agent To",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, to: [x, y, z]}: sends the Navigation Agent on object id to a world point along a path while the game plays; returns {status: moving | noPath}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "navigation.agent.stop",
+    "label": "Stop Agent",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: stops the Navigation Agent on object id where it is",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "navigation.agent.get",
+    "label": "Navigation Agents",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: the Navigation Agents while the game plays (the one on object id, or every one): {agents: [{id, name, status: idle | moving | arrived | noPath, position, destination, corners: the corners left to go}]}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
   },
   {
     "id": "data.shape.get",
@@ -637,6 +722,156 @@
     "enabled": true
   },
   {
+    "id": "text.table.get",
+    "label": "Read Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a text table (.btext, relative to the project folder or absolute); returns {table: {texts: {key: {language: text}}}, languages, defaultLanguage (the project's), missing: [{language, key}] (keys without text in a project language)}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.table.set",
+    "label": "Write Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, table: {texts: {key: {language: text}}}}: writes a text table (all of it). Keys are 1 to 128 bytes of letters, digits and . _ - /; languages are codes such as en, pl or pt-BR",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.set",
+    "label": "Set Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key, language, text}: sets one key's text in one of the project's languages, adding the key when it is new; an empty text removes that language's text",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.key.add",
+    "label": "Add Game Text Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key}: adds a key without texts to a text table; refuses one it has",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.key.rename",
+    "label": "Rename Game Text Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key, to}: renames a key of a text table, keeping its texts; refuses a name it has",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.key.remove",
+    "label": "Remove Game Text Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, key}: removes a key and its texts from a text table",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.language.add",
+    "label": "Add Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: adds a language (a code such as de or pt-BR) to the project's languages, last",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.language.remove",
+    "label": "Remove Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: removes a language from the project's languages (not the default one, nor the last); text tables keep their texts in it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.language.rename",
+    "label": "Rename Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language, to}: changes a language's code in the project's languages and in every text table of the project; refused, changing nothing, while a table does not read or a key has texts in both codes. Returns {tables} (the tables changed)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.language.setDefault",
+    "label": "Set Default Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: the language a key without text in the player's language shows instead",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; the game's languages are its settings"
+  },
+  {
+    "id": "text.check",
+    "label": "Check Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; every text table of the project: {languages, defaultLanguage, tables, keys, missing: [{language, key, table}] (keys without text in a project language), clashes: [{key, tables}] (keys two tables give), placeholders: [{key, language, table}] (texts whose {name} placeholders differ from the default language's), problems: [text] (tables that do not read), complete}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.lookup",
+    "label": "Look Up Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{key, language?, values?: {name: text or number}}: what the game shows for key in language (the language the game plays in while playing, else the project's default), with {name} placeholders filled from values; returns {text, language, found (some table has the key)}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.export",
+    "label": "Export Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, to}: writes a text table for translators to to: a .csv (comma-separated, quoted as spreadsheets do) or a .tsv (tab-separated; \\t, \\n and \\\\ in cells, and a cell holding a quote quoted as spreadsheets do) file with a key column, then one column per project language. Returns {path, keys}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "text.import",
+    "label": "Import Game Text",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, from}: reads a .csv or .tsv file as text.export writes it into a text table: each row's non-empty cells set that key's text in the column's language (adding keys that are new); empty cells change nothing. Every column must be a project language. Returns {keys, texts, added}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "play.language.get",
+    "label": "Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; while playing, the language the game plays in and the project's languages: {language, languages, defaultLanguage}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "play.language.set",
+    "label": "Set Game Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{language}: while playing, plays in one of the project's languages from now on, as a script's set_language does: game text and interfaces follow, and the game keeps it for the next plays",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
     "id": "enum.get",
     "label": "Read Enum",
     "menu": "",
@@ -691,11 +926,20 @@
     "enabled": true
   },
   {
+    "id": "profile.readout",
+    "label": "Frame Readout",
+    "menu": "",
+    "shortcut": "",
+    "params": "{show?}: shows (true) or hides (false) the Frame Readout over the Game view, or leaves it; returns {shown} and, while it shows, what it says: {frames, fps, frameMs, slowestMs, drawCalls, triangles, gpuMs, scriptsMs, physicsMs, soundMs, meshBytes, imageBytes} over the frames the Game view drew in the last half second (frames 0 and the times null where no view draws, as headless)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "graph.catalog",
     "label": "Graph Node Kinds",
     "menu": "",
     "shortcut": "",
-    "params": "{domain: \"material\" | \"script\" | \"animation\"}",
+    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}",
     "prompt": "none",
     "enabled": true
   },
@@ -704,7 +948,7 @@
     "label": "New Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{domain: \"material\" | \"script\" | \"animation\"}",
+    "params": "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}",
     "prompt": "none",
     "enabled": true
   },
@@ -713,7 +957,7 @@
     "label": "Open Graph",
     "menu": "",
     "shortcut": "",
-    "params": "{path} (.bmaterial or .bscript)",
+    "params": "{path} (.bmaterial, .bscript, .banim or .bbehaviour)",
     "prompt": "none",
     "enabled": true
   },
@@ -888,7 +1132,7 @@
     "label": "Add Variable",
     "menu": "",
     "shortcut": "",
-    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...})",
+    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector or object",
     "prompt": "none",
     "enabled": true
   },
@@ -1032,7 +1276,7 @@
     "label": "Project Settings",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}), or the defaults and project: false outside a project",
+    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
     "prompt": "none",
     "enabled": true
   },
@@ -1079,6 +1323,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{id}: replaces this copy's objects with the prefab file's, keeping its name and transform",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.prefab.update",
+    "label": "Update from Files",
+    "menu": "",
+    "shortcut": "",
+    "params": "{sources?: [path]}: every copy of these prefab or model files (of every file when left out) reads its file again, keeping its own changes, as opening the scene does; for a file changed outside the editor (a model exported again). Returns {updated, problems}",
     "prompt": "none",
     "enabled": true
   },
@@ -1139,11 +1392,120 @@
     "enabled": true
   },
   {
+    "id": "asset.uses",
+    "label": "Files Used",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a project file (relative to the project folder or absolute); returns {path, uses: [path], missing: [{file, by}]}: every file it uses, through the files it names and those they name (a scene's objects, prefabs, materials, models, interfaces, animations, data files, script properties and visual script nodes that name a file), relative to the project folder, and the named files that are not there with the file naming each (at most 10000). A file a script names only while playing is not seen",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "pack.list",
+    "label": "Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the open project's content packs: {base: {files: [path], bytes}, packs: [{name, buildsOn: [name], tagged: [path], files: [path], bytes}]}: files are what each holds once tagged files bring what they use (relative to the project folder), less what the base and the packs it builds on hold; the base holds the project file, what the start scene uses and every file no pack holds",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.create",
+    "label": "New Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, buildsOn?: [name]}: names a new content pack (letters, digits, spaces, - and _; not Base), building on the packs given; written to the project file. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.delete",
+    "label": "Delete Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: removes a content pack: its files lose its tag (they stay in the project) and packs that built on it no longer do. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.rename",
+    "label": "Rename Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, to}: renames a content pack, with its files' tags and the packs building on it. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.buildsOn",
+    "label": "Choose What a Pack Builds On",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, packs: [name]}: the packs a content pack builds on: what they hold it does not hold again, and they load with it. Refuses a loop. Returns {packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.tag",
+    "label": "Tag Files with a Pack",
+    "menu": "",
+    "shortcut": "",
+    "params": "{files: [path], pack, tagged?: bool}: tags project files (relative to the project folder or absolute) with a content pack, or (tagged: false) takes the tag off; a file may be in several packs, and brings what it uses into them. Returns {files: [path], packs}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.of",
+    "label": "A File's Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path}: a project file's content packs: {path, tagged: [name] (the packs it is tagged with), in: [name] (the packs holding it once files bring what they use; Base for the base pack)}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "pack.check",
+    "label": "Check Packs",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; checks the open project's content packs against what its scenes use: {findings: [{severity: error|warning|note, message, scene?, file?, packs?: [name]}], ready}: a scene that lists a pack the project does not name (an error: the game cannot load that scene; a warning when the project has no packs, as the game then ignores the list), a file tagged with a pack that stays in the base because the game reads it in every scene (a note), a file a scene uses that none of the scene's packs nor the base holds (packs: the packs holding it, to add one to the scene or tag the file), and a pack no scene uses (the game never loads it). A file a script names only while playing is not seen",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "project.folder.style",
+    "label": "Set Folder Style",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, color?, badge?}: how the Project panel draws a folder of the project (relative to the project folder or absolute; not the project folder itself): color is default, red, orange, yellow, green, teal, blue, purple, pink or grey; badge, a small symbol in its lower-right corner, is none, star, heart, flag, lock, tools, image, sound, code, scene, warning, check or package. What is left out stays as it was; default and none together forget the folder's style. Kept in the project file (`folders`), so everyone on the project sees it; renaming the folder with asset.rename takes it along and asset.delete drops it. Records no undo step. Returns {path, color, badge}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
+    "id": "project.folder.styles",
+    "label": "Folder Styles",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the open project's styled folders: {folders: {path: {color, badge}}}, paths relative to the project folder (see project.folder.style)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first"
+  },
+  {
     "id": "asset.create",
     "label": "Create Asset",
     "menu": "",
     "shortcut": "",
-    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
+    "params": "{kind: \"folder\" | \"scene\" | \"material\" | \"visualScript\" | \"script\" | \"inputMap\" | \"lighting\" | \"postProcessing\" | \"interface\" | \"interfaceStyle\" | \"dataShape\" | \"dataFile\" | \"enum\" | \"gameText\" | \"animationStates\" | \"behaviourTree\", folder, name, shape?}: makes it in the folder (relative to the project folder or absolute); returns {path}, and for a script {path, module}. A data file names shape (a .bshape, relative to the project folder) when given, as the Create menu entries data.shape.menus lists do",
     "prompt": "none",
     "enabled": true
   },
@@ -1179,7 +1541,7 @@
     "label": "Import Files",
     "menu": "",
     "shortcut": "",
-    "params": "{files: [path], folder?}: copies models (.glb, .gltf with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
+    "params": "{files: [path], folder?}: copies models (.glb, .gltf, .obj or .fbx with the files it names), images (.png, .jpg) and sounds into a folder of the project (relative to the project folder; the project folder when left out), each read first, so a file that cannot be read says why and nothing is copied. A name already taken gets a number. Models and images get import settings beside them. A file already in the project stays where it is. Returns {imported: [{path, kind, source}]}, paths relative to the project folder",
     "prompt": "none",
     "enabled": true
   },
@@ -1188,7 +1550,7 @@
     "label": "Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\"}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
+    "params": "{path}: how a model or image of the project is read: {settings: {model?: {scale, upAxis: \"y\" | \"z\", objects?}, image?: {mipmaps, colorSpace, compression, sharp}}, saved}; saved is false while it has only the defaults",
     "prompt": "none",
     "enabled": true
   },
@@ -1197,7 +1559,16 @@
     "label": "Set Import Settings",
     "menu": "",
     "shortcut": "",
-    "params": "{path, settings: {model?: {scale, upAxis}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+    "params": "{path, settings: {model?: {scale, upAxis, objects?}, image?: {mipmaps, colorSpace, compression, sharp?}}}: saves how a model or image is read, beside it; scenes using it read it again. Returns {path} of the settings file",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.importSettings.applyDefaults",
+    "label": "Apply Import Defaults",
+    "menu": "",
+    "shortcut": "",
+    "params": "{folder?, kinds?: [\"image\" | \"model\" | \"sound\"]}: writes the project's import defaults (settings.import, Project Settings > Import) into the import settings of every image, model and sound in a folder of the project and the folders in it (relative to the project folder; the whole project when left out), for the kinds given (every kind when left out); scenes using them read them again. An image keeps no block compression unless its sides are multiples of 4, and a sound that cannot stream does not. Returns {changed: [{path, note?}]}, paths relative to the project folder, of the files whose settings changed",
     "prompt": "none",
     "enabled": true
   },
@@ -1206,7 +1577,7 @@
     "label": "Place File",
     "menu": "",
     "shortcut": "",
-    "params": "{path, parent?, index?, position?: [x, y, z]}: a model or a sound of the project as a new object named after it (a Mesh drawing the model, or an Audio Source playing the sound), at position (world units; the origin when left out). Returns {id}",
+    "params": "{path, parent?, index?, position?: [x, y, z], asObjects?}: a model, a sound or a tile set of the project as a new object named after it (a Mesh drawing the model, an Audio Source playing the sound, a Sprite with a Sprite Animation playing a sprite sheet's clips, sized by its pixels per unit, or a Tile Map of a tile set without clips), at position (world units; the origin when left out). A glTF model with asObjects (by default its import settings' objects) becomes an object for each of its nodes under that one, linked to the file as a prefab copy is: scene.prefab.update reads the file again; its nodes' custom properties set them up (docs/automation.md). Returns {id, notes?}, notes saying what of the properties could not be used",
     "prompt": "none",
     "enabled": true
   },
@@ -1216,6 +1587,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, image}: an image of the project becomes the object's look: a sprite shows it; a mesh gets a new material beside the image that shows it (named after it). Returns {material?}: the material made",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.mesh.materialGraph",
+    "label": "Material Graph from Model",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, part?}: the own material of the model the object's mesh draws (of part `part`, counted from 0; the first when left out) becomes a material graph beside the model, which the mesh then uses; the material's images are written beside it as PNG files. Returns {material, images, leftOut}: leftOut names what the graph cannot do yet (a normal map, occlusion, cutting out by alpha, hidden back faces, unlit, second texture coordinates)",
     "prompt": "none",
     "enabled": true
   },
@@ -1332,7 +1712,7 @@
     "label": "Read Input Map",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
+    "params": "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | mouse:MoveX+ | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
     "prompt": "none",
     "enabled": true
   },
@@ -1417,7 +1797,7 @@
     "label": "Change Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{length?, looping?}: a shorter length drops the keys after it; returns {dropped}",
+    "params": "{length?, looping?, frameRate?}: a shorter length drops the keys after it; frameRate (1 to 240 frames a second) is where the editor snaps keys; returns {dropped}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"
@@ -1467,7 +1847,7 @@
     "label": "Set Key",
     "menu": "",
     "shortcut": "",
-    "params": "{part, track, time?, value?, ease?}: places a key (at the playhead when time is left out) or changes the one there; value left out keeps the key's or reads the part's value now; ease \"step\", \"linear\" or \"smooth\" (the default) says how it goes to the next key; the track and part are added too",
+    "params": "{part, track, time?, value?, ease?, curve?}: places a key (at the playhead when time is left out) or changes the one there; value left out keeps the key's or reads the part's value now; ease \"step\", \"linear\", \"smooth\" (the default) or \"curve\" says how it goes to the next key; curve [x1, y1, x2, y2] gives a curve's two handles, across from 0 (this key) to 1 (the next) and up from 0 (this key's value) to 1 (the next's), x 0 to 1 and y -2 to 3, and makes the ease a curve; the track and part are added too",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"
@@ -1477,7 +1857,7 @@
     "label": "Move Keys",
     "menu": "",
     "shortcut": "",
-    "params": "{keys: [{part, track, time}], by}: moves the keys by seconds, inside the length; a key moved onto another's moment replaces it; returns {keys}, where they are now",
+    "params": "{keys: [{part, track, time}], by?, scale?, pivot?}: moves the keys by seconds, and with scale (more than 0) stretches their times away from pivot (the earliest key's when left out) first, inside the length; a key moved onto another's moment replaces it; returns {keys}, where they are now",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a timeline first (timeline.open, timeline.new)"
@@ -1577,7 +1957,7 @@
     "label": "Make Tile Set",
     "menu": "",
     "shortcut": "",
-    "params": "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. Returns {path, relative, columns, rows}",
+    "params": "{image, tileSize?: [w, h], path?}: writes a tile set (.btileset) cutting a PNG or JPEG image (relative to the project folder) into tiles of tileSize pixels (16 by 16 unless given), numbered across then down from 0; path is where it goes (the image's own name with .btileset unless given), and a file already there is refused. An image of the same size beside it named like it with _normal (walk_normal.png for walk.png) becomes its normal map. Returns {path, relative, columns, rows, normal}",
     "prompt": "none",
     "enabled": true
   },
@@ -1586,7 +1966,7 @@
     "label": "Read Tile Set",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: a tile set (.btileset); returns {tileSet: {image, tileSize, columns, rows, solid}}",
+    "params": "{path}: a tile set (.btileset); returns {tileSet: {image, normal?, tileSize, columns, rows, solid}}",
     "prompt": "none",
     "enabled": true
   },
@@ -1600,11 +1980,56 @@
     "enabled": true
   },
   {
+    "id": "tileset.normal.set",
+    "label": "Set Tile Set Normal Map",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, normal}: gives the tile set a normal map (a PNG or JPEG the size of its image, relative to the project folder; \"\" for none), which turns its tiles and frames toward point and spot 2D lights, and writes the tile set; returns {normal}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.group.set",
+    "label": "Set Joined Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, name, kind: \"sides\" | \"sidesAndCorners\", first?: n, tiles?: [[pattern, tile]]}: gives the tile set a joined group (or replaces the one of that name), whose tiles a Tile Map picks by which neighbours are of the group: first lays the kind's 16 or 47 patterns out in increasing order on the tiles from first, and tiles sets a pattern's tile (over first's), the pattern's bits being north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128 (a corner counts only between two sides that join). Writes the tile set; returns {group}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.group.remove",
+    "label": "Remove Joined Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, name}: takes the joined group away from the tile set (the tiles painted stay) and writes it; returns {groups}, the names left",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tileset.animation.set",
+    "label": "Set Tile Animation",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, tile, frames: [{tile, seconds}]}: wherever tile is painted it shows the frames' tiles in turn, each for its seconds, over and over (no frames: it shows itself again); writes the tile set and returns {animated}, the animated tiles",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "tilemap.paint",
     "label": "Paint Tiles",
     "menu": "",
     "shortcut": "",
-    "params": "{id, tile: n | null, cells?: [[x, y]], from?: [x, y], to?: [x, y]}: paints tile n (null empties) into the object's Tile Map, at each of cells and in the rectangle from..to (corners included), at most 65536 cells a call; a tile past the tile set's last is refused. Returns {painted}",
+    "params": "{id, tile: n | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints tile n (null empties) into the object's Tile Map, on its tile layer tileLayer (from 0, the first unless given), at each of cells and in the rectangle from..to (corners included), at most 65536 cells a call; a tile past the tile set's last is refused. Returns {painted}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.joined.paint",
+    "label": "Paint Joined Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, group: name | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints the cells with the tile set's joined group (null empties them), then gives each painted cell and each neighbour whose tile is of a group the tile matching which of its neighbours are of that group; on square and isometric grids. Returns {changed}, the cells whose tile changed",
     "prompt": "none",
     "enabled": true
   },
@@ -1613,7 +2038,61 @@
     "label": "Read Tiles",
     "menu": "",
     "shortcut": "",
-    "params": "{id, from?: [x, y], to?: [x, y]}: the object's painted cells as [x, y, tile], all of them or those in the rectangle from..to; returns {cells, tileSet, cellSize}",
+    "params": "{id, from?: [x, y], to?: [x, y], tileLayer?: n}: the painted cells of the object's Tile Map's tile layer (the first unless given) as [x, y, tile], all of them or those in the rectangle from..to; returns {cells, tileSet, cellSize, grid, tileLayers}, tileLayers being the layers' names in drawing order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.locate",
+    "label": "Locate Cell",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, at?: [x, y, z], cell?: [x, y]}: where the object's Tile Map lies in the world: the cell under the world point at (along the map's facing) and the world middle of cell, for its grid; returns {cell?, centre?}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.add",
+    "label": "Add Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, name?, index?}: adds an empty tile layer to the object's Tile Map, drawn over those before it, at index (on top unless given), named name (Layer and a number unless given; a name taken is refused); returns {index, name}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.remove",
+    "label": "Remove Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tileLayer}: removes the tile layer and its cells from the object's Tile Map; its last layer stays. Returns {tileLayers}, the names left",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.move",
+    "label": "Move Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tileLayer, to}: moves the tile layer to place to (0 draws first) in the object's Tile Map; returns {tileLayers}, the names in their new order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "tilemap.layer.set",
+    "label": "Set Tile Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tileLayer, name?, visible?, color?: [r, g, b, a], collides?}: renames the tile layer, shows or hides it, tints and fades it (linear, 0 to 1), or makes its solid tiles collide or not with 2D Physics; returns {tileLayer}, the layer without its cells",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.sequence.import",
+    "label": "Make Sprite Sheet",
+    "menu": "",
+    "shortcut": "",
+    "params": "{from?, path?, rate?, pivot?: [x, y], pixelsPerUnit?, viewWidth?}: packs numbered images (walk_0001.png, walk_0002.png, …; relative to the project folder) into one sprite sheet: from is a folder (each sequence in it a clip) or one frame (its sequence). The frames are trimmed of the clear border they share and laid out in a PNG beside the tile set (.btileset) at path (the sequence's or folder's name unless given), with a clip per sequence at rate frames a second (24 unless given); normal images rendered beside the frames (walk_normal_0001.png or walk_0001_normal.png) become its normal map. pivot is where the object stands in a rendered frame (shares of it, x from the left, y up from the bottom; its centre unless given). pixelsPerUnit sets how large a frame is placed (frame pixels to one scene unit), or viewWidth gives the scene units the render's camera saw across (an orthographic camera's scale). A sheet made from frames is made again over itself, keeping its settings unless given, and without from it reads its frames again; any other file there is refused. Returns {path, relative, image, normal, clips, frames, tileSize, columns, rows}",
     "prompt": "none",
     "enabled": true
   },
@@ -1699,11 +2178,41 @@
     "enabled": true
   },
   {
+    "id": "behaviour.get",
+    "label": "Read Behaviour Tree",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}} (an object value is its id, or null), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "behaviour trees run in play mode"
+  },
+  {
+    "id": "behaviour.value.set",
+    "label": "Set Tree Value",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, or an object's id or null), as its type holds it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "behaviour trees run in play mode"
+  },
+  {
+    "id": "behaviour.finish",
+    "label": "Finish Tree Task",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, succeeded: true/false}: in play mode, finishes the object's Run Function that waits for its script, with success or failure",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "behaviour trees run in play mode"
+  },
+  {
     "id": "project.modules",
     "label": "Project Modules",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, modules: [{id, name, description, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
+    "params": "none; returns {project, modules: [{id, name, description, area, needs, neededBy, on, built, components, nodes, commands, objects}], problems, starts}: every module, whether the open project uses it (on; every module outside a project or in a project file without a module list), whether this build has it, what it adds (component keys, visual script node kinds, command ids) and how many objects of the open scene use its components; problems says what the scene keeps of modules that are off; area is the part of a game it belongs to (3d, 2d, world, gameplay or sound); starts are the starting points project.new takes ({id, name, description, modules, sample: whether it offers a sample})",
     "prompt": "none",
     "enabled": true
   },
@@ -1712,9 +2221,198 @@
     "label": "Change Project Modules",
     "menu": "",
     "shortcut": "",
-    "params": "{modules: [id]}: the modules the project uses, written to the project file. Refuses unknown ids and a module whose needs are off. Data that uses a module turned off is kept as written and reported by project.modules",
+    "params": "{modules: [id]}: the modules the project uses, written to the project file. A module comes with the modules it needs, listed as added. Refuses unknown ids. Data that uses a module turned off is kept as written and reported by project.modules",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open a project first; scenes outside a project use every module"
+  },
+  {
+    "id": "scene.object.setLayer",
+    "label": "Set Layer",
+    "menu": "",
+    "shortcut": "",
+    "params": "{ids: [id], layer: name | number}: puts the objects on a layer of the project (Project Settings > Layers; 0 \"Default\", 1 \"Player\", 2 \"Triggers\", others as the project names them, by name or number 0 to 31). Physics meets only the layers the project's table says meet, and queries take the layers they look on. On Default an object needs no layer component, and it loses its own",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.create",
+    "label": "Make Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?, name?, resolution?: n, size?: [w, d], height?, path?}: gives the object (a new one named name, \"Terrain\" unless given, without id) a Terrain with a new flat height map of resolution samples a side (129 unless given, 2 to 4097), written to path (a .bterrain file relative to the project folder; next to the scene, named after it, unless given; a file already there is refused). The scene must be saved first. Returns {id, heights, resolution}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.sculpt",
+    "label": "Sculpt Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, tool: \"raise\"|\"lower\"|\"smooth\"|\"flatten\"|\"cutHole\"|\"fillHole\", points: [[x, z]] or [[x, y, z]], radius, strength, falloff?: 0 to 1 (0.5 unless given), height?}: applies the brush at each point in turn (world coordinates, at most 4096 points), one undo step for them all. Raise and lower move the middle of the brush by strength world units a point; smooth and flatten pull toward the neighbours' average or toward height (world Y; the ground at the first point unless given) by strength, 0 to 1. cutHole cuts the ground away where the brush reaches at least half way (a hole is not drawn, collided with or scattered on) and fillHole puts it back; strength 0 to 1, unused. Falloff is how much of the radius fades. Returns {changed} (samples changed)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.paint",
+    "label": "Paint Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, layer: n | name, points: [[x, z]] or [[x, y, z]], radius, strength, falloff?}: paints the Terrain's material layer (its index or name) at each point in turn (world coordinates), by strength 0 to 1, the other layers less so each sample's weights still add up to 1; one undo step. Returns {changed}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.import",
+    "label": "Import Terrain Heights",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, path}: sets the Terrain's heights from a PNG picture (relative to the project folder), its brightness the height: black at the bottom, white at the top (the Terrain's height). Grey pictures of 8 or 16 bits a sample, or a colour picture's red; the picture's top edge is the terrain's far edge (least Z) and its left edge its least X, stretched to the map's samples. The map keeps its resolution, painted layers and holes; one undo step. Returns {resolution, picture: [width, height]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.get",
+    "label": "Read Terrain",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: the object's Terrain and its height map: {heights, resolution, size, height, layers: [names], modified, lowest, highest, holes} (lowest and highest in world Y; holes the samples cut out)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "terrain.sample",
+    "label": "Read Terrain Heights",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, points: [[x, z]]}: the ground under each point (world X and Z), at most 4096: {samples: [{y, weights, hole}]}, y the world height (null past the terrain's edge or over a hole), weights each layer's share there by name, and hole whether the ground is cut away there",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scatter.paint",
+    "label": "Paint Scatter",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, layer: n | name, points: [[x, y, z]], radius, count?: n, erase?: bool, onto?: \"ground\"|\"surfaces\"}: places count (5 unless given, at most 1000) of the Scatter's layer at random within radius of each point (world coordinates). Onto the ground (unless given): on the object's Terrain when it has one, else at the point's height. Onto surfaces: each dropped along the object's down axis onto whatever is under it within radius above and below the point, a Terrain or any object's Mesh (its model's triangles), and left out where nothing is. With erase, takes away that layer's painted ones within radius instead (layer null: every layer's). Returns {placed} or {erased}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scatter.get",
+    "label": "Read Scatter",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: how many of each of the object's Scatter layers there are: {layers: [{name, scattered, painted}]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.get",
+    "label": "Read Spline",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: the object's Spline: {points: [{position, in, out, mode, roll}], closed, length, segments}; points and handles (offsets from their point) in the object's own space, each point's handle mode (corner, smooth or free) and roll in degrees, length in world units",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.add",
+    "label": "Add Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, after?: index, position?: [x, y, z], world?: bool}: adds a point after the point at index (at the end unless given). Without a position it goes halfway along the segment that follows (keeping the curve's shape), or past the end on the way the spline runs; with one (the object's own space, world space with world) its handles are made smooth toward its neighbours. One undo step. Returns {index, count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.remove",
+    "label": "Remove Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index}: takes the point at index away; a Spline keeps at least two. One undo step. Returns {count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.move",
+    "label": "Move Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index, position: [x, y, z], world?: bool}: puts the point at position (the object's own space, world space with world); its handles go with it. One undo step. Returns {position} in the object's own space",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.handle.set",
+    "label": "Set Spline Handle",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index, handle: \"in\"|\"out\", offset?: [x, y, z], end?: [x, y, z], free?: bool}: sets one handle of the point at index, as an offset from the point (the object's own space) or by where its end goes (end, world space); give one of them. On a smooth point, unless free, the other handle turns to point the opposite way, keeping its length; a free point's other handle stays; a corner point becomes free. One undo step. Returns {in, out, mode}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.point.set",
+    "label": "Set Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, index, mode?: \"corner\"|\"smooth\"|\"free\", roll?: degrees}: sets how the point's handles move and its roll; give one or both. Corner points its handles a third of the way to the neighbouring points, and they follow them (straight lines into a sharp corner); smooth turns them onto one line, opposite, each keeping its length; free leaves them. The roll turns the spline's up about its direction at the point (above 0 to the right of the way it runs), eased to the next point's; at most 3600 either way. One undo step. Returns {mode, roll, in, out}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.closed",
+    "label": "Close Spline",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, closed: bool}: whether the Spline goes back from its last point to its first. One undo step. Returns {closed}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.snap",
+    "label": "Snap Spline to Ground",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, indices?: [index], offset?: d, distance?: d = 1000}: drops each point (every one unless indices are given) straight down (world -Y) onto the first collider or Terrain below it, within distance, then raises it by offset; colliders of the spline's own object and the objects inside it are passed through. Needs a physics module and physics on in the project settings. Points with nothing below stay. One undo step for all of them; refused when no point has anything below. Returns {moved: [index], missed: [index]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.sample",
+    "label": "Sample Spline",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, distance?: d, fraction?: f}: the place distance world units along the Spline from its first point, or fraction (0 to 1) of the way; give one. A closed spline goes round again, an open one holds at its ends. Returns {position, direction, up, distance, length} in world space",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.nearest",
+    "label": "Nearest Spline Point",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, point: [x, y, z]}: the place on the Spline nearest to point (world space): {position, direction, up, distance, length, gap}, gap the distance from point to it",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.bend.get",
+    "label": "Read Bent Model",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: how the object's Bend Along Spline lays its model along its spline, read from the files as they are: {copies, wanted, vertices, triangles, limit, capped, message, bounds: {min, max}} (bounds in world space; null for a spline of no length). wanted is how many copies the spline's length asks for; past limit vertices the rest are left out, capped says so and message says why",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "spline.spread.makeObjects",
+    "label": "Turn Spread into Objects",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, collider?: \"none\"|\"box\"|\"mesh\"|\"convex\" = \"mesh\"}: turns the object's Spread Along Spline into child objects, one for each copy where it is drawn: a Mesh of its model with a Collider of that shape (the model's triangles unless said), or a linked copy of its prefab. The Spread Along Spline is taken away. At most 2000 objects. One undo step. Returns {ids, count}",
+    "prompt": "none",
+    "enabled": true
   }
 ]

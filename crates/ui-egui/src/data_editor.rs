@@ -302,27 +302,22 @@ pub(crate) fn takes_choices(ty: PropertyType, shape: PropertyShape) -> bool {
 pub(crate) fn choices_from_row(ui: &mut egui::Ui, t: &Tokens, choices_from: &mut Option<String>, enums: &[String], salt: &str) -> bool {
     let mut changed = false;
     value_editor::row(ui, t, "Choices from", |ui, label, width| {
-        let shown = choices_from.clone().unwrap_or_else(|| tl("None").to_owned());
-        let combo = craft_ui::ComboBox::from_id_salt(salt).width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
-            if ui.selectable_label(choices_from.is_none(), tl("None")).clicked() && choices_from.is_some() {
-                *choices_from = None;
-                changed = true;
-            }
-            for path in enums {
-                let current = choices_from.as_deref() == Some(path.as_str());
-                if ui.selectable_label(current, path).clicked() && !current {
-                    *choices_from = Some(path.clone());
-                    changed = true;
-                }
-            }
-        });
-        let response = combo.response.labelled_by(label).on_hover_text(tl(
+        // The project's enums, searched in a popup; one dragged from the Project panel chooses it too.
+        let current = choices_from.clone().unwrap_or_default();
+        let choice = crate::asset_picker::Choice {
+            current: &current,
+            files: enums,
+            none: Some("None"),
+            no_files: "No enums in the project: make one with Create > Data > Enum.",
+        };
+        let is_enum = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::enums::EXTENSION));
+        let (response, picked) = crate::asset_picker::pick(ui, salt, &choice, is_enum, width);
+        response.labelled_by(label).on_hover_text(tl(
             "An enum whose names are the choices: a text keeps the name chosen, a whole number its place (0 first); of flags, a text keeps the names chosen and a whole number adds up their numbers. Make one with Create > Data > Enum.",
         ));
-        let is_enum = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::enums::EXTENSION));
-        if let Some(dropped) = value_editor::file_drop(ui, &response, is_enum) {
-            changed |= choices_from.as_deref() != Some(dropped.as_str());
-            *choices_from = Some(dropped);
+        if let Some(path) = picked {
+            *choices_from = (!path.is_empty()).then_some(path);
+            changed = true;
         }
     });
     changed
@@ -386,21 +381,18 @@ pub(crate) fn data_editor(
     let t = theme::tokens(ui);
     let mut edit = None;
     value_editor::row(ui, t, "Shape", |ui, label, width| {
-        let shown = if data.shape.is_empty() { tl("None").to_owned() } else { data.shape.clone() };
-        let combo = craft_ui::ComboBox::from_id_salt("data shape").width(width).selected_text(shown).show_ui(ui, |ui| {
-            if ui.selectable_label(data.shape.is_empty(), tl("None")).clicked() && !data.shape.is_empty() {
-                edit = Some(DataEdit::Shape(String::new()));
-            }
-            for path in shapes {
-                if ui.selectable_label(data.shape == *path, path).clicked() && data.shape != *path {
-                    edit = Some(DataEdit::Shape(path.clone()));
-                }
-            }
-        });
-        let response = combo.response.labelled_by(label);
+        // The project's shapes, searched in a popup; one dragged from the Project panel chooses it too.
+        let choice = crate::asset_picker::Choice {
+            current: &data.shape,
+            files: shapes,
+            none: Some("None"),
+            no_files: "No data shapes in the project: make one with Create > Data > Data Shape.",
+        };
         let is_shape = |p: &str| p.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_engine::scene::data::SHAPE_EXTENSION));
-        if let Some(dropped) = value_editor::file_drop(ui, &response, is_shape) {
-            edit = Some(DataEdit::Shape(dropped));
+        let (response, picked) = crate::asset_picker::pick(ui, "data shape", &choice, is_shape, width);
+        response.labelled_by(label);
+        if let Some(path) = picked {
+            edit = Some(DataEdit::Shape(path));
         }
     });
     ui.add_space(theme::GAP);

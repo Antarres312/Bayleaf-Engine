@@ -33,9 +33,10 @@ impl GraphDoc {
 }
 
 /// The catalogs of every graph domain.
-const CATALOGS: [&Catalog; 3] = [&bayleaf_render::material::CATALOG, &bayleaf_script::visual::CATALOG, &bayleaf_animation::states::CATALOG];
+const CATALOGS: [&Catalog; 4] =
+    [&bayleaf_render::material::CATALOG, &bayleaf_script::visual::CATALOG, &bayleaf_animation::states::CATALOG, &bayleaf_behaviour::CATALOG];
 
-/// The node kinds of `domain` (`material`, `script` or `animation`).
+/// The node kinds of `domain` (`material`, `script`, `animation` or `behaviour`).
 pub fn catalog_for_domain(domain: &str) -> Option<&'static Catalog> {
     CATALOGS.into_iter().find(|c| c.domain == domain)
 }
@@ -52,13 +53,14 @@ pub fn problems(graph: &Graph) -> Vec<Problem> {
         "material" => bayleaf_render::material::compile(graph).map(|_| ()),
         "script" => bayleaf_script::visual::compile(graph).map(|_| ()),
         "animation" => bayleaf_animation::states::compile(graph).map(|_| ()),
+        "behaviour" => bayleaf_behaviour::compile(graph).map(|_| ()),
         other => Err(vec![Problem::graph(format!("unknown graph domain {other}"))]),
     };
     result.err().unwrap_or_default()
 }
 
-fn has_graph(session: &Session) -> Result<(), String> {
-    if session.graph.is_some() { Ok(()) } else { Err(NO_GRAPH.to_owned()) }
+fn has_graph(session: &Session) -> Result<(), crate::Message> {
+    if session.graph.is_some() { Ok(()) } else { Err(crate::msg!("open or create a graph first")) }
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mutates, run: crate::RunFn) -> CommandSpec {
@@ -73,9 +75,9 @@ fn spec(id: &'static str, label: &'static str, params: &'static str, mutates: Mu
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
-        spec("graph.catalog", "Graph Node Kinds", "{domain: \"material\" | \"script\" | \"animation\"}", Mutates::No, graph_catalog),
-        spec("graph.new", "New Graph", "{domain: \"material\" | \"script\" | \"animation\"}", Mutates::No, graph_new),
-        spec("graph.open", "Open Graph", "{path} (.bmaterial or .bscript)", Mutates::No, graph_open),
+        spec("graph.catalog", "Graph Node Kinds", "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}", Mutates::No, graph_catalog),
+        spec("graph.new", "New Graph", "{domain: \"material\" | \"script\" | \"animation\" | \"behaviour\"}", Mutates::No, graph_new),
+        spec("graph.open", "Open Graph", "{path} (.bmaterial, .bscript, .banim or .bbehaviour)", Mutates::No, graph_open),
         spec("graph.save", "Save Graph", "{path?} (needed for a graph that has no file yet)", Mutates::No, graph_save),
         spec(
             "graph.close",
@@ -132,7 +134,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "graph.variable.add",
             "Add Variable",
-            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...})",
+            "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector or object",
             Mutates::Graph,
             variable_add,
         ),
@@ -199,11 +201,49 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     ]
 }
 
-/// The open graph, when it is a visual script: only scripts have variables.
+/// The open graph, when it has variables: a visual script, or a behaviour tree (its tree values).
+fn open_values(session: &mut Session) -> Result<(&mut Graph, &'static Catalog), CommandError> {
+    let (graph, catalog) = open(session)?;
+    if catalog.domain != bayleaf_script::visual::CATALOG.domain && catalog.domain != bayleaf_behaviour::CATALOG.domain {
+        return Err(CommandError::Said(crate::msg!("only visual scripts and behaviour trees have variables")));
+    }
+    Ok((graph, catalog))
+}
+
+/// Whether `catalog` is the behaviour trees'.
+fn is_behaviour(catalog: &Catalog) -> bool {
+    catalog.domain == bayleaf_behaviour::CATALOG.domain
+}
+
+/// A tree value holds one number, whole number, true/false, vector or object.
+fn check_tree_value(ty: bayleaf_graph::VariableType, shape: Option<bayleaf_graph::Shape>) -> Result<(), CommandError> {
+    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !s.is_single()) {
+        return Err(CommandError::Said(crate::msg!("a tree value holds one number, whole number, true/false, vector or object")));
+    }
+    Ok(())
+}
+
+/// After a tree value `name` changed type: its Tree Value and Set Value nodes take the new type.
+fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableType) -> Result<(), CommandError> {
+    let catalog = &bayleaf_behaviour::CATALOG;
+    let named: Vec<u32> = graph
+        .nodes
+        .iter()
+        .filter(|n| bayleaf_behaviour::catalog::VALUE_KINDS.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
+        .map(|n| n.id)
+        .collect();
+    for id in named {
+        graph.set_value(catalog, id, "item", bayleaf_behaviour::catalog::item_value(ty)).map_err(failed)?;
+        graph.drop_unfit_links(catalog, id);
+    }
+    Ok(())
+}
+
+/// The open graph, when it is a visual script: only scripts have properties, functions and events.
 fn open_script(session: &mut Session) -> Result<&mut Graph, CommandError> {
     let (graph, catalog) = open(session)?;
     if catalog.domain != bayleaf_script::visual::CATALOG.domain {
-        return Err(CommandError::Failed("only visual scripts have variables, functions and a menu path".to_owned()));
+        return Err(CommandError::Said(crate::msg!("only visual scripts have variables, functions and a menu path")));
     }
     Ok(graph)
 }
@@ -225,7 +265,10 @@ struct VariableAddParams {
 
 fn variable_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: VariableAddParams = parse(params)?;
-    let graph = open_script(session)?;
+    let (graph, catalog) = open_values(session)?;
+    if is_behaviour(catalog) {
+        check_tree_value(p.ty, p.shape)?;
+    }
     let mut trial = graph.clone();
     trial.add_variable(&p.name, p.ty, None).map_err(failed)?;
     trial.retype_variable(&p.name, p.ty, p.shape.unwrap_or_default(), p.key.unwrap_or(bayleaf_graph::VariableType::Text)).map_err(failed)?;
@@ -290,11 +333,31 @@ fn follow_retype(
 
 fn variable_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: VariableSetParams = parse(params)?;
-    let graph = open_script(session)?;
+    let (graph, catalog) = open_values(session)?;
     let (ty, shape, key) =
         graph.variable(&p.name).map(|v| (v.ty, v.shape, v.key)).ok_or_else(|| CommandError::BadParams(format!("there is no variable {}", p.name)))?;
     let new = (p.ty.unwrap_or(ty), p.shape.unwrap_or(shape), p.key.unwrap_or(key));
     let mut trial = graph.clone();
+    if is_behaviour(catalog) {
+        check_tree_value(new.0, Some(new.1))?;
+        if new.0 != ty {
+            trial.retype_variable(&p.name, new.0, new.1, new.2).map_err(failed)?;
+            follow_tree_value(&mut trial, &p.name, new.0)?;
+        }
+        trial.set_variable(&p.name, p.rename.as_deref(), p.start, &bayleaf_behaviour::catalog::VALUE_KINDS).map_err(failed)?;
+        // The senses and Spawn keep what they find in values they name: those follow a rename too.
+        if let Some(new) = p.rename.as_deref() {
+            for node in &mut trial.nodes {
+                for key in ["keep", "keepObject", "keepPlace"] {
+                    if node.values.get(key).and_then(Value::as_str) == Some(p.name.as_str()) {
+                        node.values.insert(key.to_owned(), Value::from(new));
+                    }
+                }
+            }
+        }
+        *graph = trial;
+        return Ok(json!({}));
+    }
     if new != (ty, shape, key) {
         trial.retype_variable(&p.name, new.0, new.1, new.2).map_err(failed)?;
         follow_retype(&mut trial, &p.name, ty, new, bayleaf_script::visual::VARIABLE_KINDS)?;
@@ -312,7 +375,7 @@ struct VariableNameParams {
 
 fn variable_remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: VariableNameParams = parse(params)?;
-    open_script(session)?.remove_variable(&p.name).map_err(failed)?;
+    open_values(session)?.0.remove_variable(&p.name).map_err(failed)?;
     Ok(json!({}))
 }
 
@@ -542,7 +605,7 @@ struct DomainParams {
 fn domain(params: &Value) -> Result<&'static Catalog, CommandError> {
     let p: DomainParams = parse(params)?;
     catalog_for_domain(&p.domain)
-        .ok_or_else(|| CommandError::BadParams(format!("unknown domain \"{}\"; use \"material\", \"script\" or \"animation\"", p.domain)))
+        .ok_or_else(|| CommandError::BadParams(format!("unknown domain \"{}\"; use \"material\", \"script\", \"animation\" or \"behaviour\"", p.domain)))
 }
 
 fn graph_catalog(_: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -576,8 +639,8 @@ fn graph_open(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         session.activate_graph(id)?;
         return graph_get(session, &Value::Null);
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
-    let graph = Graph::from_json(&text, catalog).map_err(|e| CommandError::Failed(format!("{}: {e}", path.display())))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
+    let graph = Graph::from_json(&text, catalog).map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
     session.add_graph(GraphDoc { id: 0, graph, path: Some(path), dirty: false });
     graph_get(session, &Value::Null)
 }
@@ -592,13 +655,13 @@ struct SaveParams {
 fn graph_save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SaveParams = parse(params)?;
     let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(NO_GRAPH.to_owned()))?;
-    let catalog = doc.catalog().ok_or_else(|| CommandError::Failed("unknown graph domain".to_owned()))?;
+    let catalog = doc.catalog().ok_or_else(|| CommandError::Said(crate::msg!("unknown graph domain")))?;
     let path = p.path.or_else(|| doc.path.clone()).ok_or_else(|| CommandError::BadParams("this graph has no file yet; give a path".to_owned()))?;
     if path.extension().is_none_or(|e| e != catalog.extension) {
         return Err(CommandError::BadParams(format!("{} files end in .{}", catalog.label, catalog.extension)));
     }
     let path = session.allowed(&path, Access::Write)?;
-    std::fs::write(&path, doc.graph.to_json()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, doc.graph.to_json()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     if let Some(doc) = session.graph.as_mut() {
         doc.path = Some(path.clone());
         doc.dirty = false;
@@ -697,7 +760,7 @@ fn output_types(graph: &Graph) -> Vec<Value> {
 /// The open graph and its catalog, for an edit.
 fn open(session: &mut Session) -> Result<(&mut Graph, &'static Catalog), CommandError> {
     let doc = session.graph.as_mut().ok_or_else(|| CommandError::Failed(NO_GRAPH.to_owned()))?;
-    let catalog = catalog_for_domain(&doc.graph.domain).ok_or_else(|| CommandError::Failed("unknown graph domain".to_owned()))?;
+    let catalog = catalog_for_domain(&doc.graph.domain).ok_or_else(|| CommandError::Said(crate::msg!("unknown graph domain")))?;
     Ok((&mut doc.graph, catalog))
 }
 
@@ -731,6 +794,17 @@ fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError
 /// A Variable, Set Variable, Property or Set Property node takes the type the variable or property
 /// it names is declared with (its Value pin follows), dropping links that no longer fit.
 fn follow_name(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, id: u32) -> Result<(), CommandError> {
+    if is_behaviour(catalog) {
+        let Some(node) = graph.nodes.iter().find(|n| n.id == id && bayleaf_behaviour::catalog::VALUE_KINDS.contains(&n.kind.as_str())) else {
+            return Ok(());
+        };
+        let Some(ty) = node.values.get("name").and_then(Value::as_str).and_then(|name| graph.variable(name)).map(|v| v.ty) else { return Ok(()) };
+        if bayleaf_behaviour::catalog::item_type(node) != ty {
+            graph.set_value(catalog, id, "item", bayleaf_behaviour::catalog::item_value(ty)).map_err(failed)?;
+            graph.drop_unfit_links(catalog, id);
+        }
+        return Ok(());
+    }
     if catalog.domain != bayleaf_script::visual::CATALOG.domain {
         return Ok(());
     }
@@ -819,7 +893,7 @@ fn link_remove(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let p: PinRef = parse(params)?;
     let (graph, _) = open(session)?;
     match graph.disconnect(&p) {
-        0 => Err(CommandError::Failed(format!("node {} pin \"{}\" has no links", p.node, p.pin))),
+        0 => Err(CommandError::Said(crate::msg!("node {node} pin \"{pin}\" has no links", node = p.node, pin = p.pin))),
         removed => Ok(json!({ "removed": removed })),
     }
 }
@@ -836,7 +910,7 @@ struct NodesParams {
 /// The ids in `ids` that are not nodes of `graph`, refused so a typo does not copy nothing quietly.
 fn known(graph: &Graph, ids: &[u32]) -> Result<(), CommandError> {
     match ids.iter().find(|id| graph.node(**id).is_none()) {
-        Some(id) => Err(CommandError::Failed(format!("there is no node {id}"))),
+        Some(id) => Err(CommandError::Said(crate::msg!("there is no node {id}", id = id))),
         None if ids.is_empty() => Err(CommandError::BadParams("name at least one node".to_owned())),
         None => Ok(()),
     }
@@ -864,7 +938,7 @@ fn node_paste(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let (graph, catalog) = open(session)?;
     let pasted = graph.paste(catalog, &fragment, p.offset.unwrap_or(DUPLICATE_OFFSET)).map_err(failed)?;
     if pasted.ids.is_empty() {
-        return Err(CommandError::Failed(format!("nothing to paste: a graph has only one {}", pasted.skipped.join(", "))));
+        return Err(CommandError::Said(crate::msg!("nothing to paste: a graph has only one {skipped}", skipped = pasted.skipped.join(", "))));
     }
     Ok(json!({ "nodes": pasted.ids, "skipped": pasted.skipped }))
 }
@@ -876,7 +950,7 @@ fn node_duplicate(session: &mut Session, params: &Value) -> Result<Value, Comman
     let fragment = graph.copy(&p.nodes);
     let pasted = graph.paste(catalog, &fragment, DUPLICATE_OFFSET).map_err(failed)?;
     if pasted.ids.is_empty() {
-        return Err(CommandError::Failed(format!("nothing to duplicate: a graph has only one {}", pasted.skipped.join(", "))));
+        return Err(CommandError::Said(crate::msg!("nothing to duplicate: a graph has only one {skipped}", skipped = pasted.skipped.join(", "))));
     }
     Ok(json!({ "nodes": pasted.ids, "skipped": pasted.skipped }))
 }

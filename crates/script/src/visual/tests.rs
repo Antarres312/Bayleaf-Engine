@@ -134,6 +134,53 @@ fn log_writes_the_message_and_the_number() {
 }
 
 #[test]
+fn game_text_follows_the_language_a_script_sets() {
+    let mut table = bayleaf_scene::text::TextTable::default();
+    table.set("menu.quit", "en", "Quit");
+    table.set("menu.quit", "pl", "Wyjdź");
+    let mut texts = bayleaf_scene::text::GameTexts::new(vec!["en".to_owned(), "pl".to_owned()], "en".to_owned());
+    texts.add(&table);
+    let text = Arc::new(crate::GameText::new(texts, "en".to_owned()));
+
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let mut previous = start;
+    // Before, a code the project does not offer (no change), after Polish in another letter case.
+    for code in ["", "de", "PL"] {
+        if !code.is_empty() {
+            let set = b.node("setLanguage", json!({ "language": code }));
+            b.link(previous, "then", set, "run");
+            previous = set;
+        }
+        let worded = b.node("gameText", json!({ "key": "menu.quit" }));
+        let language = b.node("language", json!({}));
+        let joined = b.node("joinText", json!({}));
+        b.link(language, "code", joined, "a");
+        b.link(worded, "text", joined, "b");
+        let log = b.node("log", json!({ "message": "" }));
+        b.link(previous, "then", log, "run");
+        b.link(joined, "result", log, "text");
+        previous = log;
+    }
+    let unknown = b.node("gameText", json!({ "key": "menu.none" }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(previous, "then", log, "run");
+    b.link(unknown, "text", log, "text");
+
+    let mut scene = Scene::new();
+    let id = scene.create_object(None, "Scripted").unwrap();
+    let script = ScriptRef { module: "test.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.set_game_text(Arc::clone(&text));
+    host.load_bytes(id, 0, Path::new("test.bscript"), None, &b.bytes(), &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    host.update(&mut scene, 0.1, 1.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["enQuit", "enQuit", "plWyjdź", "menu.none"]);
+    assert!(text.take_changed(), "the engine hears that the language changed, to keep it");
+}
+
+#[test]
 fn branch_follows_the_key_and_sine_is_accurate() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));
@@ -320,12 +367,43 @@ fn every_node_kind_compiles_and_runs() {
     let jump = b.node("jump", json!({ "object": "Scripted" }));
     let standing = b.node("onGround", json!({}));
     let jump_gate = b.node("branch", json!({}));
-    b.link(walk, "then", jump_gate, "run");
+    let carry = b.node("setCharacterVelocity", json!({}));
+    b.link(walk, "then", carry, "run");
+    let carried = b.node("characterVelocity", json!({}));
+    b.link(carried, "velocity", carry, "velocity");
+    let knock = b.node("pushCharacter", json!({ "object": "Scripted" }));
+    b.link(carry, "then", knock, "run");
+    let pull = b.node("gravity", json!({}));
+    b.link(pull, "gravity", knock, "velocity");
+    let go = b.node("moveTo", json!({ "object": "Scripted" }));
+    b.link(knock, "then", go, "run");
+    let way = b.node("findPath", json!({}));
+    b.link(way, "next", go, "point");
+    let halt = b.node("stopMoving", json!({}));
+    let there = b.node("arrived", json!({}));
+    let halt_gate = b.node("branch", json!({}));
+    b.link(go, "then", halt_gate, "run");
+    b.link(there, "arrived", halt_gate, "condition");
+    b.link(halt_gate, "true", halt, "run");
+    let path_log = b.node("log", json!({ "message": "corners" }));
+    b.link(halt, "then", path_log, "run");
+    b.link(way, "corners", path_log, "value");
+    b.link(halt_gate, "false", jump_gate, "run");
     b.link(standing, "grounded", jump_gate, "condition");
     b.link(jump_gate, "true", jump, "run");
+    let lock = b.node("lockPointer", json!({}));
+    b.link(jump, "then", lock, "run");
+    let looked = b.node("mouseMotion", json!({}));
+    b.link(looked, "locked", lock, "locked");
+    let look_push = b.node("pushCharacter", json!({}));
+    b.link(lock, "then", look_push, "run");
+    b.link(looked, "motion", look_push, "velocity");
     let fire = b.node("actionPressed", json!({ "action": "Fire" }));
     let fire_log = b.node("log", json!({ "message": "fire" }));
     b.link(fire, "then", fire_log, "run");
+    let ceased = b.node("actionReleased", json!({ "action": "Fire" }));
+    let ceased_log = b.node("log", json!({ "message": "ceased" }));
+    b.link(ceased, "then", ceased_log, "run");
     let aim = b.node("action", json!({ "action": "Aim" }));
     b.link(aim, "value", fire_log, "value");
     let aim_gate = b.node("branch", json!({}));
@@ -389,6 +467,45 @@ fn every_node_kind_compiles_and_runs() {
     b.link(lamp, "intensity", brighten, "intensity");
     b.link(read_transform, "scale", brighten, "color");
     b.link(lamp, "shadows", brighten, "shadows");
+    // Areas and every hit of a ray, behind the lamp check.
+    let near = b.node("forEachNear", json!({ "radius": 3.0 }));
+    b.link(lamp_gate, "false", near, "run");
+    b.link(position, "position", near, "centre");
+    let near_log = b.node("log", json!({ "message": "near" }));
+    b.link(near, "each", near_log, "run");
+    b.link(near, "index", near_log, "value");
+    let boxed = b.node("forEachInBox", json!({ "rotation": [0.0, 45.0, 0.0] }));
+    b.link(near, "then", boxed, "run");
+    let push_found = b.node("addImpulse", json!({}));
+    b.link(boxed, "each", push_found, "run");
+    b.link(boxed, "object", push_found, "target");
+    b.link(make, "vector", push_found, "impulse");
+    let hits = b.node("forEachRayHit", json!({ "radius": 0.25 }));
+    b.link(boxed, "then", hits, "run");
+    let hit_log = b.node("log", json!({ "message": "hit" }));
+    b.link(hits, "each", hit_log, "run");
+    b.link(hits, "distance", hit_log, "value");
+    let hit_move = b.node("setPositionOf", json!({}));
+    b.link(hit_log, "then", hit_move, "run");
+    b.link(hits, "object", hit_move, "target");
+    b.link(hits, "point", hit_move, "position");
+    // Layers: the one a hit object is on, and moving it to another.
+    let hit_layer = b.node("layerOf", json!({}));
+    b.link(hits, "object", hit_layer, "target");
+    let to_player = b.node("setLayer", json!({ "layer": "Player" }));
+    b.link(hit_move, "then", to_player, "run");
+    b.link(hits, "object", to_player, "target");
+    let layer_log = b.node("log", json!({ "message": "layer" }));
+    // Lighting: the sky read, and given back as the sun's colour.
+    let light = b.node("getLighting", json!({}));
+    let relight = b.node("setLighting", json!({}));
+    b.link(to_player, "then", relight, "run");
+    b.link(light, "skyColor", relight, "sunColor");
+    b.link(light, "showSky", relight, "sun");
+    b.link(light, "ambient", relight, "fogDistance");
+    b.link(relight, "then", layer_log, "run");
+    b.link(hit_layer, "name", layer_log, "text");
+    b.link(hit_layer, "number", layer_log, "value");
     // On Init, and text: every text node feeding a log behind a branch that stays false.
     let init = b.node("init", json!({}));
     let text_gate = b.node("branch", json!({}));
@@ -688,6 +805,7 @@ fn every_node_kind_compiles_and_runs() {
     for (kind, settings) in [
         ("playClip", json!({ "clip": "Walk" })),
         ("setAnimationNumber", json!({ "parameter": "speed", "value": 2.0 })),
+        ("setMorphWeight", json!({ "morph": "Smile", "weight": 0.5 })),
         ("setAnimationFlag", json!({ "parameter": "moving" })),
         ("triggerAnimation", json!({ "parameter": "jump" })),
         ("stopClip", json!({})),
@@ -727,6 +845,27 @@ fn every_node_kind_compiles_and_runs() {
     let named = b.node("log", json!({ "message": "" }));
     b.link(hp, "then", named, "run");
     b.link(data, "name", named, "text");
+    // Game text: the language the game plays in, a key's text (no tables here, so the key itself).
+    let language = b.node("language", json!({}));
+    let worded = b.node("gameText", json!({ "key": "menu.start" }));
+    let to_language = b.node("setLanguage", json!({}));
+    b.link(named, "then", to_language, "run");
+    b.link(language, "code", to_language, "language");
+    let said_text = b.node("log", json!({ "message": "" }));
+    b.link(to_language, "then", said_text, "run");
+    b.link(worded, "text", said_text, "text");
+    // A spline: this object has none, so Found is false and the length 0.
+    let on_spline = b.node("splineAt", json!({ "distance": 1.5 }));
+    let spline_length = b.node("splineLength", json!({}));
+    let spline_gate = b.node("branch", json!({}));
+    b.link(said_text, "then", spline_gate, "run");
+    b.link(on_spline, "found", spline_gate, "condition");
+    let to_spline = b.node("setPositionOf", json!({ "object": "Scripted" }));
+    b.link(spline_gate, "true", to_spline, "run");
+    b.link(on_spline, "point", to_spline, "position");
+    let spline_log = b.node("log", json!({ "message": "spline" }));
+    b.link(spline_gate, "false", spline_log, "run");
+    b.link(spline_length, "length", spline_log, "value");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -735,6 +874,40 @@ fn every_node_kind_compiles_and_runs() {
     assert!(host.take_faults().is_empty());
     // Sine of 0 is 0, so its power and root are 0; the made vector (0, 0.5, 0) is 0.5 long.
     assert_eq!(host.take_logs()[0].text, "Hello 0.5");
+}
+
+#[test]
+fn spline_nodes_read_the_place_the_engine_gives_at_the_distance_asked() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let on_spline = b.node("splineAt", json!({ "distance": 2.5 }));
+    let length = b.node("splineLength", json!({}));
+    let gate = b.node("branch", json!({}));
+    b.link(update, "then", gate, "run");
+    b.link(on_spline, "found", gate, "condition");
+    let place = b.node("setPosition", json!({}));
+    b.link(gate, "true", place, "run");
+    b.link(on_spline, "point", place, "position");
+    let turn = b.node("setRotation", json!({}));
+    b.link(place, "then", turn, "run");
+    b.link(on_spline, "direction", turn, "rotation");
+    let log = b.node("log", json!({ "message": "length" }));
+    b.link(turn, "then", log, "run");
+    b.link(length, "length", log, "value");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    // Without the module's view, no object has a Spline: nothing moves.
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert_eq!(transform(&scene, id).position, [0.0; 3]);
+    let sample: crate::SplineSampler = Box::new(move |object, distance| {
+        (object == id).then_some(crate::SplineSample { position: [distance, 1.0, 0.0], direction: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], length: 12.0 })
+    });
+    host.set_splines(crate::SplineView { sample: Some(sample) });
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let t = transform(&scene, id);
+    assert_eq!(t.position, [2.5, 1.0, 0.0], "the point at the distance asked");
+    assert_eq!(t.rotation, [0.0, 0.0, -1.0], "the direction there");
+    assert_eq!(host.take_logs().last().map(|l| l.text.clone()), Some("length 12".to_owned()));
 }
 
 /// Two objects: "Sender" sends `ping` with its counter to "Receiver" on each step, and "Receiver"
@@ -910,18 +1083,23 @@ fn a_raycast_finds_the_nearest_turned_box_and_misses_when_nothing_is_there() {
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     assert_eq!(host.take_logs()[0].text, "miss", "nothing to hit yet");
 
-    // A cube turned 45° about Y at x = 5, and a farther one behind it.
-    let cube = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5});
+    // A box collider turned 45° about Y at x = 5, and a farther one behind it; nearer still, a cube
+    // mesh without a collider, which rays pass through.
+    let solid = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
     for (name, x) in [("Near", 5.0), ("Far", 9.0)] {
         let id = scene.create_object(None, name).unwrap();
-        scene.add_component(id, "mesh").unwrap();
-        scene.set_component(id, "mesh", cube.clone()).unwrap();
+        scene.add_component(id, "collider").unwrap();
+        scene.set_component(id, "collider", solid.clone()).unwrap();
         scene.set_component(id, "transform", json!({"position": [x, 0, 0], "rotation": [0, 45, 0], "scale": [1, 1, 1]})).unwrap();
     }
+    let ghost = scene.create_object(None, "Ghost").unwrap();
+    scene.add_component(ghost, "mesh").unwrap();
+    scene.set_component(ghost, "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.set_component(ghost, "transform", json!({"position": [2, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]})).unwrap();
     host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
     let text = host.take_logs()[0].text.clone();
     let distance: f32 = text.trim_start_matches("hit at ").parse().unwrap();
-    assert!((distance - (5.0 - std::f32::consts::FRAC_1_SQRT_2)).abs() < 0.01, "the corner of the turned cube is hit first: {text}");
+    assert!((distance - (5.0 - std::f32::consts::FRAC_1_SQRT_2)).abs() < 0.01, "the corner of the turned box is hit first, past the mesh: {text}");
 }
 
 #[test]
@@ -936,8 +1114,7 @@ fn a_raycast_finds_a_child_where_its_parent_was_moved_between_steps() {
     // A cube 5 ahead of its parent, the parent first at the origin.
     let parent = scene.create_object(None, "Holder").unwrap();
     let cube = scene.create_object(Some(parent), "Cube").unwrap();
-    scene.add_component(cube, "mesh").unwrap();
-    scene.set_component(cube, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.add_component(cube, "collider").unwrap();
     scene.set(cube, Transform { position: [5.0, 0.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let input = Arc::new(Input::default());
     let distance = |host: &mut ScriptHost, scene: &mut Scene| -> f32 {
@@ -949,6 +1126,65 @@ fn a_raycast_finds_a_child_where_its_parent_was_moved_between_steps() {
     scene.set(parent, Transform { position: [10.0, 0.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let after = distance(&mut host, &mut scene);
     assert!(after > before + 5.0, "the ray meets the cube farther once its parent moved: {before} then {after}");
+}
+
+#[test]
+fn a_raycast_meets_a_model_collider_in_its_dent_and_a_convex_one_over_it() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [2.0, 2.0, 2.0], "direction": [-1.0, -1.0, -1.0], "distance": 20.0 }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log, "run");
+    b.link(ray, "distance", log, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    // A unit cube with the corner facing the ray pulled in to its middle.
+    let mut positions: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|b| b as f32 - 0.5)).collect();
+    positions[7] = [0.0; 3];
+    let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let indices: Vec<u32> = faces.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    use bayleaf_assets::collision::ColliderMesh;
+    let mut models = crate::ColliderModels::new();
+    models.insert("mesh:dent.glb".to_owned(), ColliderMesh::surface(&positions, &indices).unwrap());
+    models.insert("convex:dent.glb".to_owned(), ColliderMesh::convex(&positions).unwrap());
+    host.set_collider_models(models);
+    let rock = scene.create_object(None, "Rock").unwrap();
+    scene.add_component(rock, "collider").unwrap();
+    let input = Arc::new(Input::default());
+    let mut distance_as = |scene: &mut Scene, shape: &str, model: &str| -> f32 {
+        let collider = json!({"shape": shape, "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false, "model": model});
+        scene.set_component(rock, "collider", collider).unwrap();
+        host.update(scene, 0.1, 0.0, &input);
+        host.take_logs()[0].text.parse().unwrap()
+    };
+    let (surface, convex, plain) =
+        (distance_as(&mut scene, "mesh", "dent.glb"), distance_as(&mut scene, "convex", "dent.glb"), distance_as(&mut scene, "box", ""));
+    assert!(plain < convex && convex < surface, "the box's corner, then the convex shape over the dent, then the dent itself: {plain}, {convex}, {surface}");
+    assert!((surface - 2.0 * 3f32.sqrt()).abs() < 1e-3, "the ray reaches the dent at the cube's middle: {surface}");
+    let missing = distance_as(&mut scene, "mesh", "gone.glb");
+    assert_eq!(missing, plain, "a model collider without its model is a box of its size");
+}
+
+#[test]
+fn a_raycast_meets_a_plane_collider_at_its_face_whatever_its_size_across() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [1.0, 5.0, 1.0], "direction": [0.0, -1.0, 0.0], "distance": 20.0 }));
+    let log = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log, "run");
+    b.link(ray, "distance", log, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    let floor = scene.create_object(None, "Floor").unwrap();
+    scene.add_component(floor, "collider").unwrap();
+    let input = Arc::new(Input::default());
+    let mut distance_as = |scene: &mut Scene, shape: &str| -> f32 {
+        let collider = json!({"shape": shape, "plane": "xz", "size": [4, 6, 4], "friction": 0.5, "restitution": 0, "trigger": false});
+        scene.set_component(floor, "collider", collider).unwrap();
+        host.update(scene, 0.1, 0.0, &input);
+        host.take_logs()[0].text.parse().unwrap()
+    };
+    let (plane, block) = (distance_as(&mut scene, "plane"), distance_as(&mut scene, "box"));
+    assert!((plane - 5.0).abs() < 1e-4, "the ray meets the plane's face, its size along Y not used: {plane}");
+    assert!(block < plane, "a box of the same size is met on its top: {block}");
 }
 
 #[test]
@@ -1009,7 +1245,7 @@ fn a_raycast_meets_a_tile_maps_solid_tiles_and_passes_the_others() {
     let cells = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": [[0, 1, 1], [0, 3, 0]]});
     scene.set_component(map, "tileMap", cells).unwrap();
     scene.set(map, Transform { position: [0.0, 0.0, -2.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
-    let tiles = bayleaf_scene::tiles::TileSet { image: "tiles.png".to_owned(), tile_size: [16, 16], columns: 2, rows: 1, solid: vec![1] };
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![1], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
     host.set_tile_sets([("tiles.btileset".to_owned(), Arc::new(tiles))].into());
     let input = Arc::new(Input::default());
     host.update(&mut scene, 0.1, 0.0, &input);
@@ -1017,6 +1253,157 @@ fn a_raycast_meets_a_tile_maps_solid_tiles_and_passes_the_others() {
     let (ray, ball): (f32, f32) = (logs[0].text.parse().unwrap(), logs[1].text.parse().unwrap());
     assert!((ray - 4.0).abs() < 1e-3, "the ray passes the grass and meets the solid tile's top: {ray}");
     assert!((ball - 3.75).abs() < 1e-3, "a ball stops its radius above it: {ball}");
+}
+
+#[test]
+fn a_raycast_meets_a_hexagonal_map_s_solid_hexagon_on_layers_that_collide() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let ray = b.node("raycast", json!({ "origin": [0.75, 6.0, 0.0], "distance": 50.0 }));
+    let log_ray = b.node("log", json!({ "message": "" }));
+    b.link(update, "then", log_ray, "run");
+    b.link(ray, "distance", log_ray, "value");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    // Cell (0, 0)'s hexagon has its top corner at (0.5, 1); a solid cell higher up is on a layer
+    // that does not collide.
+    let map = scene.create_object(None, "Level").unwrap();
+    scene.add_component(map, "tileMap").unwrap();
+    let layers = json!([{"name": "Ground", "cells": [[0, 0, 1]]}, {"name": "Decor", "collides": false, "cells": [[0, 4, 1]]}]);
+    let value = json!({"tileSet": "tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "grid": "hexPointyTop", "tileLayers": layers});
+    scene.set_component(map, "tileMap", value).unwrap();
+    let tiles = bayleaf_scene::tiles::TileSet { solid: vec![1], ..bayleaf_scene::tiles::TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    host.set_tile_sets([("tiles.btileset".to_owned(), Arc::new(tiles))].into());
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let logs = host.take_logs();
+    let ray: f32 = logs[0].text.parse().unwrap();
+    assert!((ray - 5.125).abs() < 1e-3, "the ray passes the layer that does not collide and meets the hexagon's sloping top: {ray}");
+}
+
+#[test]
+fn areas_and_every_ray_hit_find_colliders_only() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let near = b.node("forEachNear", json!({ "radius": 3.0 }));
+    let boxed = b.node("forEachInBox", json!({ "centre": [6.0, 0.0, 0.0], "size": [3.0, 0.2, 0.2], "rotation": [0.0, 0.0, 90.0] }));
+    let hits = b.node("forEachRayHit", json!({ "origin": [-10.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0], "distance": 50.0 }));
+    b.link(update, "then", near, "run");
+    b.link(near, "then", boxed, "run");
+    b.link(boxed, "then", hits, "run");
+    for (each, label) in [(near, "near"), (boxed, "box"), (hits, "ray")] {
+        let name = b.node("nameOf", json!({}));
+        b.link(each, "object", name, "target");
+        let log = b.node("log", json!({ "message": label }));
+        b.link(each, "each", log, "run");
+        b.link(name, "result", log, "text");
+    }
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    let mut place = |name: &str, component: &str, value: serde_json::Value, at: [f64; 3], size: f32| {
+        let id = scene.create_object(None, name).unwrap();
+        scene.add_component(id, component).unwrap();
+        scene.set_component(id, component, value).unwrap();
+        scene.set(id, Transform { position: at, rotation: [0.0; 3], scale: [size; 3] }).unwrap();
+    };
+    let solid = |trigger: bool| json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": trigger});
+    place("Crate", "collider", solid(false), [2.0, 0.0, 0.0], 1.0);
+    place("Far", "collider", solid(false), [4.6, 0.0, 0.0], 1.0);
+    place("Pole", "collider", solid(false), [6.0, 1.2, 0.0], 0.4);
+    place("Zone", "collider", solid(true), [-1.0, 0.0, 0.0], 1.0);
+    place("Decor", "mesh", json!({"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}), [1.0, 0.0, 0.0], 1.0);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        logs,
+        ["near Crate", "box Pole", "ray Crate", "ray Far"],
+        "triggers and meshes without a collider are left out, the box is turned, the ray's hits come nearest first"
+    );
+}
+
+#[test]
+fn set_component_on_an_object_without_it_says_so_once() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let brighten = b.node("setComponent", json!({ "component": "Point Light" }));
+    b.link(update, "then", brighten, "run");
+    let bright = b.node("number", json!({ "value": 5.0 }));
+    b.link(bright, "value", brighten, "intensity");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    for _ in 0..3 {
+        host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    }
+    assert!(host.take_requests().is_empty(), "nothing to set");
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).filter(|l| l.contains("did nothing")).collect();
+    assert_eq!(lines.len(), 1, "said once, not every step: {lines:?}");
+    assert!(lines[0].contains("has no Point Light"), "{lines:?}");
+}
+
+#[test]
+fn set_lighting_asks_for_the_values_it_has_links_for() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let light = b.node("getLighting", json!({}));
+    let relight = b.node("setLighting", json!({}));
+    b.link(update, "then", relight, "run");
+    // The ambient light doubled; the sun's colour from the sky's.
+    let doubled = b.node("multiply", json!({ "b": 2.0 }));
+    b.link(light, "ambient", doubled, "a");
+    b.link(doubled, "result", relight, "ambient");
+    b.link(light, "skyColor", relight, "sunColor");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    host.set_lighting(json!({ "ambient": 0.75, "skyColor": [0.25, 0.5, 1.0], "sun": true }));
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let mut asked = host.take_requests();
+    asked.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    assert_eq!(
+        asked,
+        [
+            crate::Request::SetLighting { by: id, field: "ambient".to_owned(), value: [1.5, 0.0, 0.0] },
+            crate::Request::SetLighting { by: id, field: "sunColor".to_owned(), value: [0.25, 0.5, 1.0] },
+        ],
+        "only the linked values are asked for"
+    );
+}
+
+#[test]
+fn rays_look_on_the_layers_they_are_given_and_objects_change_layer() {
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let hits = b.node("forEachRayHit", json!({ "origin": [-10.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0], "distance": 50.0, "layers": "player, Triggers" }));
+    b.link(update, "then", hits, "run");
+    let layer = b.node("layerOf", json!({}));
+    b.link(hits, "object", layer, "target");
+    let log = b.node("log", json!({ "message": "on" }));
+    b.link(hits, "each", log, "run");
+    b.link(layer, "name", log, "text");
+    b.link(layer, "number", log, "value");
+    let move_me = b.node("setLayer", json!({ "layer": "Triggers" }));
+    b.link(hits, "then", move_me, "run");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    let solid = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    for (name, at, layer) in [("Crate", 2.0, 0), ("Hero", 4.0, 1), ("Gate", 6.0, 2)] {
+        let object = scene.create_object(None, name).unwrap();
+        scene.add_component(object, "collider").unwrap();
+        scene.set_component(object, "collider", solid.clone()).unwrap();
+        scene.set(object, Transform { position: [at, 0.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+        if layer > 0 {
+            scene.set(object, bayleaf_scene::components::Layer(layer)).unwrap();
+        }
+    }
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["on Player 1", "on Triggers 2"], "the ray passes the crate on Default; names are found whatever their letter case");
+    assert_eq!(host.take_requests(), [crate::Request::SetLayer { by: id, object: id, layer: 2 }]);
+
+    // A layer the project has not named stops the script and says which.
+    let mut b = Builder::new();
+    let update = b.node("update", json!({}));
+    let nowhere = b.node("setLayer", json!({ "layer": "Nowhere" }));
+    b.link(update, "then", nowhere, "run");
+    let (mut scene, _, mut host) = run(&b.bytes(), &[]);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_requests().is_empty());
+    let faults = host.take_faults();
+    assert!(faults.iter().any(|f| f.error.to_string().contains("Nowhere")), "{faults:?}");
 }
 
 #[test]
@@ -1045,8 +1432,7 @@ fn a_ball_along_a_ray_stops_where_it_first_touches_a_box_edge_a_circle_or_a_corn
 
     // A cube whose bottom is 0.3 above the ray: a thin ray passes under it, the ball catches its edge.
     let cube = scene.create_object(None, "Cube").unwrap();
-    scene.add_component(cube, "mesh").unwrap();
-    scene.set_component(cube, "mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})).unwrap();
+    scene.add_component(cube, "collider").unwrap();
     scene.set(cube, Transform { position: [5.0, 0.8, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
     let edge = cast(&mut scene);
     assert!(near(edge, [4.1, 4.5, 0.3]), "the ball stops 0.5 from the cube's near bottom edge, and touches it there: {edge:?}");
@@ -2195,6 +2581,48 @@ fn a_plain_message_such_as_an_interface_click_runs_on_event_with_its_values_at_z
     host.send(&mut scene, id, "SomethingElse", 0.0, 0.0, &Arc::new(Input::default()));
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
     assert_eq!(logs, ["open 0"], "the event runs once, for its own name, its value read as zero");
+}
+
+#[test]
+fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it_gives_back() {
+    let mut b = Builder::new();
+    // dig() logs; say(t) takes text, which a tree does not hold, so no tree calls it; aim(x, spot)
+    // gives back y = 2x and back = spot.
+    declare(&mut b, "dig", &[], &[]);
+    let dig = function_node(&mut b, "functionStart", "dig");
+    let log = b.node("log", json!({ "message": "digging" }));
+    b.link(dig, "then", log, "run");
+    declare(&mut b, "say", &[("t", VariableType::Text)], &[]);
+    let say = function_node(&mut b, "functionStart", "say");
+    let said = b.node("log", json!({ "message": "saying" }));
+    b.link(say, "then", said, "run");
+    declare(&mut b, "aim", &[("x", VariableType::Number), ("spot", VariableType::Vector)], &[("y", VariableType::Number), ("back", VariableType::Vector)]);
+    let aim = function_node(&mut b, "functionStart", "aim");
+    let twice = b.node("multiply", json!({ "b": 2.0 }));
+    b.link(aim, "x", twice, "a");
+    let give = function_node(&mut b, "functionReturn", "aim");
+    b.link(aim, "then", give, "run");
+    b.link(twice, "result", give, "y");
+    b.link(aim, "spot", give, "back");
+    let (mut scene, id, mut host) = run(&b.bytes(), &[]);
+    let values = vec![("x".to_owned(), crate::TreeValue::Number(4.0)), ("spot".to_owned(), crate::TreeValue::Vector([1.0, 2.0, 3.0]))];
+    host.set_behaviour(crate::BehaviourView { objects: [(id, values)].into_iter().collect() });
+    let input = Arc::new(Input::default());
+    for message in ["call:dig", "call:say", "dig", "call:aim"] {
+        host.send(&mut scene, id, message, 0.0, 0.0, &input);
+    }
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs, ["digging"], "call:dig runs its function; a function taking text answers no call");
+    let set: Vec<crate::BehaviourRequest> =
+        host.take_requests().into_iter().filter_map(|r| if let crate::Request::Behaviour { request, .. } = r { Some(request) } else { None }).collect();
+    assert_eq!(
+        set,
+        [
+            crate::BehaviourRequest::Set { name: "y".to_owned(), value: crate::TreeValue::Number(8.0) },
+            crate::BehaviourRequest::Set { name: "back".to_owned(), value: crate::TreeValue::Vector([1.0, 2.0, 3.0]) },
+        ],
+        "aim read the tree's x and spot, and what it gave back goes to the tree"
+    );
 }
 
 #[test]

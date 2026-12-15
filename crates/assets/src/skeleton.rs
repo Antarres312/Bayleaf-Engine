@@ -41,6 +41,8 @@ pub struct Skeleton {
     /// follow it, so a posed model's box is found without moving every vertex. See
     /// [`Skeleton::bounds_of_bindings`].
     pub binding_bounds: Vec<([f32; 3], [f32; 3])>,
+    /// Each of the model's morphs' weight at rest (see [`crate::MeshData::morph_weights`]).
+    pub morph_weights: Vec<f32>,
 }
 
 /// A node at rest.
@@ -70,6 +72,21 @@ pub struct Animation {
     /// Seconds, to its last key.
     pub duration: f32,
     pub channels: Vec<Channel>,
+    /// Keys of morph weights.
+    pub weights: Vec<WeightChannel>,
+}
+
+/// Keys of the weights of some of the model's morphs (one node's mesh's targets).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeightChannel {
+    /// The model's morph each weight of a key is for; `usize::MAX` for none.
+    pub morphs: Vec<usize>,
+    /// Holds each key until the next instead of moving between them.
+    pub step: bool,
+    /// Seconds, rising.
+    pub times: Vec<f32>,
+    /// Each key's weights, one after another (`morphs.len()` for each key).
+    pub values: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,10 +135,11 @@ impl Transform {
     }
 }
 
-/// Every node's place against its parent, by node index.
+/// Every node's place against its parent, by node index, and each morph's weight.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
     pub locals: Vec<Transform>,
+    pub weights: Vec<f32>,
 }
 
 /// `t` as a mixing factor: 0 to 1, and 0 for a number that is not one.
@@ -134,7 +152,7 @@ impl Pose {
     pub fn mix(&self, other: &Pose, t: f32) -> Pose {
         let t = factor(t);
         let locals = self.locals.iter().enumerate().map(|(i, a)| other.locals.get(i).map_or(*a, |b| a.mix(b, t))).collect();
-        Pose { locals }
+        Pose { locals, weights: mix_weights(&self.weights, &other.weights, t) }
     }
 
     /// Like [`Pose::mix`], each node by `t` times its weight in `mask` (a node the mask leaves at 0
@@ -150,8 +168,15 @@ impl Pose {
                 _ => *a,
             })
             .collect();
-        Pose { locals }
+        // Morphs belong to no joint: they mix by the mask's strongest weight.
+        let reach = mask.iter().copied().fold(0.0f32, f32::max).min(1.0);
+        Pose { locals, weights: mix_weights(&self.weights, &other.weights, t * reach) }
     }
+}
+
+/// Weights `a` mixed towards `b` by `t`, one by one.
+fn mix_weights(a: &[f32], b: &[f32], t: f32) -> Vec<f32> {
+    a.iter().enumerate().map(|(i, w)| b.get(i).map_or(*w, |o| w + (o - w) * t)).collect()
 }
 
 impl Skeleton {
@@ -178,12 +203,13 @@ impl Skeleton {
             animations: Vec::new(),
             names: Vec::new(),
             binding_bounds: Vec::new(),
+            morph_weights: Vec::new(),
         }
     }
 
     /// Every node at rest.
     pub fn rest_pose(&self) -> Pose {
-        Pose { locals: self.nodes.iter().map(Node::transform).collect() }
+        Pose { locals: self.nodes.iter().map(Node::transform).collect(), weights: self.morph_weights.clone() }
     }
 
     /// The node called `name`.
@@ -234,6 +260,9 @@ impl Skeleton {
                 Property::Rotation => node.rotation = Quat::from_vec4(v).normalize(),
                 Property::Scale => node.scale = v.truncate(),
             }
+        }
+        for channel in &animation.weights {
+            sample_weights(channel, time, &mut pose.weights);
         }
     }
 
@@ -320,19 +349,13 @@ impl Skeleton {
     /// by their weights, under the id `id` and the version `version`: what the GPU does when it
     /// skins, done on the CPU.
     pub fn skin_on_cpu(&self, mesh: &MeshData, matrices: &[Mat4], id: u64, version: u64) -> MeshData {
-        let mut positions = Vec::with_capacity(self.positions.len());
-        let mut normals = Vec::with_capacity(self.positions.len());
-        for (i, p) in self.positions.iter().enumerate() {
-            let (bound, weights) =
-                (self.vertex_bindings.get(i).copied().unwrap_or_default(), self.vertex_weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]));
-            let mut m = Mat4::ZERO;
-            for k in 0..4 {
-                if weights[k] > 0.0 {
-                    m += matrices.get(usize::from(bound[k])).copied().unwrap_or(self.root) * weights[k];
-                }
-            }
+        let (bound_positions, bound_normals) = mesh.bound_pose(self);
+        let mut positions = Vec::with_capacity(bound_positions.len());
+        let mut normals = Vec::with_capacity(bound_positions.len());
+        for (i, p) in bound_positions.iter().enumerate() {
+            let m = self.vertex_matrix(i, matrices);
             positions.push(m.transform_point3(Vec3::from(*p)).to_array());
-            let n = self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+            let n = bound_normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
             normals.push((Mat3::from_mat4(m).inverse().transpose() * Vec3::from(n)).normalize_or(Vec3::Y).to_array());
         }
         let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
@@ -341,6 +364,44 @@ impl Skeleton {
             max = max.max(Vec3::from(*p));
         }
         MeshData { id, version, positions, normals, min: min.to_array(), max: max.to_array(), ..mesh.clone() }
+    }
+
+    /// The matrix vertex `i` moves by: its bindings' `matrices` (from [`Skeleton::skin_matrices`])
+    /// by their weights.
+    pub fn vertex_matrix(&self, i: usize, matrices: &[Mat4]) -> Mat4 {
+        let (bound, weights) = (self.vertex_bindings.get(i).copied().unwrap_or_default(), self.vertex_weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]));
+        let mut m = Mat4::ZERO;
+        for k in 0..4 {
+            if weights[k] > 0.0 {
+                m += matrices.get(usize::from(bound[k])).copied().unwrap_or(self.root) * weights[k];
+            }
+        }
+        m
+    }
+}
+
+/// `channel`'s weights at `time` written into `weights` (by morph): held at the ends, held from key
+/// to key when it steps, else between the two keys round it.
+fn sample_weights(channel: &WeightChannel, time: f32, weights: &mut [f32]) {
+    let count = channel.morphs.len();
+    let (Some(first), Some(last)) = (channel.times.first(), channel.times.last()) else { return };
+    let key = |k: usize| channel.values.get(k * count..(k + 1) * count);
+    let (a, b, t) = if time <= *first {
+        (0, 0, 0.0)
+    } else if time >= *last {
+        (channel.times.len() - 1, channel.times.len() - 1, 0.0)
+    } else {
+        let next = channel.times.partition_point(|t| *t <= time);
+        let before = next.saturating_sub(1);
+        let span = channel.times[next] - channel.times[before];
+        let t = if channel.step || span <= 0.0 { 0.0 } else { (time - channel.times[before]) / span };
+        (before, next, t)
+    };
+    let (Some(a), Some(b)) = (key(a), key(b)) else { return };
+    for (i, morph) in channel.morphs.iter().enumerate() {
+        if let Some(slot) = weights.get_mut(*morph) {
+            *slot = a[i] + (b[i] - a[i]) * t;
+        }
     }
 }
 

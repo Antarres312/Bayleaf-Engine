@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+half = { workspace = true }
 bayleaf-core = { workspace = true }
 glam = { workspace = true }
 gltf = { workspace = true }
@@ -15,6 +16,7 @@ craft-mesh = { workspace = true }
 craft-exr = { workspace = true }
 craft-dds = { workspace = true }
 png = { workspace = true }
+parry3d = { workspace = true }
 zune-core = { workspace = true }
 zune-jpeg = { workspace = true }
 serde = { workspace = true }

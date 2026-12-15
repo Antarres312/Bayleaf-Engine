@@ -80,6 +80,9 @@ pub enum PinType {
     Map(VariableType, VariableType),
     /// What plays on a skeleton (animation states): a clip, a mix or a layer.
     Motion,
+    /// A part of a behaviour tree (behaviour trees): a node's Children or Child output links to each
+    /// node below it, into its Parent input. An output leads to many nodes; an input comes from one.
+    Behaviour,
 }
 
 impl PinType {
@@ -99,6 +102,7 @@ impl PinType {
             PinType::List(item) => item.list_label(),
             PinType::Map(key, item) => item.map_label(key),
             PinType::Motion => "Motion",
+            PinType::Behaviour => "Behaviour",
         }
     }
 
@@ -106,7 +110,7 @@ impl PinType {
     /// and colours; vectors and colours convert into each other. Whether an `Any` output really
     /// fits is checked when the graph is compiled.
     pub fn connects_to(self, to: PinType) -> bool {
-        use PinType::{Any, Bool, Color, Component, Float, Flow, Int, List, Map, Motion, Object, Text, Vec3};
+        use PinType::{Any, Behaviour, Bool, Color, Component, Float, Flow, Int, List, Map, Motion, Object, Text, Vec3};
         match (self, to) {
             // A list or map goes only where one of the same type is taken.
             (List(a), List(b)) => a == b,
@@ -115,6 +119,9 @@ impl PinType {
             // A motion goes only into a motion input.
             (Motion, Motion) => true,
             (Motion, _) | (_, Motion) => false,
+            // A tree's parts link only to each other.
+            (Behaviour, Behaviour) => true,
+            (Behaviour, _) | (_, Behaviour) => false,
             (Flow, Flow) | (Bool, Bool) | (Object, Object) | (Text, Text) | (Int, Int) | (Component, Component) => true,
             (Flow | Bool | Object | Text | Component, _) | (_, Flow | Bool | Object | Text | Component) => false,
             // A whole number widens to a number (and on to a vector); a number becomes whole only
@@ -1852,6 +1859,7 @@ fn check_value(def: &NodeDef, name: &str, value: &Value) -> Result<(), GraphErro
         PinType::Component => Err(GraphError::Refused(format!("{} · {name} takes a component only from a link", def.label))),
         PinType::List(_) | PinType::Map(..) => Err(GraphError::Refused(format!("{} · {name} takes a list or map only from a link", def.label))),
         PinType::Motion => Err(GraphError::Refused(format!("{} · {name} takes a motion only from a link", def.label))),
+        PinType::Behaviour => Err(GraphError::Refused(format!("{} · {name} takes a tree node only from a link", def.label))),
         PinType::Int => match value.as_i64() {
             Some(n) if i32::try_from(n).is_ok() => Ok(()),
             _ => Err(bad("a whole number from -2147483648 to 2147483647")),

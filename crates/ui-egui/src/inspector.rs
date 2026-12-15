@@ -43,6 +43,12 @@ enum Pending {
     Preview(&'static str, Value),
     /// A command run as given.
     Command(&'static str, Value),
+    /// A command run as given, a step of a drag: the steps of one drag undo together.
+    Drag(&'static str, Value),
+    /// A command of the Spline card, read out on the card once it has run.
+    Spline(crate::spline_tool::CardAsk),
+    /// A Terrain or Scatter card's button: its command, and what to read out when it has run.
+    Brush(crate::terrain_brush::Ask),
 }
 
 /// One script card's data, gathered before drawing.
@@ -67,8 +73,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             // An unsaved scene: its settings, and a word on its file.
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(tl("Untitled scene")).heading());
-                ui.label(egui::RichText::new(tl("Save the scene to see what its file holds here.")).small().color(t.text_muted));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tl("Untitled scene")).heading());
+                    crate::hint::info(ui, tl("Untitled scene"), tl("Save the scene to see what its file holds here."));
+                });
                 ui.add_space(theme::SECTION_GAP);
                 crate::scene_settings::show(editor, ui);
             });
@@ -108,7 +116,32 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let script_menus: Vec<(String, Option<String>)> =
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
+    let player_problems = player_problems(ui, editor, id);
+    // A Bend Along Spline cut short at its vertex limit says so on its card.
+    let bend_note = bayleaf_engine::spline_cmds::bend_note(&editor.session, id);
+    // A mesh drawing a model by its own material may turn that material into a graph to edit.
+    let model_material = editor.session.scene().get::<bayleaf_engine::scene::components::Mesh>(id).cloned().is_some_and(|mesh| {
+        mesh.material.is_empty()
+            && !mesh.model.is_empty()
+            && editor
+                .scene_view
+                .assets
+                .model_node(&script_dir.join(&mesh.model), &mesh.node)
+                .is_ok_and(|model| model.parts.iter().any(|p| p.material.is_some()))
+    });
+    // The morph targets of the mesh's model, each with the file's weight.
+    let model_morphs: Vec<(String, f32)> = editor
+        .session
+        .scene()
+        .get::<bayleaf_engine::scene::components::Mesh>(id)
+        .filter(|mesh| !mesh.model.is_empty())
+        .and_then(|mesh| editor.scene_view.assets.model_node(&script_dir.join(&mesh.model), &mesh.node).ok())
+        .map(|model| model.morphs.iter().zip(&model.morph_weights).map(|(m, w)| (m.name.clone(), *w)).collect())
+        .unwrap_or_default();
+    // Whether Transform's Scale keeps its proportions; the editor remembers it.
+    let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
+    let tree_values = tree_values(editor, id);
     // A Sprite Animation's clips, and its sheet's tiles.
     let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
         let sheet = (!animation.sheet.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &animation.sheet));
@@ -118,15 +151,42 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // A tile map's palette and brush.
     let mut tile_card = editor.session.scene().get::<bayleaf_engine::scene::components::TileMap>(id).cloned().map(|map| {
         let shown = (!map.tile_set.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &map.tile_set));
-        crate::tile_palette::MapCard {
-            id,
-            tile_set: map.tile_set,
-            shown,
-            cells: map.cells.len(),
-            brush: editor.tiles.brush.clone(),
-            said: editor.tiles.said.clone(),
-        }
+        crate::tile_palette::MapCard { id, map, shown, brush: editor.tiles.brush.clone(), said: editor.tiles.said.clone(), ended: false }
     });
+    // A Terrain's and a Scatter's brush, whose keyboard dabs go to the object's middle.
+    let scene = editor.session.scene();
+    let middle = scene.world_matrix(id).map_or([0.0; 3], |world| world.w_axis.truncate().to_array());
+    let mut terrain_card = scene.get::<bayleaf_engine::scene::terrain::Terrain>(id).cloned().map(|terrain| crate::terrain_brush::TerrainCard {
+        id,
+        terrain,
+        brush: editor.terrain_brush.clone(),
+        middle,
+        // The pictures heights can be imported from.
+        pictures: editor.project.image_files().into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".png")).collect(),
+    });
+    let mut scatter_card = scene.get::<bayleaf_engine::scene::terrain::Scatter>(id).cloned().map(|scatter| crate::terrain_brush::ScatterCard {
+        id,
+        scatter,
+        brush: editor.terrain_brush.clone(),
+        middle,
+    });
+    // A Spline's chosen point, shared with the Scene view's Edit Spline tool.
+    let mut spline_card = scene.get::<bayleaf_engine::scene::spline::Spline>(id).filter(|_| crate::spline_tool::module_on(editor)).map(|spline| {
+        let count = spline.points.len();
+        let chosen = editor.spline.chosen(id, count);
+        let point = chosen.or(count.checked_sub(1)).and_then(|i| spline.points.get(i)).copied();
+        crate::spline_tool::SplineCard { id, count, chosen, said: editor.spline.said.clone(), point, ended: false }
+    });
+    // While a keyframe animation records and this object is one of its prefab's parts, each field
+    // it can key offers to add its track.
+    let recorded_part = editor
+        .session
+        .timeline()
+        .filter(|doc| doc.recording && !editor.session.is_playing())
+        .and_then(|_| editor.session.timeline_prefab_objects().into_iter().find(|(_, object, _)| *object == Some(id)).map(|(part, _, _)| part));
+    // The layer the object is on, and the project's named layers to choose from.
+    let layer = bayleaf_engine::scene::components::Layer::of(editor.session.scene(), id);
+    let layers = crate::project_settings::current(editor).layers.named();
     let mut open_material: Option<std::path::PathBuf> = None;
     let mut pending = None;
     let mut gesture_ended = false;
@@ -152,8 +212,16 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
             ui.label(egui::RichText::new(crate::i18n::tf("ID {id}", &[("id", &id.to_hex()[..8])])).small().color(t.text_muted)).on_hover_text(id.to_hex());
             if selected_count > 1 {
-                // Say plainly what applies to all and what only to the object shown.
-                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("{selected_count} objects selected. Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one.", &[("selected_count", &selected_count.to_string())])).small().color(t.text)).wrap());
+                // How many, and (behind an "i") what applies to all and what only to the object shown.
+                ui.horizontal(|ui| {
+                    let count = crate::i18n::tf("{selected_count} objects selected, this one shown", &[("selected_count", &selected_count.to_string())]);
+                    ui.label(egui::RichText::new(count).small().color(t.text));
+                    crate::hint::info(ui, tl("several objects"), tl("Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one."));
+                });
+            }
+            ui.add_space(4.0);
+            if let Some(chosen) = layer_row(ui, t, layer, &layers) {
+                pending = Some(Pending::Command("scene.object.setLayer", json!({ "ids": [id], "layer": chosen })));
             }
             ui.add_space(8.0);
         }
@@ -182,12 +250,24 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     crate::i18n::tf("Own changes, kept when the file changes: {changes}", &[("changes", &(labels.join(", ")).to_string())])
                 };
                 ui.add(egui::Label::new(egui::RichText::new(summary).small().color(t.text_muted)).wrap());
+                // A model file's objects come from the file: it is changed where it was made, so it
+                // offers reading it again instead of Open and Apply.
+                let model = std::path::Path::new(&source)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"));
                 ui.horizontal(|ui| {
-                    if ui.button(tl("Open")).on_hover_text(tl("Edit the prefab on its own; every copy follows when you go back")).clicked() {
-                        pending = Some(Pending::OpenPrefab(source.clone()));
-                    }
-                    if ui.button(tl("Apply")).on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene")).clicked() {
-                        pending = Some(Pending::Prefab("scene.prefab.apply"));
+                    if model {
+                        if ui.button(tl("Update from File")).on_hover_text(tl("Read the model file again, keeping this copy's own changes")).clicked() {
+                            pending = Some(Pending::Command("scene.prefab.update", json!({ "sources": [source.clone()] })));
+                        }
+                    } else {
+                        if ui.button(tl("Open")).on_hover_text(tl("Edit the prefab on its own; every copy follows when you go back")).clicked() {
+                            pending = Some(Pending::OpenPrefab(source.clone()));
+                        }
+                        if ui.button(tl("Apply")).on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene")).clicked() {
+                            pending = Some(Pending::Prefab("scene.prefab.apply"));
+                        }
                     }
                     if ui.button(tl("Revert")).on_hover_text(tl("Throw away this copy's changes and read the prefab file again")).clicked() {
                         pending = Some(Pending::Prefab("scene.prefab.revert"));
@@ -199,7 +279,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             });
         }
 
-        for (name, value) in components.iter().filter(|(n, _)| *n != "name" && *n != Scripts::NAME && *n != "prefab") {
+        for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab") && *n != Scripts::NAME) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
@@ -207,9 +287,20 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let chosen = card(ui, t, ("component card", *name), kind.label, None, menu, |ui| {
                 if let Some(module) = off {
                     let text = crate::i18n::tf(
-                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Project Settings > Modules).",
+                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Window > Modules).",
                         &[("module", crate::i18n::tl(module.name))],
                     );
+                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                }
+                if *name == "playerControl" {
+                    for problem in &player_problems {
+                        ui.add(egui::Label::new(egui::RichText::new(problem).small().color(t.warning)).wrap());
+                    }
+                }
+                if *name == "bendAlongSpline"
+                    && let Some(note) = &bend_note
+                {
+                    let text = crate::i18n::tf("Warning: {message}", &[("message", note)]);
                     ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
                 }
                 let mut edited = value.clone();
@@ -219,20 +310,29 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     .iter()
                     .map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field)).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
                     .collect();
-                // A tile map's cells are painted, not typed: the card counts them instead.
-                let cells = if *name == "tileMap" { edited.as_object_mut().and_then(|o| o.remove("cells")) } else { None };
+                // A mesh's morph weights have rows of their own, one for each of its model's morphs.
+                let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
+                let kept = kept_from_editing(name, &mut edited);
                 // A Sprite Animation's clips, and the one it plays, have rows of their own below.
                 let clips = if *name == "spriteAnimation" {
                     edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip")))
                 } else {
                     None
                 };
-                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field));
+                let mut keyed = None;
+                let link = (kind.name == "transform").then_some(&mut link_scale);
+                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed), link);
+                if let (Some(part), Some(field)) = (recorded_part, keyed) {
+                    pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
+                }
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
-                        if let Some(cells) = &cells {
-                            object.insert("cells".to_owned(), cells.clone());
+                        if let Some((key, kept)) = &kept {
+                            object.insert((*key).to_owned(), kept.clone());
+                        }
+                        if let Some(morphs) = &morphs {
+                            object.insert("morphs".to_owned(), morphs.clone());
                         }
                         if let Some((clips, clip)) = &clips {
                             for (key, kept) in [("clips", clips), ("clip", clip)] {
@@ -257,6 +357,26 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Set { component: kind.name, value });
                     }
                 }
+                if *name == "mesh" && model_material {
+                    let make = ui
+                        .add(egui::Button::new(tl("Material Graph from Model")))
+                        .on_hover_text(tl("Writes the model's own material as a material graph beside the model, with its images, and uses it here"));
+                    if make.clicked() {
+                        pending = Some(Pending::Command("scene.mesh.materialGraph", json!({ "id": id })));
+                    }
+                }
+                if let Some(bake) = bake_button(ui, name, json!({ "id": id })) {
+                    pending = Some(bake);
+                }
+                if *name == "mesh" && !model_morphs.is_empty() {
+                    let (made, ended) = morph_rows(ui, t, &model_morphs, morphs.as_ref());
+                    gesture_ended |= ended;
+                    if let Some(made) = made {
+                        let mut value = value.clone();
+                        value["morphs"] = made;
+                        pending = Some(Pending::Set { component: "mesh", value });
+                    }
+                }
                 if *name == "spriteAnimation"
                     && let Some((animation, sheet)) = &sprite_animation
                 {
@@ -266,17 +386,25 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         pending = Some(Pending::Set { component: "spriteAnimation", value: made });
                     }
                 }
-                if *name == "tileMap"
-                    && let Some(card) = tile_card.as_mut()
-                    && let Some((command, params)) = crate::tile_palette::map_card(ui, card)
+                if let Some(asked) = brush_card(ui, name, (&mut tile_card, &mut terrain_card, &mut scatter_card)) {
+                    pending = Some(asked);
+                }
+                if *name == "spline"
+                    && let Some(card) = spline_card.as_mut()
+                    && let Some(ask) = crate::spline_tool::card(ui, card)
                 {
-                    pending = Some(Pending::Command(command, params));
+                    pending = Some(Pending::Spline(ask));
                 }
                 if *name == "modelAnimation"
                     && let Some(preview) = &preview
                     && let Some(command) = preview_rows(ui, t, preview)
                 {
                     pending = Some(command);
+                }
+                if *name == "behaviourTree"
+                    && let Some(values) = &tree_values
+                {
+                    tree_value_rows(ui, t, values);
                 }
             });
             if chosen.removed {
@@ -339,19 +467,30 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             entries.push(MenuEntry { path, hint: Some(module.clone()), add: Pending::AddScript(module.clone()) });
         }
         let mut chosen = None;
-        egui::containers::menu::MenuButton::from_button(egui::Button::new(tl("Add Component")).min_size(egui::vec2(width, ROW_HEIGHT + 2.0))).ui(ui, |ui| {
-            ui.set_min_width(width.min(260.0));
-            let all: Vec<usize> = (0..entries.len()).collect();
-            menu_tree(ui, &entries, &all, 0, &mut chosen);
-            if script_menus.is_empty() {
-                ui.separator();
-                ui.label(egui::RichText::new(tl("No scripts in the project folder")).color(t.text_muted));
-            }
-        });
-        if let Some(index) = chosen {
-            pending = Some(entries.swap_remove(index).add);
+        let mut search = std::mem::take(&mut editor.add_component);
+        // Clicks inside (in the search field) keep it open; a choice closes it.
+        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let shown = egui::containers::menu::MenuButton::from_button(egui::Button::new(tl("Add Component")).min_size(egui::vec2(width, ROW_HEIGHT + 2.0)))
+            .config(config)
+            .ui(ui, |ui| {
+                ui.set_min_width(width.min(260.0));
+                add_component_menu(ui, t, &entries, &mut search, &mut chosen);
+                if script_menus.is_empty() && search.query.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new(tl("No scripts in the project folder")).color(t.text_muted));
+                }
+            });
+        if shown.1.is_none() {
+            // Closed: it opens again empty, with the field focused.
+            search.query.clear();
+            search.open = false;
         }
-        ui.label(egui::RichText::new(tl("Tip: drag a script from the Project panel onto this panel.")).small().color(t.text_muted));
+        if let Some(index) = chosen {
+            let entry = entries.swap_remove(index);
+            search.remember(entry.key());
+            pending = Some(entry.add);
+        }
+        editor.add_component = search;
     });
 
     // A script dragged from the Project panel and dropped anywhere on the inspector is added.
@@ -376,13 +515,59 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
     }
     editor.sprite_clips = clip_editing;
+    editor.personalization.link_scale = link_scale;
     if let Some(card) = tile_card {
         editor.tiles.brush = card.brush;
         editor.tiles.said = card.said;
+        gesture_ended |= card.ended;
+    }
+    if let Some(card) = spline_card {
+        editor.spline.point = card.chosen.map(|i| (id, i));
+        editor.spline.said = card.said;
+        gesture_ended |= card.ended;
+    }
+    // Both cards share one brush: the one changed this frame is kept.
+    let before = editor.terrain_brush.clone();
+    for brush in [terrain_card.map(|c| c.brush), scatter_card.map(|c| c.brush)].into_iter().flatten() {
+        if brush != before {
+            editor.terrain_brush = brush;
+        }
     }
     apply(editor, id, pending);
     if gesture_ended {
         editor.gesture += 1;
+    }
+}
+
+/// The field of component `name` its card shows instead of the rows that edit values, taken out
+/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them) and a
+/// Scatter's painted ones (placed by its brush). A Terrain's height map is a file field.
+fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
+    let field = match name {
+        "tileMap" => "tileLayers",
+        "scatter" => "painted",
+        _ => return None,
+    };
+    edited.as_object_mut()?.remove(field).map(|value| (field, value))
+}
+
+/// The brush rows of a Tile Map's, a Terrain's or a Scatter's card (`name`); returns a command
+/// to send.
+fn brush_card(
+    ui: &mut egui::Ui,
+    name: &str,
+    (tiles, terrain, scatter): (
+        &mut Option<crate::tile_palette::MapCard>,
+        &mut Option<crate::terrain_brush::TerrainCard>,
+        &mut Option<crate::terrain_brush::ScatterCard>,
+    ),
+) -> Option<Pending> {
+    match name {
+        "tileMap" => crate::tile_palette::map_card(ui, tiles.as_mut()?)
+            .map(|(command, params, drag)| if drag { Pending::Drag(command, params) } else { Pending::Command(command, params) }),
+        "terrain" => crate::terrain_brush::terrain_card(ui, terrain.as_mut()?).map(Pending::Brush),
+        "scatter" => crate::terrain_brush::scatter_card(ui, scatter.as_mut()?).map(Pending::Brush),
+        _ => None,
     }
 }
 
@@ -392,6 +577,162 @@ struct MenuEntry {
     /// Shown on hover: a script's module.
     hint: Option<String>,
     add: Pending,
+}
+
+impl MenuEntry {
+    /// What the recent list knows it by: the component's name or the script's module.
+    fn key(&self) -> String {
+        match &self.add {
+            Pending::Add(name) => (*name).to_owned(),
+            Pending::AddScript(module) => format!("script:{module}"),
+            _ => String::new(),
+        }
+    }
+
+    fn name(&self) -> &str {
+        self.path.last().map_or("", String::as_str)
+    }
+
+    fn folder(&self) -> String {
+        self.path[..self.path.len().saturating_sub(1)].join(" / ")
+    }
+}
+
+/// How many recently added components Add Component lists first.
+const RECENT: usize = 5;
+
+/// Add Component's search: what is typed, and what was added lately (newest first).
+#[derive(Default)]
+pub(crate) struct AddComponentSearch {
+    query: String,
+    /// Whether the menu was open last frame, so the field takes focus as it opens.
+    open: bool,
+    recent: Vec<String>,
+}
+
+impl AddComponentSearch {
+    fn remember(&mut self, key: String) {
+        self.recent.retain(|k| *k != key);
+        self.recent.insert(0, key);
+        self.recent.truncate(RECENT);
+    }
+}
+
+/// The entries whose name or folder holds every word of `query`, best first: a name that starts
+/// with it, then a name that holds it whole, then a name that holds every word, then the rest.
+fn matches(entries: &[MenuEntry], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut found: Vec<(u8, String, usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            let (name, folder) = (entry.name().to_lowercase(), entry.folder().to_lowercase());
+            if !words.iter().all(|w| name.contains(w) || folder.contains(w)) {
+                return None;
+            }
+            let rank = if name.starts_with(&query) {
+                0
+            } else if name.contains(&query) {
+                1
+            } else if words.iter().all(|w| name.contains(w)) {
+                2
+            } else {
+                3
+            };
+            Some((rank, name, i))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, _, i)| i).collect()
+}
+
+/// The menu: a search field on top, focused as it opens. Empty, it lists the recently added
+/// components and then the folders; with words, the components and scripts they find, each with
+/// its folder. Arrows move from the field into the results, Enter adds the first (or the focused
+/// one), Escape clears the field and then closes the menu.
+fn add_component_menu(ui: &mut egui::Ui, t: &theme::Tokens, entries: &[MenuEntry], search: &mut AddComponentSearch, chosen: &mut Option<usize>) {
+    let opening = !search.open;
+    search.open = true;
+    let field_id = ui.make_persistent_id("add component search");
+    // Typing anywhere in the menu goes into the field.
+    if !ui.ctx().memory(|m| m.has_focus(field_id)) {
+        let typed: String = ui.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(text) = e { Some(text.as_str()) } else { None }).collect());
+        if !typed.is_empty() {
+            search.query.push_str(&typed);
+            ui.ctx().memory_mut(|m| m.request_focus(field_id));
+        }
+    }
+    // Escape with words clears them and keeps the menu; with none, it closes.
+    if !search.query.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        search.query.clear();
+        ui.ctx().memory_mut(|m| m.request_focus(field_id));
+    }
+    let field = ui.add_sized(
+        [ui.available_width(), ROW_HEIGHT],
+        egui::TextEdit::singleline(&mut search.query).id(field_id).hint_text(tl("Search components")).align(egui::Align2::LEFT_CENTER),
+    );
+    ui.ctx().accesskit_node_builder(field.id, |n| n.set_label(tl("Search components")));
+    if opening {
+        field.request_focus();
+    }
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let down = field.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+    ui.separator();
+    if search.query.trim().is_empty() {
+        let recent: Vec<usize> = search.recent.iter().filter_map(|key| entries.iter().position(|e| e.key() == *key)).collect();
+        let mut first = None;
+        if !recent.is_empty() {
+            ui.label(egui::RichText::new(tl("Recently added")).small().color(t.text_muted));
+            for &i in &recent {
+                let button = result_button(ui, &entries[i], chosen, i);
+                first.get_or_insert(button);
+            }
+            ui.separator();
+        }
+        if down && let Some(first) = first {
+            first.request_focus();
+        }
+        let all: Vec<usize> = (0..entries.len()).collect();
+        menu_tree(ui, entries, &all, 0, chosen);
+        return;
+    }
+    let found = matches(entries, &search.query);
+    // Screen readers hear how many there are as the list changes.
+    let count = if found.is_empty() { tl("No components match").to_owned() } else { crate::i18n::tn(found.len() as u64, "1 result", "{n} results") };
+    let said = ui.label(egui::RichText::new(count).small().color(t.text_muted));
+    ui.ctx().accesskit_node_builder(said.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    let mut first = None;
+    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        for &i in &found {
+            let button = result_button(ui, &entries[i], chosen, i);
+            first.get_or_insert(button);
+        }
+    });
+    if entered && let Some(&best) = found.first() {
+        *chosen = Some(best);
+        ui.close();
+    }
+    if down && let Some(first) = first {
+        first.request_focus();
+    }
+}
+
+/// A found or recent entry: its name, with its folder beside it. Sets `chosen` when clicked.
+fn result_button(ui: &mut egui::Ui, entry: &MenuEntry, chosen: &mut Option<usize>, index: usize) -> egui::Response {
+    let folder = entry.folder();
+    let mut button = ui.add(egui::Button::new(entry.name()).shortcut_text(&folder));
+    // Read as its name, then where it sits.
+    let said = if folder.is_empty() { entry.name().to_owned() } else { crate::i18n::tf("{name}, in {folder}", &[("name", entry.name()), ("folder", &folder)]) };
+    ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(said));
+    if let Some(hint) = &entry.hint {
+        button = button.on_hover_text(hint);
+    }
+    if button.clicked() {
+        *chosen = Some(index);
+        ui.close();
+    }
+    button
 }
 
 /// The entries `indices` at folder depth `depth`: their folders first, each a submenu, then the
@@ -498,8 +839,28 @@ fn edit_script(editor: &mut Editor, module: &std::path::Path) {
 }
 
 /// A collapsible card with a title, an optional muted subtitle, and a menu (its title right-clicked,
-/// or the … button) with Edit Script on a script's card, Reset and Remove. Returns what
-/// was chosen.
+/// or the … button) with Edit Script on a script's card, Reset and Remove. Its arrow, a double
+/// click on its title or Enter on the focused title folds and unfolds it. Returns what was chosen.
+/// What keeps Player Control on `id` from steering it (none when it has no Player Control), in the
+/// editor's language. Its Input Map is read from the project's files at most once a second, and
+/// again at once when the object's components change.
+fn player_problems(ui: &egui::Ui, editor: &Editor, id: bayleaf_core::StableId) -> Vec<String> {
+    let scene = editor.session.scene();
+    if scene.get::<bayleaf_engine::scene::components::PlayerControl>(id).is_none() {
+        return Vec::new();
+    }
+    let key = egui::Id::unique(("player control problems", id, scene.components(id).map(|c| format!("{c:?}")).unwrap_or_default()));
+    let now = ui.input(|i| i.time);
+    if let Some((when, said)) = ui.ctx().data(|d| d.get_temp::<(f64, Vec<String>)>(key))
+        && now - when < 1.0
+    {
+        return said;
+    }
+    let said: Vec<String> = bayleaf_engine::player::problems(&editor.session, id).iter().map(crate::i18n::said).collect();
+    ui.ctx().data_mut(|d| d.insert_temp(key, (now, said.clone())));
+    said
+}
+
 fn card(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
@@ -518,11 +879,16 @@ fn card(
         let state_id = ui.make_persistent_id(salt);
         // A card with nothing to choose (the prefab link's) has no menu.
         let has_menu = menu.removable || menu.script.is_some() || menu.reset.is_some();
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true)
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+        let open = state.is_open();
+        // Double-clicking the title (or the space beside it), or Enter on it, folds or unfolds the card.
+        let mut fold = false;
+        state
             .show_header(ui, |ui| {
                 // Right-clicking the title, or the free space beside it, opens the card's menu.
-                let label =
-                    ui.add(egui::Label::new(egui::RichText::new(tl(title)).strong()).sense(if has_menu { egui::Sense::click() } else { egui::Sense::hover() }));
+                let label = ui.add(egui::Label::new(egui::RichText::new(tl(title)).strong()).sense(egui::Sense::click()));
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_expanded(open));
+                fold |= label.double_clicked() || (label.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if has_menu {
                     label.context_menu(|ui| card_menu(ui, menu, &mut chosen));
                 }
@@ -540,7 +906,9 @@ fn card(
                     more.on_hover_text(named);
                     // The free space between the title and the buttons opens the menu as well.
                     let rest = ui.available_rect_before_wrap();
-                    ui.interact(rest, state_id.with("header space"), egui::Sense::click()).context_menu(|ui| card_menu(ui, menu, &mut chosen));
+                    let space = ui.interact(rest, state_id.with("header space"), egui::Sense::click());
+                    fold |= space.double_clicked();
+                    space.context_menu(|ui| card_menu(ui, menu, &mut chosen));
                 });
             })
             .body(|ui| {
@@ -548,6 +916,12 @@ fn card(
                 body(ui);
                 ui.add_space(2.0);
             });
+        if fold {
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+            state.toggle(ui);
+            state.store(ui.ctx());
+            ui.ctx().request_repaint();
+        }
     });
     ui.add_space(theme::SECTION_GAP);
     chosen
@@ -723,6 +1097,27 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
         Some(Pending::Command(command, params)) => {
             editor.dispatch(command, &params, None);
         }
+        Some(Pending::Drag(command, params)) => {
+            let key = format!("drag:{id}:{command}:{}", editor.gesture);
+            editor.dispatch(command, &params, Some(&key));
+        }
+        Some(Pending::Spline(ask)) => {
+            let key = ask.drag.then(|| format!("drag:{id}:{}:{}", ask.command, editor.gesture));
+            // Read out once the command has run: what it did, or why it could not.
+            match editor.dispatch(ask.command, &ask.params, key.as_deref()) {
+                Some(result) => {
+                    if let Some(said) = ask.said {
+                        editor.spline.said = said(&result);
+                    }
+                }
+                None => editor.spline.said = editor.status.clone(),
+            }
+        }
+        Some(Pending::Brush(ask)) => {
+            // Read out once the command has run: what it did, or why it could not.
+            let done = editor.dispatch(ask.command, &ask.params, None).is_some();
+            editor.terrain_brush.said = if done { ask.done } else { editor.status.clone() };
+        }
         Some(Pending::Preview(command, mut params)) => {
             if let Some(object) = params.as_object_mut() {
                 object.insert("id".to_owned(), json!(id));
@@ -737,6 +1132,34 @@ fn apply(editor: &mut Editor, id: bayleaf_core::StableId, pending: Option<Pendin
     }
 }
 
+/// A layer's name as the editor shows it: the built-in ones translated, the project's as written,
+/// and a layer without one by its number.
+pub(crate) fn layer_name(layer: u8, layers: &[(u8, String)]) -> String {
+    match layers.iter().find(|(n, _)| *n == layer) {
+        Some((n, name)) if usize::from(*n) < bayleaf_engine::layers::BUILT_IN.len() => tl(name).to_owned(),
+        Some((_, name)) => name.clone(),
+        None => crate::i18n::tf("Layer {n}", &[("n", &layer.to_string())]),
+    }
+}
+
+/// The layer an object is on, chosen from the project's named layers (Project Settings > Layers);
+/// gives the one chosen.
+fn layer_row(ui: &mut egui::Ui, t: &theme::Tokens, layer: u8, layers: &[(u8, String)]) -> Option<u8> {
+    let name_of = |n: u8| layer_name(n, layers);
+    let mut chosen = None;
+    value_editor::row(ui, t, "Layer", |ui, label, width| {
+        let combo = craft_ui::ComboBox::from_id_salt("object layer").width(width).truncate().selected_text(name_of(layer)).show_ui(ui, |ui| {
+            for (n, _) in layers {
+                if ui.selectable_label(*n == layer, name_of(*n)).clicked() && *n != layer {
+                    chosen = Some(*n);
+                }
+            }
+        });
+        combo.response.labelled_by(label).on_hover_text(tl("Which objects this one meets, and which rays and areas find it: Project Settings > Layers"));
+    });
+    chosen
+}
+
 /// Centred title and hint for a panel with nothing to show.
 pub(crate) fn empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
     let t = theme::tokens(ui);
@@ -748,24 +1171,24 @@ pub(crate) fn empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
 }
 
 /// A field that holds a file path, picked from the project's files instead of typed.
-struct FileField {
-    component: &'static str,
-    field: &'static str,
-    label: &'static str,
+pub(crate) struct FileField {
+    pub(crate) component: &'static str,
+    pub(crate) field: &'static str,
+    pub(crate) label: &'static str,
     /// What an empty choice means, e.g. "None (colour above)".
-    none: &'static str,
+    pub(crate) none: &'static str,
     /// Said when the project has no files of the kind.
-    no_files: &'static str,
-    files: Vec<String>,
+    pub(crate) no_files: &'static str,
+    pub(crate) files: Vec<String>,
     /// Why the chosen file does not load, if it does not.
-    problem: Option<String>,
+    pub(crate) problem: Option<String>,
     /// The file opens in the graph editor (materials).
-    editable: bool,
+    pub(crate) editable: bool,
 }
 
 /// One file field: a choice of the project's files, an Edit button for graphs, and a warning
 /// when the chosen file does not load. Returns a new choice ("" for none).
-fn file_row(
+pub(crate) fn file_row(
     ui: &mut egui::Ui,
     t: &theme::Tokens,
     field: &FileField,
@@ -788,30 +1211,13 @@ fn file_row(
                     *open = Some(base.join(current));
                 }
             }
-            let shown = if current.is_empty() { field.none.to_owned() } else { current.to_owned() };
-            let list = craft_ui::ComboBox::from_id_salt((field.component, field.field))
-                .width((ui.available_width() - 1.0).max(16.0))
-                .truncate()
-                .selected_text(egui::RichText::new(shown).color(t.text))
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_empty(), tl(field.none)).clicked() {
-                        chosen = Some(String::new());
-                    }
-                    for file in files {
-                        if ui.selectable_label(current == file, file).clicked() {
-                            chosen = Some(file.clone());
-                        }
-                    }
-                    if files.is_empty() {
-                        ui.label(egui::RichText::new(tl(field.no_files)).color(t.text_muted));
-                    }
-                })
-                .response
-                .labelled_by(label);
-            // A file of the right kind can also be dragged here from the Project panel.
-            if let Some(dropped) = crate::value_editor::file_drop(ui, &list, |path| files.iter().any(|f| f == path)) {
-                chosen = Some(dropped);
-            }
+            // The project's files of the kind, searched in a popup; one dragged from the Project
+            // panel chooses it too.
+            let choice = crate::asset_picker::Choice { current, files, none: Some(field.none), no_files: field.no_files };
+            let width = (ui.available_width() - 1.0).max(16.0);
+            let (list, picked) = crate::asset_picker::pick(ui, (field.component, field.field), &choice, |path| files.iter().any(|f| f == path), width);
+            list.labelled_by(label);
+            chosen = picked;
         });
     });
     if let Some(problem) = &field.problem {
@@ -827,6 +1233,7 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
     let scene = editor.session.scene();
     let mesh = scene.get::<Mesh>(id).cloned();
     let sprite = scene.get::<Sprite>(id).cloned();
+    let decal = scene.get::<bayleaf_engine::scene::components::Decal>(id).cloned();
     let input_map = scene.get::<InputMap>(id).cloned();
     let rules = scene.get::<GameRules>(id).is_some();
     let audio = scene.get::<AudioSource>(id).cloned();
@@ -899,6 +1306,19 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             editable: true,
         });
     }
+    if let Some(tree) = scene.get::<bayleaf_engine::scene::components::BehaviourTree>(id) {
+        let missing = !tree.tree.is_empty() && !base.join(&tree.tree).is_file();
+        fields.push(FileField {
+            component: "behaviourTree",
+            field: "tree",
+            label: "Tree",
+            none: "None",
+            no_files: "No .bbehaviour files in the project folder",
+            files: editor.project.behaviour_tree_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &tree.tree.to_string())])),
+            editable: true,
+        });
+    }
     if let Some(camera) = camera {
         let missing = !camera.post_processing.is_empty() && !base.join(&camera.post_processing).is_file();
         fields.push(FileField {
@@ -922,6 +1342,19 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             no_files: "No sound files (WAV, Ogg Vorbis, MP3…) in the project folder",
             files: editor.project.sound_files(),
             problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &source.clip.to_string())])),
+            editable: false,
+        });
+    }
+    if let Some(terrain) = scene.get::<bayleaf_engine::scene::terrain::Terrain>(id) {
+        let missing = !terrain.heights.is_empty() && !base.join(&terrain.heights).is_file();
+        fields.push(FileField {
+            component: "terrain",
+            field: "heights",
+            label: "Height Map",
+            none: "None (flat; the button below makes one)",
+            no_files: "No height maps (.bterrain) in the project folder",
+            files: editor.project.height_map_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &terrain.heights.to_string())])),
             editable: false,
         });
     }
@@ -963,6 +1396,28 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             editable: false,
         });
     }
+    if let Some(collider) = scene.get::<bayleaf_engine::scene::components::Collider>(id).cloned()
+        && (collider.shape.from_model() || !collider.model.is_empty())
+    {
+        // A Mesh or Convex collider takes its shape from this model, else from the object's Mesh's.
+        let problem = match collider.model_path(mesh.as_ref()) {
+            Some(path) => editor.scene_view.assets.model_node(&base.join(path), collider.model_node(mesh.as_ref())).err(),
+            None if collider.shape.from_model() => {
+                Some(crate::i18n::tl("No model here or on the object's Mesh: physics makes it a box of its size").to_owned())
+            }
+            None => None,
+        };
+        fields.push(FileField {
+            component: "collider",
+            field: "model",
+            label: "Model",
+            none: "None (the object's Mesh model)",
+            no_files: "No models (.glb, .gltf, .obj, .fbx) in the project folder",
+            files: editor.project.model_files(),
+            problem,
+            editable: false,
+        });
+    }
     if let Some(mesh) = mesh {
         let material = (!mesh.material.is_empty()).then(|| editor.scene_view.materials.get(&base.join(&mesh.material)).err()).flatten();
         fields.push(FileField {
@@ -975,13 +1430,22 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             problem: material,
             editable: true,
         });
-        let model = (!mesh.model.is_empty()).then(|| editor.scene_view.assets.model(&base.join(&mesh.model)).err()).flatten();
+        let model = (!mesh.model.is_empty()).then(|| editor.scene_view.assets.model_node(&base.join(&mesh.model), &mesh.node).err()).flatten();
+        // A basic shape's file the project lacks: the engine's own copy is shown instead.
+        let model = match bayleaf_engine::scene::components::Shape::of_model(&mesh.model) {
+            Some(shape) if model.is_some() => Some(if base.join(&mesh.model).exists() {
+                crate::i18n::tf("{file} cannot be read: the engine's own {shape} is shown", &[("file", &mesh.model), ("shape", crate::i18n::tl(shape.label()))])
+            } else {
+                crate::i18n::tf("{file} is not there: the engine's own {shape} is shown", &[("file", &mesh.model), ("shape", crate::i18n::tl(shape.label()))])
+            }),
+            _ => model,
+        };
         fields.push(FileField {
             component: "mesh",
             field: "model",
             label: "Model",
-            none: "None (the shape above)",
-            no_files: "No .glb or .gltf files in the project folder",
+            none: "None (a cube)",
+            no_files: "No models (.glb, .gltf, .obj, .fbx) in the project folder",
             files: editor.project.model_files(),
             problem: model,
             editable: false,
@@ -1038,6 +1502,75 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
             files: editor.project.image_files(),
             problem: image,
             editable: false,
+        });
+        let normal = (!sprite.normal.is_empty()).then(|| editor.scene_view.assets.image(&base.join(&sprite.normal)).err()).flatten();
+        fields.push(FileField {
+            component: "sprite",
+            field: "normal",
+            label: "Normal Map",
+            none: "None (flat)",
+            no_files: "No .png files in the project folder",
+            files: editor.project.image_files(),
+            problem: normal,
+            editable: false,
+        });
+        // A material the 2D path cannot draw is said here, as the sprite is drawn without it.
+        let material =
+            (!sprite.material.is_empty()).then(|| editor.scene_view.materials.get(&base.join(&sprite.material)).and_then(|m| m.in_2d()).err()).flatten();
+        fields.push(FileField {
+            component: "sprite",
+            field: "material",
+            label: "Material",
+            none: "None (colour and image above)",
+            no_files: "No .bmaterial files in the project folder",
+            files: editor.project.material_files(),
+            problem: material,
+            editable: true,
+        });
+    }
+    if let Some(decal) = decal {
+        let image = (!decal.image.is_empty()).then(|| editor.scene_view.assets.image(&base.join(&decal.image)).err()).flatten();
+        fields.push(FileField {
+            component: "decal",
+            field: "image",
+            label: "Image",
+            none: "None (plain colour)",
+            no_files: "No .png files in the project folder",
+            files: editor.project.image_files(),
+            problem: image,
+            editable: false,
+        });
+    }
+    if let Some(bend) = scene.get::<bayleaf_engine::scene::spline::BendAlongSpline>(id).cloned() {
+        let model = (!bend.model.is_empty()).then(|| editor.scene_view.assets.model(&base.join(&bend.model)).err()).flatten();
+        // A basic shape's file the project lacks: the engine's own copy is bent instead.
+        let model = match bayleaf_engine::scene::components::Shape::of_model(&bend.model) {
+            Some(shape) if model.is_some() && !base.join(&bend.model).exists() => Some(crate::i18n::tf(
+                "{file} is not there: the engine's own {shape} is bent",
+                &[("file", &bend.model), ("shape", crate::i18n::tl(shape.label()))],
+            )),
+            _ => model,
+        };
+        fields.push(FileField {
+            component: "bendAlongSpline",
+            field: "model",
+            label: "Model",
+            none: "None (draws nothing)",
+            no_files: "No models (.glb, .gltf, .obj, .fbx) in the project folder",
+            files: editor.project.model_files(),
+            problem: model,
+            editable: false,
+        });
+        let material = (!bend.material.is_empty()).then(|| editor.scene_view.materials.get(&base.join(&bend.material)).err()).flatten();
+        fields.push(FileField {
+            component: "bendAlongSpline",
+            field: "material",
+            label: "Material",
+            none: "None (the model's own, tinted by the colour)",
+            no_files: "No .bmaterial files in the project folder",
+            files: editor.project.material_files(),
+            problem: material,
+            editable: true,
         });
     }
     if let Some(component) = input_map {
@@ -1126,4 +1659,100 @@ fn preview_rows(ui: &mut egui::Ui, t: &theme::Tokens, preview: &Preview) -> Opti
         });
     }
     out
+}
+
+/// The rows of a mesh's morph targets: each with its weight, the file's (shown muted) until a
+/// weight of its own holds it, and a button giving a held one back to the animations and the
+/// file. Returns the mesh's new `morphs` when one changed, and whether a drag ended.
+/// While playing, what the object's behaviour tree holds now: each tree value's name and value as
+/// shown; `None` outside play, and an empty list when its tree does not run.
+fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(String, String)>> {
+    if !editor.session.is_playing() {
+        return None;
+    }
+    editor.session.scene().get::<bayleaf_engine::scene::components::BehaviourTree>(id).filter(|t| !t.tree.is_empty())?;
+    let report = editor.session.behaviour_report(id);
+    let values = report.as_ref().and_then(|r| r["values"].as_object());
+    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value))).collect())
+}
+
+/// The Behaviour Tree card's rows at play: the tree's values now, read only.
+fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, String)]) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Tree Values Now")).strong());
+    if values.is_empty() {
+        let text = tl("This tree holds no values, or it does not run: the console says why.");
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
+        return;
+    }
+    egui::Grid::new("tree values in the inspector").num_columns(2).striped(true).show(ui, |ui| {
+        for (name, value) in values {
+            ui.label(egui::RichText::new(name).color(t.text_muted));
+            ui.label(egui::RichText::new(value).color(t.text));
+            ui.end_row();
+        }
+    });
+}
+
+/// The button on a card whose component bakes something from the scene (light, walkable ground)
+/// or makes objects from what it draws (a spread's copies): the command to run when it is pressed.
+fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pending> {
+    let (label, hover, command) = match component {
+        "bakedLightArea" => {
+            (tl("Bake Light"), tl("Works out the light inside the box from the scene as it stands and writes it to the baked file"), "light.bake")
+        }
+        "navigationArea" => (
+            tl("Bake Navigation"),
+            tl("Works out where agents can walk inside the box from the scene's colliders and writes it to the baked file"),
+            "navigation.bake",
+        ),
+        "spreadAlongSpline" => (
+            tl("Turn Copies into Objects"),
+            tl(
+                "Makes each copy a child object, with a Mesh and a Collider or as a copy of the prefab, so it collides and can run scripts; the Spread Along Spline goes. One undo step",
+            ),
+            "spline.spread.makeObjects",
+        ),
+        _ => return None,
+    };
+    ui.add(egui::Button::new(label)).on_hover_text(hover).clicked().then_some(Pending::Command(command, params))
+}
+
+fn morph_rows(ui: &mut egui::Ui, t: &crate::theme::Tokens, model: &[(String, f32)], held: Option<&Value>) -> (Option<Value>, bool) {
+    let mut held: serde_json::Map<String, Value> = held.and_then(Value::as_object).cloned().unwrap_or_default();
+    let (mut changed, mut ended) = (false, false);
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Morph Targets")).strong());
+    for (name, from_file) in model {
+        ui.push_id(("morph", name.as_str()), |ui| {
+            ui.horizontal(|ui| {
+                let own = held.get(name).and_then(Value::as_f64).map(|w| w as f32);
+                let mut weight = own.unwrap_or(*from_file);
+                let label = ui.add_sized(
+                    [110.0, 20.0],
+                    egui::Label::new(egui::RichText::new(name.as_str()).color(if own.is_some() { t.text } else { t.text_muted })).truncate(),
+                );
+                let slider = ui.add(egui::Slider::new(&mut weight, 0.0..=1.0).clamping(egui::SliderClamping::Never).max_decimals(3));
+                let hint = if own.is_some() {
+                    crate::i18n::tf("{name}: held here, over the animations and the file", &[("name", name)])
+                } else {
+                    crate::i18n::tf("{name}: as the animations and the file set it; drag to hold it here", &[("name", name)])
+                };
+                let slider = slider.labelled_by(label.id).on_hover_text(hint);
+                if slider.changed() && weight.is_finite() {
+                    held.insert(name.clone(), Value::from(f64::from(weight.clamp(-100.0, 100.0))));
+                    changed = true;
+                }
+                ended |= slider.drag_stopped() || slider.lost_focus();
+                if own.is_some()
+                    && ui.button(tl("Release")).on_hover_text(crate::i18n::tf("Give {name} back to the animations and the file", &[("name", name)])).clicked()
+                {
+                    held.remove(name);
+                    changed = true;
+                    ended = true;
+                }
+            });
+        });
+    }
+    (changed.then_some(Value::Object(held)), ended)
 }

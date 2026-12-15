@@ -38,6 +38,26 @@
           "path": "scripts"
         },
         {
+          "kind": "Folder",
+          "path": "shapes"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Cube.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Plane.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Quad.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Sphere.glb"
+        },
+        {
           "kind": "Visual Script",
           "path": "scripts/spin.bscript"
         },
@@ -245,9 +265,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -281,9 +301,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "scripts": [
@@ -316,7 +336,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 35
+        "version": 60
       }
     },
     {
@@ -356,6 +376,26 @@
         {
           "kind": "Folder",
           "path": "scripts"
+        },
+        {
+          "kind": "Folder",
+          "path": "shapes"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Cube.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Plane.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Quad.glb"
+        },
+        {
+          "kind": "Model",
+          "path": "shapes/Sphere.glb"
         },
         {
           "kind": "Visual Script",

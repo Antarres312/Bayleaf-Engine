@@ -24,6 +24,9 @@ fn hostile_params_are_refused_for_every_command() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     let real = create(&registry, &mut session, json!({"name": "Target"}));
+    // A spline, so the spline commands reach their checks of points, handles and numbers.
+    let curve = json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [1, 0, 0]}, {"position": [5, 0, 0], "in": [-1, 0, 0], "out": [0, 0, 0]}]});
+    let road = create(&registry, &mut session, json!({"name": "Road", "components": {"spline": curve}}));
     let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).collect();
     for id in &ids {
         for bad in [json!(1), json!("x"), json!([1, 2]), json!(true)] {
@@ -42,6 +45,49 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"unexpected": true}),
         json!({"id": real, "from": [i32::MIN, i32::MIN], "to": [i32::MAX, i32::MAX], "tile": 0}),
         json!({"id": real, "cells": [[i32::MAX, 0]], "tile": 4_000_000_000_u32}),
+        json!({"id": real, "from": [1e300, -1e300, 0], "to": [0, 0], "point": "here"}),
+        json!({"ids": [real], "layer": 4_000_000_000_u32}),
+        json!({"ids": [real], "layer": "No Such Layer"}),
+        json!({"skyColor": "blue", "ambient": 1e9}),
+        json!({"sunRotation": [f64::MAX, 0, 0], "nowhere": 1}),
+        json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
+        json!({"path": "../../outside.btileset", "name": "G", "kind": "sidesAndCorners", "first": u32::MAX, "tiles": [[255, u32::MAX]]}),
+        json!({"path": "../../outside.btileset", "tile": u32::MAX, "frames": [{"tile": 0, "seconds": f64::NAN}, {"tile": 1, "seconds": -1}]}),
+        json!({"id": real, "group": "../../etc", "cells": [[i32::MIN, i32::MAX]], "tileLayer": usize::MAX}),
+        json!({"id": real, "tileLayer": 4_000_000_000_u32, "to": -1, "name": "\u{0}", "visible": "yes", "color": [2, 2, 2, 2], "collides": 1}),
+        json!({"id": real, "name": "x".repeat(10_000), "index": usize::MAX}),
+        json!({"id": real, "at": [f64::MAX, f64::NAN, 0], "cell": [i32::MAX, i32::MIN]}),
+        json!({"from": "../../etc", "rate": -1, "pivot": [1e30, 0], "pixelsPerUnit": 0, "viewWidth": f64::NAN}),
+        json!({"id": real, "name": 5, "value": {"x": 1}, "succeeded": "yes"}),
+        json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
+        json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
+        json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
+        json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
+        json!({"id": real, "tool": "raise", "points": [[f64::MAX, 0], [1, 2, 3, 4]], "radius": f64::NAN, "strength": 1e30}),
+        json!({"id": real, "tool": "flatten", "points": [[0, 0]], "radius": 1e9, "strength": -1, "falloff": 2, "height": "high"}),
+        json!({"id": real, "layer": -1, "points": [], "radius": 0, "count": 1_000_000_000_u64, "erase": "yes"}),
+        json!({"id": real, "layer": "No Such Layer", "points": [[0, 0, 0]], "radius": 1, "strength": 0.5}),
+        json!({"resolution": u32::MAX, "size": [-1, 0], "height": f64::NAN, "path": "../../outside.bterrain"}),
+        json!({"id": real, "path": "../../outside.png"}),
+        json!({"id": real, "path": "C:/Windows/heights.png"}),
+        json!({"id": real, "tool": "cutHole", "points": [[f64::MAX, f64::MIN]], "radius": -1, "strength": 2}),
+        json!({"id": real, "layer": 0, "points": [[0, 0, 0]], "radius": 1e9, "count": 1000, "onto": "everything"}),
+        json!({"id": real, "layer": 0, "points": [[f64::MAX, 0, f64::MIN]], "radius": 1, "onto": "surfaces"}),
+        json!({"id": road, "index": usize::MAX, "position": [f64::MAX, f64::MIN, 0], "world": true}),
+        json!({"id": road, "index": 0, "position": [1e300, 0, 0]}),
+        json!({"id": road, "after": 1, "position": [9e6, 0, 0]}),
+        json!({"id": road, "index": 1, "handle": "sideways", "offset": [0, 0, 1]}),
+        json!({"id": road, "index": 1, "handle": "out", "offset": [1e300, 0, 0], "end": [0, 0, 0]}),
+        json!({"id": road, "index": 0, "handle": "in", "end": [f64::MAX, 0, 0]}),
+        json!({"id": road, "distance": f64::MAX, "fraction": f64::NAN, "point": [f64::MAX, 0, 0], "closed": "yes"}),
+        json!({"id": road, "fraction": 1e308}),
+        json!({"id": road, "point": [1e308, -1e308, 1e308]}),
+        json!({"id": road, "index": 0, "mode": "sideways", "roll": f64::MAX}),
+        json!({"id": road, "index": 1, "roll": 1e9}),
+        json!({"id": road, "index": usize::MAX, "mode": "corner"}),
+        json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
+        json!({"id": road, "indices": "all", "offset": 1e300}),
+        json!({"id": road, "collider": "sideways"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -142,15 +188,15 @@ fn create_with_components_is_one_undo_step_and_fails_atomically() {
     let id = create(
         &registry,
         &mut session,
-        json!({"name": "Ball", "components": {"mesh": {"shape": "sphere", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5}, "tags": null}}),
+        json!({"name": "Ball", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.5}, "tags": null}}),
     );
     let id = bayleaf_core::StableId::parse_hex(&id).unwrap();
-    assert_eq!(session.scene().component(id, "mesh").unwrap()["shape"], "sphere");
+    assert_eq!(session.scene().component(id, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     assert!(session.scene().component(id, "tags").is_ok());
     registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
     assert_eq!(session.scene().object_count(), 0);
     // An invalid component value refuses the whole creation.
-    assert!(registry.execute(&mut session, "scene.object.create", &json!({"components": {"mesh": {"shape": "teapot"}}})).is_err());
+    assert!(registry.execute(&mut session, "scene.object.create", &json!({"components": {"mesh": {"model": "teapot.png"}}})).is_err());
     assert_eq!(session.scene().object_count(), 0);
 }
 
@@ -177,7 +223,14 @@ fn render_refuses_bad_sizes_and_non_camera_objects_before_writing() {
     let mut session = Session::default();
     let id = create(&registry, &mut session, json!({}));
     let path = std::env::temp_dir().join(format!("bayleaf-render-refused-{}.png", std::process::id()));
-    for params in [json!({"path": path, "width": 0}), json!({"path": path, "height": 100_000}), json!({"path": path, "camera": id})] {
+    for params in [
+        json!({"path": path, "width": 0}),
+        json!({"path": path, "height": 100_000}),
+        json!({"path": path, "camera": id}),
+        json!({"path": path, "time": -1}),
+        json!({"path": path, "time": 1e9}),
+        json!({"path": path, "time": "noon"}),
+    ] {
         assert!(registry.execute(&mut session, "scene.render", &params).is_err(), "accepted {params}");
     }
     assert!(!path.exists());
@@ -355,7 +408,7 @@ fn scripts_are_added_edited_and_removed_one_by_one() {
 fn reset_puts_a_component_or_one_script_back_to_its_defaults_in_one_undo_step() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
-    let mesh = json!({"shape": "sphere", "color": [0.1, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1});
+    let mesh = json!({"model": "shapes/Sphere.glb", "color": [0.1, 0.2, 0.3, 1], "metallic": 1, "roughness": 0.1});
     let id = create(&registry, &mut session, json!({"components": {"mesh": mesh}}));
     let sid = bayleaf_core::StableId::parse_hex(&id).unwrap();
     let mut fresh = bayleaf_scene::Scene::new();
@@ -533,6 +586,37 @@ fn duplicate_copy_and_paste_make_new_objects_as_one_undo_step_each() {
 }
 
 #[test]
+fn each_new_project_s_objects_get_their_own_ids_and_are_found_by_name() {
+    let registry = CommandRegistry::with_builtins();
+    let base = std::env::temp_dir().join(format!("bayleaf-fresh-ids-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let ids_of = |name: &str, sample: bool| {
+        let mut session = Session::default();
+        registry.execute(&mut session, "project.new", &json!({"path": base.join(name), "sample": sample})).unwrap();
+        let ids: Vec<String> = session.scene().world_matrices().into_iter().map(|(id, _)| id.to_hex()).collect();
+        (session, ids)
+    };
+    let (mut session, first) = ids_of("one", false);
+    let (_, second) = ids_of("two", false);
+    assert!(first.len() > 2 && !first.iter().any(|id| second.contains(id)), "two projects share no id: {first:?} {second:?}");
+    let short: std::collections::HashSet<&str> = first.iter().map(|id| &id[..8]).collect();
+    assert_eq!(short.len(), first.len(), "the Inspector's short IDs differ: {first:?}");
+    let (_, sample_one) = ids_of("three", true);
+    let (_, sample_two) = ids_of("four", true);
+    assert!(!sample_one.iter().any(|id| sample_two.contains(id)), "nor do two samples");
+
+    let cube = registry.execute(&mut session, "scene.object.find", &json!({"name": "Cube"})).unwrap();
+    assert_eq!(session.scene().name(bayleaf_core::StableId::parse_hex(cube["id"].as_str().unwrap()).unwrap()), Some("Cube"));
+    let child = create(&registry, &mut session, json!({"name": "Cube", "parent": cube["id"]}));
+    let both = registry.execute(&mut session, "scene.object.find", &json!({"name": "Cube"})).unwrap();
+    assert_eq!(both["ids"], json!([cube["id"], child]), "every one, in hierarchy order");
+    let under = registry.execute(&mut session, "scene.object.find", &json!({"name": "Cube", "parent": cube["id"]})).unwrap();
+    assert_eq!(under["id"], json!(child), "only under the parent given");
+    assert!(registry.execute(&mut session, "scene.object.find", &json!({"name": "Nobody"})).unwrap_err().to_string().contains("Nobody"));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
 fn a_new_project_has_a_working_starting_scene_and_paths_start_at_its_folder() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -587,7 +671,7 @@ fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
     let crate_id = create(
         &registry,
         &mut session,
-        json!({"name": "Crate", "components": {"mesh": {"shape": "cube", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
+        json!({"name": "Crate", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
     );
     create(&registry, &mut session, json!({"name": "Lid", "parent": crate_id}));
     let made = registry.execute(&mut session, "scene.prefab.create", &json!({"id": crate_id, "path": "prefabs/crate.bprefab"})).unwrap();
@@ -610,14 +694,14 @@ fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
         .execute(
             &mut session,
             "scene.component.set",
-            &json!({"id": crate_id, "component": "mesh", "value": {"shape": "sphere", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}),
+            &json!({"id": crate_id, "component": "mesh", "value": {"model": "shapes/Sphere.glb", "color": [0.5, 0.3, 0.1, 1], "metallic": 0, "roughness": 0.5}}),
         )
         .unwrap();
     create(&registry, &mut session, json!({"name": "Handle", "parent": crate_id}));
     let steps = session.history().len();
     assert_eq!(registry.execute(&mut session, "scene.prefab.apply", &json!({"id": crate_id})).unwrap()["updated"], 1);
     assert_eq!(session.history().len(), steps + 1, "one undo step");
-    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["shape"], "sphere");
+    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     assert_eq!(session.scene().children(Some(second_id)).len(), 2);
     assert_eq!(session.scene().component(second_id, "transform").unwrap()["position"][0], 5.0, "a copy keeps its own transform");
     assert!(session.scene().component(second_id, "prefab").is_ok(), "and its link");
@@ -627,11 +711,11 @@ fn prefabs_are_placed_applied_to_every_copy_and_reverted() {
         .execute(
             &mut session,
             "scene.component.set",
-            &json!({"id": second, "component": "mesh", "value": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}),
+            &json!({"id": second, "component": "mesh", "value": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}),
         )
         .unwrap();
     registry.execute(&mut session, "scene.prefab.revert", &json!({"id": second})).unwrap();
-    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["shape"], "sphere");
+    assert_eq!(session.scene().component(second_id, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     let plain = create(&registry, &mut session, json!({}));
     assert!(registry.execute(&mut session, "scene.prefab.apply", &json!({"id": plain})).is_err(), "not a placed prefab");
     std::fs::remove_dir_all(&dir).ok();
@@ -685,6 +769,78 @@ fn scripts_spawn_prefabs_and_destroy_objects_in_play_mode_and_stop_undoes_it() {
     assert!(session.console().iter().all(|l| l.level != crate::Level::Error), "{:?}", session.console());
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     assert_eq!(session.scene().to_doc(), edited, "stop restores the scene");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_wheel_turned_reaches_scripts_in_the_next_step_only() {
+    // Adds what the wheel turned each step to the game value "wheel".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "wheel" (func $wheel (result f32)))
+            (import "bayleaf" "state_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "wheel")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (drop (call $get (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 5) (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 5)
+                (f64.add (f64.load (i32.const 200)) (f64.promote_f32 (call $wheel)))))))"#,
+    )
+    .unwrap();
+    let (registry, mut session, _, dir) = scripted_scene("wheel", &module);
+    let turned = |session: &Session| session.game_state().and_then(|s| s.game.get("wheel").copied()).unwrap_or(0.0);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(turned(&session), 0.0);
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pointer": [0, 0], "wheel": 2})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(turned(&session), 2.0, "the step after the turn reads it");
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(turned(&session), 2.0, "the next step reads none: the turn is used up");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn scripts_read_the_gravity_physics_uses_and_none_without_physics() {
+    // Keeps the Y of the gravity it reads in the game value "down".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "gravity" (func $gravity (param i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "down")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (drop (call $gravity (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 4) (f64.promote_f32 (f32.load (i32.const 204)))))))"#,
+    )
+    .unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-gravity-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    std::fs::write(dir.join("down.wasm"), module).unwrap();
+    create(&registry, &mut session, json!({"name": "Reader", "components": {"scripts": [{"module": "down.wasm"}]}}));
+    let read = |registry: &CommandRegistry, session: &mut Session, enabled: bool| {
+        let set = json!({"settings": {"physics": {"enabled": enabled, "gravity": [0, -3.7, 0]}}});
+        registry.execute(session, "project.settings.set", &set).unwrap();
+        registry.execute(session, "play.start", &Value::Null).unwrap();
+        registry.execute(session, "play.step", &Value::Null).unwrap();
+        let down = session.game_state().and_then(|s| s.game.get("down").copied()).unwrap_or(f64::NAN);
+        registry.execute(session, "play.stop", &Value::Null).unwrap();
+        down
+    };
+    let with_physics = read(&registry, &mut session, true);
+    if cfg!(feature = "physics") {
+        assert!((with_physics + 3.7).abs() < 1e-5, "the project's gravity: {with_physics}");
+    } else {
+        assert_eq!(with_physics, 0.0, "no physics in this build, no gravity");
+    }
+    assert_eq!(read(&registry, &mut session, false), 0.0, "physics turned off, no gravity");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -808,7 +964,7 @@ fn prefab_copies_keep_their_own_changes_nest_and_update_when_the_scene_opens() {
     std::fs::create_dir_all(&dir).unwrap();
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
     let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
-    let mesh = |color: [f32; 3]| json!({"shape": "sphere", "color": [color[0], color[1], color[2], 1], "metallic": 0, "roughness": 0.5});
+    let mesh = |color: [f32; 3]| json!({"model": "shapes/Sphere.glb", "color": [color[0], color[1], color[2], 1], "metallic": 0, "roughness": 0.5});
     let color = |session: &Session, id: bayleaf_core::StableId| session.scene().component(id, "mesh").unwrap()["color"][0].as_f64().unwrap();
     let bulb_of = |session: &Session, lamp: &str| session.scene().children(Some(bayleaf_core::StableId::parse_hex(lamp).unwrap()))[0];
 
@@ -870,7 +1026,7 @@ fn reset_on_a_prefab_copy_returns_to_the_prefab_and_drops_the_override() {
     std::fs::create_dir_all(&dir).unwrap();
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
     let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
-    let mesh = |red: f32| json!({"shape": "sphere", "color": [red, 0, 0, 1], "metallic": 0, "roughness": 0.5});
+    let mesh = |red: f32| json!({"model": "shapes/Sphere.glb", "color": [red, 0, 0, 1], "metallic": 0, "roughness": 0.5});
     let lamp = create(&registry, &mut session, json!({"name": "Lamp"}));
     create(&registry, &mut session, json!({"name": "Bulb", "parent": lamp, "components": {"mesh": mesh(0.9)}}));
     run(&mut session, "scene.prefab.create", json!({"id": lamp, "path": "lamp.bprefab"}));
@@ -1053,7 +1209,8 @@ fn a_2d_project_plays_2d_physics_without_the_3d_module() {
     registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
     assert!(crate::modules::is_on(&session, "physics2d") && !crate::modules::is_on(&session, "physics"));
     assert!(crate::modules::node_off(&session, "addImpulse").is_none(), "a node both modules add stays while one is on");
-    assert!(crate::modules::node_off(&session, "walk").is_some(), "a 3D character's node leaves");
+    assert!(crate::modules::node_off(&session, "walk").is_none(), "walking stays: a Character 2D walks too");
+    assert!(crate::modules::component_off(&session, "characterBody").is_some(), "but the 3D Character leaves");
 
     let crate_box = create(&registry, &mut session, json!({"name": "Crate"}));
     let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": crate_box, "component": component}));
@@ -1078,12 +1235,92 @@ fn a_2d_project_plays_2d_physics_without_the_3d_module() {
         params["direction"] = json!([0, -1, 0]);
         assert!(matches!(cast(&mut session, params), Err(CommandError::BadParams(_))), "{bad} is refused");
     }
+    // Every hit at once, nearest first, and what an area holds.
+    let all = registry.execute(&mut session, "physics.raycast", &json!({"origin": [3, 10, 0], "direction": [0, -1, 0], "all": true})).unwrap();
+    let names: Vec<&str> = all["hits"].as_array().unwrap().iter().filter_map(|h| h["name"].as_str()).collect();
+    assert_eq!(names, ["Crate", "Ground"], "{all}");
+    let swept = cast(&mut session, json!({"shape": "ball", "radius": 0.2, "origin": [3, 10, 0], "direction": [0, -1, 0], "all": true})).unwrap();
+    assert_eq!(swept["hits"].as_array().map(Vec::len), Some(2), "{swept}");
+    let overlap = |session: &mut Session, params: Value| registry.execute(session, "physics.overlap", &params);
+    let held = overlap(&mut session, json!({"shape": "ball", "radius": 1, "origin": [3, 5, -20]})).unwrap();
+    assert_eq!(held["objects"], json!([{"object": crate_box, "name": "Crate"}]), "{held}");
+    let empty = overlap(&mut session, json!({"shape": "box", "size": [1, 1, 1], "origin": [30, 5, 0]})).unwrap();
+    assert_eq!(empty["objects"], json!([]));
+    for bad in [
+        json!({"shape": "box", "origin": [0, 0, 0]}),
+        json!({"shape": "ball", "radius": 1, "origin": [0, f64::MAX, 0], "rotation": [0, 0, 0], "direction": [1, 0, 0]}),
+    ] {
+        assert!(matches!(overlap(&mut session, bad.clone()), Err(CommandError::BadParams(_))), "{bad} is refused");
+    }
 
     registry.execute(&mut session, "play.start", &Value::Null).unwrap();
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();
     let place = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     assert!((place[1] + 2.0).abs() < 0.05 && place[2] == 4.0, "the crate rests on the ground at its own depth: {place:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Layers: objects go on a layer by name or number, layers the project keeps apart pass through
+/// each other in play, and an agent's rays look only on the layers they are given.
+#[cfg(feature = "physics2d")]
+#[test]
+fn objects_on_layers_kept_apart_pass_through_and_rays_look_on_their_layers() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-layers-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let mut settings = registry.execute(&mut session, "project.settings", &Value::Null).unwrap()["settings"].clone();
+    for bad in
+        [json!({"names": {"1": "Heroes"}}), json!({"names": {"3": "Ghosts", "4": "ghosts"}}), json!({"names": {"3": " Ghosts"}}), json!({"apart": [[0, 32]]})]
+    {
+        settings["layers"] = bad.clone();
+        assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).is_err(), "{bad} is refused");
+    }
+    settings["layers"] = json!({"names": {"3": "Ghosts"}, "apart": [[0, 3]]});
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+
+    let ghost = create(&registry, &mut session, json!({"name": "Ghost"}));
+    for component in ["rigidBody2d", "collider2d"] {
+        registry.execute(&mut session, "scene.component.add", &json!({"id": ghost, "component": component})).unwrap();
+    }
+    let id = bayleaf_core::StableId::parse_hex(&ghost).unwrap();
+    session.scene.set(id, bayleaf_scene::components::Transform { position: [3.0, 5.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    let set_layer = |session: &mut Session, layer: Value| registry.execute(session, "scene.object.setLayer", &json!({"ids": [ghost], "layer": layer}));
+    for bad in [json!("Nowhere"), json!(32), json!(-1)] {
+        let before = session.scene().to_doc();
+        assert!(matches!(set_layer(&mut session, bad.clone()), Err(CommandError::BadParams(_))), "{bad} is refused");
+        assert_eq!(session.scene().to_doc(), before);
+    }
+    assert_eq!(set_layer(&mut session, json!("ghosts")).unwrap()["layer"], 3, "names are found whatever their letter case");
+    assert_eq!(bayleaf_scene::components::Layer::of(session.scene(), id), 3);
+
+    // From above, the ray meets the ghost first unless it looks only on Default.
+    let ray = |session: &mut Session, layers: Option<Value>| {
+        let mut params = json!({"origin": [3, 10, 0], "direction": [0, -1, 0]});
+        if let Some(layers) = layers {
+            params["layers"] = layers;
+        }
+        registry.execute(session, "physics.raycast", &params)
+    };
+    assert_eq!(ray(&mut session, None).unwrap()["name"], "Ghost");
+    assert_eq!(ray(&mut session, Some(json!(["Default"]))).unwrap()["name"], "Ground");
+    assert_eq!(ray(&mut session, Some(json!([3]))).unwrap()["name"], "Ghost");
+    assert!(matches!(ray(&mut session, Some(json!(["Nowhere"]))), Err(CommandError::BadParams(_))));
+    let held = registry.execute(&mut session, "physics.overlap", &json!({"shape": "ball", "radius": 1, "origin": [3, 5, 0], "layers": ["Default"]})).unwrap();
+    assert_eq!(held["objects"], json!([]), "the area looks past the ghost: {held}");
+
+    // In play the ghost falls through the ground, which is on Default.
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 60})).unwrap();
+    let place = session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(place[1] < -4.0, "the ghost passes through the ground: {place:?}");
+
+    // Back on Default it needs no layer component.
+    set_layer(&mut session, json!(0)).unwrap();
+    assert!(session.scene().component(id, "layer").is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1136,6 +1373,125 @@ fn a_scripted_character_walks_and_rays_find_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "physics")]
+#[test]
+fn a_script_throws_a_character_and_reads_what_it_carries() {
+    // On its first update the script throws its character up and pushes it twice along X; every
+    // update it keeps what the character carries in the game values "x" and "y".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $self (result i32)))
+            (import "bayleaf" "character_velocity" (func $carried (param i32 i32) (result i32)))
+            (import "bayleaf" "character_set_velocity" (func $throw (param i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "character_push" (func $push (param i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "xy")
+            (global $thrown (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $thrown))
+                (then
+                  (global.set $thrown (i32.const 1))
+                  (drop (call $throw (call $self) (f32.const 0) (f32.const 6) (f32.const 0)))
+                  (drop (call $push (call $self) (f32.const 1) (f32.const 0) (f32.const 0)))
+                  (drop (call $push (call $self) (f32.const 1) (f32.const 0) (f32.const 0)))))
+              (drop (call $carried (call $self) (i32.const 200)))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 1) (f64.promote_f32 (f32.load (i32.const 200)))))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 101) (i32.const 1) (f64.promote_f32 (f32.load (i32.const 204)))))))"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-throw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("throw.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("throw.bscene")})).unwrap();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [40, 1, 40]}}}),
+    );
+    let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+    let id = create(
+        &registry,
+        &mut session,
+        json!({"name": "Hero", "components": {"characterBody": character, "transform": {"position": [0, 0.95, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}, "scripts": [{"module": "throw.wasm"}]}}),
+    );
+    let hero = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let height = |session: &Session| session.scene().get::<bayleaf_scene::components::Transform>(hero).unwrap().position[1];
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let standing = height(&session);
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 6})).unwrap();
+    let carried = |session: &Session, name: &str| session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(f64::NAN);
+    assert!(height(&session) > standing + 0.5, "thrown up without a jump: {} from {standing}", height(&session));
+    let (x, y) = (carried(&session, "x"), carried(&session, "y"));
+    assert!((x - 2.0).abs() < 1e-4, "two pushes add up: x = {x}");
+    assert!(y > 0.0 && y < 6.0, "gravity takes from the throw as it rises: y = {y}");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 40})).unwrap();
+    assert!(carried(&session, "y").abs() < 1e-4, "landed, it carries no fall: {}", carried(&session, "y"));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A Mesh Collider takes its shape from a model file: rays reach into the model's dent, outside play
+/// and while playing, and a collider whose model is missing is a box that the console names.
+#[cfg(feature = "physics")]
+#[test]
+fn a_mesh_collider_takes_its_shape_from_a_model_file() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-collider-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    // A unit cube with the top face's middle pulled down to the cube's middle: a dent from above.
+    let obj = "v -0.5 -0.5 -0.5
+v 0.5 -0.5 -0.5
+v 0.5 -0.5 0.5
+v -0.5 -0.5 0.5
+v -0.5 0.5 -0.5
+v 0.5 0.5 -0.5
+v 0.5 0.5 0.5
+v -0.5 0.5 0.5
+v 0 0 0
+        f 1 2 3
+f 1 3 4
+f 1 5 6
+f 1 6 2
+f 2 6 7
+f 2 7 3
+f 3 7 8
+f 3 8 4
+f 4 8 5
+f 4 5 1
+f 5 9 6
+f 6 9 7
+f 7 9 8
+f 8 9 5
+";
+    std::fs::write(dir.join("dent.obj"), obj).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("dent.bscene")})).unwrap();
+    let collider = |shape: &str, model: &str| json!({"shape": shape, "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false, "model": model});
+    let rock = create(&registry, &mut session, json!({"name": "Rock", "components": {"collider": collider("mesh", "dent.obj")}}));
+    let down = |session: &mut Session| registry.execute(session, "physics.raycast", &json!({"origin": [0, 5, 0], "direction": [0, -1, 0]})).unwrap();
+    let dent = down(&mut session);
+    assert_eq!(dent["name"], "Rock");
+    assert!((dent["distance"].as_f64().unwrap() - 5.0).abs() < 1e-3, "the ray reaches the dent's bottom at the middle: {dent}");
+
+    registry.execute(&mut session, "scene.component.set", &json!({"id": rock, "component": "collider", "value": collider("convex", "dent.obj")})).unwrap();
+    let over = down(&mut session);
+    assert!((over["distance"].as_f64().unwrap() - 4.5).abs() < 1e-3, "the convex shape covers the dent: {over}");
+
+    registry.execute(&mut session, "scene.component.set", &json!({"id": rock, "component": "collider", "value": collider("mesh", "gone.obj")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert!(session.console().iter().any(|l| l.text.contains("gone.obj")), "the console names the missing model: {:?}", session.console());
+    let boxed = down(&mut session);
+    assert!((boxed["distance"].as_f64().unwrap() - 4.5).abs() < 1e-3, "without its model the collider is a box of its size: {boxed}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Player Control: W walks the hero the way the camera looks, Space jumps, and the camera follows.
 #[cfg(all(feature = "physics", feature = "gameplay"))]
 #[test]
@@ -1183,8 +1539,119 @@ fn player_control_walks_where_the_camera_looks_and_the_camera_follows() {
     registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
     registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 3})).unwrap();
     assert!(position(&session)[1] > walked[1] + 0.3, "Space jumps");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 30})).unwrap();
+
+    // D walks to the right, and the camera keeps its heading instead of swinging round the hero.
+    let eye_at = |s: &Session| s.scene().get::<bayleaf_scene::components::Transform>(camera).unwrap().position;
+    let behind = |s: &Session| {
+        let (eye, at) = (eye_at(s), position(s));
+        let (x, z) = (eye[0] - at[0], eye[2] - at[2]);
+        let length = x.hypot(z);
+        [x / length, z / length]
+    };
+    let before = (position(&session), behind(&session));
+    registry.execute(&mut session, "play.input", &json!({"keys": ["D"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 30})).unwrap();
+    let (after, back) = (position(&session), behind(&session));
+    assert!(after[0] > before.0[0] + 4.0 && (after[2] - before.0[2]).abs() < 0.5, "D walks along +X: {after:?} from {:?}", before.0);
+    assert!(back[0] * before.1[0] + back[1] * before.1[1] > 0.999, "the camera is still behind the same way: {back:?} {:?}", before.1);
+
+    // Moving the pointer to the right over the game view turns the camera round the hero.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pointer": [0, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 1})).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pointer": [0.5, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 1})).unwrap();
+    let turned = behind(&session);
+    assert!(turned[0] * back[0] + turned[1] * back[1] < 0.95, "the heading turned: {turned:?} from {back:?}");
+    assert!(turned[0] < back[0] - 0.1, "to the right, so the camera swings toward -X behind the hero: {turned:?} from {back:?}");
+    // And W walks the new way the camera looks.
+    let from = position(&session);
+    registry.execute(&mut session, "play.input", &json!({"keys": ["W"], "pointer": [0.5, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    let to = position(&session);
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let walked_way = [dx / dx.hypot(dz), dz / dx.hypot(dz)];
+    assert!(walked_way[0] * -turned[0] + walked_way[1] * -turned[1] > 0.95, "away from the camera: {walked_way:?}, camera behind {turned:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // Player Control on an object with no Character says so when play starts.
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Ghost", "components": {"playerControl": {"speed": 4, "jumpSpeed": 6, "turnToMove": true, "camera": "none", "cameraDistance": 6, "cameraHeight": 3}}}),
+    );
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let said: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("Player Control")).collect();
+    assert!(said.len() == 1 && said[0].contains("Ghost") && said[0].contains("no Character"), "{said:?}");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Player Control in a 2D project: D walks a Character 2D along X, Space jumps it up Y, and the
+/// camera slides along at its own depth.
+#[cfg(all(feature = "physics2d", feature = "gameplay"))]
+#[test]
+fn player_control_walks_a_character_2d_and_the_camera_slides_along() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-player-control-2d-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // The starting scene's ground has its top at y = -2.5, and its Player box stands at x = 0, to the hero's right.
+    let control = json!({"speed": 4, "jumpSpeed": 6, "turnToMove": true, "camera": "follow", "cameraDistance": 6, "cameraHeight": 3});
+    let id = create(
+        &registry,
+        &mut session,
+        json!({"name": "Hero", "components": {"characterBody2d": {"height": 1, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}, "playerControl": control, "transform": {"position": [-5, -1.9, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    let hero = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let camera = session
+        .scene()
+        .world_matrices()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| session.scene().get::<bayleaf_scene::components::Camera>(*id).is_some())
+        .unwrap();
+    let at = |s: &Session, id| s.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position;
+    let depth = at(&session, camera)[2];
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    assert!(session.console().iter().all(|l| !l.text.contains("Player Control")), "nothing lacking: {:?}", session.console());
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 10})).unwrap();
+    let start = at(&session, hero);
+    registry.execute(&mut session, "play.input", &json!({"keys": ["D"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    let walked = at(&session, hero);
+    assert!(
+        walked[0] > start[0] + 2.0 && (walked[1] - start[1]).abs() < 0.2 && walked[2] == start[2],
+        "D walks along +X on the ground: {walked:?} from {start:?}"
+    );
+    let eye = at(&session, camera);
+    assert!((eye[0] - walked[0]).abs() < 1e-6 && eye[2] == depth, "the camera is over the hero at its own depth: {eye:?}");
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 3})).unwrap();
+    assert!(at(&session, hero)[1] > walked[1] + 0.3, "Space jumps up Y");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The Frame Readout is switched by a command, which says what it shows; with no view drawing
+/// (headless) it says there are no frames instead of making numbers up.
+#[test]
+fn the_frame_readout_shows_and_hides_by_command_and_says_when_no_view_draws() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let hidden = registry.execute(&mut session, "profile.readout", &json!({})).unwrap();
+    assert_eq!(hidden, json!({ "shown": false }));
+    let shown = registry.execute(&mut session, "profile.readout", &json!({ "show": true })).unwrap();
+    assert!(shown["shown"] == true && shown["frames"] == 0 && shown["fps"].is_null(), "{shown}");
+    session.profile_shown(1.0, crate::profiler::DrawnStats { draw_calls: 3, ..Default::default() });
+    session.profile_shown(1.02, crate::profiler::DrawnStats { draw_calls: 3, ..Default::default() });
+    let said = registry.execute(&mut session, "profile.readout", &json!({})).unwrap();
+    assert!(said["frames"] == 2 && said["fps"].as_f64().unwrap() > 0.0 && said["drawCalls"] == 3, "{said}");
+    let hidden = registry.execute(&mut session, "profile.readout", &json!({ "show": false })).unwrap();
+    assert_eq!(hidden, json!({ "shown": false }));
 }
 
 /// Game Rules: the player prefab starts at the Player Start, a fall sends it back there, and the
@@ -1448,6 +1915,78 @@ fn action_reader(pairs: &[(&str, &str)]) -> Vec<u8> {
 }
 
 #[test]
+fn a_game_locks_the_pointer_and_looks_around_by_the_mouse_until_it_is_freed() {
+    // The script asks for the lock once, then keeps what it reads: the movement binding "turn",
+    // the mouse delta binding "look", whether the pointer is locked, and the mouse's Y motion.
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "pointer_lock" (func $lock (param i32) (result i32)))
+            (import "bayleaf" "pointer_locked" (func $locked (result i32)))
+            (import "bayleaf" "pointer_motion" (func $motion (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "Turn") (data (i32.const 110) "turn")
+            (data (i32.const 120) "Look") (data (i32.const 130) "look")
+            (data (i32.const 140) "locked") (data (i32.const 150) "my")
+            (global $asked (mut i32) (i32.const 0))
+            (func $keep (param $at i32) (param $len i32) (param $v f64)
+              (drop (call $set (i32.const 0) (i32.const 0) (local.get $at) (local.get $len) (local.get $v))))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $asked)) (then (global.set $asked (i32.const 1)) (drop (call $lock (i32.const 1)))))
+              (call $keep (i32.const 110) (i32.const 4) (f64.promote_f32 (call $action (i32.const 100) (i32.const 4))))
+              (call $keep (i32.const 130) (i32.const 4) (f64.promote_f32 (call $action (i32.const 120) (i32.const 4))))
+              (call $keep (i32.const 140) (i32.const 6) (f64.convert_i32_u (call $locked)))
+              (drop (call $motion (i32.const 200)))
+              (call $keep (i32.const 150) (i32.const 2) (f64.promote_f32 (f32.load (i32.const 204))))))"#,
+    )
+    .unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-pointer-lock-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let look = json!({"start": "", "maps": [{"name": "Look", "actions": [
+        {"name": "Turn", "kind": "value", "bindings": ["mouse:MoveX+"]},
+        {"name": "Look", "kind": "value", "bindings": ["mouse:DeltaX"]}
+    ]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "input/look.binput", "asset": look})).unwrap();
+    std::fs::write(dir.join("look.wasm"), module).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Looker", "components": {"scripts": [{"module": "look.wasm"}], "inputMap": {"asset": "input/look.binput", "start": ""}}}),
+    );
+    let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
+    let asked = |registry: &CommandRegistry, session: &mut Session| registry.execute(session, "play.status", &Value::Null).unwrap()["pointerLock"] == true;
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert!(asked(&registry, &mut session), "the game asked to lock the pointer");
+    assert_eq!(game(&session, "locked"), 0.0, "not held until a view holds it");
+
+    // Held, the pointer stays put: the mouse's own motion turns and looks.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "locked": true, "motion": [30, -10]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "locked"), 1.0);
+    assert_eq!((game(&session, "look"), game(&session, "my")), (30.0, -10.0), "the mouse's own motion, signed and unclamped");
+    assert!(game(&session, "turn") > 0.0, "the movement bindings follow the mouse while the pointer is held");
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "look"), 0.0, "each step takes what moved since the one before");
+
+    // Esc frees it: the game reads it free from the next step and must ask again.
+    session.release_pointer_lock();
+    assert!(!asked(&registry, &mut session));
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "motion": [30, 0]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "locked"), 0.0);
+    assert_eq!(game(&session, "turn"), 0.0, "free and outside the view, the pointer turns nothing");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn input_maps_answer_per_object_count_triggers_once_and_switch() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -1498,6 +2037,82 @@ fn input_maps_answer_per_object_count_triggers_once_and_switch() {
     let scenes = dir.join("scenes");
     session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
     assert!(registry.execute(&mut session, "input.asset.set", &json!({"path": "input/car.binput", "asset": car})).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_project_holds_the_basic_shapes_as_models_and_an_older_one_gains_them_where_it_may_write() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-shape-files-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let dir = base.join("game");
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // Whatever the start, the four shapes, each read back as the engine's own.
+    for name in bayleaf_render::assets::shapes::NAMES {
+        let read = bayleaf_render::assets::load_model(&dir.join("shapes").join(format!("{name}.glb"))).unwrap();
+        assert_eq!(read.indices, bayleaf_render::assets::shapes::mesh(name).unwrap().indices, "{name}");
+    }
+    // A project from before them: opening it writes the ones it lacks, and its file says so.
+    let file = crate::project_cmds::project_file_in(&dir).unwrap();
+    let as_version_19 = || {
+        let mut project: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        project["version"] = json!(19);
+        std::fs::write(&file, project.to_string()).unwrap();
+        std::fs::remove_dir_all(dir.join("shapes")).unwrap();
+    };
+    let version = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["version"].clone();
+    as_version_19();
+    // Where it may not write, it opens all the same and says the engine's own shapes draw.
+    let mut confined = Session::default();
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    confined.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&base), std::slice::from_ref(&elsewhere)).unwrap()));
+    registry.execute(&mut confined, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!dir.join("shapes").exists() && version() == json!(19), "nothing is written outside the write roots");
+    assert!(confined.console().iter().any(|l| l.text.contains("could not be added") && l.text.contains("engine's own shapes")), "{:?}", confined.console());
+    // Where it may, the shapes are written and the file is at the current version.
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.open", &json!({"path": dir})).unwrap();
+    assert!(bayleaf_render::assets::shapes::NAMES.iter().all(|n| dir.join("shapes").join(format!("{n}.glb")).is_file()));
+    assert_eq!(version(), json!(crate::project_cmds::PROJECT_VERSION));
+    assert!(session.console().iter().any(|l| l.text.contains("Sphere.glb")), "{:?}", session.console());
+    // A shape deleted from a current project stays deleted.
+    std::fs::remove_file(dir.join("shapes/Quad.glb")).unwrap();
+    registry.execute(&mut session, "project.open", &json!({"path": dir})).unwrap();
+    assert!(!dir.join("shapes/Quad.glb").exists());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_collider_shaped_by_a_basic_shape_s_missing_file_takes_the_engine_s_own_shape() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let ball = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ball", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5},
+            "collider": {"shape": "convex", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}}}),
+    );
+    let (models, problems) = crate::play::collider_models(&session);
+    let shape = models.get("convex:shapes/Sphere.glb").expect("the engine's own sphere, not a box");
+    assert!(shape.ray([0.0, 0.0, -5.0], [0.0, 0.0, 1.0]).is_some_and(|t| (t - 4.5).abs() < 0.01), "a sphere of diameter 1");
+    assert!(problems.iter().any(|p| p.to_string().contains("engine's own shape")), "{problems:?} for {ball}");
+}
+
+#[test]
+fn an_older_prefab_s_mesh_names_its_shape_s_file_as_its_model() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-old-prefab-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
+    let old = json!({"format": "bayleaf.prefab", "version": 53, "objects": [{"id": "00000000000000000000000000000001", "components": {
+        "name": "Ball", "mesh": {"shape": "sphere", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}]});
+    std::fs::write(dir.join("ball.bprefab"), old.to_string()).unwrap();
+    let placed = registry.execute(&mut session, "scene.prefab.place", &json!({"path": "ball.bprefab"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let placed = bayleaf_core::StableId::parse_hex(&placed).unwrap();
+    assert_eq!(session.scene().component(placed, "mesh").unwrap()["model"], "shapes/Sphere.glb");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1917,7 +2532,7 @@ fn a_project_exports_as_a_game_folder_that_runs_without_the_editor() {
     let out = base.join("out");
 
     let missing = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": base.join("nothing")}));
-    assert!(matches!(missing, Err(CommandError::Failed(m)) if m.contains("player program")), "a missing player says so");
+    assert!(matches!(&missing, Err(CommandError::Said(m)) if m.to_string().contains("player program")), "a missing player says so: {missing:?}");
     assert!(registry.execute(&mut session, "project.export", &json!({"folder": project, "player": player})).is_err(), "not into the project itself");
 
     let result = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player})).unwrap();
@@ -2049,8 +2664,73 @@ fn the_export_check_says_what_stops_an_export_for_each_platform_and_script_mode(
     // The export refuses what the check refuses, and writes nothing.
     let out = base.join("out");
     let refused = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player}));
-    assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("cannot be exported yet")), "{refused:?}");
+    assert!(matches!(&refused, Err(CommandError::Said(m)) if m.to_string().contains("cannot be exported yet")), "{refused:?}");
     assert!(!out.exists());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn an_export_takes_the_chosen_scenes_and_starts_with_the_chosen_one() {
+    use bayleaf_graph::Graph;
+    use bayleaf_script::visual::CATALOG;
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-export-scenes-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Levels");
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    let main = std::fs::read(project.join("scenes/main.bscene")).unwrap();
+    for scene in ["scenes/menu.bscene", "scenes/secret.bscene"] {
+        std::fs::write(project.join(scene), &main).unwrap();
+    }
+    // A visual script that loads the scene the game will leave out.
+    let mut graph = Graph::empty(&CATALOG);
+    let start = graph.add_node(&CATALOG, "start", [0.0, 0.0]).unwrap();
+    let load = graph.add_node(&CATALOG, "loadScene", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, load, "scene", json!("scenes/secret.bscene")).unwrap();
+    graph.connect(&CATALOG, bayleaf_graph::Link { from: bayleaf_graph::PinRef::new(start, "then"), to: bayleaf_graph::PinRef::new(load, "run") }).unwrap();
+    std::fs::write(project.join("scripts/load.bscript"), graph.to_json()).unwrap();
+
+    let player = base.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+    // By default every scene goes, and the game starts with the main scene.
+    let check = registry.execute(&mut session, "project.export.check", &json!({"player": player})).unwrap();
+    assert_eq!(check["startScene"], "scenes/main.bscene");
+    assert!(check["scenes"].as_array().unwrap().iter().all(|s| s["included"] == true), "{}", check["scenes"]);
+
+    // The menu starts the game, and only the menu and the main scene go.
+    let mut settings = registry.execute(&mut session, "project.settings", &Value::Null).unwrap()["settings"].clone();
+    settings["game"]["startScene"] = json!("scenes/menu.bscene");
+    settings["game"]["scenes"] = json!(["scenes/main.bscene"]);
+    registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).unwrap();
+    let check = registry.execute(&mut session, "project.export.check", &json!({"player": player})).unwrap();
+    assert_eq!(check["startScene"], "scenes/menu.bscene");
+    let included = |path: &str| check["scenes"].as_array().unwrap().iter().find(|s| s["path"] == path).map(|s| (s["included"] == true, s["start"] == true));
+    assert_eq!(included("scenes/menu.bscene"), Some((true, true)), "the start scene always goes");
+    assert_eq!(included("scenes/main.bscene"), Some((true, false)));
+    assert_eq!(included("scenes/secret.bscene"), Some((false, false)));
+    let said = check["findings"].to_string();
+    assert!(said.contains("scripts/load.bscript names scenes/secret.bscene"), "a file naming a scene left out is named: {said}");
+    assert_eq!(check["ready"], true, "{said}");
+
+    let out = base.join("out");
+    let result = registry.execute(&mut session, "project.export", &json!({"folder": out, "player": player})).unwrap();
+    let skipped: Vec<&str> = result["skipped"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(skipped.contains(&"scenes/secret.bscene"), "the scene left out is listed: {skipped:?}");
+    let program = out.join("Levels").join(format!("Levels{}", std::env::consts::EXE_SUFFIX));
+    let found = crate::export::packaged_game(&program, None).unwrap();
+    let packed = crate::pack::unpack(&std::fs::read(out.join("Levels").join(crate::pack::PACK_FILE)).unwrap()).unwrap();
+    assert!(!packed.iter().any(|(p, _)| p == "scenes/secret.bscene"), "and stays behind");
+    let mut game = Session::default();
+    let opened = registry.execute(&mut game, "project.open", &json!({"path": found})).unwrap();
+    assert!(opened["scene"].as_str().unwrap().replace('\\', "/").ends_with("scenes/menu.bscene"), "the game opens with the start scene: {opened}");
+
+    // Paths outside the project are refused.
+    settings["game"]["scenes"] = json!(["../elsewhere.bscene"]);
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).is_err());
+    settings["game"]["scenes"] = Value::Null;
+    settings["game"]["startScene"] = json!("scenes/menu.txt");
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({ "settings": settings })).is_err());
     std::fs::remove_dir_all(&base).ok();
 }
 
@@ -2304,6 +2984,102 @@ fn a_smooth_sprites_edge_shows_its_own_pixels_not_the_images_other_side() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// Lays a red band over the top half of every picture, as an interface would.
+struct Banner;
+
+impl crate::InterfacePainter for Banner {
+    fn screen(&mut self, _: &mut Session, width: u32, height: u32) -> Option<Vec<u8>> {
+        let mut layer = vec![0; (width * height * 4) as usize];
+        for pixel in layer.as_chunks_mut::<4>().0.iter_mut().take((width * height / 2) as usize) {
+            pixel.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        Some(layer)
+    }
+
+    fn world(&mut self, _: &mut Session, _: &bayleaf_render::CameraView) -> Vec<bayleaf_render::DrawItem> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_rendered_picture_shows_the_particles_of_its_moment_and_the_interfaces() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-render-moment-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    let emitter = create(&registry, &mut session, json!({"name": "Sparks"}));
+    registry.execute(&mut session, "scene.component.add", &json!({"id": emitter, "component": "particleEmitter"})).unwrap();
+    let render = |session: &mut Session, name: &str, extra: Value| {
+        let mut params = json!({"path": base.join(name), "width": 64, "height": 64});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let result = registry.execute(session, "scene.render", &params).ok()?;
+        Some((bayleaf_render::assets::load_image(&base.join(name)).unwrap(), result))
+    };
+    let Some((start, result)) = render(&mut session, "start.png", json!({})) else {
+        return; // no GPU here
+    };
+    assert_eq!(result["time"], 0.0, "out of play mode a picture shows the start");
+    let (later, result) = render(&mut session, "later.png", json!({"time": 1.5})).unwrap();
+    assert_eq!(result["time"], 1.5);
+    assert!(start.rgba != later.rgba, "a second and a half in, the emitter has sent out particles");
+
+    // An interface is left out, and the picture says so, unless the program can paint it.
+    let menu = json!({"layout": "menu.bui", "visible": true, "order": 0});
+    create(&registry, &mut session, json!({"name": "Menu", "components": {"interface": menu}}));
+    let (_, result) = render(&mut session, "plain.png", json!({})).unwrap();
+    assert!(result["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("interfaces")), "{result}");
+    session.set_interface_painter(Box::new(Banner));
+    let (banner, result) = render(&mut session, "banner.png", json!({})).unwrap();
+    assert!(!result["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("interfaces")), "{result}");
+    let at = |x: usize, y: usize| &banner.rgba[(y * 64 + x) * 4..(y * 64 + x) * 4 + 3];
+    assert_eq!(at(10, 5), [255, 0, 0], "the interface is over the top half");
+    assert_ne!(at(10, 60), [255, 0, 0], "and only there");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn scripts_and_agents_change_the_lighting_while_playing_and_stop_takes_it_back() {
+    // Each step: the sky's colour doubled into the ambient light (once in range, once not).
+    let relight = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "lighting_get" (func $get (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "lighting_set" (func $set (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "ambientskyColor")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+                (drop (call $get (i32.const 7) (i32.const 8) (i32.const 64)))
+                (f32.store (i32.const 64) (f32.mul (f32.load (i32.const 72)) (f32.const 2)))
+                (drop (call $set (i32.const 0) (i32.const 7) (i32.const 64)))
+                (f32.store (i32.const 64) (f32.const 9))
+                (drop (call $set (i32.const 0) (i32.const 7) (i32.const 64)))))"#,
+    )
+    .unwrap();
+    let (registry, mut session, _, dir) = scripted_scene("lighting", &relight);
+    assert!(registry.execute(&mut session, "play.lighting", &json!({})).is_err(), "only while playing");
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let before = registry.execute(&mut session, "play.lighting", &json!({})).unwrap()["lighting"].clone();
+    assert!(session.play_lighting().is_none(), "reading changes nothing");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 1})).unwrap();
+    let after = registry.execute(&mut session, "play.lighting", &json!({})).unwrap()["lighting"].clone();
+    let sky_blue = before["skyColor"][2].as_f64().unwrap();
+    assert!((after["ambient"].as_f64().unwrap() - 2.0 * sky_blue).abs() < 1e-5, "the script set the ambient light: {after}");
+    assert!(session.console().iter().any(|l| l.text.contains("could not set the lighting's ambient")), "out of range is refused and said");
+    assert_eq!(session.play_lighting().unwrap().ambient as f64, after["ambient"].as_f64().unwrap(), "the views draw it");
+
+    let set = registry.execute(&mut session, "play.lighting", &json!({"skyColor": [0, 0, 1], "sun": true})).unwrap();
+    assert_eq!(set["lighting"]["skyColor"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(set["lighting"]["sun"], true);
+    let refused = registry.execute(&mut session, "play.lighting", &json!({"sunIntensity": 500})).unwrap_err();
+    assert!(refused.to_string().contains("sun.intensity"), "{refused}");
+    assert_eq!(session.play_lighting().unwrap().sun.intensity, set["lighting"]["sunIntensity"].as_f64().unwrap() as f32, "a refused change changes nothing");
+
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(session.play_lighting().is_none(), "stop puts the scene's own lighting back");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn noise_has_no_seams_between_its_cells() {
     let registry = CommandRegistry::with_builtins();
@@ -2343,7 +3119,7 @@ fn noise_has_no_seams_between_its_cells() {
         &mut session,
         json!({"name": "Wall", "components": {
             "transform": {"position": [0, 0, 0], "rotation": [90, 0, 0], "scale": [200, 1, 200]},
-            "mesh": {"shape": "plane", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "noise.bmaterial"}}}),
+            "mesh": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "material": "noise.bmaterial"}}}),
     );
     let png = base.join("noise.png");
     if registry.execute(&mut session, "scene.render", &json!({"path": png, "width": 512, "height": 512})).is_err() {
@@ -2399,21 +3175,21 @@ fn a_meshs_shading_changes_how_light_falls_on_a_shape() {
     let shape = create(
         &registry,
         &mut session,
-        json!({"name": "Shape", "components": {"mesh": {"shape": "sphere", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6}}}),
+        json!({"name": "Shape", "components": {"mesh": {"model": "shapes/Sphere.glb", "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6}}}),
     );
     let base = std::env::temp_dir().join(format!("bayleaf-shading-{}", std::process::id()));
     std::fs::create_dir_all(&base).unwrap();
     let render = |session: &mut Session, shape_name: &str, shading: &str| {
-        let mesh = json!({"shape": shape_name, "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6, "shading": shading});
+        let mesh = json!({"model": format!("shapes/{shape_name}.glb"), "color": [0.8, 0.8, 0.8, 1], "metallic": 0, "roughness": 0.6, "shading": shading});
         registry.execute(session, "scene.component.set", &json!({"id": shape, "component": "mesh", "value": mesh})).unwrap();
         let png = base.join(format!("{shape_name}-{shading}.png"));
         registry.execute(session, "scene.render", &json!({"path": png, "width": 96, "height": 96})).ok()?;
         Some(bayleaf_render::assets::load_image(&png).unwrap().rgba)
     };
-    let Some(round) = render(&mut session, "sphere", "asMade") else { return }; // no GPU here
-    let faceted = render(&mut session, "sphere", "flat").unwrap();
-    let boxy = render(&mut session, "cube", "asMade").unwrap();
-    let rounded = render(&mut session, "cube", "smooth").unwrap();
+    let Some(round) = render(&mut session, "Sphere", "asMade") else { return }; // no GPU here
+    let faceted = render(&mut session, "Sphere", "flat").unwrap();
+    let boxy = render(&mut session, "Cube", "asMade").unwrap();
+    let rounded = render(&mut session, "Cube", "smooth").unwrap();
     let differing = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
     assert!(differing(&round, &faceted) > 100, "a flat sphere shows its faces");
     assert!(differing(&boxy, &rounded) > 100, "a smooth cube's light passes round its edges");
@@ -2440,7 +3216,7 @@ fn a_scenes_post_processing_asset_changes_its_render_as_far_as_the_project_allow
     create(
         &registry,
         &mut session,
-        json!({"name": "Red", "components": {"mesh": {"shape": "cube", "color": [0.9, 0.1, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
+        json!({"name": "Red", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [0.9, 0.1, 0.1, 1], "metallic": 0, "roughness": 0.5}}}),
     );
 
     let centre = |session: &mut Session, name: &str| -> Option<[u8; 4]> {
@@ -2648,6 +3424,7 @@ fn files_brought_in_are_checked_copied_with_their_settings_and_placed() {
     std::fs::write(outside.join("broken.png"), b"not an image").unwrap();
     std::fs::write(outside.join("crate.obj"), b"v 0 0 0").unwrap();
     std::fs::write(outside.join("crate.fbx"), b"Kaydara FBX Binary").unwrap();
+    std::fs::write(outside.join("crate.dae"), b"<COLLADA/>").unwrap();
     // A model with its material library and image beside it.
     std::fs::write(outside.join("box.obj"), "mtllib box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Lit\nf 1 2 3\n").unwrap();
     std::fs::write(outside.join("box.mtl"), "newmtl Lit\nKd 1 1 1\nmap_Kd logo.png\n").unwrap();
@@ -2661,7 +3438,9 @@ fn files_brought_in_are_checked_copied_with_their_settings_and_placed() {
     let obj = registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("crate.obj")], "folder": "assets"})).unwrap_err().to_string();
     assert!(obj.contains("crate.obj"), "an OBJ with nothing to draw is refused: {obj}");
     let fbx = registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("crate.fbx")], "folder": "assets"})).unwrap_err().to_string();
-    assert!(fbx.contains("glTF"), "says what to bring instead: {fbx}");
+    assert!(fbx.contains("crate.fbx"), "a cut FBX file is refused: {fbx}");
+    let dae = registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("crate.dae")], "folder": "assets"})).unwrap_err().to_string();
+    assert!(dae.contains("glTF"), "a model not read says what to bring instead: {dae}");
     assert_eq!(files_under(&project.join("assets")), before);
 
     let files = [outside.join("logo.png"), outside.join("tri.gltf"), outside.join("tone.wav"), outside.join("box.obj")];
@@ -3588,7 +4367,7 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
 
     // Its commands refuse, naming the module, and show as unavailable.
     let refused = registry.execute(&mut session, "physics.raycast", &json!({"from": [0, 0, 0], "direction": [0, -1, 0]}));
-    assert!(matches!(&refused, Err(CommandError::Disabled { reason, .. }) if reason.contains("Physics")), "{refused:?}");
+    assert!(matches!(&refused, Err(CommandError::Disabled { reason, .. }) if reason.to_string().contains("Physics")), "{refused:?}");
     assert!(registry.list(&session).iter().any(|c| c.id == "physics.raycast" && !c.enabled));
     let object = create(&registry, &mut session, json!({"name": "Crate"}));
     let add = |session: &mut Session, component: &str| registry.execute(session, "scene.component.add", &json!({"id": object, "component": component}));
@@ -3597,6 +4376,7 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
 
     // Data added while it was on stays when it goes off, and is reported.
     registry.execute(&mut session, "project.modules.set", &json!({"modules": ["physics", "audio"]})).unwrap();
+    assert!(registry.list(&session).iter().any(|c| c.id == "physics.raycast" && c.enabled), "a module turned on later adds its commands at once");
     add(&mut session, "rigidBody").unwrap();
     let off = registry.execute(&mut session, "project.modules.set", &json!({"modules": ["audio"]})).unwrap();
     let id = bayleaf_core::StableId::parse_hex(&object).unwrap();
@@ -3612,6 +4392,9 @@ fn a_module_a_project_turns_off_leaves_its_commands_and_play_but_its_data_stays(
     registry.execute(&mut reopened, "project.open", &json!({"path": dir})).unwrap();
     assert!(!on(&mut reopened, "physics"));
     assert!(registry.execute(&mut reopened, "project.modules.set", &json!({"modules": ["teleport"]})).is_err());
+    let tiles = registry.execute(&mut reopened, "project.modules.set", &json!({"modules": ["audio", "tilemap"]})).unwrap();
+    assert!(tiles["added"].as_array().unwrap().iter().any(|m| m == "render2d"), "a module comes with what it needs: {tiles}");
+    assert!(on(&mut reopened, "render2d") && on(&mut reopened, "tilemap"));
     let file = crate::project_cmds::project_file_in(&dir).unwrap();
     let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     written.as_object_mut().unwrap().remove("modules");
@@ -3752,6 +4535,68 @@ fn a_tile_set_cut_from_an_image_paints_a_floor_that_holds_a_body_up() {
 }
 
 #[test]
+fn a_tile_set_s_joined_groups_and_animated_tiles_are_set_by_command_and_painting_with_a_group_undoes_in_one_step() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-joined-tiles-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // 64 tiles of 2 by 2 pixels.
+    let image = bayleaf_render::Image { width: 16, height: 16, pixels: vec![200; 16 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("ground.png")).unwrap();
+    registry.execute(&mut session, "tileset.create", &json!({"image": "assets/ground.png", "tileSize": [2, 2]})).unwrap();
+    let path = "assets/ground.btileset";
+    let made =
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Grass", "kind": "sides", "first": 8, "tiles": [[0, 63]]})).unwrap();
+    assert_eq!(made["group"]["tiles"].as_array().map(Vec::len), Some(16), "the 16 patterns from tile 8");
+    assert_eq!(made["group"]["tiles"][0], json!([0, 63]), "a pattern given takes its own tile over the laid-out one");
+    assert!(
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Big", "kind": "sidesAndCorners", "first": 20})).is_err(),
+        "47 tiles from 20 run past the 64th"
+    );
+    let frames = json!([{"tile": 1, "seconds": 0.5}, {"tile": 2, "seconds": 0.5}]);
+    let animated = registry.execute(&mut session, "tileset.animation.set", &json!({"path": path, "tile": 1, "frames": frames})).unwrap();
+    assert_eq!(animated["animated"], json!([1]));
+    assert!(registry.execute(&mut session, "tileset.animation.set", &json!({"path": path, "tile": 1, "frames": [{"tile": 99, "seconds": 1}]})).is_err());
+    let set = registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    assert_eq!((set["groups"][0]["name"].as_str(), set["animated"][0]["tile"].as_u64()), (Some("Grass"), Some(1)), "{set}");
+
+    let map = json!({"tileSet": path, "cellSize": [1, 1], "color": [1, 1, 1, 1]});
+    let ground = create(&registry, &mut session, json!({"name": "Ground", "components": {"tileMap": map}}));
+    let before = session.scene().to_doc();
+    let painted = registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": ground, "group": "Grass", "from": [0, 0], "to": [3, 0]})).unwrap();
+    assert_eq!(painted["changed"], 4);
+    let cells = registry.execute(&mut session, "tilemap.cells", &json!({"id": ground})).unwrap()["cells"].clone();
+    let tiles: Vec<u64> = cells.as_array().unwrap().iter().map(|c| c[2].as_u64().unwrap()).collect();
+    assert_ne!(tiles[0], tiles[1], "an end and a middle of the row differ: {tiles:?}");
+    assert_eq!(tiles[1], tiles[2], "the two middles match");
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(session.scene().to_doc(), before, "the painting undoes in one step");
+    assert!(registry.execute(&mut session, "tileset.group.remove", &json!({"path": path, "name": "Nothing"})).is_err(), "a group the set does not have");
+    assert_eq!(registry.execute(&mut session, "tileset.group.remove", &json!({"path": path, "name": "Grass"})).unwrap()["groups"], json!([]));
+    registry.execute(&mut session, "tileset.animation.set", &json!({"path": path, "tile": 1, "frames": []})).unwrap();
+    assert!(registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].get("animated").is_none(), "no frames: not animated");
+
+    // Agents change tile sets only inside their folders.
+    let elsewhere = std::env::temp_dir().join(format!("bayleaf-elsewhere-joined-{}.btileset", std::process::id()));
+    let mut outside = bayleaf_scene::tiles::TileSet::cut("assets/ground.png", 16, 16, [2, 2]).unwrap();
+    outside.groups.push(bayleaf_scene::tiles::TileGroup::laid_out("G", bayleaf_scene::tiles::JoinKind::Sides, 0, 64).unwrap());
+    outside.save(&elsewhere).unwrap();
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    for (command, params) in [
+        ("tileset.group.set", json!({"path": elsewhere, "name": "H", "kind": "sides", "first": 0})),
+        ("tileset.group.remove", json!({"path": elsewhere, "name": "G"})),
+        ("tileset.animation.set", json!({"path": elsewhere, "tile": 0, "frames": [{"tile": 1, "seconds": 1}]})),
+    ] {
+        assert!(registry.execute(&mut session, command, &params).is_err(), "{command} outside the folders");
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), text, "{command} left it as it was");
+    }
+    std::fs::remove_file(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_project_from_a_newer_editor_says_it_is_newer_rather_than_failing_on_a_field() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -3767,5 +4612,1410 @@ fn a_project_from_a_newer_editor_says_it_is_newer_rather_than_failing_on_a_field
     std::fs::write(&file, text.to_string()).unwrap();
     let refused = registry.execute(&mut Session::default(), "project.open", &json!({"path": project})).unwrap_err().to_string();
     assert!(refused.contains("newer than this program reads"), "{refused}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn export_takes_a_player_holding_the_project_modules_and_warns_of_parts_left_out() {
+    use crate::export::{Platform, ScriptMode};
+    let registry = CommandRegistry::with_builtins();
+    let base = std::env::temp_dir().join(format!("bayleaf-export-modules-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    // A stand-in for the 2D set's player: this build's formats, and only the 2D game's modules.
+    let player = base.join("player-2d");
+    let held = ["render2d", "lights2d", "tilemap", "animation2d", "physics2d", "audio", "gameplay"];
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS, &crate::modules::mark_of(&held)].concat()).unwrap();
+    let check = |session: &mut Session| {
+        registry.execute(session, "project.export.check", &json!({"platform": Platform::current(), "mode": ScriptMode::Interpreted, "player": player})).unwrap()
+    };
+    let messages = |report: &Value, severity: &str| -> Vec<String> {
+        report["findings"].as_array().unwrap().iter().filter(|f| f["severity"] == severity).map(|f| f["message"].as_str().unwrap().to_owned()).collect()
+    };
+
+    let mut flat = Session::default();
+    let flat_project = base.join("Flat");
+    registry.execute(&mut flat, "project.new", &json!({"path": flat_project, "start": "2d"})).unwrap();
+    let report = check(&mut flat);
+    assert_eq!(report["ready"], true, "a 2D game plays in the 2D player: {report}");
+    assert!(messages(&report, "note").iter().any(|n| n.contains("2D Drawing")), "the report says which modules the player holds: {report}");
+
+    // A 3D game is refused that player, naming what it lacks.
+    let mut lit = Session::default();
+    registry.execute(&mut lit, "project.new", &json!({"path": base.join("Lit"), "start": "3d"})).unwrap();
+    let report = check(&mut lit);
+    assert_eq!(report["ready"], false);
+    assert!(messages(&report, "error").iter().any(|e| e.contains("built without") && e.contains("3D Drawing")), "{report}");
+
+    // A 2D game may keep a 3D part with 3D Drawing turned off: the export warns that the game leaves it out.
+    let main = flat_project.join("scenes/main.bscene");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&main).unwrap()).unwrap();
+    doc["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7", "components": {"name": "Statue", "mesh": {"model": "shapes/Cube.glb"}}}));
+    std::fs::write(&main, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    let report = check(&mut flat);
+    assert!(messages(&report, "warning").iter().any(|w| w.contains("main.bscene") && w.contains("3D Drawing")), "{report}");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// Project Settings > Import: files brought in start with the project's defaults, files already in
+/// the project keep theirs until the defaults are applied to their folder, and applying writes only
+/// inside the confinement.
+#[test]
+fn files_brought_in_start_with_the_projects_import_defaults() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-import-defaults-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let (project, outside) = (base.join("Game"), base.join("outside"));
+    registry.execute(&mut session, "project.new", &json!({"path": project})).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(project.join("art")).unwrap();
+    // Already in the project, read with the engine's defaults: smooth.
+    bayleaf_render::Image { width: 6, height: 4, pixels: vec![200; 96] }.write_png(&project.join("art/old.png")).unwrap();
+    bayleaf_render::Image { width: 8, height: 8, pixels: vec![90; 256] }.write_png(&outside.join("hero.png")).unwrap();
+    let sharp = |session: &mut Session, path: &str| {
+        let got = registry.execute(session, "asset.importSettings.get", &json!({"path": path})).unwrap();
+        (got["settings"]["image"]["sharp"].as_bool().unwrap_or(false), got["settings"]["image"]["compression"].as_str().unwrap_or("").to_owned())
+    };
+    assert!(!sharp(&mut session, "art/old.png").0);
+
+    // A pixel-art project: sharp pixels and block compression for every image brought in.
+    let mut settings = registry.execute(&mut session, "project.settings", &json!({})).unwrap()["settings"].clone();
+    settings["import"]["image"] = json!({"mipmaps": false, "sharp": true, "compression": "bc3"});
+    registry.execute(&mut session, "project.settings.set", &json!({"settings": settings})).unwrap();
+    let bad = settings_with(&settings, json!({"model": {"scale": -1.0, "upAxis": "y"}}));
+    assert!(registry.execute(&mut session, "project.settings.set", &json!({"settings": bad})).is_err(), "defaults are checked as a file's settings are");
+    registry.execute(&mut session, "asset.import", &json!({"files": [outside.join("hero.png")], "folder": "art"})).unwrap();
+    assert_eq!(sharp(&mut session, "art/hero.png"), (true, "bc3".to_owned()), "a file brought in starts with the defaults");
+    assert!(!sharp(&mut session, "art/old.png").0, "a file already there keeps its settings");
+
+    // Applied to a folder the project's agent may only read, nothing is written.
+    let (inside, scenes) = (project.clone(), project.join("scenes"));
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&inside), std::slice::from_ref(&scenes)).unwrap()));
+    assert!(registry.execute(&mut session, "asset.importSettings.applyDefaults", &json!({"folder": "art"})).is_err());
+    assert!(!bayleaf_render::assets::import::settings_path(&project.join("art/old.png")).exists());
+    session.set_confinement(None);
+
+    let applied = registry.execute(&mut session, "asset.importSettings.applyDefaults", &json!({"folder": "art", "kinds": ["image"]})).unwrap();
+    let changed: Vec<&str> = applied["changed"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
+    assert_eq!(changed, ["art/old.png"], "only the file whose settings differ");
+    assert!(applied["changed"][0]["note"].as_str().is_some_and(|n| n.contains("multiples of 4")), "a 6 x 4 image cannot be block-compressed");
+    assert_eq!(sharp(&mut session, "art/old.png"), (true, "none".to_owned()));
+    assert!(registry.execute(&mut session, "asset.importSettings.applyDefaults", &json!({"kinds": ["texture"]})).is_err());
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// `settings` with its import defaults replaced by `import`.
+fn settings_with(settings: &Value, import: Value) -> Value {
+    let mut settings = settings.clone();
+    settings["import"] = import;
+    settings
+}
+
+#[test]
+fn a_model_s_material_becomes_a_graph_beside_it_with_its_images_and_what_it_leaves_out() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-material-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    // Two parts: a masked, glowing, occluded leaf with a moved image, and unlit blended glass.
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets/gltf-material.gltf");
+    std::fs::copy(source, dir.join("models/leaf.gltf")).unwrap();
+    let placed = registry.execute(&mut session, "scene.file.place", &json!({"path": "models/leaf.gltf"})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+
+    let made = registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id})).unwrap();
+    let material = made["material"].as_str().unwrap().to_owned();
+    assert!(material.starts_with("models/") && material.ends_with(".bmaterial"), "beside the model: {made}");
+    assert_eq!(session.scene().component(id, "mesh").unwrap()["material"], material.as_str(), "the mesh uses it");
+    // The image inside the file is now a file of the project the graph reads.
+    let images: Vec<String> = made["images"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
+    assert_eq!(images.len(), 1, "{made}");
+    let image = bayleaf_render::assets::load_image(&dir.join(&images[0])).unwrap();
+    assert_eq!((image.width, image.height), (2, 2));
+    let opened = registry.execute(&mut session, "graph.open", &json!({"path": dir.join(&material)})).unwrap();
+    assert!(opened["problems"].as_array().unwrap().is_empty(), "{opened}");
+    assert!(opened.to_string().contains(&images[0]), "the graph reads the image");
+    let left_out = made["leftOut"].to_string();
+    for what in ["occlusion", "cutting out", "back faces", "second texture coordinates"] {
+        assert!(left_out.contains(what), "{what} is named as left out: {left_out}");
+    }
+    // One undo step puts the mesh back on the model's own material.
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert!(session.scene().component(id, "mesh").unwrap()["material"].as_str().unwrap_or_default().is_empty());
+
+    // The second part: unlit and blended, without images.
+    let glass = registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id, "part": 1})).unwrap();
+    assert!(glass["images"].as_array().unwrap().is_empty());
+    assert!(glass["leftOut"].to_string().contains("unlit"), "{glass}");
+    assert_ne!(glass["material"], made["material"], "a file of its own");
+
+    // A part the model does not have, and a mesh without a model, are refused.
+    assert!(registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id, "part": 9})).is_err());
+    let cube = registry
+        .execute(
+            &mut session,
+            "scene.object.create",
+            &json!({"name": "Cube", "components": {"mesh": {"model": "shapes/Cube.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5}}}),
+        )
+        .unwrap();
+    let cube = bayleaf_core::StableId::parse_hex(cube["id"].as_str().unwrap()).unwrap();
+    assert!(registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": cube})).is_err());
+
+    // Confined to read the project but write elsewhere: refused, and nothing is written.
+    let before = std::fs::read_dir(dir.join("models")).unwrap().count();
+    let elsewhere = std::env::temp_dir().join(format!("bayleaf-model-material-elsewhere-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&elsewhere)).unwrap()));
+    assert!(registry.execute(&mut session, "scene.mesh.materialGraph", &json!({"id": id})).is_err());
+    assert_eq!(std::fs::read_dir(dir.join("models")).unwrap().count(), before);
+    std::fs::remove_dir_all(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_model_placed_as_objects_follows_its_file_and_keeps_changes_by_node_name() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-objects-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    for name in ["gltf-hierarchy.gltf", "gltf-hierarchy.bin"] {
+        std::fs::copy(files.join(name), dir.join(name)).unwrap();
+    }
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    let find =
+        |session: &Session, name: &str| session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name));
+
+    // Each node is an object, in the file's tree, under a root linked to the file.
+    let root = run(&mut session, "scene.file.place", json!({"path": "gltf-hierarchy.gltf", "asObjects": true}))["id"].as_str().unwrap().to_owned();
+    let root = bayleaf_core::StableId::parse_hex(&root).unwrap();
+    assert_eq!(session.scene().component(root, "prefab").unwrap()["source"], json!("gltf-hierarchy.gltf"));
+    let (arm, tip) = (find(&session, "Arm").unwrap(), find(&session, "Tip").unwrap());
+    assert_eq!(session.scene().parent(tip), Some(arm));
+    assert_eq!(session.scene().component(tip, "mesh").unwrap()["node"], json!("Tip"));
+    assert!(registry.execute(&mut session, "scene.prefab.apply", &json!({"id": root})).is_err(), "a model is changed where it was made");
+    // Together the objects stand where the whole model would.
+    let file = dir.join("gltf-hierarchy.gltf");
+    let whole = bayleaf_render::assets::load_model(&file).unwrap();
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (id, world) in session.scene().world_matrices() {
+        let Some(node) = session.scene().component(id, "mesh").ok().and_then(|m| m["node"].as_str().map(str::to_owned)) else { continue };
+        for p in bayleaf_render::assets::load_model_node(&file, &node).unwrap().positions {
+            let p = world.transform_point3(p.map(f64::from).into()).as_vec3();
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+    }
+    for i in 0..3 {
+        assert!((min[i] - whole.min[i]).abs() < 1e-3 && (max[i] - whole.max[i]).abs() < 1e-3, "{min:?}..{max:?} against {:?}..{:?}", whole.min, whole.max);
+    }
+
+    // The tip gets its own colour, then the file gains a node ahead of the others.
+    let mut mesh = session.scene().component(tip, "mesh").unwrap();
+    mesh["color"] = json!([0.1, 0.2, 0.9, 1]);
+    run(&mut session, "scene.component.set", json!({"id": tip, "component": "mesh", "value": mesh}));
+    let mut gltf: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    gltf["nodes"].as_array_mut().unwrap().push(json!({"name": "Shed", "mesh": 0, "translation": [5, 0, 0]}));
+    let added = gltf["nodes"].as_array().unwrap().len() - 1;
+    gltf["scenes"][1]["nodes"].as_array_mut().unwrap().insert(0, json!(added));
+    std::fs::write(&file, gltf.to_string()).unwrap();
+    let result = run(&mut session, "scene.prefab.update", json!({"sources": ["gltf-hierarchy.gltf"]}));
+    assert_eq!(result["updated"], json!(1), "{result}");
+    assert!(find(&session, "Shed").is_some(), "the new node arrived");
+    let tip = find(&session, "Tip").unwrap();
+    assert!((session.scene().component(tip, "mesh").unwrap()["color"][2].as_f64().unwrap() - 0.9).abs() < 1e-6, "the tip kept its colour");
+    let base = find(&session, "Base").unwrap();
+    assert!((session.scene().component(base, "mesh").unwrap()["color"][2].as_f64().unwrap() - 1.0).abs() < 1e-6, "others still follow the file");
+
+    // Outside the confinement the model is not read.
+    let outside = std::env::temp_dir().join(format!("bayleaf-model-objects-out-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&outside), std::slice::from_ref(&outside)).unwrap()));
+    assert!(registry.execute(&mut session, "scene.file.place", &json!({"path": file, "asObjects": true})).is_err());
+    let result = run(&mut session, "scene.prefab.update", json!({}));
+    assert_eq!(result["updated"], json!(0), "{result}");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&outside).ok();
+}
+
+#[test]
+fn a_model_s_lights_and_cameras_are_placed_as_the_engine_s_components() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-lights-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-lights.gltf"), dir.join("room.gltf")).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("room.bscene")})).unwrap();
+    registry.execute(&mut session, "scene.file.place", &json!({"path": "room.gltf", "asObjects": true})).unwrap();
+    let find = |name: &str| session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name)).unwrap();
+    // Each is a component the scene accepts, so it is lit and seen as the file says.
+    assert!(session.scene().component(find("Sun"), "directionalLight").is_ok());
+    assert!(session.scene().component(find("Lamp"), "pointLight").is_ok());
+    assert!(session.scene().component(find("Torch"), "spotLight").is_ok());
+    assert_eq!(session.scene().component(find("Eye"), "camera").unwrap()["projection"], json!("perspective"));
+    assert_eq!(session.scene().component(find("Map"), "camera").unwrap()["projection"], json!("orthographic"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_model_s_custom_properties_set_up_its_objects_and_say_what_they_could_not() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-model-properties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-properties.gltf"), dir.join("yard.gltf")).unwrap();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    let lamp = create(&registry, &mut session, json!({"name": "Lamp"}));
+    run(&mut session, "scene.prefab.create", json!({"id": lamp, "path": "lamp.bprefab"}));
+    run(&mut session, "scene.object.delete", json!({"id": lamp}));
+    let placed = run(&mut session, "scene.file.place", json!({"path": "yard.gltf", "asObjects": true}));
+    let find = |session: &Session, name: &str| {
+        session.scene().world_matrices().into_iter().map(|(id, _)| id).find(|id| session.scene().name(*id) == Some(name)).unwrap_or_else(|| panic!("no {name}"))
+    };
+    let component = |session: &Session, name: &str, component: &str| session.scene().component(find(session, name), component).ok();
+
+    // A box around the crate's triangles, a body and tags.
+    let crate_box = component(&session, "Crate", "collider").unwrap();
+    let close = |value: &Value, want: [f64; 3]| (0..3).all(|i| (value[i].as_f64().unwrap() - want[i]).abs() < 1e-4);
+    assert!(close(&crate_box["size"], [2.0, 2.0, 1.0]) && close(&crate_box["offset"], [0.0, 1.0, 0.0]), "{crate_box}");
+    assert_eq!(component(&session, "Crate", "rigidBody").unwrap()["mass"], json!(4.0));
+    assert_eq!(component(&session, "Crate", "tags").unwrap(), json!(["loot", "wooden"]));
+    let ball = component(&session, "Ball", "collider").unwrap();
+    assert!(ball["shape"] == json!("sphere") && ball["trigger"] == json!(true), "{ball}");
+    // A collider node is not drawn; its own triangles are its shape.
+    assert!(component(&session, "Wall_collider.001", "mesh").is_none());
+    let wall = component(&session, "Wall_collider.001", "collider").unwrap();
+    assert!(wall["shape"] == json!("mesh") && wall["model"] == json!("yard.gltf") && wall["node"] == json!("Wall_collider.001"), "{wall}");
+    let door = component(&session, "Door", "scripts").unwrap();
+    assert_eq!(door[0]["module"], json!("door.wasm"));
+    assert!(door[0]["properties"]["speed"] == json!(2.5) && door[0]["properties"]["locked"] == json!(true), "{door}");
+    // The prefab is placed under its node, once, also after the file is read again.
+    let lamps = |session: &Session| session.scene().children(Some(find(session, "Spot"))).len();
+    assert_eq!(lamps(&session), 1);
+    assert_eq!(session.scene().component(session.scene().children(Some(find(&session, "Spot")))[0], "prefab").unwrap()["source"], json!("lamp.bprefab"));
+    run(&mut session, "scene.prefab.update", json!({}));
+    assert_eq!(lamps(&session), 1);
+
+    // What could not be used is said.
+    let notes = placed["notes"].to_string();
+    for word in ["hinge", "cone", "floaty", "colour", "Spot: a collider shaped by its triangles"] {
+        assert!(notes.contains(word), "{word} in {notes}");
+    }
+    assert!(!notes.contains("Crate"), "{notes}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_script_holds_a_morph_of_its_model_and_stopping_play_lets_go() {
+    use bayleaf_graph::{Graph, Link, PinRef};
+    use bayleaf_script::visual::CATALOG;
+    let dir = std::env::temp_dir().join(format!("bayleaf-morph-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/files/assets");
+    std::fs::copy(files.join("gltf-morph.gltf"), dir.join("face.gltf")).unwrap();
+    // On Start: smile three quarters, then a morph the model does not have.
+    let mut graph = Graph::empty(&CATALOG);
+    let start = graph.add_node(&CATALOG, "start", [0.0, 0.0]).unwrap();
+    let smile = graph.add_node(&CATALOG, "setMorphWeight", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, smile, "morph", json!("Smile")).unwrap();
+    graph.set_value(&CATALOG, smile, "weight", json!(0.75)).unwrap();
+    let missing = graph.add_node(&CATALOG, "setMorphWeight", [0.0, 0.0]).unwrap();
+    graph.set_value(&CATALOG, missing, "morph", json!("Frown")).unwrap();
+    graph.connect(&CATALOG, Link { from: PinRef::new(start, "then"), to: PinRef::new(smile, "run") }).unwrap();
+    graph.connect(&CATALOG, Link { from: PinRef::new(smile, "then"), to: PinRef::new(missing, "run") }).unwrap();
+    std::fs::write(dir.join("smile.bscript"), graph.to_json()).unwrap();
+
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("face.bscene")})).unwrap();
+    let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "face.gltf"});
+    let id = create(&registry, &mut session, json!({"name": "Face", "components": {"mesh": mesh, "scripts": [{"module": "smile.bscript"}]}}));
+    let face = bayleaf_core::StableId::parse_hex(&id).unwrap();
+    let morphs = |s: &Session| s.scene().component(face, "mesh").unwrap()["morphs"].clone();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 2})).unwrap();
+    assert_eq!(morphs(&session), json!({"Smile": 0.75}));
+    let status = registry.execute(&mut session, "play.status", &Value::Null).unwrap();
+    assert!(status["console"].to_string().contains("no morph target named Frown"), "{status}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(morphs(&session).is_null(), "stopping play gives the morph back: {}", morphs(&session));
+    // A clip previewed in the editor weighs the morphs the views draw.
+    registry.execute(&mut session, "animation.preview", &json!({"id": id, "clip": "Talk", "time": 0.5, "playing": false})).unwrap();
+    let weights = session.animation_weights().get(&face).cloned().unwrap();
+    assert!((weights[0] - 0.5).abs() < 1e-4, "{weights:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_tile_set_takes_the_normal_map_beside_its_image_and_only_one_of_its_size() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-tile-normals-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let assets = dir.join("assets");
+    for (name, side) in [("walk.png", 16), ("walk_normal.png", 16), ("small.png", 8)] {
+        bayleaf_render::Image { width: side, height: side, pixels: vec![128; (side * side * 4) as usize] }.write_png(&assets.join(name)).unwrap();
+    }
+    let made = registry.execute(&mut session, "tileset.create", &json!({"image": "assets/walk.png", "tileSize": [8, 8]})).unwrap();
+    assert_eq!(made["normal"], "assets/walk_normal.png", "the image's _normal partner is its normal map");
+    let path = "assets/walk.btileset";
+    let read = |session: &mut Session| registry.execute(session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"]["normal"].clone();
+    assert!(registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": "assets/small.png"})).is_err(), "not another size");
+    assert_eq!(read(&mut session), "assets/walk_normal.png", "a refused one changes nothing");
+    registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": ""})).unwrap();
+    assert_eq!(read(&mut session), Value::Null, "none");
+    registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": "assets\\walk_normal.png"})).unwrap();
+    assert_eq!(read(&mut session), "assets/walk_normal.png");
+
+    // Agents give it only images inside their folders.
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    let outside = std::env::temp_dir().join(format!("bayleaf-outside-normal-{}.png", std::process::id()));
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![128; 16 * 16 * 4] }.write_png(&outside).unwrap();
+    assert!(registry.execute(&mut session, "tileset.normal.set", &json!({"path": path, "normal": outside})).is_err());
+    assert_eq!(read(&mut session), "assets/walk_normal.png");
+    std::fs::remove_file(&outside).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn numbered_frames_become_a_sprite_sheet_made_again_when_they_change_and_placed_as_an_animated_sprite() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-sequence-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let hero = dir.join("assets").join("hero");
+    std::fs::create_dir_all(&hero).unwrap();
+    // 32 by 32 frames drawing a 4 by 8 figure standing on the frame's bottom edge, moving right.
+    let frame = |x0: u32| {
+        let mut pixels = vec![0u8; 32 * 32 * 4];
+        for y in 24..32 {
+            for x in x0..x0 + 4 {
+                pixels[((y * 32 + x) * 4) as usize..][..4].copy_from_slice(&[200, 50, 50, 255]);
+            }
+        }
+        bayleaf_render::Image { width: 32, height: 32, pixels }
+    };
+    for (name, x0) in [("walk_0001.png", 10), ("walk_0002.png", 12), ("walk_0003.png", 14), ("jump_01.png", 12), ("jump_02.png", 12)] {
+        frame(x0).write_png(&hero.join(name)).unwrap();
+    }
+    frame(10).write_png(&hero.join("walk_normal_0001.png")).unwrap();
+    std::fs::write(hero.join("notes.txt"), "not a frame").unwrap();
+
+    let made =
+        registry.execute(&mut session, "asset.sequence.import", &json!({"from": "assets/hero", "rate": 12, "pivot": [0.5, 0.0], "viewWidth": 2.0})).unwrap();
+    assert_eq!(made["relative"], "assets/hero/hero.btileset", "named after the folder, inside it");
+    assert_eq!(made["clips"], json!(["jump", "walk"]), "a clip per sequence");
+    assert_eq!(made["frames"], 5);
+    assert!(dir.join("assets/hero/hero.png").exists() && dir.join("assets/hero/hero_normal.png").exists(), "the sheet and its normal map");
+    let tile = made["tileSize"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect::<Vec<_>>();
+    assert!(tile[0] < 32 && tile[1] < 32, "the clear border every frame shares is trimmed: {tile:?}");
+    let path = "assets/hero/hero.btileset";
+    let set = |session: &mut Session| registry.execute(session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    let first = set(&mut session);
+    assert_eq!(first["clips"][1]["rate"], 12.0);
+    assert!(first["pivot"][1].as_f64().unwrap().abs() < 1e-6, "the feet stay the pivot after trimming: {}", first["pivot"]);
+    assert!(first["pixelsPerUnit"].as_f64().unwrap() > 15.9, "32 pixels over 2 units: {}", first["pixelsPerUnit"]);
+
+    // Placed, it plays the sheet's clips at the size the render's camera gave.
+    let placed = registry.execute(&mut session, "scene.file.place", &json!({"path": path})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(placed["id"].as_str().unwrap()).unwrap();
+    assert_eq!(session.scene().component(id, "spriteAnimation").unwrap()["sheet"], path);
+    let size = session.scene().component(id, "sprite").unwrap()["size"].clone();
+    assert!(size[1].as_f64().unwrap() < 1.0, "a frame of fewer than 16 pixels is less than a unit: {size}");
+
+    // Rendered again with a frame more: made again from the same place, keeping its settings.
+    frame(16).write_png(&hero.join("walk_0004.png")).unwrap();
+    let again = registry.execute(&mut session, "asset.sequence.import", &json!({"path": path})).unwrap();
+    assert_eq!(again["frames"], 6);
+    let second = set(&mut session);
+    assert_eq!(second["clips"][1]["frames"].as_array().unwrap().len(), 4, "the new frame joins its clip");
+    assert_eq!(second["clips"][1]["rate"], 12.0, "the rate given before stays");
+
+    // Not over a file that was not made from frames, nor from folders agents may not read.
+    std::fs::write(dir.join("assets/other.btileset"), "{}").unwrap();
+    assert!(registry.execute(&mut session, "asset.sequence.import", &json!({"from": "assets/hero", "path": "assets/other.btileset"})).is_err());
+    assert!(registry.execute(&mut session, "asset.sequence.import", &json!({"from": "assets/hero/notes.txt"})).is_err(), "not a numbered image");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    let outside = std::env::temp_dir().join(format!("bayleaf-outside-frames-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    frame(10).write_png(&outside.join("run_0001.png")).unwrap();
+    assert!(registry.execute(&mut session, "asset.sequence.import", &json!({"from": outside, "path": "assets/run.btileset"})).is_err());
+    assert!(!dir.join("assets/run.btileset").exists(), "nothing written");
+    std::fs::remove_dir_all(&outside).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn light_bake_writes_each_area_s_light_beside_the_scene_names_it_and_stays_inside_the_roots() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-bake-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err(), "a scene without an area has nothing to bake");
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"mesh": {"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1}}}),
+    );
+    let small = json!({"size": [2, 1, 2], "spacing": 1, "bounces": 1, "rays": 16, "baked": ""});
+    let area = create(&registry, &mut session, json!({"name": "Area", "components": {"bakedLightArea": small}}));
+    assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err(), "an unsaved scene has nowhere to put its light");
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+
+    let result = registry.execute(&mut session, "light.bake", &json!({})).unwrap();
+    let path = result["baked"][0]["path"].as_str().unwrap().to_owned();
+    assert!(path.ends_with(".bbake") && dir.join(&path).is_file(), "the light is written beside the scene: {path}");
+    let area = bayleaf_core::StableId::parse_hex(&area).unwrap();
+    let named = |session: &Session| session.scene().get::<bayleaf_scene::components::BakedLightArea>(area).unwrap().baked.clone();
+    assert_eq!(named(&session), path, "the area names its file");
+    let baked = bayleaf_scene::baked::BakedLight::load(&dir.join(&path)).unwrap();
+    assert_eq!(baked.points() as u64, result["baked"][0]["points"].as_u64().unwrap());
+    registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(named(&session), "", "naming the file is one undo step");
+
+    // Agents only bake into their write roots; nothing is written on refusal.
+    std::fs::remove_file(dir.join(&path)).unwrap();
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), &[dir.join("elsewhere")]).unwrap()));
+    assert!(registry.execute(&mut session, "light.bake", &json!({})).is_err());
+    assert!(!dir.join(&path).exists(), "a refused bake writes nothing");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A behaviour tree: while it sees the object named Player, it keeps it in `target` and walks to
+/// it; else it waits.
+fn chaser_tree() -> String {
+    use bayleaf_behaviour::CATALOG as C;
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    let mut g = Graph::empty(&C);
+    g.add_variable("target", VariableType::Object, None).unwrap();
+    g.add_variable("bonus", VariableType::Number, Some(json!(0.0))).unwrap();
+    let mut y = 0.0;
+    let mut add = |g: &mut Graph, kind: &str, values: Value| {
+        y += 100.0;
+        let id = g.add_node(&C, kind, [0.0, y]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            g.set_value(&C, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let link =
+        |g: &mut Graph, from: u32, out: &str, to: u32, input: &str| g.connect(&C, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    let root = add(&mut g, "root", json!({}));
+    let top = add(&mut g, "selector", json!({}));
+    let chase = add(&mut g, "condition", json!({"stops": "Both"}));
+    let sight = add(&mut g, "sight", json!({"find": "Name", "what": "Player", "keepObject": "target"}));
+    let target = add(&mut g, "value", json!({"name": "target", "item": bayleaf_behaviour::catalog::item_value(VariableType::Object)}));
+    let walk = add(&mut g, "moveTo", json!({"speed": 2.0, "within": 0.5}));
+    let wait = add(&mut g, "wait", json!({"seconds": 0.5}));
+    link(&mut g, root, "child", top, "parent");
+    link(&mut g, top, "children", chase, "parent");
+    link(&mut g, top, "children", wait, "parent");
+    link(&mut g, chase, "child", walk, "parent");
+    link(&mut g, sight, "found", chase, "when");
+    link(&mut g, target, "value", walk, "target");
+    g.to_json()
+}
+
+/// A script that keeps in the game state whether its object's tree holds a target, and sets the
+/// tree's `bonus` to 7.
+fn tree_reader() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "tree_object" (func $object (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_set_number" (func $set_number (param i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "state_set" (func $keep (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "target") (data (i32.const 110) "bonus") (data (i32.const 120) "sawTarget")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 120) (i32.const 9)
+                (f64.convert_i32_u (i32.ne (call $object (call $me) (i32.const 100) (i32.const 6)) (i32.const 0)))))
+              (drop (call $set_number (call $me) (i32.const 110) (i32.const 5) (f64.const 7)))))"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_behaviour_tree_sees_walks_to_what_it_sees_and_shares_its_values_with_scripts() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-behaviour-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("chaser.bbehaviour"), chaser_tree()).unwrap();
+    std::fs::write(dir.join("reader.wasm"), tree_reader()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "chaser.bbehaviour", "rate": 10});
+    let player = create(
+        &registry,
+        &mut session,
+        json!({"name": "Player", "components": {"transform": {"position": [0, 0, -6], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    let chaser = create(&registry, &mut session, json!({"name": "Chaser", "components": {"behaviourTree": tree, "scripts": [{"module": "reader.wasm"}]}}));
+    // Facing away from the Player, it does not see it.
+    let away = create(
+        &registry,
+        &mut session,
+        json!({"name": "Away", "components": {"behaviourTree": tree, "transform": {"position": [3, 0, 0], "rotation": [0, 180, 0], "scale": [1, 1, 1]}}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("chase.bscene")})).unwrap();
+    assert!(registry.execute(&mut session, "behaviour.get", &json!({"id": chaser})).is_err(), "only while playing");
+    let edited = session.scene().to_doc();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 10})).unwrap();
+    let at = |session: &Session, id: &str| {
+        let id = bayleaf_core::StableId::parse_hex(id).unwrap();
+        session.scene().component(id, "transform").unwrap()["position"].clone()
+    };
+    let z = at(&session, &chaser)[2].as_f64().unwrap();
+    assert!(z < -0.5 && z > -6.0, "the chaser walks towards the Player it sees: {z}");
+    assert_eq!(at(&session, &away), json!([3.0, 0.0, 0.0]), "the one facing away stays");
+
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": chaser})).unwrap();
+    assert_eq!(report["values"]["target"], json!(player), "sight keeps what it sees: {report}");
+    assert_eq!(report["values"]["bonus"], json!(7.0), "a script set a tree value: {report}");
+    assert!(report["nodes"].as_array().unwrap().iter().any(|n| n["running"] == true), "the walk runs: {report}");
+    let all = registry.execute(&mut session, "behaviour.get", &json!({})).unwrap();
+    assert_eq!(all["trees"].as_array().unwrap().len(), 2);
+    let game = registry.execute(&mut session, "game.state", &Value::Null).unwrap();
+    assert_eq!(game["game"]["sawTarget"], json!(1.0), "the script read the tree's target: {game}");
+
+    // Agents set values; one the tree lacks, or of the wrong type, is refused.
+    registry.execute(&mut session, "behaviour.value.set", &json!({"id": chaser, "name": "bonus", "value": 2.5})).unwrap();
+    assert!(registry.execute(&mut session, "behaviour.value.set", &json!({"id": chaser, "name": "nothing", "value": 1})).is_err());
+    assert!(registry.execute(&mut session, "behaviour.value.set", &json!({"id": chaser, "name": "target", "value": [1, 2, 3]})).is_err());
+
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert_eq!(session.scene().to_doc(), edited, "stopping puts the scene back");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Run Function: the script reads the tree's values as they are when it is called, and what it
+/// sets and finishes while it runs counts at once, so the Sequence goes on in the same tick.
+#[test]
+fn run_function_reads_the_tree_now_and_what_the_script_sets_counts_in_the_same_tick() {
+    use bayleaf_behaviour::CATALOG as C;
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    // On call:aim it keeps twice the tree's x in y, and finishes the task.
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "tree_number" (func $get (param i32 i32 i32) (result f64)))
+            (import "bayleaf" "tree_set_number" (func $set (param i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "tree_finish" (func $finish (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "call:aim") (data (i32.const 120) "x") (data (i32.const 130) "y")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 8))
+                (then
+                  (drop (call $set (call $me) (i32.const 130) (i32.const 1) (f64.mul (call $get (call $me) (i32.const 120) (i32.const 1)) (f64.const 2))))
+                  (drop (call $finish (call $me) (i32.const 1)))))))"#,
+    )
+    .unwrap();
+    let mut g = Graph::empty(&C);
+    for name in ["x", "y", "z"] {
+        g.add_variable(name, VariableType::Number, Some(json!(0.0))).unwrap();
+    }
+    let item = bayleaf_behaviour::catalog::item_value(VariableType::Number);
+    let mut y = 0.0;
+    let mut add = |g: &mut Graph, kind: &str, values: Value| {
+        y += 100.0;
+        let id = g.add_node(&C, kind, [0.0, y]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            g.set_value(&C, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let root = add(&mut g, "root", json!({}));
+    let sequence = add(&mut g, "sequence", json!({}));
+    let set_x = add(&mut g, "setValue", json!({"name": "x", "item": item, "value": 5.0}));
+    let call = add(&mut g, "runFunction", json!({"function": "aim", "finish": "When the Script Says"}));
+    let set_z = add(&mut g, "setValue", json!({"name": "z", "item": item}));
+    let read_y = add(&mut g, "value", json!({"name": "y", "item": item}));
+    let link =
+        |g: &mut Graph, from: u32, out: &str, to: u32, input: &str| g.connect(&C, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    link(&mut g, root, "child", sequence, "parent");
+    for child in [set_x, call, set_z] {
+        link(&mut g, sequence, "children", child, "parent");
+    }
+    link(&mut g, read_y, "value", set_z, "value");
+    let dir = std::env::temp_dir().join(format!("bayleaf-run-function-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("aim.bbehaviour"), g.to_json()).unwrap();
+    std::fs::write(dir.join("aim.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "aim.bbehaviour", "rate": 0});
+    let archer = create(&registry, &mut session, json!({"name": "Archer", "components": {"behaviourTree": tree, "scripts": [{"module": "aim.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("range.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": archer})).unwrap();
+    assert_eq!(report["values"]["y"], json!(10.0), "the script read x as Set Value left it: {report}");
+    assert_eq!(report["values"]["z"], json!(10.0), "the Sequence went on with y in the same tick: {report}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Builds a behaviour tree for the tests below: nodes top to bottom in the order they are added.
+struct TreeBuild {
+    graph: bayleaf_graph::Graph,
+    y: f32,
+}
+
+impl TreeBuild {
+    fn new() -> Self {
+        Self { graph: bayleaf_graph::Graph::empty(&bayleaf_behaviour::CATALOG), y: 0.0 }
+    }
+
+    fn value(&mut self, name: &str, ty: bayleaf_graph::VariableType) {
+        self.graph.add_variable(name, ty, None).unwrap();
+    }
+
+    fn node(&mut self, kind: &str, values: Value) -> u32 {
+        self.y += 100.0;
+        let id = self.graph.add_node(&bayleaf_behaviour::CATALOG, kind, [0.0, self.y]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            self.graph.set_value(&bayleaf_behaviour::CATALOG, id, k, v.clone()).unwrap();
+        }
+        id
+    }
+
+    /// A Tree Value or Set Value node of the true-or-false value `name`.
+    fn flag(&mut self, kind: &str, name: &str, values: Value) -> u32 {
+        let id = self.node(kind, json!({"name": name, "item": bayleaf_behaviour::catalog::item_value(bayleaf_graph::VariableType::TrueFalse)}));
+        for (k, v) in values.as_object().unwrap() {
+            self.graph.set_value(&bayleaf_behaviour::CATALOG, id, k, v.clone()).unwrap();
+        }
+        id
+    }
+
+    fn link(&mut self, from: u32, out: &str, to: u32, input: &str) {
+        let link = bayleaf_graph::Link { from: bayleaf_graph::PinRef::new(from, out), to: bayleaf_graph::PinRef::new(to, input) };
+        self.graph.connect(&bayleaf_behaviour::CATALOG, link).unwrap();
+    }
+
+    fn under(&mut self, parent: u32, pin: &str, children: &[u32]) {
+        for child in children {
+            self.link(parent, pin, *child, "parent");
+        }
+    }
+}
+
+/// A folder for a behaviour test, with the tree `tree.bbehaviour` written in it.
+fn behaviour_dir(name: &str, tree: &TreeBuild) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bayleaf-behaviour-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tree.bbehaviour"), tree.graph.to_json()).unwrap();
+    dir
+}
+
+#[test]
+fn a_script_finishes_the_run_function_that_called_it_from_inside_the_call() {
+    // The tree calls `attack` and waits for the script; then it sets `done`.
+    let mut b = TreeBuild::new();
+    b.value("done", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "attack", "finish": "When the Script Says"}));
+    let set = b.flag("setValue", "done", json!({"value": true}));
+    b.under(sequence, "children", &[call, set]);
+    let dir = behaviour_dir("finish", &b);
+    // Its script finishes the task as soon as it is called.
+    let finisher = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "tree_finish" (func $finish (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "call:attack")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 11))
+                (then (drop (call $finish (call $me) (i32.const 1)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("finisher.wasm"), finisher).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let guard = create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": tree, "scripts": [{"module": "finisher.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("guard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": guard})).unwrap();
+    assert_eq!(report["values"]["done"], json!(true), "the script finished the task, so the tree went on: {report}");
+    let refused: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("cannot change the behaviour tree")).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn loading_a_scene_in_the_playing_scene_s_place_starts_its_behaviour_trees_over() {
+    let mut b = TreeBuild::new();
+    b.value("alerted", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let wait = b.node("wait", json!({"seconds": 100.0}));
+    b.under(root, "child", &[wait]);
+    let dir = behaviour_dir("reload", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let guard = create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": {"tree": "tree.bbehaviour", "rate": 10}}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("level.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 2})).unwrap();
+    let alerted = |session: &mut Session| registry.execute(session, "behaviour.get", &json!({"id": guard})).unwrap()["values"]["alerted"].clone();
+    let start = alerted(&mut session);
+    registry.execute(&mut session, "behaviour.value.set", &json!({"id": guard, "name": "alerted", "value": start != json!(true)})).unwrap();
+    assert_ne!(alerted(&mut session), start);
+
+    // The same scene again, in its place: the same objects, but their trees start over.
+    registry.execute(&mut session, "play.scene.load", &json!({"path": "level.bscene"})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 2})).unwrap();
+    assert_eq!(alerted(&mut session), start, "the tree's values are back where they started");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn trees_hear_each_other_whichever_ticks_first() {
+    // Each object shouts once, then keeps in `heard` whether it heard the other.
+    let mut b = TreeBuild::new();
+    b.value("heard", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let once = b.node("runOnce", json!({}));
+    let shout = b.node("sendEvent", json!({"event": "alarm", "heard": 30.0}));
+    b.under(once, "child", &[shout]);
+    let listen = b.node("condition", json!({}));
+    let set = b.flag("setValue", "heard", json!({"value": true}));
+    b.under(listen, "child", &[set]);
+    b.under(sequence, "children", &[once, listen]);
+    let hearing = b.node("hearing", json!({"listen": "alarm", "range": 30.0}));
+    b.link(hearing, "found", listen, "when");
+    let dir = behaviour_dir("hearing", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let placed = |x: f64| json!({"position": [x, 0.0, 0.0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    // Both tick in the same steps, one after the other.
+    let one = create(&registry, &mut session, json!({"name": "One", "components": {"behaviourTree": tree, "transform": placed(0.0)}}));
+    let two = create(&registry, &mut session, json!({"name": "Two", "components": {"behaviourTree": tree, "transform": placed(2.0)}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    for id in [&one, &two] {
+        let report = registry.execute(&mut session, "behaviour.get", &json!({"id": id})).unwrap();
+        assert_eq!(report["values"]["heard"], json!(true), "each heard the other: {report}");
+    }
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn sounds_and_events_trees_make_are_kept_only_while_they_can_be_heard() {
+    // Every step the tree sends an event heard around it.
+    let mut b = TreeBuild::new();
+    let root = b.node("root", json!({}));
+    let shout = b.node("sendEvent", json!({"event": "step", "heard": 20.0}));
+    b.under(root, "child", &[shout]);
+    let dir = behaviour_dir("noises", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    create(&registry, &mut session, json!({"name": "Walker", "components": {"behaviourTree": {"tree": "tree.bbehaviour", "rate": 0}}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let steps = 60;
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": steps})).unwrap();
+    let kept = crate::behaviour::noises_kept(&session);
+    assert!(kept > 0 && kept < steps, "the old ones went: {kept} of {steps} kept");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "physics")]
+#[test]
+fn a_character_a_tree_walked_stops_when_the_tree_goes() {
+    let mut b = TreeBuild::new();
+    let root = b.node("root", json!({}));
+    let go = b.node("moveTo", json!({"position": [50.0, 0.0, 0.0], "speed": 2.0}));
+    b.under(root, "child", &[go]);
+    let dir = behaviour_dir("character", &b);
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [200, 1, 200]}}}),
+    );
+    let character = json!({"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3});
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let hero = create(
+        &registry,
+        &mut session,
+        json!({"name": "Hero", "components": {"characterBody": character, "behaviourTree": tree, "transform": {"position": [0, 1, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("walk.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(&hero).unwrap();
+    let x = |session: &Session| session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position[0];
+    assert!(x(&session) > 0.5, "the tree walks the Character: x = {}", x(&session));
+
+    registry.execute(&mut session, "scene.component.remove", &json!({"id": hero, "component": "behaviourTree"})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 4})).unwrap();
+    let stopped = x(&session);
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 20})).unwrap();
+    assert!((x(&session) - stopped).abs() < 0.1, "without its tree it stops: from {stopped} to {}", x(&session));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_scene_a_tree_s_script_loads_in_the_playing_scene_s_place_stops_the_tree_at_once() {
+    // The tree calls `leave`, whose script loads another scene in this one's place, then spawns a
+    // Coin: the Coin must not land in the new scene.
+    let mut b = TreeBuild::new();
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "leave"}));
+    let spawn = b.node("spawn", json!({"prefab": "coin.bprefab"}));
+    b.under(sequence, "children", &[call, spawn]);
+    let dir = behaviour_dir("leave", &b);
+    let leaver = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "message_is" (func $is (param i32 i32) (result i32)))
+            (import "bayleaf" "scene_load" (func $load (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "call:leave")
+            (data (i32.const 120) "other.bscene")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_message") (param f32)
+              (if (call $is (i32.const 100) (i32.const 10))
+                (then (drop (call $load (i32.const 120) (i32.const 12) (i32.const 0)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("leaver.wasm"), leaver).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    // The other scene holds only a Room.
+    let room = create(&registry, &mut session, json!({"name": "Room"}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("other.bscene")})).unwrap();
+    registry.execute(&mut session, "scene.object.delete", &json!({"id": room})).unwrap();
+    let coin = create(&registry, &mut session, json!({"name": "Coin"}));
+    registry.execute(&mut session, "scene.prefab.create", &json!({"id": coin, "path": "coin.bprefab"})).unwrap();
+    registry.execute(&mut session, "scene.object.delete", &json!({"id": coin})).unwrap();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": tree, "scripts": [{"module": "leaver.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("level.bscene")})).unwrap();
+    let named = |session: &Session, name: &str| session.scene().world_matrices().into_iter().filter(|(id, _)| session.scene().name(*id) == Some(name)).count();
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 3})).unwrap();
+    assert!(named(&session, "Room") > 0 && named(&session, "Guard") == 0, "the script loaded the other scene");
+    assert_eq!(named(&session, "Coin"), 0, "the old tree stopped at once: it spawned nothing into the new scene");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_slow_tree_hears_what_was_made_since_its_last_tick() {
+    // The listener ticks every 4 seconds and keeps in `heard` whether it heard the alarm.
+    let mut b = TreeBuild::new();
+    b.value("heard", bayleaf_graph::VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let listen = b.node("condition", json!({}));
+    b.under(root, "child", &[listen]);
+    let set = b.flag("setValue", "heard", json!({"value": true}));
+    b.under(listen, "child", &[set]);
+    let hearing = b.node("hearing", json!({"listen": "alarm", "range": 30.0}));
+    b.link(hearing, "found", listen, "when");
+    let dir = behaviour_dir("slow-hearing", &b);
+    // The shouter, every step: a footstep; once, after half a second, the alarm.
+    let mut s = TreeBuild::new();
+    let root = s.node("root", json!({}));
+    let sequence = s.node("sequence", json!({}));
+    s.under(root, "child", &[sequence]);
+    let step = s.node("sendEvent", json!({"event": "step", "heard": 30.0}));
+    let once = s.node("runOnce", json!({}));
+    s.under(sequence, "children", &[step, once]);
+    let later = s.node("sequence", json!({}));
+    s.under(once, "child", &[later]);
+    let wait = s.node("wait", json!({"seconds": 0.5}));
+    let alarm = s.node("sendEvent", json!({"event": "alarm", "heard": 30.0}));
+    s.under(later, "children", &[wait, alarm]);
+    std::fs::write(dir.join("shouter.bbehaviour"), s.graph.to_json()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let placed = |x: f64| json!({"position": [x, 0.0, 0.0], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    let listener = create(
+        &registry,
+        &mut session,
+        json!({"name": "Listener", "components": {"behaviourTree": {"tree": "tree.bbehaviour", "rate": 0.25}, "transform": placed(0.0)}}),
+    );
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Shouter", "components": {"behaviourTree": {"tree": "shouter.bbehaviour", "rate": 0}, "transform": placed(2.0)}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let heard = |session: &mut Session| registry.execute(session, "behaviour.get", &json!({"id": listener})).unwrap()["values"]["heard"].clone();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 30})).unwrap();
+    assert_ne!(heard(&mut session), json!(true), "it has not listened since the alarm");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 15})).unwrap();
+    assert_eq!(heard(&mut session), json!(true), "at its next tick it hears the alarm, though it was made long before");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Navigation: baking writes the area's file and names it, a path goes round a wall, and an agent a
+/// script sends (`nav_move_to`) walks round it to the point, while the script reads its status and
+/// finds paths itself (`nav_status`, `nav_path`).
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_bakes_finds_a_way_round_a_wall_and_agents_walk_it() {
+    // On its first update the script sends its own agent to (0, 0, 6); every update it keeps the
+    // agent's status in the game value "s" and how many corners a path from (0, 0, -6) to (0, 0, 6)
+    // has in "c".
+    let module = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $self (result i32)))
+            (import "bayleaf" "nav_move_to" (func $go (param i32 f32 f32 f32) (result i32)))
+            (import "bayleaf" "nav_status" (func $status (param i32) (result i32)))
+            (import "bayleaf" "nav_path" (func $path (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $set (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "sc")
+            (global $sent (mut i32) (i32.const 0))
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32)
+              (if (i32.eqz (global.get $sent))
+                (then
+                  (global.set $sent (i32.const 1))
+                  (drop (call $go (call $self) (f32.const 0) (f32.const 0) (f32.const 6)))))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 100) (i32.const 1) (f64.convert_i32_s (call $status (call $self)))))
+              (f32.store (i32.const 200) (f32.const 0))
+              (f32.store (i32.const 204) (f32.const 0))
+              (f32.store (i32.const 208) (f32.const -6))
+              (f32.store (i32.const 212) (f32.const 0))
+              (f32.store (i32.const 216) (f32.const 0))
+              (f32.store (i32.const 220) (f32.const 6))
+              (drop (call $set (i32.const 0) (i32.const 0) (i32.const 101) (i32.const 1) (f64.convert_i32_s (call $path (i32.const 200) (i32.const 300) (i32.const 8)))))))"#,
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("walk.wasm"), module).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"collider": collider, "transform": placed([0.0, 1.0, 0.0], [12.0, 2.0, 0.5])}}));
+    let area =
+        create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let walker = create(
+        &registry,
+        &mut session,
+        json!({"name": "Walker", "components": {"navigationAgent": {}, "transform": placed([0.0, 0.0, -6.0], [1.0, 1.0, 1.0]), "scripts": [{"module": "walk.wasm"}]}}),
+    );
+    let walker = bayleaf_core::StableId::parse_hex(&walker).unwrap();
+    assert!(registry.execute(&mut session, "navigation.bake", &json!({})).is_err(), "an unsaved scene has nowhere to put its baked file");
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+    let baked = registry.execute(&mut session, "navigation.bake", &json!({"id": area})).unwrap();
+    assert!(baked["baked"][0]["cells"].as_u64().unwrap() > 1000, "{baked}");
+    let named = session.scene().get::<bayleaf_scene::components::NavigationArea>(bayleaf_core::StableId::parse_hex(&area).unwrap()).unwrap().baked.clone();
+    assert_eq!(named, "yard navigation.bnav");
+    assert!(dir.join(&named).is_file());
+
+    let way = registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0, -6], "to": [0, 0, 6]})).unwrap();
+    assert_eq!(way["found"], true);
+    assert!(way["length"].as_f64().unwrap() > 15.0, "round an end of the wall, not through it: {way}");
+    assert!(registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0], "to": [0, 0, 6]})).is_err());
+
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 10})).unwrap();
+    let value = |session: &Session, name: &str| session.game_state().and_then(|s| s.game.get(name).copied()).unwrap_or(f64::NAN);
+    assert_eq!(value(&session, "s"), 1.0, "the script sees its agent on its way");
+    assert!(value(&session, "c") >= 3.0, "and finds the way round itself: {} corners", value(&session, "c"));
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 200})).unwrap();
+    let agents = registry.execute(&mut session, "navigation.agent.get", &json!({"id": walker})).unwrap();
+    assert_eq!(agents["agents"][0]["status"], "arrived", "{agents}");
+    assert_eq!(value(&session, "s"), 2.0);
+    let p = session.scene().get::<bayleaf_scene::components::Transform>(walker).unwrap().position;
+    assert!(bayleaf_core::math::DVec3::from(p).distance(bayleaf_core::math::DVec3::new(0.0, 0.0, 6.0)) < 0.3, "the object is where its agent went: {p:?}");
+    assert_eq!(crate::navigation::status(&session, walker), Some("arrived"));
+
+    // Commands send and stop it as well.
+    let sent = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [5, 0, 6]})).unwrap();
+    assert_eq!(sent["status"], "moving");
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 4})).unwrap();
+    registry.execute(&mut session, "navigation.agent.stop", &json!({"id": walker})).unwrap();
+    assert_eq!(crate::navigation::status(&session, walker), Some("idle"));
+    let walled_in = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [0, 30, 0]})).unwrap();
+    assert_eq!(walled_in["status"], "noPath", "a point far from the ground has no way to it");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    let back = session.scene().get::<bayleaf_scene::components::Transform>(walker).unwrap().position;
+    assert_eq!(back, [0.0, 0.0, -6.0], "stopping play puts it back");
+    assert!(registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": walker, "to": [0, 0, 0]})).is_err(), "agents move only in play");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A behaviour tree's Move To on baked ground goes round a wall it could not walk through: a
+/// Character walks the path (physics would stop it at the wall), an object without one is moved
+/// along it and never through the wall, and a Navigation Agent is sent along it by its agent. When
+/// the target moves to the other side, they find a new way back.
+#[cfg(all(feature = "navigation", feature = "physics"))]
+#[test]
+fn move_to_walks_round_a_wall_on_baked_ground_and_finds_a_new_way_when_the_target_moves() {
+    use bayleaf_behaviour::CATALOG as C;
+    use bayleaf_core::StableId;
+    use bayleaf_graph::{Graph, Link, PinRef};
+    let mut g = Graph::empty(&C);
+    let root = g.add_node(&C, "root", [0.0, 0.0]).unwrap();
+    let walk = g.add_node(&C, "moveTo", [0.0, 100.0]).unwrap();
+    let find = g.add_node(&C, "findObject", [-200.0, 100.0]).unwrap();
+    g.set_value(&C, walk, "speed", json!(3.0)).unwrap();
+    g.set_value(&C, walk, "within", json!(0.5)).unwrap();
+    g.set_value(&C, find, "find", json!("Name")).unwrap();
+    g.set_value(&C, find, "what", json!("Goal")).unwrap();
+    g.connect(&C, Link { from: PinRef::new(root, "child"), to: PinRef::new(walk, "parent") }).unwrap();
+    g.connect(&C, Link { from: PinRef::new(find, "object"), to: PinRef::new(walk, "target") }).unwrap();
+    let dir = std::env::temp_dir().join(format!("bayleaf-move-to-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("go.bbehaviour"), g.to_json()).unwrap();
+
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    let tree = json!({"tree": "go.bbehaviour", "rate": 10});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"collider": collider, "transform": placed([0.0, 1.0, 0.0], [12.0, 2.0, 0.5])}}));
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let goal = create(&registry, &mut session, json!({"name": "Goal", "components": {"transform": placed([0.0, 0.0, 6.0], [1.0, 1.0, 1.0])}}));
+    let mut add = |name: &str, x: f64, more: Value| {
+        let mut components = json!({"behaviourTree": tree, "transform": placed([x, 0.95, -6.0], [1.0, 1.0, 1.0])});
+        for (k, v) in more.as_object().unwrap() {
+            components[k] = v.clone();
+        }
+        StableId::parse_hex(&create(&registry, &mut session, json!({"name": name, "components": components}))).unwrap()
+    };
+    let guard = add("Guard", 0.0, json!({"characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3}}));
+    let ghost = add("Ghost", 2.0, json!({}));
+    let scout = add("Scout", -2.0, json!({"navigationAgent": {}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("yard.bscene")})).unwrap();
+
+    let at =
+        |session: &Session, id: StableId| bayleaf_core::math::DVec3::from(session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position);
+    let from_goal = |session: &Session, id: StableId, z: f64| (at(session, id) * bayleaf_core::math::DVec3::new(1.0, 0.0, 1.0)).distance([0.0, 0.0, z].into());
+    let in_wall = |p: bayleaf_core::math::DVec3| p.x.abs() < 6.0 && p.z.abs() < 0.25;
+    let mut agent_took_it = false;
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    for _ in 0..240 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+        assert!(!in_wall(at(&session, ghost)), "the object without a Character is moved round the wall, not through it: {:?}", at(&session, ghost));
+        agent_took_it |= crate::navigation::status(&session, scout) == Some("moving");
+    }
+    for (name, id) in [("Guard", guard), ("Ghost", ghost), ("Scout", scout)] {
+        assert!(from_goal(&session, id, 6.0) < 1.0, "{name} went round the wall to its target: {:?}", at(&session, id));
+    }
+    assert!(agent_took_it, "the Navigation Agent took its object there");
+
+    // The target goes back past the wall: a new way is found.
+    let value = json!({"position": [0, 0, -6], "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    registry.execute(&mut session, "scene.component.set", &json!({"id": goal, "component": "transform", "value": value})).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.05, "steps": 240})).unwrap();
+    assert!(from_goal(&session, guard, -6.0) < 1.0, "the Guard followed its target round the wall again: {:?}", at(&session, guard));
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(not(feature = "navigation"))]
+#[test]
+fn without_navigation_its_commands_say_this_build_has_none() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let refused = registry.execute(&mut session, "navigation.path", &json!({"from": [0, 0, 0], "to": [1, 0, 0]}));
+    assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("no Navigation")), "{refused:?}");
+}
+
+/// A copy of a baked Navigation Area names the same baked file; baking gives the copy a file of its
+/// own, so the original's ground is not overwritten with the copy's.
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_bake_gives_a_copied_area_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": [1, 1, 1]});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]}}}),
+    );
+    let original = create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0])}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("copies.bscene")})).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({})).unwrap();
+    let named = |session: &Session, id: &str| {
+        session.scene().get::<bayleaf_scene::components::NavigationArea>(bayleaf_core::StableId::parse_hex(id).unwrap()).unwrap().baked.clone()
+    };
+    let first = named(&session, &original);
+    let ground = std::fs::read(dir.join(&first)).unwrap();
+    // The copy: a smaller area elsewhere, naming the original's file.
+    let copy = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ground copy", "components": {"navigationArea": {"size": [6, 6, 6], "baked": first}, "transform": placed([5.0, 1.0, 5.0])}}),
+    );
+    registry.execute(&mut session, "navigation.bake", &json!({"id": copy})).unwrap();
+    assert_ne!(named(&session, &copy), first, "the copy gets a file of its own");
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    assert!(dir.join(named(&session, &copy)).is_file());
+    // Baking every area keeps them apart too, the first in the hierarchy keeping its name.
+    let again = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ground copy 2", "components": {"navigationArea": {"size": [6, 6, 6], "baked": first}, "transform": placed([-5.0, 1.0, -5.0])}}),
+    );
+    registry.execute(&mut session, "navigation.bake", &json!({})).unwrap();
+    let names = [named(&session, &original), named(&session, &copy), named(&session, &again)];
+    assert_eq!(names[0], first);
+    assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{names:?}");
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A copy of a baked Navigation Area pasted before the original in the hierarchy, then baked alone,
+/// gets a file of its own: which area keeps a shared file does not hang on hierarchy order.
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_bake_gives_a_copy_pasted_before_the_original_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-paste-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Floor", "components": {"collider": collider, "transform": {"position": [0, -0.5, 0], "rotation": [0, 0, 0], "scale": [20, 1, 20]}}}),
+    );
+    let original = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ground", "components": {"navigationArea": {}, "transform": {"position": [0, 1, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("pasted.bscene")})).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({})).unwrap();
+    let named = |session: &Session, id: &str| {
+        session.scene().get::<bayleaf_scene::components::NavigationArea>(bayleaf_core::StableId::parse_hex(id).unwrap()).unwrap().baked.clone()
+    };
+    let first = named(&session, &original);
+    let ground = std::fs::read(dir.join(&first)).unwrap();
+    // The copy goes first in the hierarchy, smaller and elsewhere, still naming the original's file.
+    let clipboard = registry.execute(&mut session, "scene.object.copy", &json!({"ids": [original]})).unwrap();
+    let pasted = registry.execute(&mut session, "scene.object.paste", &json!({"objects": clipboard, "index": 0})).unwrap();
+    let copy = pasted["ids"][0].as_str().unwrap().to_owned();
+    let copy_id = bayleaf_core::StableId::parse_hex(&copy).unwrap();
+    assert_eq!(session.scene().children(None).first(), Some(&copy_id), "the copy is before the original");
+    assert_eq!(named(&session, &copy), first);
+    let smaller = json!({"id": copy, "component": "navigationArea", "value": {"size": [6, 6, 6], "baked": first}});
+    registry.execute(&mut session, "scene.component.set", &smaller).unwrap();
+    let elsewhere = json!({"id": copy, "component": "transform", "value": {"position": [5, 1, 5], "rotation": [0, 0, 0], "scale": [1, 1, 1]}});
+    registry.execute(&mut session, "scene.component.set", &elsewhere).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({"id": copy})).unwrap();
+    assert_ne!(named(&session, &copy), first, "the copy gets a file of its own");
+    assert_eq!(named(&session, &original), first);
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), ground, "the original's ground is kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Game text comes only from a project's tables: a scene outside any project does not search the
+/// folder it happens to be in (or the program's), so a broken table lying there is not read.
+#[test]
+fn a_scene_outside_a_project_reads_no_text_tables_around_it() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-no-project-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("broken.btext"), "{ not a table").unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("loose.bscene")})).unwrap();
+    assert!(session.project_dir().is_none(), "the folder has no project");
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let console = registry.execute(&mut session, "console.read", &Value::Null).unwrap().to_string();
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(!console.contains("broken.btext"), "the table beside the scene is not read: {console}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A Navigation Agent on a Character or a dynamic body is moved by physics, which follows the
+/// velocity the agent wants: the Character walks round the wall standing on the floor, and the
+/// ball rolls round it resting on the floor, instead of being put at the ground's height.
+#[cfg(all(feature = "navigation", feature = "physics"))]
+#[test]
+fn navigation_agents_on_characters_and_dynamic_bodies_are_moved_by_physics() {
+    use bayleaf_core::StableId;
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    create(&registry, &mut session, json!({"name": "Wall", "components": {"collider": collider, "transform": placed([0.0, 1.0, 0.0], [12.0, 2.0, 0.5])}}));
+    create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let walker = create(
+        &registry,
+        &mut session,
+        json!({"name": "Walker", "components": {
+            "navigationAgent": {"speed": 3},
+            "characterBody": {"height": 1.8, "radius": 0.4, "maxSlope": 45, "stepHeight": 0.3},
+            "transform": placed([2.0, 0.95, -6.0], [1.0, 1.0, 1.0])}}),
+    );
+    let ball = create(
+        &registry,
+        &mut session,
+        json!({"name": "Ball", "components": {
+            "navigationAgent": {"speed": 3},
+            "rigidBody": {"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": true},
+            "collider": {"shape": "sphere", "size": [0.8, 0.8, 0.8], "friction": 0.0, "restitution": 0, "trigger": false},
+            "transform": placed([-2.0, 0.45, -6.0], [1.0, 1.0, 1.0])}}),
+    );
+    let (walker, ball) = (StableId::parse_hex(&walker).unwrap(), StableId::parse_hex(&ball).unwrap());
+    let at =
+        |session: &Session, id: StableId| bayleaf_core::math::DVec3::from(session.scene().get::<bayleaf_scene::components::Transform>(id).unwrap().position);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    for (id, x) in [(walker, 2.0), (ball, -2.0)] {
+        let sent = registry.execute(&mut session, "navigation.agent.moveTo", &json!({"id": id, "to": [x, 0, 6]})).unwrap();
+        assert_eq!(sent["status"], "moving");
+    }
+    let mut lowest = [f64::INFINITY; 2];
+    for _ in 0..240 {
+        registry.execute(&mut session, "play.step", &json!({"seconds": 0.05})).unwrap();
+        for (i, id) in [walker, ball].into_iter().enumerate() {
+            let p = at(&session, id);
+            lowest[i] = lowest[i].min(p.y);
+            assert!(!(p.x.abs() < 6.0 && p.z.abs() < 0.25), "it went through the wall at {p}");
+        }
+    }
+    for (i, (id, x)) in [(walker, 2.0), (ball, -2.0)].into_iter().enumerate() {
+        let p = at(&session, id);
+        assert!(bayleaf_core::math::DVec2::new(p.x - x, p.z - 6.0).length() < 0.6, "it went round the wall to its point: {p}");
+        assert!(lowest[i] > 0.3, "physics kept it standing on the floor, not put at the ground's height: lowest {}", lowest[i]);
+    }
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+}
+
+#[test]
+fn an_export_run_away_from_the_session_tells_each_step_and_stops_when_asked() {
+    use crate::export::Step;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-export-steps-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": base.join("Steps")})).unwrap();
+    let player = base.join("player-program");
+    std::fs::write(&player, [b"the player".as_slice(), &crate::export::FORMATS].concat()).unwrap();
+    let job = crate::export::prepare(&session, &json!({"folder": base.join("out"), "player": player})).unwrap();
+
+    // Stopped before it starts or while it packs, it writes nothing and says it was stopped.
+    for stop_at in [Step::Gathering, Step::Packing] {
+        let stop = AtomicBool::new(false);
+        let answer = crate::export::run(
+            &job,
+            &mut |now| {
+                if now.step == stop_at {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+            &stop,
+        );
+        assert!(matches!(&answer, Err(CommandError::Said(m)) if m.to_string().contains("stopped")), "{stop_at:?}: {answer:?}");
+        assert!(!job.folder().exists(), "{stop_at:?}: nothing is written");
+    }
+
+    // Run through, it tells each step once, in order, never past its parts in all.
+    let mut seen: Vec<Step> = Vec::new();
+    let finished = crate::export::run(
+        &job,
+        &mut |now| {
+            assert!(now.total == 0 || now.done <= now.total, "{now:?}");
+            if seen.last() != Some(&now.step) {
+                assert!(!seen.contains(&now.step), "{:?} came back after {seen:?}", now.step);
+                seen.push(now.step);
+            }
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(seen, [Step::Gathering, Step::Compiling, Step::Reading, Step::Sheets, Step::Packing, Step::Writing], "the project's visual script compiles");
+    let program = std::fs::metadata(finished.result["program"].as_str().unwrap()).unwrap().len();
+    let pack = std::fs::metadata(job.folder().join(crate::pack::PACK_FILE)).unwrap().len();
+    assert!(finished.result["bytes"].as_u64().unwrap() >= program + pack, "the folder's size: {}", finished.result);
+    assert!(!session.console().iter().any(|l| l.text.starts_with("Exported")), "the console is told only when asked");
+    finished.tell(&mut session);
+    assert!(session.console().iter().any(|l| l.text.starts_with("Exported")));
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_native_export_stops_its_build_when_asked() {
+    use crate::export::{Platform, ScriptMode, Step};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    assert!(ScriptMode::Native.available_for(Platform::current()), "a test run from the source tree has the engine's source and cargo");
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-native-stop-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": base.join("Stopped")})).unwrap();
+    let job = crate::export::prepare(&session, &json!({"folder": base.join("out"), "mode": "native"})).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut steps = Vec::new();
+    let answer = crate::export::run(
+        &job,
+        &mut |now| {
+            steps.push(now.step);
+            if now.step == Step::Building {
+                assert!(now.step.can_stop(), "a build stops cleanly");
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        &stop,
+    );
+    assert!(matches!(&answer, Err(CommandError::Said(m)) if m.to_string().contains("stopped")), "{answer:?}");
+    assert!(steps.contains(&Step::Building), "it got to the build: {steps:?}");
+    assert!(!job.folder().exists(), "the game's folder is written only once the player is built");
     std::fs::remove_dir_all(&base).ok();
 }

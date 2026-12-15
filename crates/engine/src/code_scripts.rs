@@ -34,14 +34,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: "{path}: a script crate folder; builds it to WebAssembly next to the folder; returns {module, log}",
             prompt: Prompt::None,
             mutates: Mutates::No,
-            enabled: |s| if s.confinement.is_some() { Err(BUILD_REFUSED.to_owned()) } else { Ok(()) },
+            // Agents may not build: cargo runs the crate's build scripts, which could reach any file.
+            enabled: |s| {
+                if s.confinement.is_some() {
+                    Err(crate::msg!("building runs the crate's own build code, so agents may not start it; build from the editor"))
+                } else {
+                    Ok(())
+                }
+            },
             run: script_build,
         },
     ]
 }
-
-/// Why agents may not build: cargo runs the crate's build scripts, which could reach any file.
-const BUILD_REFUSED: &str = "building runs the crate's own build code, so agents may not start it; build from the editor";
 
 /// A crate name from a script name: lower case words joined by `_`.
 pub fn crate_name(name: &str) -> Option<String> {
@@ -79,9 +83,9 @@ pub(crate) fn script_new(session: &mut Session, params: &Value) -> Result<Value,
     let folder = session.allowed(&session.script_dir().join(&p.folder), Access::Write)?;
     let dir = folder.join(&name);
     if dir.exists() || folder.join(format!("{name}.wasm")).exists() {
-        return Err(CommandError::Failed(format!("{} already exists; pick another name", dir.display())));
+        return Err(CommandError::Said(crate::msg!("{dir} already exists; pick another name", dir = dir.display())));
     }
-    let sdk = sdk_dir().ok_or_else(|| CommandError::Failed("the script SDK (crates/script-sdk) is not found; set BAYLEAF_SDK_DIR to its folder".to_owned()))?;
+    let sdk = sdk_dir().ok_or_else(|| CommandError::Said(crate::msg!("the script SDK (crates/script-sdk) is not found; set BAYLEAF_SDK_DIR to its folder")))?;
     let sdk = sdk.to_string_lossy().replace('\\', "/");
     // In a project the script joins the project's workspace (one Cargo.lock, one build folder,
     // dependencies built once); elsewhere, or when the workspace may not be written, it stands alone.
@@ -103,7 +107,7 @@ pub(crate) fn script_new(session: &mut Session, params: &Value) -> Result<Value,
     let source = format!(
         "//! {title}: a Bayleaf Engine script in Rust.\n//!\n//! Build it from the Project panel (right-click its folder, Build Script); then add the built\n//! `{name}.wasm` to an object in the Inspector. The SDK is documented in its own crate.\n\nuse bayleaf_script_sdk::{{Property, Script, Transform, property, script}};\n\n#[derive(Default)]\nstruct {ty} {{\n    speed: f32,\n}}\n\nimpl Script for {ty} {{\n    /// Values the Inspector shows for each object, with their types and defaults.\n    const PROPERTIES: &'static [Property] = &[Property::Number(\"speed\", 1.0)];\n\n    /// Keeps the properties in fields; runs again whenever they may have changed.\n    fn read_properties(&mut self) {{\n        self.speed = property(\"speed\").unwrap_or(1.0);\n    }}\n\n    fn start(&mut self) {{}}\n\n    fn update(&mut self, dt: f32) {{\n        // An example to replace: turn around Y by `speed` turns per second.\n        let mut transform = Transform::get();\n        transform.rotation[1] = (transform.rotation[1] + self.speed * 360.0 * dt) % 360.0;\n        transform.set();\n    }}\n}}\n\nscript!({ty});\n"
     );
-    std::fs::create_dir_all(dir.join("src")).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(dir.join("src")).map_err(|e| CommandError::Said(crate::msg!("cannot make {dir}: {e}", dir = dir.display(), e = e)))?;
     std::fs::write(dir.join("Cargo.toml"), manifest).map_err(|e| CommandError::Failed(e.to_string()))?;
     std::fs::write(dir.join("src").join("lib.rs"), source).map_err(|e| CommandError::Failed(e.to_string()))?;
     // The crate is complete before the workspace lists it; a workspace that cannot take it leaves nothing behind.

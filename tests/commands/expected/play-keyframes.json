@@ -5,6 +5,12 @@
       "path": "$out/k",
       "scene": "$out/k/scenes/main.bscene"
     },
+    {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
     {},
     {
       "path": "$out/k/prefabs/cube.bprefab",
@@ -19,11 +25,12 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 30,
         "length": 2.0,
         "looping": false,
         "parts": [],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {},
@@ -63,9 +70,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -115,9 +122,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -167,9 +174,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -218,9 +225,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {

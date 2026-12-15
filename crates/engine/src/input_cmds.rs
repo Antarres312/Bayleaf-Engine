@@ -86,7 +86,8 @@ impl InputAsset {
         self.maps.iter().map(|m| m.actions.len()).sum()
     }
 
-    /// A game's usual controls: Player (walking, jumping, firing) and Menu (moving and choosing).
+    /// A game's usual controls: Player (walking, jumping, firing and looking around) and Menu (moving
+    /// and choosing).
     pub fn starter() -> Self {
         let map = |name: &str, actions| InputMapDef { name: name.to_owned(), actions };
         Self::new(
@@ -101,6 +102,8 @@ impl InputAsset {
                         InputAction::new("MoveRight", ActionKind::Value, &["key:D", "key:ArrowRight", "axis:LeftX+"]),
                         InputAction::new("Jump", ActionKind::Trigger, &["key:Space", "pad:South"]),
                         InputAction::new("Fire", ActionKind::Held, &["mouse:Left", "axis:RightTrigger+"]),
+                        InputAction::new("LookLeft", ActionKind::Value, &["mouse:MoveX-", "axis:RightX-"]),
+                        InputAction::new("LookRight", ActionKind::Value, &["mouse:MoveX+", "axis:RightX+"]),
                     ],
                 ),
                 map(
@@ -176,9 +179,9 @@ pub fn write_asset(session: &Session, path: &Path, asset: &InputAsset) -> Result
     asset.maps().map_err(CommandError::BadParams)?;
     let path = session.allowed(&session.script_dir().join(path), Access::Write)?;
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", folder.display())))?;
+        std::fs::create_dir_all(folder).map_err(|e| CommandError::Said(crate::msg!("cannot make {folder}: {e}", folder = folder.display(), e = e)))?;
     }
-    std::fs::write(&path, asset.to_text()).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    std::fs::write(&path, asset.to_text()).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
     Ok(path)
 }
 
@@ -189,7 +192,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Read Input Map",
             menu: "",
             shortcut: "",
-            params: "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
+            params: "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | mouse:MoveX+ | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -279,7 +282,7 @@ struct MapParams {
 
 fn input_map_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: MapParams = parse(params)?;
-    let play = session.play.as_mut().ok_or_else(|| CommandError::Failed("maps switch only in play mode".to_owned()))?;
+    let play = session.play.as_mut().ok_or_else(|| CommandError::Said(crate::msg!("maps switch only in play mode")))?;
     let result = play.host.with_input(|set| match set.get_mut(p.object) {
         None => Err(match p.object {
             Some(id) => format!("{id} has no Input Map of its own"),

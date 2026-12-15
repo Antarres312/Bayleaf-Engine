@@ -3,9 +3,13 @@
 use bayleaf_ecs::{Entity, World};
 use serde_json::Value;
 
+use crate::spline::{BendAlongSpline, FollowSpline, Spline, SpreadAlongSpline};
+use crate::terrain::{Scatter, Terrain};
+
 use crate::components::{
-    AudioSource, Camera, CharacterBody, Collider, Collider2d, DirectionalLight, EffectsArea, Environment, FollowJoint, GameRules, InputMap, Interface, Joint,
-    Joint2d, KeyframeAnimation, Light2d, Mesh, ModelAnimation, Name, ParticleEmitter, PlayerControl, PlayerStart, PointLight, Prefab, RigidBody, RigidBody2d,
+    AudioSource, BakedLightArea, BehaviourTree, Camera, CharacterBody, CharacterBody2d, Collider, Collider2d, Decal, DirectionalLight, EffectsArea,
+    Environment, FollowJoint, GameRules, InputMap, Interface, Joint, Joint2d, KeyframeAnimation, Layer, Light2d, Mesh, ModelAnimation, Name, NavigationAgent,
+    NavigationArea, NavigationLink, NavigationObstacle, ParticleEmitter, PlayerControl, PlayerStart, PointLight, Prefab, RigidBody, RigidBody2d,
     SceneComponent, Scripts, SpotLight, Sprite, SpriteAnimation, StreamedArea, Tags, TileMap, Transform,
 };
 
@@ -115,6 +119,7 @@ impl ComponentRegistry {
             kinds: vec![
                 ComponentKind::of::<Name>(),
                 ComponentKind::of::<Transform>(),
+                ComponentKind::of::<Layer>(),
                 ComponentKind::of::<Mesh>(),
                 ComponentKind::of::<Sprite>(),
                 ComponentKind::of::<TileMap>(),
@@ -124,14 +129,18 @@ impl ComponentRegistry {
                 ComponentKind::of::<PointLight>(),
                 ComponentKind::of::<SpotLight>(),
                 ComponentKind::of::<Light2d>(),
+                ComponentKind::of::<crate::components::ShadowCaster2d>(),
                 ComponentKind::of::<Environment>(),
                 ComponentKind::of::<EffectsArea>(),
+                ComponentKind::of::<BakedLightArea>(),
+                ComponentKind::of::<Decal>(),
                 ComponentKind::of::<RigidBody>(),
                 ComponentKind::of::<Collider>(),
                 ComponentKind::of::<CharacterBody>(),
                 ComponentKind::of::<Joint>(),
                 ComponentKind::of::<RigidBody2d>(),
                 ComponentKind::of::<Collider2d>(),
+                ComponentKind::of::<CharacterBody2d>(),
                 ComponentKind::of::<Joint2d>(),
                 ComponentKind::of::<ModelAnimation>(),
                 ComponentKind::of::<KeyframeAnimation>(),
@@ -140,9 +149,20 @@ impl ComponentRegistry {
                 ComponentKind::of::<ParticleEmitter>(),
                 ComponentKind::of::<Interface>(),
                 ComponentKind::of::<StreamedArea>(),
+                ComponentKind::of::<NavigationArea>(),
+                ComponentKind::of::<NavigationAgent>(),
+                ComponentKind::of::<NavigationLink>(),
+                ComponentKind::of::<NavigationObstacle>(),
+                ComponentKind::of::<Terrain>(),
+                ComponentKind::of::<Scatter>(),
+                ComponentKind::of::<Spline>(),
+                ComponentKind::of::<FollowSpline>(),
+                ComponentKind::of::<SpreadAlongSpline>(),
+                ComponentKind::of::<BendAlongSpline>(),
                 ComponentKind::of::<PlayerControl>(),
                 ComponentKind::of::<GameRules>(),
                 ComponentKind::of::<PlayerStart>(),
+                ComponentKind::of::<BehaviourTree>(),
                 ComponentKind::of::<InputMap>(),
                 ComponentKind::of::<Scripts>(),
                 ComponentKind::of::<Tags>(),

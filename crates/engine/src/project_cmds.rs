@@ -23,8 +23,18 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// project uses (`modules`, see `crate::modules`); version 12 the drawing modules (`render3d`,
 /// `render2d`), which a version 11 list gains, as both drew before; version 13 multisampling as a
 /// sample count (1, 2, 4 or 8), where on was 4 and off 1; version 14 how long a script's call may
-/// run (`settings.game.scriptFuel`). Older files still open; opening one moves its actions.
-pub(crate) const PROJECT_VERSION: u32 = 14;
+/// run (`settings.game.scriptFuel`); version 15 what files brought in start with (`settings.import`);
+/// version 16 the layers and which meet which (`settings.layers`); version 17 the scene an exported
+/// game starts with and the scenes it takes along (`settings.game.startScene`, `settings.game.scenes`);
+/// version 18 the content packs and the files tagged with them (`packs`, see `crate::packs`);
+/// version 19 the game's languages for its text tables (`settings.text`); version 20 the basic
+/// shapes as model files the project holds (`shapes/Cube.glb`, `Sphere.glb`, `Plane.glb`,
+/// `Quad.glb`), which meshes name as their models; version 21 the Project panel's folder colours
+/// and badges (`folders`, see `crate::folder_styles`).
+/// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
+pub(crate) const PROJECT_VERSION: u32 = 21;
+/// The first project version whose projects hold the basic shapes' files.
+const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
 /// the drawing paths, before version 12.
 const MODULES_SINCE: &[(u32, &[&str])] = &[(12, &["render3d", "render2d"])];
@@ -44,6 +54,13 @@ pub struct ProjectFile {
     /// every module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modules: Option<Vec<String>>,
+    /// The project's content packs and the files tagged with them (`crate::packs`).
+    #[serde(default, skip_serializing_if = "crate::packs::Packs::is_empty")]
+    pub packs: crate::packs::Packs,
+    /// How the Project panel draws the project's folders: a colour and a corner badge, by folder
+    /// path relative to the project folder (`crate::folder_styles`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub folders: crate::folder_styles::FolderStyles,
 }
 
 /// Settings for the whole project. Play mode reads them when it starts.
@@ -60,6 +77,45 @@ pub struct ProjectSettings {
     pub game: GameSettings,
     #[serde(default)]
     pub graphics: GraphicsSettings,
+    /// What images, models and sounds brought into the project start with.
+    #[serde(default)]
+    pub import: bayleaf_render::assets::import::ImportDefaults,
+    /// The project's layers and which meet which.
+    #[serde(default)]
+    pub layers: crate::layers::LayerSettings,
+    /// The languages the game's text tables are written in (`crate::game_text`).
+    #[serde(default)]
+    pub text: TextSettings,
+}
+
+/// The game's languages: the ones its text tables are written in, and the one a key without text in
+/// the player's language falls back to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextSettings {
+    /// Language codes (`en`, `pl`, `pt-BR`), in the order the editor shows them; at least one.
+    pub languages: Vec<String>,
+    /// One of `languages`.
+    pub default_language: String,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned() }
+    }
+}
+
+impl TextSettings {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.languages.is_empty() {
+            return Err("the game has at least one language".to_owned());
+        }
+        bayleaf_scene::text::check_languages(&self.languages)?;
+        if !self.languages.contains(&self.default_language) {
+            return Err(format!("the default language {:?} is not one of the languages", self.default_language));
+        }
+        Ok(())
+    }
 }
 
 /// How the editor and the game draw every scene of the project.
@@ -243,12 +299,40 @@ pub struct GameSettings {
     /// have no limit.
     #[serde(default = "default_fuel", skip_serializing_if = "is_default_fuel")]
     pub script_fuel: u64,
+    /// The scene an exported game starts with, relative to the project folder; empty for the
+    /// project's main scene (the one the editor opens).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_scene: String,
+    /// The scenes an exported game takes along, relative to the project folder; `None` for every
+    /// scene of the project. The start scene is always one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenes: Option<Vec<String>>,
 }
 
 impl Default for GameSettings {
     fn default() -> Self {
-        Self { icon: String::new(), script_modes: Default::default(), script_threads: false, script_fuel: default_fuel() }
+        Self {
+            icon: String::new(),
+            script_modes: Default::default(),
+            script_threads: false,
+            script_fuel: default_fuel(),
+            start_scene: String::new(),
+            scenes: None,
+        }
     }
+}
+
+/// Most scenes `game.scenes` lists.
+const MAX_GAME_SCENES: usize = 10_000;
+
+/// Whether `path` is a scene file's path inside the project: relative, without `..`, ending in
+/// `.bscene`.
+fn scene_path(path: &str) -> bool {
+    let relative = Path::new(path);
+    path.len() <= 512
+        && path.ends_with(&format!(".{}", bayleaf_scene::doc::EXTENSION))
+        && relative.is_relative()
+        && relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 fn default_fuel() -> u64 {
@@ -352,6 +436,9 @@ impl ProjectSettings {
         if !self.physics.gravity.iter().all(|g| g.is_finite() && g.abs() <= MAX_GRAVITY) {
             return Err(CommandError::BadParams(format!("gravity values must be finite and at most {MAX_GRAVITY} in size")));
         }
+        self.import.validate().map_err(|e| CommandError::BadParams(format!("import: {e}")))?;
+        self.layers.check().map_err(|e| CommandError::BadParams(format!("layers: {e}")))?;
+        self.text.check().map_err(|e| CommandError::BadParams(format!("text: {e}")))?;
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));
@@ -362,6 +449,15 @@ impl ProjectSettings {
                 bayleaf_script::MIN_FUEL_PER_CALL,
                 bayleaf_script::MAX_FUEL_PER_CALL
             )));
+        }
+        let start = &self.game.start_scene;
+        if !(start.is_empty() || scene_path(start)) {
+            return Err(CommandError::BadParams("game.startScene must be the path of a .bscene file inside the project".to_owned()));
+        }
+        if let Some(scenes) = &self.game.scenes
+            && (scenes.len() > MAX_GAME_SCENES || !scenes.iter().all(|s| scene_path(s)))
+        {
+            return Err(CommandError::BadParams(format!("game.scenes must list at most {MAX_GAME_SCENES} paths of .bscene files inside the project")));
         }
         let map = &self.input.map;
         if !(map.is_empty() || (map.len() <= 512 && map.ends_with(&format!(".{}", crate::input_cmds::INPUT_EXTENSION)))) {
@@ -378,7 +474,8 @@ pub fn settings_of(session: &Session) -> ProjectSettings {
 
 impl ProjectFile {
     pub(crate) fn read(path: &Path) -> Result<Self, CommandError> {
-        let text = bayleaf_core::files::read_to_string(path).map_err(|e| CommandError::Failed(format!("cannot read {}: {e}", path.display())))?;
+        let text =
+            bayleaf_core::files::read_to_string(path).map_err(|e| CommandError::Said(crate::msg!("cannot read {path}: {e}", path = path.display(), e = e)))?;
         // A newer project may hold what this program cannot read: say so before reading the rest.
         #[derive(Deserialize)]
         struct Head {
@@ -389,17 +486,25 @@ impl ProjectFile {
             && head.format == PROJECT_FORMAT
             && head.version > PROJECT_VERSION
         {
-            return Err(CommandError::Failed(format!(
-                "{} is a version {} Bayleaf project, newer than this program reads (up to version {PROJECT_VERSION}); open it with a newer Bayleaf, or export the game again with a player built from the same engine as the editor",
-                path.display(),
-                head.version
+            return Err(CommandError::Said(crate::msg!(
+                "{path} is a version {version} Bayleaf project, newer than this program reads (up to version {project_version}); open it with a newer Bayleaf, or export the game again with a player built from the same engine as the editor",
+                path = path.display(),
+                version = head.version,
+                project_version = PROJECT_VERSION
             )));
         }
-        let file: ProjectFile = serde_json::from_str(&text).map_err(|e| CommandError::Failed(format!("{} is not a project file: {e}", path.display())))?;
+        let file: ProjectFile =
+            serde_json::from_str(&text).map_err(|e| CommandError::Said(crate::msg!("{path} is not a project file: {e}", path = path.display(), e = e)))?;
         if file.format != PROJECT_FORMAT || !(1..=PROJECT_VERSION).contains(&file.version) {
-            return Err(CommandError::Failed(format!("{} is not a version {PROJECT_VERSION} Bayleaf project", path.display())));
+            return Err(CommandError::Said(crate::msg!(
+                "{path} is not a version {project_version} Bayleaf project",
+                path = path.display(),
+                project_version = PROJECT_VERSION
+            )));
         }
+        file.packs.check().map_err(|e| CommandError::Said(crate::msg!("{path}: {e}", path = path.display(), e = e)))?;
         let mut file = file;
+        file.folders = crate::folder_styles::kept(std::mem::take(&mut file.folders));
         if let Some(modules) = file.modules.as_mut() {
             for (since, added) in MODULES_SINCE {
                 if file.version < *since {
@@ -414,7 +519,7 @@ impl ProjectFile {
 
     pub(crate) fn write(&self, path: &Path) -> Result<(), CommandError> {
         let text = serde_json::to_string_pretty(self).map_err(|e| CommandError::Failed(e.to_string()))?;
-        std::fs::write(path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     }
 }
 
@@ -473,7 +578,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -488,7 +593,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| {
-                if s.project_dir().is_some() { Ok(()) } else { Err("open a project first; scenes outside a project use the default settings".to_owned()) }
+                if s.project_dir().is_some() { Ok(()) } else { Err(crate::msg!("open a project first; scenes outside a project use the default settings")) }
             },
             run: project_settings_set,
         },
@@ -509,8 +614,8 @@ struct SettingsParams {
 fn project_settings_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: SettingsParams = crate::parse(params)?;
     p.settings.check()?;
-    let dir = session.project_dir().ok_or_else(|| CommandError::Failed("open a project first".to_owned()))?;
-    let file = project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    let dir = session.project_dir().ok_or_else(|| CommandError::Said(crate::msg!("open a project first")))?;
+    let file = project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let path = session.allowed(&file, Access::Write)?;
     let mut project = ProjectFile::read(&path)?;
     project.settings = p.settings;
@@ -541,7 +646,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let p: NewParams = parse(params)?;
     let dir = session.allowed(&p.path, Access::Write)?;
     if dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
-        return Err(CommandError::Failed(format!("{} already exists and is not empty; pick a new folder", dir.display())));
+        return Err(CommandError::Said(crate::msg!("{dir} already exists and is not empty; pick a new folder", dir = dir.display())));
     }
     let name = p.name.unwrap_or_else(|| dir.file_name().map_or_else(|| "New Game".to_owned(), |n| n.to_string_lossy().into_owned()));
     let name = name.trim();
@@ -571,9 +676,9 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let write = |relative: &str, text: &str| -> Result<(), CommandError> {
         let path = dir.join(relative);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| CommandError::Failed(format!("cannot make {}: {e}", parent.display())))?;
+            std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
         }
-        std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     };
     let project = ProjectFile {
         format: PROJECT_FORMAT.to_owned(),
@@ -582,20 +687,23 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         main_scene: "scenes/main.bscene".to_owned(),
         settings: ProjectSettings { input: InputSettings { map: STARTER_INPUT_MAP.to_owned(), actions: None }, ..ProjectSettings::default() },
         modules: Some(modules),
+        packs: crate::packs::Packs::default(),
+        folders: Default::default(),
     };
     write(&format!("{file_stem}.{PROJECT_EXTENSION}"), &serde_json::to_string_pretty(&project).unwrap_or_default())?;
     let scene_text = match start.map_or(crate::modules::StartScene::Lit, |s| s.scene) {
-        crate::modules::StartScene::Lit => MAIN_SCENE.to_owned(),
+        crate::modules::StartScene::Lit => MAIN_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
         crate::modules::StartScene::Flat => FLAT_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
         crate::modules::StartScene::Empty => EMPTY_SCENE.replace("{version}", &bayleaf_scene::doc::VERSION.to_string()),
     };
-    write("scenes/main.bscene", &scene_text)?;
+    write("scenes/main.bscene", &fresh_ids(&scene_text)?)?;
     // The sky and light around everything; the Sun object is the scene's own sun.
     let daylight = bayleaf_scene::lighting::Lighting { sun: bayleaf_scene::lighting::Sun { enabled: false, ..Default::default() }, ..Default::default() };
     write("scenes/daylight.blight", &daylight.to_text())?;
     write("materials/ground.bmaterial", GROUND_MATERIAL)?;
     write("scripts/spin.bscript", SPIN_SCRIPT)?;
     write(STARTER_INPUT_MAP, &crate::input_cmds::InputAsset::starter().to_text())?;
+    write_shapes(session, &dir)?;
     write("assets/README.md", "Images, sounds and other files the game uses go here.\n")?;
     write(".gitignore", "# Files the editor or build tools make again.\n/build/\n/.build/\n*.wasm\n")?;
     write(
@@ -606,7 +714,7 @@ fn project_new(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     )?;
     if let Some(sample) = sample {
         for (relative, text) in sample_files(sample) {
-            write(relative, text)?;
+            if relative.ends_with(".bscene") { write(relative, &fresh_ids(text)?)? } else { write(relative, text)? }
         }
         write("sample/README.md", SAMPLE_README)?;
     }
@@ -626,13 +734,18 @@ fn project_open(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let p: PathParams = parse(params)?;
     let path = session.allowed(&p.path, Access::Read)?;
     let file = if bayleaf_core::files::is_dir(&path) {
-        project_file_in(&path).ok_or_else(|| CommandError::Failed(format!("{} has no .{PROJECT_EXTENSION} file", path.display())))?
+        project_file_in(&path).ok_or_else(|| {
+            CommandError::Said(crate::msg!("{path} has no .{project_extension} file", path = path.display(), project_extension = PROJECT_EXTENSION))
+        })?
     } else {
         path
     };
     let project = ProjectFile::read(&file)?;
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     move_inline_actions(session, &file, &dir, &project);
+    if project.version < SHAPES_SINCE {
+        add_shapes(session, &file, &dir);
+    }
     let scene = inside(&dir, &project.main_scene);
     open_scene_at(session, &scene)?;
     Ok(json!({ "path": dir, "name": project.name, "scene": scene }))
@@ -689,12 +802,85 @@ fn move_inline_actions(session: &mut Session, file: &Path, dir: &Path, project: 
         updated.settings.input = InputSettings { map: relative.clone(), actions: None };
         updated.version = PROJECT_VERSION;
         let text = serde_json::to_string_pretty(&updated).map_err(|e| CommandError::Failed(e.to_string()))?;
-        std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(&path, text).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))
     })();
     match moved {
-        Ok(()) => session.log(crate::Level::Info, format!("The project's input actions moved into {relative} (map Default), chosen in Project Settings.")),
-        Err(error) => session.log(crate::Level::Info, format!("The project's input actions stay in the project file for now: {error}")),
+        Ok(()) => session.say(
+            crate::Level::Info,
+            crate::msg!("The project's input actions moved into {relative} (map Default), chosen in Project Settings.", relative = relative),
+        ),
+        Err(error) => session.say(crate::Level::Info, crate::msg!("The project's input actions stay in the project file for now: {error}", error = error)),
     }
+}
+
+/// Writes the basic shapes' model files the project in `dir` lacks into its `shapes` folder (see
+/// `bayleaf_assets::shapes`); returns the names of those written. A file already there is left as
+/// it is, as the project may have changed it.
+pub(crate) fn write_shapes(session: &Session, dir: &Path) -> Result<Vec<&'static str>, CommandError> {
+    let mut written = Vec::new();
+    for name in bayleaf_render::assets::shapes::NAMES {
+        let path = inside(dir, &bayleaf_render::assets::shapes::path_of(name));
+        if path.exists() {
+            continue;
+        }
+        let path = session.allowed(&path, Access::Write)?;
+        let bytes = bayleaf_render::assets::shapes::glb(name).ok_or_else(|| CommandError::Failed(format!("there is no shape {name}")))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| CommandError::Said(crate::msg!("cannot make {parent}: {e}", parent = parent.display(), e = e)))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| CommandError::Said(crate::msg!("cannot write {path}: {e}", path = path.display(), e = e)))?;
+        written.push(name);
+    }
+    Ok(written)
+}
+
+/// A project from before version 20 gains the basic shapes' files its meshes now name, and its
+/// file that version, so a shape deleted later stays deleted. When they cannot be written, the
+/// project opens all the same and its meshes draw the engine's own shapes.
+fn add_shapes(session: &mut Session, file: &Path, dir: &Path) {
+    let added = (|| -> Result<Vec<&'static str>, CommandError> {
+        let written = write_shapes(session, dir)?;
+        let path = session.allowed(file, Access::Write)?;
+        let mut updated = ProjectFile::read(&path)?;
+        updated.version = PROJECT_VERSION;
+        updated.write(&path)?;
+        Ok(written)
+    })();
+    match added {
+        Ok(written) if written.is_empty() => {}
+        Ok(written) => session.say(
+            crate::Level::Info,
+            crate::msg!(
+                "The project now holds the basic shapes as models in {folder}/: {files}. Meshes name them as their models.",
+                folder = bayleaf_render::assets::shapes::FOLDER,
+                files = written.iter().map(|n| format!("{n}.glb")).collect::<Vec<_>>().join(", ")
+            ),
+        ),
+        Err(error) => session.say(
+            crate::Level::Info,
+            crate::msg!(
+                "The basic shapes' files could not be added to {folder}/: {error}. Meshes that name them draw the engine's own shapes.",
+                folder = bayleaf_render::assets::shapes::FOLDER,
+                error = error
+            ),
+        ),
+    }
+}
+
+/// `scene` with each object's id, wherever the scene names it, made a new random one, so no two
+/// projects, and no two objects in the Inspector, share the template's ids.
+fn fresh_ids(scene: &str) -> Result<String, CommandError> {
+    const KEY: &str = "\"id\": \"";
+    let mut out = scene.to_owned();
+    for (at, _) in scene.match_indices(KEY) {
+        let Some(old) = scene.get(at + KEY.len()..at + KEY.len() + 32) else { continue };
+        if !old.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let new = bayleaf_core::StableId::random().map_err(|e| CommandError::Failed(e.to_string()))?;
+        out = out.replace(old, &new.to_hex());
+    }
+    Ok(out)
 }
 
 fn open_scene_at(session: &mut Session, scene: &Path) -> Result<(), CommandError> {
@@ -710,7 +896,7 @@ fn project_info(session: &mut Session, params: &Value) -> Result<Value, CommandE
         return Err(CommandError::BadParams("project.info takes no params".to_owned()));
     }
     let Some(dir) = session.project_dir() else { return Ok(Value::Null) };
-    let file = project_file_in(dir).ok_or_else(|| CommandError::Failed("the project file is gone".to_owned()))?;
+    let file = project_file_in(dir).ok_or_else(|| CommandError::Said(crate::msg!("the project file is gone")))?;
     let project = ProjectFile::read(&file)?;
     Ok(json!({ "path": dir, "name": project.name, "mainScene": project.main_scene }))
 }
@@ -719,7 +905,7 @@ fn project_info(session: &mut Session, params: &Value) -> Result<Value, CommandE
 /// `scenes/daylight.blight`.
 const MAIN_SCENE: &str = r#"{
   "format": "bayleaf.scene",
-  "version": 17,
+  "version": {version},
   "settings": { "lighting": "scenes/daylight.blight" },
   "objects": [
     {
@@ -745,7 +931,7 @@ const MAIN_SCENE: &str = r#"{
       "parent": null,
       "components": {
         "name": "Ground",
-        "mesh": { "shape": "plane", "color": [0.3, 0.36, 0.32, 1.0], "metallic": 0.0, "roughness": 0.9, "material": "materials/ground.bmaterial" },
+        "mesh": { "model": "shapes/Plane.glb", "color": [0.3, 0.36, 0.32, 1.0], "metallic": 0.0, "roughness": 0.9, "material": "materials/ground.bmaterial" },
         "transform": { "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [20.0, 1.0, 20.0] }
       }
     },
@@ -754,7 +940,7 @@ const MAIN_SCENE: &str = r#"{
       "parent": null,
       "components": {
         "name": "Cube",
-        "mesh": { "shape": "cube", "color": [0.85, 0.45, 0.25, 1.0], "metallic": 0.0, "roughness": 0.45 },
+        "mesh": { "model": "shapes/Cube.glb", "color": [0.85, 0.45, 0.25, 1.0], "metallic": 0.0, "roughness": 0.45 },
         "scripts": [ { "module": "scripts/spin.bscript" } ],
         "transform": { "position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] }
       }

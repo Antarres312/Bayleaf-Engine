@@ -1,0 +1,9 @@
+{
+  "error": "invalid params: a tile layer is already named Layer 1",
+  "failedStep": 1,
+  "results": [
+    {
+      "id": "<id 0>"
+    }
+  ]
+}

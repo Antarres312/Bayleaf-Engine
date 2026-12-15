@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 35,
+  "version": 60,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -19,6 +19,7 @@
           "projection": "orthographic",
           "size": 5.5
         },
+        "layer": 5,
         "mesh": {
           "color": [
             0.800000011920929,
@@ -30,8 +31,7 @@
           "metallic": 0.25,
           "model": "models/a.glb",
           "roughness": 0.5,
-          "shading": "flat",
-          "shape": "sphere"
+          "shading": "flat"
         },
         "name": "Łódź \"quoted\"\ttab\u0001 😀 \\ / end",
         "prefab": {
@@ -104,6 +104,32 @@
       "id": "00000000000000000000000000000002",
       "parent": "00000000000000000000000000000001",
       "components": {
+        "bakedLightArea": {
+          "baked": "scenes/cave light.bbake",
+          "bounces": 3,
+          "rays": 64,
+          "size": [
+            6.0,
+            3.0,
+            6.0
+          ],
+          "spacing": 1.5
+        },
+        "decal": {
+          "color": [
+            0.4000000059604645,
+            0.30000001192092896,
+            0.20000000298023224,
+            0.8999999761581421
+          ],
+          "image": "ui/marker.png",
+          "roughness": 0.6000000238418579,
+          "size": [
+            2.0,
+            1.0,
+            0.5
+          ]
+        },
         "directionalLight": {
           "color": [
             1.0,
@@ -155,6 +181,7 @@
           "intensity": 1.5,
           "kind": "spot",
           "radius": 6.0,
+          "shadows": "soft",
           "softness": 0.20000000298023224
         },
         "name": "Lights",
@@ -168,6 +195,7 @@
           "range": 8.0,
           "shadows": true
         },
+        "shadowCaster2d": {},
         "spotLight": {
           "angle": 45.0,
           "color": [
@@ -189,12 +217,27 @@
           ],
           "image": "ui/marker.png",
           "layer": 2,
+          "material": "materials/glow.bmaterial",
           "order": -1,
           "overlay": true,
+          "region": {
+            "height": 20.0,
+            "width": 30.0,
+            "x": 1.0,
+            "y": 2.0
+          },
           "size": [
             2.0,
             1.0
-          ]
+          ],
+          "slices": {
+            "bottom": 2.0,
+            "left": 4.0,
+            "pixelsPerUnit": 16.0,
+            "right": 4.0,
+            "tile": true,
+            "top": 6.0
+          }
         },
         "spriteAnimation": {
           "clip": "Walk",
@@ -234,31 +277,45 @@
             0.5,
             0.5
           ],
-          "cells": [
-            [
-              -2,
-              -1,
-              4
-            ],
-            [
-              0,
-              -1,
-              5
-            ],
-            [
-              1,
-              0,
-              0
-            ]
-          ],
           "color": [
             1.0,
             1.0,
             1.0,
             1.0
           ],
+          "grid": "square",
           "layer": -1,
           "order": 3,
+          "tileLayers": [
+            {
+              "cells": [
+                [
+                  -2,
+                  -1,
+                  4
+                ],
+                [
+                  0,
+                  -1,
+                  5
+                ],
+                [
+                  1,
+                  0,
+                  0
+                ]
+              ],
+              "collides": true,
+              "color": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "name": "Layer 1",
+              "visible": true
+            }
+          ],
           "tileSet": "tiles/ground.btileset"
         },
         "transform": {
@@ -285,10 +342,20 @@
       "parent": "00000000000000000000000000000002",
       "components": {
         "characterBody": {
+          "gravityScale": 1.0,
           "height": 1.7999999523162842,
+          "maxFallSpeed": 0.0,
           "maxSlope": 45.0,
           "radius": 0.4000000059604645,
           "stepHeight": 0.30000001192092896
+        },
+        "characterBody2d": {
+          "gravityScale": 1.0,
+          "height": 1.2000000476837158,
+          "maxFallSpeed": 0.0,
+          "maxSlope": 40.0,
+          "radius": 0.30000001192092896,
+          "stepHeight": 0.25
         },
         "collider": {
           "friction": 0.699999988079071,
@@ -312,6 +379,8 @@
             0.25,
             0.0
           ],
+          "oneWay": true,
+          "oneWayAngle": 15.0,
           "points": [
             [
               0.0,
@@ -435,8 +504,32 @@
           "spatial": false,
           "volume": 0.800000011920929
         },
+        "bendAlongSpline": {
+          "collides": true,
+          "color": [
+            0.5,
+            0.5,
+            0.6000000238418579,
+            1.0
+          ],
+          "fit": "stretch",
+          "material": "materials/steel.bmaterial",
+          "model": "models/rail.glb",
+          "scale": [
+            0.5,
+            2.0
+          ],
+          "spline": "Effects"
+        },
         "followJoint": {
           "joint": "hand_r"
+        },
+        "followSpline": {
+          "facing": "flat",
+          "repeat": "backAndForth",
+          "speed": -3.5,
+          "spline": "Effects",
+          "start": 2.0
         },
         "interface": {
           "faceCamera": true,
@@ -472,6 +565,50 @@
           "states": "anim/hero.banim"
         },
         "name": "Effects",
+        "navigationAgent": {
+          "acceleration": 10.0,
+          "avoidOthers": false,
+          "faceMovement": true,
+          "radius": 0.5,
+          "speed": 4.0,
+          "stoppingDistance": 0.20000000298023224
+        },
+        "navigationArea": {
+          "agentHeight": 2.0,
+          "agentRadius": 0.5,
+          "baked": "scenes/main navigation.bnav",
+          "cellSize": 0.25,
+          "flat": false,
+          "jumpDistance": 4.0,
+          "jumpHeight": 2.5,
+          "maxSlope": 35.0,
+          "sideView": true,
+          "size": [
+            30.0,
+            8.0,
+            30.0
+          ],
+          "stepHeight": 0.30000001192092896
+        },
+        "navigationLink": {
+          "bothWays": false,
+          "end": [
+            0.0,
+            0.5,
+            -3.0
+          ],
+          "kind": "door",
+          "open": true
+        },
+        "navigationObstacle": {
+          "cutPaths": false,
+          "shape": "round",
+          "size": [
+            1.5,
+            2.0,
+            1.5
+          ]
+        },
         "particleEmitter": {
           "angle": 25.0,
           "blend": "additive",
@@ -505,6 +642,7 @@
           "flipbookRows": 2,
           "gravity": 9.999999974752427e-7,
           "image": "",
+          "layer": 3,
           "lifetime": [
             1.5,
             2.5
@@ -520,6 +658,7 @@
             0.800000011920929
           ],
           "middleSize": 0.25,
+          "order": -2,
           "playing": true,
           "radius": 0.20000000298023224,
           "rate": 10.0,
@@ -551,6 +690,63 @@
             1.0
           ],
           "startSize": 0.20000000298023224
+        },
+        "spline": {
+          "closed": true,
+          "points": [
+            {
+              "in": [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              "mode": "free",
+              "out": [
+                1.0,
+                0.5,
+                0.0
+              ],
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "roll": 15.0
+            },
+            {
+              "in": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "mode": "corner",
+              "out": [
+                0.0,
+                0.0,
+                -1.0
+              ],
+              "position": [
+                4.0,
+                1e-7,
+                -2.5
+              ]
+            }
+          ]
+        },
+        "spreadAlongSpline": {
+          "align": false,
+          "color": [
+            1.0,
+            0.5,
+            0.0,
+            1.0
+          ],
+          "model": "models/post.glb",
+          "prefab": "prefabs/door.bprefab",
+          "scale": 2.0,
+          "spacing": 0.5,
+          "spline": "",
+          "start": 1.0
         },
         "streamedArea": {
           "keepMargin": 20.0,

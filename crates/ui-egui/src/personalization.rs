@@ -8,25 +8,89 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::tl;
 use crate::theme;
 
-/// Light or dark colours: as the system is set, or one of them always.
+pub use crate::theme::ThemeId;
+
+/// The editor's colours: as the system is set (the dark or the light theme of
+/// [`Personalization::auto`]), or one theme always.
+///
+/// Kept as `"auto"` or the theme's key; the standard themes' keys are the `"light"` and `"dark"`
+/// kept before there were more themes, so older settings read back as they were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "String", into = "String")]
 pub enum ThemeChoice {
     /// Follows the system's light or dark setting.
     #[default]
     Auto,
-    Light,
-    Dark,
+    /// This theme, whatever the system's setting.
+    Always(ThemeId),
+}
+
+impl From<String> for ThemeChoice {
+    /// A theme this editor does not know (from a newer one) reads as Auto.
+    fn from(key: String) -> Self {
+        ThemeId::from_key(&key).map_or(ThemeChoice::Auto, ThemeChoice::Always)
+    }
+}
+
+impl From<ThemeChoice> for String {
+    fn from(choice: ThemeChoice) -> Self {
+        match choice {
+            ThemeChoice::Auto => "auto".to_owned(),
+            ThemeChoice::Always(id) => id.key().to_owned(),
+        }
+    }
 }
 
 impl ThemeChoice {
     fn preference(self) -> egui::ThemePreference {
         match self {
             ThemeChoice::Auto => egui::ThemePreference::System,
-            ThemeChoice::Light => egui::ThemePreference::Light,
-            ThemeChoice::Dark => egui::ThemePreference::Dark,
+            ThemeChoice::Always(id) if id.is_dark() => egui::ThemePreference::Dark,
+            ThemeChoice::Always(_) => egui::ThemePreference::Light,
         }
     }
+}
+
+/// The themes Auto goes between: `dark` while the system is dark, `light` while it is light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoThemes {
+    #[serde(with = "theme_key")]
+    pub dark: ThemeId,
+    #[serde(with = "theme_key")]
+    pub light: ThemeId,
+}
+
+impl Default for AutoThemes {
+    fn default() -> Self {
+        Self { dark: ThemeId::Dark, light: ThemeId::Light }
+    }
+}
+
+/// A theme kept by its key; one this editor does not know reads as the standard dark theme, which
+/// [`crate::theme::select`] swaps for the standard light one where a light theme is wanted.
+mod theme_key {
+    use super::ThemeId;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(id: &ThemeId, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(id.key())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ThemeId, D::Error> {
+        Ok(ThemeId::from_key(&String::deserialize(d)?).unwrap_or_default())
+    }
+}
+
+/// What holding the right button does in the Scene view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RightDrag {
+    /// The view turns where the eye stands, and W, A, S, D, Q and E move it.
+    #[default]
+    FirstPerson,
+    /// The view circles the point it looks at; with Shift it pans.
+    Turntable,
 }
 
 /// The edge of the Scene view its tool palette sits on.
@@ -69,8 +133,10 @@ pub struct PalettePlace {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Personalization {
-    /// Light or dark colours; as the system is set unless chosen.
+    /// The editor's colours; as the system is set unless one theme is chosen.
     pub theme: ThemeChoice,
+    /// The dark and the light theme Auto uses.
+    pub auto: AutoThemes,
     /// Lines from an object to its children in the Hierarchy.
     pub tree_lines: bool,
     /// Every other row of long lists shaded (zebra stripes).
@@ -79,11 +145,67 @@ pub struct Personalization {
     pub compact: bool,
     /// Where the Scene view's tool palette sits, as last dragged there.
     pub palette: PalettePlace,
+    /// Transform's Scale keeps its proportions in the Inspector: one axis changed changes the others
+    /// by the same factor. The Bounds tool sizes objects the same way while it is on.
+    pub link_scale: bool,
+    /// The steps the Scene view's tools go in with Shift held.
+    pub snap: SnapSteps,
+    /// What a drag with the right button does in the Scene view.
+    pub right_drag: RightDrag,
+    /// The game's folder opens in the system's file manager when an export succeeds.
+    pub open_export_folder: bool,
 }
 
 impl Default for Personalization {
     fn default() -> Self {
-        Self { theme: ThemeChoice::Auto, tree_lines: true, stripes: true, compact: false, palette: PalettePlace::default() }
+        Self {
+            theme: ThemeChoice::Auto,
+            auto: AutoThemes::default(),
+            tree_lines: true,
+            stripes: true,
+            compact: false,
+            palette: PalettePlace::default(),
+            link_scale: false,
+            snap: SnapSteps::default(),
+            right_drag: RightDrag::default(),
+            open_export_folder: true,
+        }
+    }
+}
+
+/// The steps a drag in the Scene view goes in with Shift held; with Ctrl and Shift, a tenth of them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SnapSteps {
+    /// Scene units a move or a Bounds edge goes by.
+    pub distance: f32,
+    /// Degrees a turn goes by.
+    pub angle: f32,
+    /// What a size (Scale) goes by.
+    pub size: f32,
+}
+
+impl Default for SnapSteps {
+    fn default() -> Self {
+        Self { distance: 1.0, angle: 15.0, size: 0.1 }
+    }
+}
+
+/// Smallest and largest steps the settings take.
+pub const SNAP_RANGE: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
+
+impl SnapSteps {
+    /// The steps a drag goes in with the keys held now: these with Shift, a tenth of them with Ctrl
+    /// and Shift, none without Shift. Steps out of range (a hand-edited settings file) are put back
+    /// in it.
+    pub fn held(self, modifiers: egui::Modifiers) -> Option<Self> {
+        if !modifiers.shift {
+            return None;
+        }
+        let fine = if modifiers.command { 0.1 } else { 1.0 };
+        let step = |v: f32, default: f32| if v.is_finite() { v.clamp(*SNAP_RANGE.start(), *SNAP_RANGE.end()) * fine } else { default * fine };
+        let defaults = Self::default();
+        Some(Self { distance: step(self.distance, defaults.distance), angle: step(self.angle, defaults.angle), size: step(self.size, defaults.size) })
     }
 }
 
@@ -96,6 +218,16 @@ impl Personalization {
     /// Read back from [`Self::to_text`]; a switch it does not name keeps its default.
     pub fn from_text(text: &str) -> Option<Self> {
         serde_json::from_str(text).ok()
+    }
+
+    /// The dark and the light theme to install: Auto's two, with a theme chosen always in the
+    /// place of the one of its kind.
+    pub fn themes(&self) -> (ThemeId, ThemeId) {
+        match self.theme {
+            ThemeChoice::Auto => (self.auto.dark, self.auto.light),
+            ThemeChoice::Always(id) if id.is_dark() => (id, self.auto.light),
+            ThemeChoice::Always(id) => (self.auto.dark, id),
+        }
     }
 }
 
@@ -111,6 +243,8 @@ pub(crate) fn current(ctx: &egui::Context) -> Personalization {
 /// Makes `personalization` the one [`current`] gives, in its colours.
 pub(crate) fn apply(ctx: &egui::Context, personalization: Personalization) {
     ctx.data_mut(|d| d.insert_temp(id(), personalization));
+    let (dark, light) = personalization.themes();
+    theme::select(ctx, dark, light);
     let wanted = personalization.theme.preference();
     if ctx.options(|o| o.theme_preference) != wanted {
         ctx.set_theme(wanted);
@@ -120,25 +254,205 @@ pub(crate) fn apply(ctx: &egui::Context, personalization: Personalization) {
 /// The personalization's switches, at the top of Project Settings > Preferences. They are the
 /// person's own, so they work with no project open.
 pub(crate) fn section(ui: &mut egui::Ui, t: &theme::Tokens, mine: &mut Personalization) {
-    let note = |ui: &mut egui::Ui, text: &str| {
-        ui.indent(text, |ui| ui.add(egui::Label::new(egui::RichText::new(tl(text)).small().color(t.text_muted)).wrap()));
+    // Each switch with an "i" after it that says what it does.
+    let explained = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui) -> egui::Response, topic: &str, text: &str| {
+        ui.horizontal(|ui| {
+            add(ui);
+            crate::hint::info(ui, tl(topic), tl(text));
+        });
     };
     theme::headed(t, "Theme").show(ui, |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(tl("How the editor looks to you, in every project.")).small().color(t.text_muted)).wrap());
-        ui.add_space(theme::GAP);
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut mine.theme, ThemeChoice::Auto, tl("Auto")).on_hover_text(tl("Light or dark as the system is set"));
-            ui.radio_value(&mut mine.theme, ThemeChoice::Light, tl("Light"));
-            ui.radio_value(&mut mine.theme, ThemeChoice::Dark, tl("Dark"));
+            crate::hint::info(
+                ui,
+                tl("Theme"),
+                &format!(
+                    "{} {} {}",
+                    tl("How the editor looks to you, in every project."),
+                    tl("Auto follows the system's light or dark setting and changes with it, between the dark and the light theme chosen here."),
+                    tl("Or choose a theme below to use it always.")
+                ),
+            );
         });
-        note(ui, "Auto follows the system's light or dark setting and changes with it.");
+        auto_theme_row(ui, t, "Dark theme", "The theme Auto uses while the system is set to dark", &mut mine.auto.dark, true);
+        auto_theme_row(ui, t, "Light theme", "The theme Auto uses while the system is set to light", &mut mine.auto.light, false);
+        ui.add_space(theme::GAP);
+        ui.label(egui::RichText::new(tl("One theme always")).color(t.text_muted));
+        ui.horizontal_wrapped(|ui| {
+            for id in ThemeId::ALL {
+                if theme_tile(ui, id, mine.theme == ThemeChoice::Always(id)).clicked() {
+                    mine.theme = ThemeChoice::Always(id);
+                }
+            }
+        });
     });
     theme::headed(t, "Lists").show(ui, |ui| {
-        ui.checkbox(&mut mine.tree_lines, tl("Lines to nested objects"));
-        note(ui, "In the Hierarchy, a line joins each object inside another to it.");
-        ui.checkbox(&mut mine.stripes, tl("Striped rows"));
-        note(ui, "Every other row of a long list is shaded, so a row is easy to follow across.");
-        ui.checkbox(&mut mine.compact, tl("Compact view"));
-        note(ui, "In the Project panel's icon view, files sit closer together, so more fit in a row.");
+        explained(
+            ui,
+            &mut |ui| ui.checkbox(&mut mine.tree_lines, tl("Lines to nested objects")),
+            "Lines to nested objects",
+            "In the Hierarchy, a line joins each object inside another to it.",
+        );
+        explained(
+            ui,
+            &mut |ui| ui.checkbox(&mut mine.stripes, tl("Striped rows")),
+            "Striped rows",
+            "Every other row of a long list is shaded, so a row is easy to follow across.",
+        );
+        explained(
+            ui,
+            &mut |ui| ui.checkbox(&mut mine.compact, tl("Compact view")),
+            "Compact view",
+            "In the Project panel's icon view, files sit closer together, so more fit in a row.",
+        );
     });
+    theme::headed(t, "Scene View").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tl("Right-drag"));
+            crate::hint::info(
+                ui,
+                tl("Right-drag"),
+                &format!(
+                    "{} {}",
+                    tl("A left drag selects the objects inside a rectangle; Alt and a left drag orbits, the middle button pans."),
+                    crate::hint::see_guide()
+                ),
+            );
+        });
+        explained(
+            ui,
+            &mut |ui| ui.radio_value(&mut mine.right_drag, RightDrag::FirstPerson, tl("First person")),
+            "First person",
+            "The view turns where it stands; W, A, S and D move it, Q and E down and up.",
+        );
+        explained(
+            ui,
+            &mut |ui| ui.radio_value(&mut mine.right_drag, RightDrag::Turntable, tl("Turntable")),
+            "Turntable",
+            "The view circles the point it looks at; with Shift it pans.",
+        );
+    });
+}
+
+/// A labelled choice of the dark (or light) theme Auto uses, among the themes of that kind.
+fn auto_theme_row(ui: &mut egui::Ui, t: &theme::Tokens, label: &str, hint: &str, chosen: &mut ThemeId, dark: bool) {
+    crate::value_editor::row(ui, t, label, |ui, label, width| {
+        craft_ui::ComboBox::from_id_salt(("auto theme", dark))
+            .width(width.min(180.0))
+            .selected_text(tl(chosen.name()))
+            .show_ui(ui, |ui| {
+                for id in ThemeId::ALL.into_iter().filter(|id| id.is_dark() == dark) {
+                    if ui.selectable_label(*chosen == id, tl(id.name())).on_hover_text(tl(id.about())).clicked() {
+                        *chosen = id;
+                    }
+                }
+            })
+            .response
+            .labelled_by(label)
+            .on_hover_text(tl(hint));
+    });
+}
+
+/// Size of a theme's tile in the chooser: a small picture of the theme above its name.
+const TILE: egui::Vec2 = egui::vec2(116.0, 90.0);
+
+/// A theme's tile: a picture drawn in its own colours (a panel with text, a field and an accent
+/// button on its backdrop) and its name, as a radio button. The frame and the name are in the
+/// colours of the theme shown now.
+fn theme_tile(ui: &mut egui::Ui, id: ThemeId, selected: bool) -> egui::Response {
+    let now = theme::tokens(ui);
+    let its = id.tokens();
+    let (rect, response) = ui.allocate_exact_size(TILE, egui::Sense::click());
+    let name = tl(id.name());
+    let spoken = if id.high_contrast() { crate::i18n::tf("{name}, high contrast", &[("name", name)]) } else { name.to_owned() };
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, &spoken));
+    if !ui.is_rect_visible(rect) {
+        return response.on_hover_text(tl(id.about()));
+    }
+    let painter = ui.painter().with_clip_rect(rect.expand(3.0));
+    let fill = if response.is_pointer_button_down_on() {
+        now.surface_active
+    } else if response.hovered() {
+        now.surface_hover
+    } else {
+        now.surface
+    };
+    painter.rect_filled(rect, theme::CARD_RADIUS, fill);
+
+    // The picture, in the theme's own colours.
+    let picture = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(rect.width() - 8.0, 50.0));
+    painter.rect_filled(picture, theme::RADIUS, its.backdrop);
+    let panel = picture.shrink(4.0);
+    painter.rect_filled(panel, theme::RADIUS, its.panel);
+    let bar = |x: f32, y: f32, width: f32, color: egui::Color32| {
+        painter.rect_filled(egui::Rect::from_min_size(panel.min + egui::vec2(x, y), egui::vec2(width, 3.0)), 1.0, color);
+    };
+    bar(6.0, 5.0, 44.0, its.text);
+    bar(6.0, 11.0, 30.0, its.text_muted);
+    let field = egui::Rect::from_min_size(panel.min + egui::vec2(6.0, 19.0), egui::vec2(52.0, 11.0));
+    painter.rect_filled(field, theme::RADIUS, its.field);
+    bar(9.0, 23.0, 26.0, its.text);
+    let button = egui::Rect::from_min_max(egui::pos2(panel.max.x - 34.0, field.min.y), egui::pos2(panel.max.x - 6.0, field.max.y));
+    painter.rect_filled(button, theme::RADIUS, its.accent);
+    painter.rect_filled(egui::Rect::from_center_size(button.center(), egui::vec2(14.0, 3.0)), 1.0, its.on_accent);
+    let control = egui::Rect::from_min_size(egui::pos2(field.min.x, field.max.y + 3.0), egui::vec2(24.0, 5.0));
+    painter.rect_filled(control, theme::RADIUS, its.control);
+
+    // A radio mark (filled when chosen, so the choice does not rest on colour) and the name.
+    let row = egui::Rect::from_min_max(egui::pos2(rect.min.x + 6.0, picture.max.y + 2.0), egui::pos2(rect.max.x - 4.0, rect.max.y - 2.0));
+    let mark = egui::pos2(row.min.x + 5.0, row.min.y + 7.0);
+    painter.circle_stroke(mark, 5.0, egui::Stroke::new(1.5, now.text_muted));
+    if selected {
+        painter.circle_filled(mark, 2.5, now.text);
+    }
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    painter.text(egui::pos2(mark.x + 9.0, mark.y), egui::Align2::LEFT_CENTER, name, body, now.text);
+    if id.high_contrast() {
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        painter.text(egui::pos2(row.min.x, row.max.y - 1.0), egui::Align2::LEFT_BOTTOM, tl("High contrast"), small, now.text_muted);
+    }
+
+    // Chosen: an accent frame; keyboard focus: the focus ring outside it.
+    if selected {
+        painter.rect_stroke(rect.shrink(1.0), theme::CARD_RADIUS, egui::Stroke::new(2.0, now.accent), egui::StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(2.0), theme::CARD_RADIUS, egui::Stroke::new(1.5, now.focus), egui::StrokeKind::Outside);
+    }
+    response.on_hover_text(tl(id.about()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AutoThemes, Personalization, ThemeChoice, ThemeId};
+
+    #[test]
+    fn settings_kept_before_there_were_more_themes_read_back_as_they_were() {
+        let theme = |text: &str| Personalization::from_text(text).unwrap().theme;
+        assert_eq!(theme(r#"{"theme":"light"}"#), ThemeChoice::Always(ThemeId::Light));
+        assert_eq!(theme(r#"{"theme":"dark"}"#), ThemeChoice::Always(ThemeId::Dark));
+        assert_eq!(theme(r#"{"theme":"auto"}"#), ThemeChoice::Auto);
+        let old = Personalization::from_text(r#"{"theme":"dark","treeLines":false}"#).unwrap();
+        assert_eq!(old.auto, AutoThemes::default(), "Auto keeps the standard themes");
+        assert!(!old.tree_lines);
+    }
+
+    #[test]
+    fn a_chosen_theme_and_autos_themes_come_back_and_unknown_ones_fall_back() {
+        let mine = Personalization {
+            theme: ThemeChoice::Always(ThemeId::Ember),
+            auto: AutoThemes { dark: ThemeId::Tide, light: ThemeId::Linen },
+            ..Default::default()
+        };
+        assert_eq!(Personalization::from_text(&mine.to_text()), Some(mine));
+        // A theme from a newer editor that this one does not know.
+        let newer = Personalization::from_text(r#"{"theme":"someNewTheme","auto":{"dark":"someNewTheme","light":"ink"}}"#).unwrap();
+        assert_eq!(newer.theme, ThemeChoice::Auto);
+        assert!(newer.auto.dark.is_dark());
+        // A theme always takes the place of Auto's theme of its kind; the other stays installed.
+        assert_eq!(mine.themes(), (ThemeId::Ember, ThemeId::Linen));
+        let light = Personalization { theme: ThemeChoice::Always(ThemeId::Snow), ..mine };
+        assert_eq!(light.themes(), (ThemeId::Tide, ThemeId::Snow));
+    }
 }

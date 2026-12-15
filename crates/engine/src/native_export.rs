@@ -68,7 +68,15 @@ const BINARY: &str = "game";
 
 /// Writes the workspace that builds `program` with `scripts` built in, and the game's pack `game`
 /// in it, in `folder` (made if needed; its earlier build output is kept, so building again is quicker).
-pub fn prepare(engine: &Path, project: &Path, scripts: &[NativeSource], folder: &Path, program: &Path, game: &[u8]) -> Result<NativeBuild, String> {
+pub fn prepare(
+    engine: &Path,
+    project: &Path,
+    scripts: &[NativeSource],
+    modules: &[&str],
+    folder: &Path,
+    program: &Path,
+    game: &[u8],
+) -> Result<NativeBuild, String> {
     let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
     std::fs::create_dir_all(folder.join("player").join("src")).map_err(|e| fail(folder, e))?;
     let copies = folder.join("scripts");
@@ -92,7 +100,7 @@ pub fn prepare(engine: &Path, project: &Path, scripts: &[NativeSource], folder: 
         std::fs::copy(&lock, folder.join("Cargo.lock")).map_err(|e| fail(&folder.join("Cargo.lock"), e))?;
     }
     let player = folder.join("player").join("Cargo.toml");
-    std::fs::write(&player, player_manifest(engine, &names)).map_err(|e| fail(&player, e))?;
+    std::fs::write(&player, player_manifest(engine, &names, modules)).map_err(|e| fail(&player, e))?;
     let main = folder.join("player").join("src").join("main.rs");
     std::fs::write(&main, player_main(scripts, &names)).map_err(|e| fail(&main, e))?;
     // The game's files, built into the program (main.rs includes them).
@@ -120,7 +128,28 @@ pub fn build(plan: &NativeBuild) -> Result<(), String> {
 
 /// [`build`], telling `report` how far it has got as cargo goes.
 pub fn build_reporting(plan: &NativeBuild, report: &mut dyn FnMut(&Progress)) -> Result<(), String> {
+    let built = compile(plan, report, &std::sync::atomic::AtomicBool::new(false))?;
+    std::fs::copy(&built, &plan.program).map_err(|e| format!("cannot write {}: {e}", plan.program.display()))?;
+    Ok(())
+}
+
+/// What cargo's output says, as it comes.
+enum Heard {
+    Progress(Progress),
+    /// A line kept to say why a build failed.
+    Line(String),
+}
+
+/// How often a build looks whether it was asked to stop.
+const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Builds the player, telling `report` how far it has got, and returns the program built (in the
+/// workspace's `target`), leaving the game's program unwritten. Stops cargo, and says so, once
+/// `stop` is set: on Windows cargo's own compilers stop with it; elsewhere one may finish the part
+/// it is on.
+pub fn compile(plan: &NativeBuild, report: &mut dyn FnMut(&Progress), stop: &std::sync::atomic::AtomicBool) -> Result<PathBuf, String> {
     use std::io::Read;
+    use std::sync::atomic::Ordering;
     // Half the processors, so the computer stays usable meanwhile.
     let jobs = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
     let mut child = Command::new(cargo())
@@ -136,46 +165,84 @@ pub fn build_reporting(plan: &NativeBuild, report: &mut dyn FnMut(&Progress)) ->
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("building the native player needs Rust (cargo): {e}"))?;
-    let mut progress = Progress::default();
-    let mut kept: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // Cargo's output is read on a thread of its own, so a stop is seen while cargo says nothing.
+    let (tell, heard) = std::sync::mpsc::channel();
     if let Some(mut stderr) = child.stderr.take() {
-        let (mut line, mut chunk) = (Vec::new(), [0u8; 4096]);
-        while let Ok(read) = stderr.read(&mut chunk) {
-            if read == 0 {
-                break;
-            }
-            for &byte in &chunk[..read] {
-                // The progress line is redrawn after a carriage return; other lines end with a newline.
-                if byte != b'\r' && byte != b'\n' {
-                    line.push(byte);
-                    continue;
+        std::thread::spawn(move || {
+            let mut progress = Progress::default();
+            let (mut line, mut chunk) = (Vec::new(), [0u8; 4096]);
+            while let Ok(read) = stderr.read(&mut chunk) {
+                if read == 0 {
+                    break;
                 }
-                let text = String::from_utf8_lossy(&line).into_owned();
-                line.clear();
-                if let Some((done, total, doing)) = progress_line(&text) {
-                    progress = Progress { done, total, doing };
-                    report(&progress);
-                } else if !text.trim().is_empty() {
-                    if let Some(name) = text.trim_start().strip_prefix("Compiling ") {
-                        progress.doing = name.to_owned();
-                        report(&progress);
+                for &byte in &chunk[..read] {
+                    // The progress line is redrawn after a carriage return; other lines end with a newline.
+                    if byte != b'\r' && byte != b'\n' {
+                        line.push(byte);
+                        continue;
                     }
-                    kept.push_back(text);
-                    if kept.len() > KEPT_LINES {
-                        kept.pop_front();
+                    let text = String::from_utf8_lossy(&line).into_owned();
+                    line.clear();
+                    let mut said = Vec::new();
+                    if let Some((done, total, doing)) = progress_line(&text) {
+                        progress = Progress { done, total, doing };
+                        said.push(Heard::Progress(progress.clone()));
+                    } else if !text.trim().is_empty() {
+                        if let Some(name) = text.trim_start().strip_prefix("Compiling ") {
+                            progress.doing = name.to_owned();
+                            said.push(Heard::Progress(progress.clone()));
+                        }
+                        said.push(Heard::Line(text));
                     }
+                    for one in said {
+                        if tell.send(one).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    let mut kept: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut take = |one: Heard, report: &mut dyn FnMut(&Progress)| match one {
+        Heard::Progress(progress) => report(&progress),
+        Heard::Line(text) => {
+            kept.push_back(text);
+            if kept.len() > KEPT_LINES {
+                kept.pop_front();
+            }
+        }
+    };
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(STOPPED.to_owned());
+        }
+        match heard.recv_timeout(STOP_POLL) {
+            Ok(one) => take(one, report),
+            // Cargo closed its output (it is done) or said nothing for a moment.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break child.wait(),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(status) = child.try_wait().transpose() {
+                    // What it said last, before the reader saw the end.
+                    while let Ok(one) = heard.recv_timeout(STOP_POLL) {
+                        take(one, report);
+                    }
+                    break status;
                 }
             }
         }
-    }
-    let status = child.wait().map_err(|e| format!("the native player's build did not finish: {e}"))?;
+    };
+    let status = status.map_err(|e| format!("the native player's build did not finish: {e}"))?;
     if !status.success() {
         return Err(format!("the native player did not build:\n{}", Vec::from(kept).join("\n")));
     }
-    let built = plan.folder.join("target").join("release").join(format!("{BINARY}{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(&built, &plan.program).map_err(|e| format!("cannot write {}: {e}", plan.program.display()))?;
-    Ok(())
+    Ok(plan.folder.join("target").join("release").join(format!("{BINARY}{}", std::env::consts::EXE_SUFFIX)))
 }
+
+/// What [`compile`] answers when it was stopped.
+const STOPPED: &str = "the build was stopped";
 
 /// Reads cargo's progress line, `Building [=====>    ] 67/290: serde, syn(build)`: the parts done,
 /// in all, and what it works on.
@@ -291,11 +358,68 @@ fn workspace_manifest(engine: &Path, project: &Path, scripts: &[String]) -> Resu
     Ok(doc.to_string())
 }
 
-fn player_manifest(engine: &Path, names: &[String]) -> String {
+/// The native player's build script when it has an icon: it links `icon.res` beside it.
+const ICON_BUILD: &str = "//! Links the game's icon into the program. Written by the export; do not edit.
+
+fn main() {
+    println!(\"cargo:rerun-if-changed=icon.res\");
+    let msvc = std::env::var(\"CARGO_CFG_TARGET_ENV\").is_ok_and(|env| env == \"msvc\");
+    if let (true, Ok(dir)) = (msvc, std::env::var(\"CARGO_MANIFEST_DIR\")) {
+        println!(\"cargo:rustc-link-arg-bins={}\", std::path::Path::new(&dir).join(\"icon.res\").display());
+    }
+}
+";
+
+/// Gives the player [`prepare`] wrote in `folder` the Windows program icon `icon`
+/// (`bayleaf_core::program_icon::icon_data`), or none.
+pub fn set_icon(folder: &Path, icon: Option<&[u8]>) -> Result<(), String> {
+    let fail = |what: &Path, e: std::io::Error| format!("cannot write {}: {e}", what.display());
+    let (resource, script) = (folder.join("player").join("icon.res"), folder.join("player").join("build.rs"));
+    match icon {
+        Some(icon) => {
+            std::fs::write(&resource, bayleaf_core::program_icon::resource_file(icon)).map_err(|e| fail(&resource, e))?;
+            std::fs::write(&script, ICON_BUILD).map_err(|e| fail(&script, e))
+        }
+        None => {
+            for stale in [&resource, &script] {
+                if stale.exists() {
+                    std::fs::remove_file(stale).map_err(|e| fail(stale, e))?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The player's cargo features for the modules `modules` (ids): the 2D modules come with 2D Drawing.
+pub fn player_features(modules: &[&str]) -> Vec<&'static str> {
+    const FEATURES: [(&str, &str); 13] = [
+        ("render3d", "render3d"),
+        ("render2d", "render2d"),
+        ("lights2d", "render2d"),
+        ("tilemap", "render2d"),
+        ("animation2d", "render2d"),
+        ("physics", "physics"),
+        ("physics2d", "physics2d"),
+        ("gameplay", "gameplay"),
+        ("audio", "audio"),
+        ("streaming", "streaming"),
+        ("navigation", "navigation"),
+        ("terrain", "terrain"),
+        ("splines", "splines"),
+    ];
+    let mut features: Vec<&'static str> = FEATURES.iter().filter(|(id, _)| modules.contains(id)).map(|(_, feature)| *feature).collect();
+    features.dedup();
+    features
+}
+
+fn player_manifest(engine: &Path, names: &[String], modules: &[&str]) -> String {
     let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+    let features: Vec<String> = player_features(modules).iter().map(|f| format!("\"{f}\"")).collect();
     let mut text = format!(
-        "[package]\nname = \"bayleaf-native-player\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"{BINARY}\"\npath = \"src/main.rs\"\n\n[dependencies]\nbayleaf-player = {{ path = \"{}\" }}\n",
-        path(engine.join("apps").join("bayleaf-player"))
+        "[package]\nname = \"bayleaf-native-player\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"{BINARY}\"\npath = \"src/main.rs\"\n\n[dependencies]\nbayleaf-player = {{ path = \"{}\", default-features = false, features = [{}] }}\n",
+        path(engine.join("apps").join("bayleaf-player")),
+        features.join(", ")
     );
     for (i, name) in names.iter().enumerate() {
         text.push_str(&format!("script_{i} = {{ path = \"../scripts/{name}\", package = \"{name}\" }}\n"));

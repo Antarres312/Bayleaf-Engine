@@ -85,7 +85,7 @@ pub fn describe(session: &Session, path: &Path) -> Info {
         e if bayleaf_render::assets::MODEL_EXTENSIONS.contains(&e) => model(path),
         "bscene" => scene(path),
         "bprefab" => prefab(session, path),
-        "bmaterial" | "bscript" | "banim" => graph(path, &extension),
+        "bmaterial" | "bscript" | "banim" | "bbehaviour" => graph(path, &extension),
         "wasm" => script(path),
         "bproject" => project(path),
         "binput" => input_map(session, path),
@@ -140,10 +140,13 @@ fn image(path: &Path) -> Info {
                     info.row("Compression", format!("{name}, where the graphics device reads it"));
                 }
                 (None, bayleaf_render::assets::import::Compression::None) => {}
+                (None, _) if image.light.is_some() => {
+                    info.problems.push("kept uncompressed: compression would clip its light brighter than 1".to_owned());
+                }
                 (None, _) => info.problems.push("kept uncompressed: block compression needs sides that are multiples of 4".to_owned()),
             }
-            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr")) {
-                info.row("Range", "Kept at 8 bits per channel: light brighter than 1 shows as white");
+            if image.light.is_some() {
+                info.row("Range", "Light brighter than 1 is kept, in half-precision floats; previews show it clipped at white");
             }
         }
         Err(e) => info.problems.push(e),
@@ -173,6 +176,10 @@ fn model(path: &Path) -> Info {
                 if !animations.is_empty() {
                     info.row("Animations", animations.join(", "));
                 }
+            }
+            if !mesh.morphs.is_empty() {
+                let morphs: Vec<&str> = mesh.morphs.iter().map(|m| m.name.as_str()).collect();
+                info.row("Morph targets", morphs.join(", "));
             }
             info.problems.extend(mesh.warnings.iter().cloned());
         }
@@ -211,6 +218,7 @@ fn graph(path: &Path, extension: &str) -> Info {
     let kind = match extension {
         "bmaterial" => "Material",
         "banim" => "Animation States",
+        "bbehaviour" => "Behaviour Tree",
         _ => "Visual Script",
     };
     let mut info = Info { kind, ..Info::default() };

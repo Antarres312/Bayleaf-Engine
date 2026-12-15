@@ -10,6 +10,8 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("bayleaf-assets", 2),
     ("bayleaf-graph", 2),
     ("bayleaf-interface", 2),
+    // Curves of points with handles; the engine's splines feature and scripts sample them.
+    ("bayleaf-spline", 2),
     ("bayleaf-render", 3),
     ("bayleaf-animation", 3),
     // The renderer's drawing paths, on the base in bayleaf-render.
@@ -17,7 +19,12 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("bayleaf-render2d", 4),
     ("bayleaf-script", 4),
     ("bayleaf-gameplay", 4),
+    // Behaviour trees: their catalog, compiler and runner; the engine gives them the world.
+    ("bayleaf-behaviour", 4),
     ("bayleaf-streaming", 4),
+    ("bayleaf-navigation", 4),
+    // Terrain and scattering: draws through the renderer, so above it.
+    ("bayleaf-terrain", 4),
     ("bayleaf-particles", 4),
     ("bayleaf-physics", 4),
     ("bayleaf-audio", 4),

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bayleaf_engine::asset_info::{self, Info};
-use bayleaf_render::assets::import::{ColorSpace, Compression, ImportSettings, UpAxis};
+use bayleaf_render::assets::import::{ColorSpace, Compression, ImageImport, ImportSettings, ModelImport, SoundImport, UpAxis};
 
 use crate::Editor;
 use crate::drag_wrap::WrapDrag;
@@ -50,8 +50,14 @@ pub(crate) struct Inspected {
     enum_list: Option<Result<bayleaf_engine::scene::enums::EnumList, String>>,
     /// The tile chosen in a tile set's palette.
     tile: u32,
+    /// What a tile set's joined group and animation rows are making.
+    tile_rules: crate::tile_palette::RulesForm,
     /// The tile size Make Tile Set cuts an image into, in pixels.
     tile_size: [u32; 2],
+    /// What Make Sprite Sheet gives a numbered image's sequence: frames a second, and whether the
+    /// object stands at the frames' bottom middle (their centre if not).
+    sequence_rate: f32,
+    sequence_feet: bool,
 }
 
 impl Inspected {
@@ -74,7 +80,10 @@ impl Inspected {
             data_shape_modified: None,
             enum_list: None,
             tile: 0,
+            tile_rules: crate::tile_palette::RulesForm::default(),
             tile_size: [16, 16],
+            sequence_rate: bayleaf_engine::sequence_cmds::DEFAULT_RATE,
+            sequence_feet: false,
         }
     }
 
@@ -143,6 +152,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut changed_enum = None;
     let mut make_tiles = None;
     let mut solid_tile = None;
+    let mut tile_normal = None;
+    let mut tile_rules = None;
+    let mut make_sheet = None;
+    let mut pack_changes = Vec::new();
+    let images = if file.info.kind == "Tile Set" || file.lighting.is_some() || file.post.is_some() { editor.project.image_files() } else { Vec::new() };
     let tile_set = (file.info.kind == "Tile Set").then(|| editor.tiles.get(ui.ctx(), &editor.session.script_dir(), &file.path.to_string_lossy()));
     // The files a data file's fields may name, and the project's shapes.
     let files: Vec<String> =
@@ -166,14 +180,21 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label(tl("Tile size"));
-                        ui.add(egui::DragValue::new(&mut file.tile_size[0]).range(1..=4096).suffix(" px")).labelled_by(label.id);
-                        ui.add(egui::DragValue::new(&mut file.tile_size[1]).range(1..=4096).suffix(" px")).labelled_by(label.id);
+                        ui.add(crate::number::whole(&mut file.tile_size[0], |d| d.range(1..=4096).suffix(" px"))).labelled_by(label.id);
+                        ui.add(crate::number::whole(&mut file.tile_size[1], |d| d.range(1..=4096).suffix(" px"))).labelled_by(label.id);
                         if ui.button(tl("Make Tile Set")).on_hover_text(tl("Cut the image into tiles of this size, in a .btileset file beside it")).clicked() {
                             make_tiles = Some((relative.to_string_lossy().replace('\\', "/"), file.tile_size));
                         }
                     });
                 });
                 ui.add_space(theme::SECTION_GAP);
+                // A frame of a rendered sequence (walk_0001.png): its frames packed into a sheet.
+                let numbered = bayleaf_render::assets::sequence::numbered(&name).filter(|(_, _, normal)| !normal);
+                if let Some((sequence, number, _)) = numbered {
+                    let from = relative.to_string_lossy().replace('\\', "/");
+                    make_sheet = sequence_section(ui, t, &mut file, &sequence, number, &from);
+                    ui.add_space(theme::SECTION_GAP);
+                }
             }
         }
         // A tile set's tiles; right-click or Solid makes a tile solid for 2D Physics.
@@ -189,6 +210,31 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     }
                 });
                 solid_tile = toggle.map(|tile| (tile, !shown.set.is_solid(tile)));
+                // Joined groups, and the chosen tile's animation.
+                ui.add_space(4.0);
+                tile_rules = crate::tile_palette::rules_rows(ui, &shown.set, file.tile, &mut file.tile_rules);
+                // Its normal map turns tiles and frames toward point and spot 2D lights.
+                let field = crate::inspector::FileField {
+                    component: "tileSet",
+                    field: "normal",
+                    label: "Normal Map",
+                    none: "None (flat)",
+                    no_files: "No .png files in the project folder",
+                    files: images.clone(),
+                    problem: None,
+                    editable: false,
+                };
+                tile_normal = crate::inspector::file_row(ui, t, &field, &shown.set.normal, &base, &mut None);
+                // A sheet made from rendered frames is made again from them.
+                if let Some(source) = &shown.set.sequence {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(crate::i18n::tf("Made from {frames}", &[("frames", &source.from)])).color(t.text_muted));
+                        if ui.button(tl("Update from Frames")).on_hover_text(tl("Pack the frames again, as they are rendered now")).clicked() {
+                            make_sheet = Some(serde_json::json!({ "path": shown_relative(&file.path, &base) }));
+                        }
+                    });
+                }
                 ui.add_space(theme::SECTION_GAP);
             }
             Some(Err(problem)) => {
@@ -210,13 +256,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         }
         // A lighting asset is edited here; every scene that names it changes.
         if let Some(Ok(lighting)) = file.lighting.as_mut()
-            && crate::scene_settings::lighting_editor(ui, lighting)
+            && crate::scene_settings::lighting_editor(ui, lighting, &images)
         {
             changed_lighting = Some(lighting.clone());
         }
         // A post-processing asset is edited here; every scene and camera that names it changes.
         if let Some(Ok(post)) = file.post.as_mut() {
-            if crate::scene_settings::post_editor(ui, post, &mut make_lookup) {
+            if crate::scene_settings::post_editor(ui, post, &images, &mut make_lookup) {
                 changed_post = Some(post.clone());
             }
             if make_lookup {
@@ -353,7 +399,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 });
             });
         }
+        // The packs it is tagged with, for a file of the project.
+        if file.path.is_file()
+            && let Ok(relative) = file.path.strip_prefix(&base)
+        {
+            ui.add_space(theme::SECTION_GAP);
+            pack_changes = crate::packs_view::file_section(editor, ui, t, &relative.to_string_lossy().replace('\\', "/"));
+        }
     });
+    crate::packs_view::apply(editor, pack_changes);
 
     // An edited Input Map is saved; its new time on disk is taken, so the edits are not read back.
     if let Some(asset) = save_input
@@ -442,11 +496,24 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some((tile, solid)) = solid_tile {
         editor.dispatch("tileset.solid.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "solid": solid }), None);
     }
+    if let Some(normal) = tile_normal {
+        editor.dispatch("tileset.normal.set", &serde_json::json!({ "path": file.path, "normal": normal }), None);
+    }
+    if let Some((command, mut params)) = tile_rules {
+        params["path"] = serde_json::json!(file.path);
+        editor.dispatch(command, &params, None);
+    }
     let mut made_tiles = None;
     if let Some((image, tile_size)) = make_tiles
         && let Some(made) = editor.dispatch("tileset.create", &serde_json::json!({ "image": image, "tileSize": tile_size }), None)
     {
         made_tiles = made["path"].as_str().map(PathBuf::from);
+    }
+    if let Some(params) = make_sheet
+        && let Some(made) = editor.dispatch("asset.sequence.import", &params, None)
+    {
+        // Shown in place of the frame; a sheet made again stays shown, and reads again as it changed.
+        made_tiles = made["path"].as_str().map(PathBuf::from).filter(|p| *p != file.path);
     }
     let path = file.path.clone();
     // Something on the card (Edit on the scene's lighting) may have chosen another file to show.
@@ -464,6 +531,47 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         Some(Action::BuildScript) => editor.build_script(&path),
         None => {}
     }
+}
+
+/// `path` relative to the project folder, with forward slashes.
+fn shown_relative(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Make Sprite Sheet for a frame of a rendered sequence: the frames a second and the pivot, then
+/// a button for this sequence and one for every sequence in its folder. Returns the import to run.
+fn sequence_section(ui: &mut egui::Ui, t: &theme::Tokens, file: &mut Inspected, sequence: &str, number: u64, from: &str) -> Option<serde_json::Value> {
+    let mut chosen = None;
+    theme::headed(t, "Image Sequence").show(ui, |ui| {
+        let said = if sequence.is_empty() {
+            crate::i18n::tf("Frame {number} of a numbered sequence", &[("number", &number.to_string())])
+        } else {
+            crate::i18n::tf("Frame {number} of the sequence {name}", &[("number", &number.to_string()), ("name", sequence)])
+        };
+        ui.add(egui::Label::new(egui::RichText::new(said).color(t.text_muted)).wrap());
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(tl("Frame rate"));
+            ui.add(egui::DragValue::new(&mut file.sequence_rate).range(1.0..=bayleaf_engine::scene::components::MAX_FRAME_RATE).suffix(tl(" fps")))
+                .labelled_by(label.id);
+        });
+        ui.checkbox(&mut file.sequence_feet, tl("Stands on the frame's bottom edge"))
+            .on_hover_text(tl("The object's position is the frames' bottom middle, where feet are, instead of their centre"));
+        let params = |from: &str| {
+            let pivot = if file.sequence_feet { [0.5, 0.0] } else { [0.5, 0.5] };
+            serde_json::json!({ "from": from, "rate": file.sequence_rate, "pivot": pivot })
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tl("Make Sprite Sheet")).on_hover_text(tl("Pack this sequence's frames, trimmed, into one image with a tile set and a clip")).clicked()
+            {
+                chosen = Some(params(from));
+            }
+            let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
+            if ui.button(tl("From the Whole Folder")).on_hover_text(tl("One sheet with a clip for each sequence in this folder")).clicked() {
+                chosen = Some(params(folder));
+            }
+        });
+    });
+    chosen
 }
 
 /// An interface layout as a game shows it, at a screen size chosen above it.
@@ -509,71 +617,112 @@ fn import_settings(ui: &mut egui::Ui, settings: &mut ImportSettings) -> bool {
     let mut done = false;
     theme::headed(t, "Import Settings").show(ui, |ui| {
         if let Some(model) = settings.model.as_mut() {
-            crate::value_editor::row(ui, t, "Scale", |ui, label, width| {
-                let response = ui
-                    .add_sized(
-                        [width.min(120.0), ROW_HEIGHT - 4.0],
-                        egui::DragValue::new(&mut model.scale).speed(0.01).range(0.0001..=10_000.0).max_decimals(4),
-                    )
-                    .wrap_drag()
-                    .labelled_by(label)
-                    .on_hover_text(tl("Every position times this: 0.01 for a model made in centimetres"));
-                done |= response.drag_stopped() || response.lost_focus() || (response.changed() && !response.dragged() && !response.has_focus());
-            });
-            crate::value_editor::row(ui, t, "Up Axis", |ui, _, _| {
-                for (axis, label, hint) in [
-                    (UpAxis::Y, "Y Up", "The model was made with Y up, as the engine uses"),
-                    (UpAxis::Z, "Z Up", "The model was made with Z up: it is turned to stand up"),
-                ] {
-                    if ui.radio_value(&mut model.up_axis, axis, tl(label)).on_hover_text(tl(hint)).changed() {
-                        done = true;
-                    }
-                }
-            });
+            done |= model_import(ui, model);
         }
         if let Some(image) = settings.image.as_mut() {
-            if ui
-                .checkbox(&mut image.mipmaps, tl("Mipmaps"))
-                .on_hover_text(tl("Smaller copies for far away, so it does not shimmer; off keeps every pixel sharp, as pixel art wants"))
-                .changed()
-            {
-                done = true;
-            }
-            if ui
-                .checkbox(&mut image.sharp, tl("Sharp Pixels"))
-                .on_hover_text(tl("Shown larger than it is, each pixel stays a sharp square instead of blending into the next, as pixel art wants"))
-                .changed()
-            {
-                done = true;
-            }
-            crate::value_editor::row(ui, t, "Pixels Are", |ui, _, _| {
-                for (space, label, hint) in [
-                    (ColorSpace::Color, "Colors", "Colours, stored as sRGB: shown as they look"),
-                    (ColorSpace::Data, "Data", "Plain numbers, read as stored: normal maps, roughness, masks"),
-                ] {
-                    done |= ui.radio_value(&mut image.color_space, space, tl(label)).on_hover_text(tl(hint)).changed();
-                }
-            });
-            crate::value_editor::row(ui, t, "Compression", |ui, _, _| {
-                ui.vertical(|ui| {
-                    for (kind, label, hint) in [
-                        (Compression::None, "None", "Every pixel as it is: 4 bytes each"),
-                        (Compression::Bc1, "BC1", "Half a byte a pixel; transparency only on or off. Sides must be multiples of 4"),
-                        (Compression::Bc3, "BC3", "A byte a pixel, with smooth transparency. Sides must be multiples of 4"),
-                    ] {
-                        done |= ui.radio_value(&mut image.compression, kind, tl(label)).on_hover_text(tl(hint)).changed();
-                    }
-                });
-            });
+            done |= image_import(ui, image);
         }
         if let Some(sound) = settings.sound.as_mut() {
-            done |= ui
-                .checkbox(&mut sound.stream, tl("Stream"))
-                .on_hover_text(tl("Read from the file as it plays, for long music: WAV, AIFF, MP3, Opus and AAC. Off decodes it whole the first time it plays"))
-                .changed();
+            done |= sound_import(ui, sound);
         }
     });
     done
+}
+
+/// A model's scale, up axis and whether it is placed as objects; true when a change is finished.
+pub(crate) fn model_import(ui: &mut egui::Ui, model: &mut ModelImport) -> bool {
+    let t = theme::tokens(ui);
+    let mut done = false;
+    crate::value_editor::row(ui, t, "Scale", |ui, label, width| {
+        let response = ui
+            .add_sized([width.min(120.0), ROW_HEIGHT - 4.0], egui::DragValue::new(&mut model.scale).speed(0.01).range(0.0001..=10_000.0).max_decimals(4))
+            .wrap_drag()
+            .labelled_by(label)
+            .on_hover_text(tl("Every position times this: 0.01 for a model made in centimetres"));
+        done |= response.drag_stopped() || response.lost_focus() || (response.changed() && !response.dragged() && !response.has_focus());
+    });
+    crate::value_editor::row(ui, t, "Up Axis", |ui, _, _| {
+        for (axis, label, hint) in [
+            (UpAxis::Y, "Y Up", "The model was made with Y up, as the engine uses"),
+            (UpAxis::Z, "Z Up", "The model was made with Z up: it is turned to stand up"),
+        ] {
+            if ui.radio_value(&mut model.up_axis, axis, tl(label)).on_hover_text(tl(hint)).changed() {
+                done = true;
+            }
+        }
+    });
+    if ui
+        .checkbox(&mut model.objects, tl("Place as Objects"))
+        .on_hover_text(tl(
+            "Placing the model makes an object for each of its parts, with their names and places, linked to the file: exporting it again updates them and keeps your changes",
+        ))
+        .changed()
+    {
+        done = true;
+    }
+    // When a model with levels of detail switches to a simpler one, as a share of the screen.
+    crate::value_editor::row(ui, t, "Simpler Below", |ui, label, width| {
+        let mut percent = model.detail_size() * 100.0;
+        let response = ui
+            .add_sized([width.min(120.0), ROW_HEIGHT - 4.0], egui::DragValue::new(&mut percent).speed(0.5).range(0.1..=100.0).max_decimals(1).suffix(tl("% of the screen")))
+            .wrap_drag()
+            .labelled_by(label)
+            .on_hover_text(tl(
+                "A model with levels of detail (parts named Rock_LOD0, Rock_LOD1 and on) draws its next simpler level when it covers less of the screen's height than this; each further level at half that",
+            ));
+        if response.changed() {
+            model.detail_size = percent / 100.0;
+        }
+        done |= response.drag_stopped() || response.lost_focus() || (response.changed() && !response.dragged() && !response.has_focus());
+    });
+    done
+}
+
+/// An image's mipmaps, sharp pixels, colour space and compression; true when a change is made.
+pub(crate) fn image_import(ui: &mut egui::Ui, image: &mut ImageImport) -> bool {
+    let t = theme::tokens(ui);
+    let mut done = false;
+    if ui
+        .checkbox(&mut image.mipmaps, tl("Mipmaps"))
+        .on_hover_text(tl("Smaller copies for far away, so it does not shimmer; off keeps every pixel sharp, as pixel art wants"))
+        .changed()
+    {
+        done = true;
+    }
+    if ui
+        .checkbox(&mut image.sharp, tl("Sharp Pixels"))
+        .on_hover_text(tl("Shown larger than it is, each pixel stays a sharp square instead of blending into the next, as pixel art wants"))
+        .changed()
+    {
+        done = true;
+    }
+    crate::value_editor::row(ui, t, "Pixels Are", |ui, _, _| {
+        for (space, label, hint) in [
+            (ColorSpace::Color, "Colors", "Colours, stored as sRGB: shown as they look"),
+            (ColorSpace::Data, "Data", "Plain numbers, read as stored: normal maps, roughness, masks"),
+        ] {
+            done |= ui.radio_value(&mut image.color_space, space, tl(label)).on_hover_text(tl(hint)).changed();
+        }
+    });
+    crate::value_editor::row(ui, t, "Compression", |ui, _, _| {
+        ui.vertical(|ui| {
+            for (kind, label, hint) in [
+                (Compression::None, "None", "Every pixel as it is: 4 bytes each"),
+                (Compression::Bc1, "BC1", "Half a byte a pixel; transparency only on or off. Sides must be multiples of 4"),
+                (Compression::Bc3, "BC3", "A byte a pixel, with smooth transparency. Sides must be multiples of 4"),
+            ] {
+                done |= ui.radio_value(&mut image.compression, kind, tl(label)).on_hover_text(tl(hint)).changed();
+            }
+        });
+    });
+    done
+}
+
+/// Whether a sound streams; true when changed.
+pub(crate) fn sound_import(ui: &mut egui::Ui, sound: &mut SoundImport) -> bool {
+    ui.checkbox(&mut sound.stream, tl("Stream"))
+        .on_hover_text(tl("Read from the file as it plays, for long music: WAV, AIFF, MP3, Opus and AAC. Off decodes it whole the first time it plays"))
+        .changed()
 }
 
 /// The image, fitted to the panel's width and the preview height, over a checkerboard so
@@ -653,7 +802,7 @@ fn checkerboard(painter: &egui::Painter, rect: egui::Rect, a: egui::Color32, b: 
 }
 
 /// A byte count in the unit that reads best.
-fn file_size(bytes: u64) -> String {
+pub(crate) fn file_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
         return crate::i18n::tf("{bytes} bytes", &[("bytes", &bytes.to_string())]);

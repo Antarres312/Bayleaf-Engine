@@ -118,16 +118,48 @@ fn reparenting_can_keep_the_world_placement() {
 fn render_components_validate_their_ranges() {
     let (mut scene, [a, ..]) = tree();
     for (component, bad) in [
-        ("mesh", json!({"shape": "teapot", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
-        ("mesh", json!({"shape": "cube", "color": [2, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
+        ("mesh", json!({"model": "teapot.png", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
+        ("mesh", json!({"model": "shapes/Cube.glb", "color": [2, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
+        // A mesh draws only its model now: the shape it once had is not a field.
+        ("mesh", json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5})),
         ("camera", json!({"projection": "perspective", "fov": 0, "size": 5, "near": 0.1, "far": 100})),
         ("camera", json!({"projection": "perspective", "fov": 60, "size": 5, "near": 10, "far": 1})),
         ("directionalLight", json!({"color": [1, 1, 1], "intensity": -1})),
         ("sprite", json!({"color": [1, 1, 1, 1], "size": [0, 1]})),
+        ("sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "material": "glow.png"})),
     ] {
         scene.add_component(a, component).ok();
         assert!(scene.set_component(a, component, bad.clone()).is_err(), "{component} accepted {bad}");
     }
+}
+
+#[test]
+fn spline_components_refuse_points_and_numbers_that_cannot_be_used() {
+    let (mut scene, [a, ..]) = tree();
+    let point = |x: f64| json!({"position": [x, 0, 0], "in": [0, 0, 0], "out": [0, 0, 0]});
+    let many: Vec<_> = (0..=crate::spline::MAX_POINTS).map(|i| point(i as f64)).collect();
+    for (component, bad) in [
+        ("spline", json!({"points": many, "closed": false})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 1e300, 0]}]})),
+        ("spline", json!({"points": [{"position": [9e6, 0, 0], "in": [0, 0, 0], "out": [2e6, 0, 0]}]})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0], "out": [0, 0, 0]}]})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 0, 0], "roll": 1e9}]})),
+        ("spline", json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [0, 0, 0], "mode": "bent"}]})),
+        ("followSpline", json!({"speed": 1e30})),
+        ("followSpline", json!({"start": -1, "repeat": "sometimes"})),
+        ("spreadAlongSpline", json!({"spacing": 0})),
+        ("spreadAlongSpline", json!({"model": "../notes.txt"})),
+        ("spreadAlongSpline", json!({"scale": -1})),
+        ("bendAlongSpline", json!({"scale": [0, 1]})),
+        ("bendAlongSpline", json!({"material": "../notes.png", "fit": "squash"})),
+    ] {
+        scene.add_component(a, component).ok();
+        let before = scene.component(a, component).unwrap();
+        assert!(scene.set_component(a, component, bad.clone()).is_err(), "{component} accepted {bad}");
+        assert_eq!(scene.component(a, component).unwrap(), before, "{component} changed on a refusal");
+    }
+    let fine = json!({"points": [point(0.0), point(1.0)], "closed": true});
+    assert!(scene.set_component(a, "spline", fine).is_ok(), "a spline at most this large is kept");
 }
 
 #[test]
@@ -166,6 +198,84 @@ fn version_1_scenes_load_with_their_script_moved_into_the_list() {
     assert_eq!(scripts.0.len(), 1);
     assert_eq!(scripts.0[0].display_name(), "Spinner");
     assert_eq!(scene.to_doc().version, doc::VERSION);
+}
+
+#[test]
+fn older_meshes_and_scatter_layers_get_their_shape_s_file_as_their_model() {
+    let object = |id: &str, components: serde_json::Value| json!({"id": id, "parent": null, "components": components});
+    let mesh = |extra: serde_json::Value| {
+        let mut mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5});
+        mesh.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        mesh
+    };
+    let layer = |extra: serde_json::Value| {
+        let mut layer = json!({"name": "L", "color": [1, 1, 1, 1], "density": 1, "scale": [1, 1], "fade": [1, 2], "maxSlope": 30});
+        layer.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        layer
+    };
+    let older = |version: u32| -> SceneDoc {
+        serde_json::from_value(json!({"format": "bayleaf.scene", "version": version, "objects": [
+            object("00000000000000000000000000000001", json!({"mesh": mesh(json!({"shape": "sphere"}))})),
+            object("00000000000000000000000000000002", json!({"mesh": mesh(json!({"shape": "quad", "model": "models/rock.glb"}))})),
+            object("00000000000000000000000000000003", json!({"mesh": mesh(json!({}))})),
+            object("00000000000000000000000000000004", json!({"scatter": {"layers": [layer(json!({"shape": "plane"})), layer(json!({}))]}})),
+        ]}))
+        .unwrap()
+    };
+    let scene = Scene::from_doc(&older(53)).unwrap();
+    let models: Vec<String> = scene.children(None).iter().filter_map(|id| scene.get::<crate::components::Mesh>(*id)).map(|m| m.model.clone()).collect();
+    assert_eq!(models, ["shapes/Sphere.glb", "models/rock.glb", "shapes/Cube.glb"], "a model already named stays");
+    let scatter = scene.children(None).iter().find_map(|id| scene.get::<crate::terrain::Scatter>(*id)).unwrap();
+    assert_eq!(scatter.layers.iter().map(|l| l.model.as_str()).collect::<Vec<_>>(), ["shapes/Plane.glb", "shapes/Cube.glb"]);
+    let saved = serde_json::to_string(&scene.to_doc()).unwrap();
+    assert!(!saved.contains("\"shape\""), "saving writes only the model: {saved}");
+    assert!(Scene::from_doc(&older(doc::VERSION)).is_err(), "a scene of this version has no shape to move");
+}
+
+#[test]
+fn version_55_2d_objects_load_with_the_settings_57_added_left_off() {
+    let v55 = json!({"format": "bayleaf.scene", "version": 55, "objects": [{"id": "00000000000000000000000000000001", "parent": null, "components": {
+        "collider2d": {"shape": "box", "size": [1, 1], "offset": [0, 0], "points": [], "friction": 0.5, "restitution": 0, "trigger": false},
+        "sprite": {"color": [1, 1, 1, 1], "size": [2, 1], "image": "panel.png"},
+        "light2d": {"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 5, "falloff": 1, "angle": 60, "softness": 0.3},
+    }}]});
+    let scene = Scene::from_doc(&serde_json::from_value(v55).unwrap()).unwrap();
+    let id = scene.children(None)[0];
+    let collider = scene.get::<crate::components::Collider2d>(id).unwrap();
+    assert!(!collider.one_way, "solid from every side, as before");
+    assert!(!scene.get::<crate::components::Sprite>(id).unwrap().slices.cut(), "the whole image stretched, as before");
+    assert!(!scene.get::<crate::components::Sprite>(id).unwrap().region.is_part(), "all of its image shown, as before");
+    assert_eq!(scene.get::<crate::components::Light2d>(id).unwrap().shadows, crate::components::Shadows2d::None, "light passes everything, as before");
+}
+
+#[test]
+fn version_57_spline_points_load_smooth_and_unrolled_and_save_without_either() {
+    let v57 = json!({"format": "bayleaf.scene", "version": 57, "objects": [{"id": "00000000000000000000000000000001", "parent": null, "components": {
+        "spline": {"points": [{"position": [0, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}, {"position": [4, 0, 0], "in": [-1, 0, 0], "out": [1, 0, 0]}], "closed": false},
+    }}]});
+    let scene = Scene::from_doc(&serde_json::from_value(v57).unwrap()).unwrap();
+    let spline = scene.get::<crate::spline::Spline>(scene.children(None)[0]).unwrap();
+    assert!(spline.points.iter().all(|p| p.mode == crate::spline::HandleMode::Smooth && p.roll == 0.0), "as they behaved before");
+    let saved = serde_json::to_string(&scene.to_doc()).unwrap();
+    assert!(!saved.contains("\"mode\"") && !saved.contains("\"roll\""), "the defaults are not written: {saved}");
+}
+
+#[test]
+fn an_older_scene_s_tile_map_cells_open_as_its_one_layer_and_save_as_layers() {
+    let older: SceneDoc = serde_json::from_value(json!({"format": "bayleaf.scene", "version": 55, "objects": [
+        {"id": "00000000000000000000000000000001", "parent": null, "components": {
+            "tileMap": {"tileSet": "", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 0, "cells": [[0, 0, 1], [3, 0, 2]]}
+        }}
+    ]}))
+    .unwrap();
+    let scene = Scene::from_doc(&older).unwrap();
+    let map = scene.get::<crate::components::TileMap>(scene.children(None)[0]).unwrap();
+    assert_eq!((map.tile_layers.len(), map.tile(0, 3, 0)), (1, Some(2)));
+    assert_eq!(map.grid, crate::components::TileGrid::Square, "older maps were square");
+    let saved = scene.to_doc();
+    assert_eq!(saved.version, doc::VERSION);
+    let map = &saved.objects[0].components["tileMap"];
+    assert!(map.get("cells").is_none() && map["tileLayers"][0]["cells"] == json!([[0, 0, 1], [3, 0, 2]]), "{map}");
 }
 
 #[test]
@@ -471,17 +581,20 @@ lines"
     assert!(matches!(&layout[0], InspectorItem::Group { items, .. } if items.len() == 2));
 }
 
-/// What this engine writes back after reading `path` (a scene, lighting, post-processing, data shape,
-/// data or timeline file), or `refused` when it does not read it.
+/// What this engine writes back after reading `path` (a scene, lighting, post-processing, baked
+/// light, data shape, data or timeline file), or `refused` when it does not read it.
 fn rewrite(path: &std::path::Path) -> Option<String> {
     let refused = || "refused\n".to_owned();
     let text = match path.extension().and_then(|e| e.to_str())? {
         "bscene" => Scene::load(path).map(|s| format!("{}\n", serde_json::to_string_pretty(&s.to_doc()).unwrap_or_default())).unwrap_or_else(|_| refused()),
         "blight" => crate::lighting::Lighting::load(path).map(|l| l.to_text()).unwrap_or_else(|_| refused()),
         "bpost" => crate::post::PostProcessing::load(path).map(|p| p.to_text()).unwrap_or_else(|_| refused()),
+        "bbake" => crate::baked::BakedLight::load(path).map(|b| b.to_text()).unwrap_or_else(|_| refused()),
         "bshape" => crate::data::DataShape::load(path).map(|s| s.to_text()).unwrap_or_else(|_| refused()),
         "bdata" => crate::data::DataFile::load(path).map(|d| d.to_text()).unwrap_or_else(|_| refused()),
         "benum" => crate::enums::EnumList::load(path).map(|e| e.to_text()).unwrap_or_else(|_| refused()),
+        "btext" => crate::text::TextTable::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
+        "btileset" => crate::tiles::TileSet::load(path).map(|t| t.to_text()).unwrap_or_else(|_| refused()),
         "btimeline" => std::fs::read_to_string(path)
             .ok()
             .and_then(|t| crate::timeline::Timeline::from_json(&t).ok())
@@ -547,6 +660,21 @@ fn file_properties_hold_paths_of_their_kind_or_nothing() {
 }
 
 #[test]
+fn a_plane_collider_writes_its_plane_and_other_shapes_do_not() {
+    use crate::components::{Collider, ColliderShape, PlaneAxes};
+    let wall = Collider { shape: ColliderShape::Plane, plane: PlaneAxes::Yz, size: [7.0, 2.0, 3.0], ..Collider::default() };
+    let written = serde_json::to_value(&wall).unwrap();
+    assert_eq!(written["plane"], "yz");
+    assert_eq!(serde_json::from_value::<Collider>(written).unwrap(), wall, "it reads back the same");
+    assert_eq!(wall.extent(), [0.0, 2.0, 3.0], "no size along the axis it faces");
+    let block = Collider { plane: PlaneAxes::Yz, ..Collider::default() };
+    assert!(serde_json::to_value(&block).unwrap().get("plane").is_none(), "a box leaves it out");
+    assert_eq!(block.extent(), block.size);
+    let older: Collider = serde_json::from_value(json!({"shape": "plane", "size": [2, 2, 2], "friction": 0.5, "restitution": 0, "trigger": false})).unwrap();
+    assert_eq!(older.plane, PlaneAxes::Xz, "without one it lies across X and Z");
+}
+
+#[test]
 fn a_polygon_collider_takes_only_an_outline_that_does_not_bend_inward() {
     use crate::components::{Collider2d, ColliderShape2d, SceneComponent, convex_outline};
     let polygon = |points: &[[f32; 2]]| Collider2d { shape: ColliderShape2d::Polygon, points: points.to_vec(), ..Collider2d::default() }.validate();
@@ -572,4 +700,175 @@ fn a_polygon_collider_takes_only_an_outline_that_does_not_bend_inward() {
     assert!(polygon(&[[0.0, 0.0], [1.0, 0.0]]).is_err());
     let box_with_a_dart = Collider2d { shape: ColliderShape2d::Box, points: vec![[0.0, 0.0], [1.0, 0.0], [0.2, 0.2], [0.0, 1.0]], ..Collider2d::default() };
     assert!(box_with_a_dart.validate().is_ok(), "other shapes leave the points alone");
+}
+
+#[test]
+fn game_text_falls_back_to_the_default_language_then_the_key() {
+    use crate::text::{GameTexts, TextTable};
+    let mut table = TextTable::default();
+    table.set("menu.start", "en", "Start");
+    table.set("menu.start", "pl", "Rozpocznij");
+    table.set("menu.quit", "en", "Quit");
+    let mut texts = GameTexts::new(vec!["en".to_owned(), "pl".to_owned()], "en".to_owned());
+    assert!(texts.add(&table).is_empty());
+    assert_eq!(texts.text("menu.start", "PL"), "Rozpocznij", "codes compare in any case");
+    assert_eq!(texts.text("menu.quit", "pl"), "Quit", "a missing translation shows the default language");
+    assert_eq!(texts.text("menu.gone", "pl"), "menu.gone", "a missing key shows itself");
+    let mut other = TextTable::default();
+    other.set("menu.quit", "pl", "Wyjdź");
+    assert_eq!(texts.add(&other), vec!["menu.quit".to_owned()], "a key a table already gave is a clash");
+    assert_eq!(texts.text("menu.quit", "pl"), "Quit", "and the first table's texts stay");
+}
+
+#[test]
+fn game_text_placeholders_fill_by_name() {
+    use crate::text::{fill, placeholders};
+    let value = |name: &str| (name == "score").then(|| "12".to_owned());
+    assert_eq!(fill("Score: {score}!", &value), "Score: 12!");
+    assert_eq!(fill("{other} and {score}", &value), "{other} and 12", "an unknown name stays as written");
+    assert_eq!(fill("{{score}} {", &value), "{score} {", "doubled braces are braces");
+    assert_eq!(placeholders("{a} {b} {a} {{c}}"), vec!["a".to_owned(), "b".to_owned()]);
+}
+
+#[test]
+fn the_starting_language_is_the_saved_one_then_the_systems_then_the_default() {
+    use crate::text::choose_language;
+    let offered = vec!["en".to_owned(), "pl".to_owned(), "pt-BR".to_owned()];
+    assert_eq!(choose_language(&offered, "en", Some("PL"), Some("pt-BR")), "pl", "the player's own choice first");
+    assert_eq!(choose_language(&offered, "en", Some("de"), Some("pl_PL.UTF-8")), "pl", "a choice the game no longer offers is passed over");
+    assert_eq!(choose_language(&offered, "en", None, Some("pt-PT")), "pt-BR", "a language of the same family");
+    assert_eq!(choose_language(&offered, "en", None, Some("ja-JP")), "en");
+    // Whichever of a family's scripts comes first, the system's own script is chosen.
+    for chinese in [["en", "zh-Hans", "zh-Hant"], ["en", "zh-Hant", "zh-Hans"]] {
+        let offered: Vec<String> = chinese.iter().map(|c| (*c).to_owned()).collect();
+        assert_eq!(choose_language(&offered, "en", None, Some("zh-Hant-TW")), "zh-Hant", "{offered:?}: a shorter form of the system's code");
+        assert_eq!(choose_language(&offered, "en", None, Some("zh_TW")), "zh-Hant", "{offered:?}: Taiwan writes Traditional characters");
+        assert_eq!(choose_language(&offered, "en", None, Some("zh-HK")), "zh-Hant", "{offered:?}");
+        assert_eq!(choose_language(&offered, "en", None, Some("zh-CN")), "zh-Hans", "{offered:?}");
+    }
+    let serbian = vec!["en".to_owned(), "sr-Cyrl".to_owned(), "sr-Latn".to_owned()];
+    assert_eq!(choose_language(&serbian, "en", None, Some("sr-Latn-RS")), "sr-Latn");
+}
+
+#[test]
+fn a_text_table_too_large_to_read_back_is_not_written() {
+    use crate::text::{MAX_TEXT, TextTable};
+    let dir = std::env::temp_dir().join(format!("bayleaf-scene-text-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.btext");
+    let mut small = TextTable::default();
+    small.set("menu.start", "en", "Start");
+    small.save(&path).unwrap();
+    // Every key and text within the limits, but the file larger than a table is read.
+    let mut big = TextTable::default();
+    let text = "x".repeat(MAX_TEXT);
+    for n in 0..=crate::data::MAX_FILE_BYTES as usize / MAX_TEXT {
+        big.set(&format!("line.{n}"), "en", &text);
+    }
+    assert!(big.validate().is_ok() && big.to_text().len() as u64 > crate::data::MAX_FILE_BYTES);
+    assert!(big.save(&path).is_err(), "a table that would not read back is refused");
+    assert_eq!(TextTable::load(&path).unwrap(), small, "and the old file is kept");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Spreadsheets save a tab-separated cell holding a quote in quotes, with its quotes doubled.
+#[test]
+fn tsv_cells_a_spreadsheet_quoted_come_back_as_they_were() {
+    use crate::text::{TextTable, from_delimited, to_delimited};
+    let (_, rows) = from_delimited("key\ten\r\nintro\t\"Say \"\"hi\"\"\"\r\nquit\tSay \"bye\"\r\n", '\t').unwrap();
+    assert_eq!(rows, vec![("intro".to_owned(), vec!["Say \"hi\"".to_owned()]), ("quit".to_owned(), vec!["Say \"bye\"".to_owned()])]);
+    let mut table = TextTable::default();
+    table.set("intro", "en", "\"Run!\" she said");
+    let written = to_delimited(&table, &["en".to_owned()], '\t');
+    assert!(written.contains("\"\"\"Run!\"\" she said\""), "a cell holding a quote goes out quoted, as a spreadsheet reads it: {written}");
+    let (_, rows) = from_delimited(&written, '\t').unwrap();
+    assert_eq!(rows[0].1, vec!["\"Run!\" she said".to_owned()]);
+}
+
+/// A TSV cell that only starts with a quote, as typed or as an older export wrote it, keeps its
+/// quotes, and an unclosed one does not run on into the rows after it.
+#[test]
+fn tsv_cells_that_only_start_with_a_quote_are_kept_as_they_are() {
+    use crate::text::from_delimited;
+    let (_, rows) = from_delimited("key\ten\nhalt\t\"Halt!\" shouted the guard\nopen\t\"never closed\nnext\tStill here\n", '\t').unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("halt".to_owned(), vec!["\"Halt!\" shouted the guard".to_owned()]),
+            ("open".to_owned(), vec!["\"never closed".to_owned()]),
+            ("next".to_owned(), vec!["Still here".to_owned()]),
+        ]
+    );
+}
+
+/// A file for translators is read a row at a time: blank rows are never kept, and reading stops at
+/// the first row refused, so a hostile file costs no more memory than a table may hold.
+#[test]
+fn tables_for_translators_are_read_a_row_at_a_time() {
+    use crate::text::{MAX_LANGUAGES, delimited_rows};
+    for separator in [',', '\t'] {
+        let blank = "\n".repeat(1 << 16);
+        let text = format!("key{separator}en{blank}a{separator}1{blank}b{separator}2\nc{separator}3\n");
+        let mut taken = Vec::new();
+        let result = delimited_rows(&text, separator, |row| {
+            taken.push(row);
+            if taken.len() == 3 { Err("enough".to_owned()) } else { Ok(()) }
+        });
+        assert_eq!(result, Err("enough".to_owned()), "{separator:?}");
+        assert_eq!(taken.len(), 3, "{separator:?}: no blank row is taken, and none after the one refused");
+        let wide = separator.to_string().repeat(1 << 16);
+        let mut cells = 0;
+        let refused = delimited_rows(&wide, separator, |row| {
+            cells = row.len();
+            Ok(())
+        });
+        assert!(refused.is_err(), "{separator:?}: a row of more cells than languages");
+        assert_eq!(cells, 0);
+        let widest = separator.to_string().repeat(MAX_LANGUAGES);
+        assert!(delimited_rows(&format!("key{widest}"), separator, |_| Ok(())).is_ok(), "{separator:?}: a key and every language");
+    }
+}
+
+#[test]
+fn text_tables_check_keys_languages_and_sizes() {
+    use crate::text::{MAX_TEXT, TextTable};
+    let with = |key: &str, code: &str, text: &str| {
+        let mut table = TextTable::default();
+        table.texts.entry(key.to_owned()).or_default().insert(code.to_owned(), text.to_owned());
+        table.validate()
+    };
+    assert!(with("menu.start", "pt-BR", "Iniciar").is_ok());
+    assert!(with("menu start", "en", "x").is_err(), "a space in a key");
+    assert!(with("{score}", "en", "x").is_err(), "braces in a key");
+    assert!(with("a", "english", "x").is_err(), "not a language code");
+    assert!(with("a", "en", &"x".repeat(MAX_TEXT + 1)).is_err(), "a text too long");
+    let mut twice = TextTable::default();
+    twice.texts.entry("a".to_owned()).or_default().extend([("en".to_owned(), "x".to_owned()), ("EN".to_owned(), "y".to_owned())]);
+    assert!(twice.validate().is_err(), "one language twice in different cases");
+}
+
+#[test]
+fn text_tables_go_to_translators_and_back_as_csv_and_tsv() {
+    use crate::text::{TextTable, from_delimited, to_delimited};
+    let mut table = TextTable::default();
+    table.set("intro", "en", "Hello, \"traveller\"\nWelcome\tin");
+    table.set("intro", "pl", "Witaj\\");
+    table.set("menu.quit", "en", " Quit ");
+    let languages = vec!["en".to_owned(), "pl".to_owned()];
+    for separator in [',', '\t', ';'] {
+        let written = to_delimited(&table, &languages, separator);
+        let (columns, rows) = from_delimited(&format!("\u{feff}{written}\r\n"), separator).unwrap();
+        assert_eq!(columns, languages, "separator {separator:?}");
+        let mut back = TextTable::default();
+        for (key, cells) in rows {
+            for (language, cell) in columns.iter().zip(cells) {
+                back.set(&key, language, &cell);
+            }
+        }
+        assert_eq!(back, table, "separator {separator:?}: every text comes back as it was");
+    }
+    assert!(from_delimited("language,en\nintro,Hi\n", ',').is_err(), "the first column is the key");
+    assert!(from_delimited("key,en\nbad key,Hi\n", ',').is_err(), "a row's key is checked");
+    assert!(from_delimited("key,en\nintro,\"Hi\n", ',').is_err(), "an open quote");
+    assert!(from_delimited("key,en\nintro,a,b\n", ',').is_err(), "more cells than languages");
 }

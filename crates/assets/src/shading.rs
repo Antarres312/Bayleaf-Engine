@@ -52,13 +52,46 @@ pub fn shaded(mesh: &MeshData, normals: Normals) -> MeshData {
                 id,
                 normals: face_normals(&positions),
                 uvs: corners.iter().map(|&i| mesh.uvs.get(i).copied().unwrap_or_default()).collect(),
+                uvs2: if mesh.uvs2.is_empty() { Vec::new() } else { corners.iter().map(|&i| mesh.uvs2.get(i).copied().unwrap_or_default()).collect() },
+                colors: if mesh.colors.is_empty() { Vec::new() } else { corners.iter().map(|&i| mesh.colors.get(i).copied().unwrap_or([1.0; 4])).collect() },
                 positions,
                 indices: (0..corners.len() as u32).collect(),
                 skeleton,
+                morphs: flat_morphs(&mesh.morphs, &corners, mesh.positions.len()),
                 ..mesh.clone()
             }
         }
     }
+}
+
+/// `morphs` on the flat mesh whose vertex `j` is corner `corners[j]` of the mesh they were made
+/// for (of `count` vertices): each moves every copy of its vertices. Their normals change as the
+/// faces turn, which a flat mesh does not follow, so they keep only the movements.
+fn flat_morphs(morphs: &[crate::morph::Morph], corners: &[usize], count: usize) -> Vec<crate::morph::Morph> {
+    let mut copies: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for (j, &i) in corners.iter().enumerate() {
+        copies[i].push(j as u32);
+    }
+    morphs
+        .iter()
+        .map(|m| {
+            let mut own = crate::morph::Morph { name: m.name.clone(), ..Default::default() };
+            let has_bound = m.bound_positions.len() == m.vertices.len();
+            let mut moved: Vec<(u32, usize)> =
+                m.vertices.iter().enumerate().flat_map(|(k, v)| copies.get(*v as usize).into_iter().flatten().map(move |j| (*j, k))).collect();
+            moved.sort_unstable();
+            for (j, k) in moved {
+                own.vertices.push(j);
+                own.positions.push(m.positions[k]);
+                own.normals.push([0.0; 3]);
+                if has_bound {
+                    own.bound_positions.push(m.bound_positions[k]);
+                    own.bound_normals.push([0.0; 3]);
+                }
+            }
+            own
+        })
+        .collect()
 }
 
 /// Each corner's normal: the triangles at its place added up, each by its area. A place no
@@ -110,6 +143,8 @@ mod tests {
         MeshData {
             id: 7,
             uvs: vec![[0.0; 2]; positions.len()],
+            uvs2: Vec::new(),
+            colors: Vec::new(),
             positions,
             normals,
             indices,
@@ -120,6 +155,12 @@ mod tests {
             warnings: Vec::new(),
             skeleton: None,
             version: 0,
+            morphs: Vec::new(),
+            morph_weights: Vec::new(),
+            bound_positions: Vec::new(),
+            bound_normals: Vec::new(),
+            levels: Vec::new(),
+            detail_size: 0.0,
         }
     }
 
@@ -177,6 +218,7 @@ mod tests {
             animations: Vec::new(),
             names: Vec::new(),
             binding_bounds: Vec::new(),
+            morph_weights: Vec::new(),
         }));
         let flat = shaded(&round, Normals::Flat);
         assert_eq!(flat.positions.len(), indices.len(), "three corners of its own for each triangle");

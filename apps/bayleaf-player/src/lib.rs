@@ -52,6 +52,8 @@ struct Player {
     interfaces: bayleaf_ui_egui::game_interface::GameInterfaces,
     /// The game's interfaces standing in the world.
     world: bayleaf_ui_egui::world_interface::WorldInterfaces,
+    /// The pointer as the game locked it.
+    pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock,
     /// Where the profile goes when the game closes, if one is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     profile: Option<PathBuf>,
@@ -72,6 +74,14 @@ fn open(registry: &CommandRegistry, session: &mut Session, game: &Path) -> Resul
         registry.execute(session, "project.open", &json!({ "path": game }))
     };
     let opened = opened.map_err(|e| format!("Cannot open {}: {e}", game.display()))?;
+    // A player built without a module the game uses would leave part of it out: say so instead.
+    let missing: Vec<&str> = bayleaf_engine::modules::missing_from_build(session).iter().map(|m| m.id).collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "This player was built without {}, which the game uses; export the game again, and the export picks a player that has them.",
+            bayleaf_engine::modules::names(&missing)
+        ));
+    }
     // Scripts run the way the game was exported: interpreted, or compiled to machine code.
     let mode = bayleaf_engine::export::chosen_mode(session, bayleaf_engine::export::Platform::current());
     registry.execute(session, "play.start", &json!({ "scripts": mode.runtime() })).map_err(|e| format!("The game cannot start: {e}"))?;
@@ -94,12 +104,15 @@ impl Player {
             ui.centered_and_justified(|ui| ui.label("The player needs a graphics adapter that wgpu can use, and none was found."));
             return;
         };
-        let size = ui.available_size().max(egui::vec2(16.0, 16.0));
-        let ppp = ctx.pixels_per_point();
-        let (width, height) = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
+        let (rect, (width, height)) = bayleaf_ui_egui::picture_rect(ui);
+        let size = rect.size();
 
         // Input, then one step of the game.
-        let keys = ctx.input(|i| i.keys_down.iter().filter(|k| **k != egui::Key::F11).map(|k| k.name().to_owned()).collect());
+        let mut keys = ctx.input(bayleaf_ui_egui::held_keys);
+        // F11 belongs to the player: it switches full screen.
+        keys.remove("F11");
+        // Esc frees a pointer the game locked.
+        self.pointer_lock.begin_frame(&ctx, &mut self.session, &mut keys);
         self.session.set_keys(keys);
         let pad = self.gamepads.read();
         self.interfaces.set_pad(pad.as_ref());
@@ -118,12 +131,12 @@ impl Player {
         let samples = self.samples;
         let view = self.gpu.get_or_insert_with(|| {
             let target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-            let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), render::wgpu::FilterMode::Linear);
+            let texture = gpu.renderer.write().register_native_texture(&gpu.device, target.view(), render::wgpu::FilterMode::Nearest);
             Gpu { renderer: Renderer::with_samples(&gpu.device, samples, &bayleaf_engine::draw_paths(&self.session).makers()), target, texture }
         });
         if view.target.size() != (width, height) {
             view.target = RenderTarget::with_samples(&gpu.device, width, height, samples);
-            gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, view.target.view(), render::wgpu::FilterMode::Linear, view.texture);
+            gpu.renderer.write().update_egui_texture_from_wgpu_texture(&gpu.device, view.target.view(), render::wgpu::FilterMode::Nearest, view.texture);
         }
         let scene = self.session.scene();
         let camera = render::game_camera(scene, render::Viewport::new(width as f32, height as f32));
@@ -144,11 +157,11 @@ impl Player {
             render::extract_with(scene, camera, options, &mut posed)
         };
         if let Some(particles) = self.session.particles() {
-            frame.items.extend(particles.draw_items(scene, &frame.camera, &mut assets));
+            let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
+            particles.add_to(&mut frame, scene, &mut assets, as_sprites);
         }
         let extract = gathering.elapsed();
         // Interfaces standing in the world, answering the pointer where it meets them.
-        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
         let pointer = bayleaf_ui_egui::world_interface::PointerInput::of(ui, rect);
         let parts =
             bayleaf_ui_egui::world_interface::View { gpu, renderer: &mut view.renderer, camera: &frame.camera, pointer: &pointer, interactive: true, rect };
@@ -168,7 +181,7 @@ impl Player {
         });
 
         let image = egui::Image::new(egui::load::SizedTexture::new(view.texture, size)).sense(egui::Sense::click_and_drag());
-        let response = ui.add(image);
+        let response = ui.put(rect, image);
         self.world.expose(ui);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Game view"));
         // The screen's interface follows the gamepad unless a world panel has it.
@@ -186,6 +199,12 @@ impl Player {
         // Clicks on the interface are not the game's.
         self.session.set_pointer(pointer, if pointer.is_some() && !over_interface { buttons } else { 0 });
         self.session.set_pointer_over_interface(over_interface);
+        // The wheel too: a list on the interface scrolls by it instead.
+        if pointer.is_some() && !over_interface {
+            self.session.add_wheel(ctx.input(bayleaf_ui_egui::wheel_notches));
+        }
+        // A pointer the game locked is held while the window has the focus.
+        self.pointer_lock.hold(&ctx, &mut self.session, response.rect, true, pointer.is_some());
         self.paint_errors(ui, response.rect);
         ctx.request_repaint();
     }
@@ -254,6 +273,7 @@ impl Player {
             gamepads: bayleaf_ui_egui::gamepad::Gamepads::default(),
             interfaces: bayleaf_ui_egui::game_interface::GameInterfaces::default(),
             world: bayleaf_ui_egui::world_interface::WorldInterfaces::default(),
+            pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock::default(),
             shadows,
             samples,
             effects,
@@ -293,6 +313,7 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
 
     // The export check looks for this build's formats mark in the program: keep it there.
     std::hint::black_box(&bayleaf_engine::export::FORMATS);
+    std::hint::black_box(&bayleaf_engine::modules::BUILT_MARK);
     let args = Args::parse();
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
@@ -336,5 +357,7 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     Ok(())
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod access;
 #[cfg(target_arch = "wasm32")]
 pub mod web;

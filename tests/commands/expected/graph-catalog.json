@@ -423,7 +423,7 @@
         },
         {
           "category": "Inputs",
-          "description": "The colour set on the object's Mesh component.",
+          "description": "The colour set on the object's Mesh component; on a sprite, its colour times its image.",
           "inputs": [],
           "kind": "objectColor",
           "label": "Object Color",
@@ -1315,6 +1315,26 @@
           "inputs": [],
           "kind": "actionPressed",
           "label": "On Action Pressed",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Action",
+              "name": "action"
+            }
+          ]
+        },
+        {
+          "category": "Events",
+          "description": "Runs once in the step an input action comes up, while its map is active: a short jump ends here.",
+          "inputs": [],
+          "kind": "actionReleased",
+          "label": "On Action Released",
           "outputs": [
             {
               "label": "Then",
@@ -2890,6 +2910,52 @@
         },
         {
           "category": "Inputs",
+          "description": "How far the mouse itself moved since the last step, in about pixels (x right, y up): unclamped, and also while the pointer is locked; and whether it is locked.",
+          "inputs": [],
+          "kind": "mouseMotion",
+          "label": "Mouse Motion",
+          "outputs": [
+            {
+              "label": "Motion",
+              "name": "motion",
+              "type": "vec3"
+            },
+            {
+              "label": "Pointer Locked",
+              "name": "locked",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "Locks the pointer to the game (hidden and held, for looking around by the mouse), or frees it when Locked is off, after this step. The editor holds it only while the Game view has the focus; Esc always frees it, and the game has to ask again.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Locked",
+              "name": "locked",
+              "type": "bool"
+            }
+          ],
+          "kind": "lockPointer",
+          "label": "Lock Pointer",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
           "description": "True while the mouse button (Left, Right or Middle) is held.",
           "inputs": [],
           "kind": "mouseDown",
@@ -3674,6 +3740,68 @@
           "settings": []
         },
         {
+          "category": "Game",
+          "description": "The text of Key from the project's text tables, in the language the game plays in; else the default language's text, else the key itself. Placeholders such as {score} are left as written.",
+          "inputs": [
+            {
+              "label": "Key",
+              "name": "key",
+              "type": "text"
+            }
+          ],
+          "kind": "gameText",
+          "label": "Game Text",
+          "outputs": [
+            {
+              "label": "Text",
+              "name": "text",
+              "type": "text"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
+          "description": "The code of the language the game plays in, such as en or pt-BR.",
+          "inputs": [],
+          "kind": "language",
+          "label": "Language",
+          "outputs": [
+            {
+              "label": "Language",
+              "name": "code",
+              "type": "text"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
+          "description": "Plays in the language whose code is Language from now on, when the project offers it (any letter case); game text and interfaces follow at once, and the choice is kept for the next plays. A code the project does not offer changes nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Language",
+              "name": "language",
+              "type": "text"
+            }
+          ],
+          "kind": "setLanguage",
+          "label": "Set Language",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
           "category": "Effects",
           "description": "Starts the Particle Emitter of the linked object, else the first object named in Object Name, else this object's: a new cycle, with its burst. After this step.",
           "inputs": [
@@ -3886,6 +4014,46 @@
             {
               "label": "Parameter",
               "name": "parameter"
+            },
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Animation",
+          "description": "Holds the model's morph target named in Morph Target (a shape key made in Blender) at Weight: 0 as made, 1 all the way. Which object: as Play Clip.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Weight",
+              "name": "weight",
+              "type": "float"
+            }
+          ],
+          "kind": "setMorphWeight",
+          "label": "Set Morph Weight",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Morph Target",
+              "name": "morph"
             },
             {
               "label": "Object Name",
@@ -4371,6 +4539,108 @@
         },
         {
           "category": "Physics",
+          "description": "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+          "inputs": [],
+          "kind": "characterVelocity",
+          "label": "Character Velocity",
+          "outputs": [
+            {
+              "label": "Velocity",
+              "name": "velocity",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Physics",
+          "description": "Sets the velocity a character carries (the linked object, else the first one named in Object Name, else this object), in any direction and in the air or not, after this step. Gravity keeps adding to it: set the upward part to jump again in the air, cut it to end a jump early.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Velocity",
+              "name": "velocity",
+              "type": "vec3"
+            }
+          ],
+          "kind": "setCharacterVelocity",
+          "label": "Set Character Velocity",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Physics",
+          "description": "Adds to the velocity a character carries (the linked object, else the first one named in Object Name, else this object) after this step, as a knock-back does; pushes in one step add up.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Velocity",
+              "name": "velocity",
+              "type": "vec3"
+            }
+          ],
+          "kind": "pushCharacter",
+          "label": "Push Character",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Physics",
+          "description": "The gravity physics uses, in world units per second squared (0 when no physics world runs).",
+          "inputs": [],
+          "kind": "gravity",
+          "label": "Gravity",
+          "outputs": [
+            {
+              "label": "Gravity",
+              "name": "gravity",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Physics",
           "description": "Pushes a physics body (the linked object, else the first one named in Object Name, else this object) by an impulse in world space, after this step.",
           "inputs": [
             {
@@ -4457,8 +4727,208 @@
           "settings": []
         },
         {
+          "category": "Navigation",
+          "description": "Finds a way on the baked Navigation Areas from From to To, around what is in the way and across open Navigation Links: whether there is one, the next corner to head for after From, and how many corners it has (From and To among them).",
+          "inputs": [
+            {
+              "label": "From",
+              "name": "from",
+              "type": "vec3"
+            },
+            {
+              "label": "To",
+              "name": "to",
+              "type": "vec3"
+            }
+          ],
+          "kind": "findPath",
+          "label": "Find Path",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Next Corner",
+              "name": "next",
+              "type": "vec3"
+            },
+            {
+              "label": "Corners",
+              "name": "corners",
+              "type": "int"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Navigation",
+          "description": "Sends a Navigation Agent (the linked object, else the first one named in Object Name, else this object) to Point along a path on the baked Navigation Areas, after this step; on the way it goes around other agents. Arrived says when it is there.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Point",
+              "name": "point",
+              "type": "vec3"
+            }
+          ],
+          "kind": "moveTo",
+          "label": "Move To",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Navigation",
+          "description": "Stops a Navigation Agent (the linked object, else the first one named in Object Name, else this object) where it is, after this step.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "stopMoving",
+          "label": "Stop Moving",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Navigation",
+          "description": "Whether this object's Navigation Agent reached the point it was sent to, is still on its way, or found no way there (as the step began).",
+          "inputs": [],
+          "kind": "arrived",
+          "label": "Arrived",
+          "outputs": [
+            {
+              "label": "Arrived",
+              "name": "arrived",
+              "type": "bool"
+            },
+            {
+              "label": "Moving",
+              "name": "moving",
+              "type": "bool"
+            },
+            {
+              "label": "No Path",
+              "name": "noPath",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Splines",
+          "description": "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Distance",
+              "name": "distance",
+              "type": "float"
+            }
+          ],
+          "kind": "splineAt",
+          "label": "Point on Spline",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Point",
+              "name": "point",
+              "type": "vec3"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Up",
+              "name": "up",
+              "type": "vec3"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Splines",
+          "description": "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "splineLength",
+          "label": "Spline Length",
+          "outputs": [
+            {
+              "label": "Length",
+              "name": "length",
+              "type": "float"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
           "category": "Object",
-          "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle): Hit Distance is how far its centre went, and Hit Point where it touched.",
+          "description": "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's collider (or character, or Tile Map's solid tiles), how far, and where. Triggers, and meshes or sprites without a collider, are left out; a Mesh or Convex collider is met as its model's shape. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle, model colliders as their box): Hit Distance is how far its centre went, and Hit Point where it touched. Layers names the layers it looks on (separated by commas; every layer when empty).",
           "inputs": [
             {
               "label": "Origin",
@@ -4498,6 +4968,377 @@
               "label": "Hit Point",
               "name": "point",
               "type": "vec3"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Layers",
+              "name": "layers"
+            }
+          ]
+        },
+        {
+          "category": "Object",
+          "description": "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) is within Radius of Centre, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 objects.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Centre",
+              "name": "centre",
+              "type": "vec3"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
+              "type": "float"
+            }
+          ],
+          "kind": "forEachNear",
+          "label": "For Each Object Within Radius",
+          "outputs": [
+            {
+              "label": "Each",
+              "name": "each",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "object",
+              "type": "object"
+            },
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            },
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Layers",
+              "name": "layers"
+            }
+          ]
+        },
+        {
+          "category": "Object",
+          "description": "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) a box of Size at Centre, turned by Rotation (degrees), touches or holds, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 objects.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Centre",
+              "name": "centre",
+              "type": "vec3"
+            },
+            {
+              "label": "Size",
+              "name": "size",
+              "type": "vec3"
+            },
+            {
+              "label": "Rotation",
+              "name": "rotation",
+              "type": "vec3"
+            }
+          ],
+          "kind": "forEachInBox",
+          "label": "For Each Object in Box",
+          "outputs": [
+            {
+              "label": "Each",
+              "name": "each",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "object",
+              "type": "object"
+            },
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            },
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Layers",
+              "name": "layers"
+            }
+          ]
+        },
+        {
+          "category": "Object",
+          "description": "Sends a ray from Origin along Direction, up to Distance, and runs Each once for every other object's collider (or character, or Tile Map's solid tiles) it meets, nearest first, with that object, how far and where; then runs Then. With a Radius above 0 a ball of that size moves along the ray. Triggers, and meshes or sprites without a collider, are left out. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 hits.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Origin",
+              "name": "origin",
+              "type": "vec3"
+            },
+            {
+              "label": "Direction",
+              "name": "direction",
+              "type": "vec3"
+            },
+            {
+              "label": "Distance",
+              "name": "distance",
+              "type": "float"
+            },
+            {
+              "label": "Radius",
+              "name": "radius",
+              "type": "float"
+            }
+          ],
+          "kind": "forEachRayHit",
+          "label": "For Each Ray Hit",
+          "outputs": [
+            {
+              "label": "Each",
+              "name": "each",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "object",
+              "type": "object"
+            },
+            {
+              "label": "Hit Distance",
+              "name": "distance",
+              "type": "float"
+            },
+            {
+              "label": "Hit Point",
+              "name": "point",
+              "type": "vec3"
+            },
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            },
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Layers",
+              "name": "layers"
+            }
+          ]
+        },
+        {
+          "category": "Object",
+          "description": "The layer the linked object (else this object) is on, as the step began: its name (empty for a layer the project has not named) and its number, 0 to 31.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "layerOf",
+          "label": "Layer Of",
+          "outputs": [
+            {
+              "label": "Layer",
+              "name": "name",
+              "type": "text"
+            },
+            {
+              "label": "Layer Number",
+              "name": "number",
+              "type": "int"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Puts the linked object (else this object) on the layer named in Layer (Project Settings > Layers) after this step. Physics meets only the layers the project's table says meet. A name the project has not given stops the script with a reason.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "setLayer",
+          "label": "Set Layer",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Layer",
+              "name": "layer"
+            }
+          ]
+        },
+        {
+          "category": "Find",
+          "description": "The scene's lighting as the step began: the sky, the light around everything, fog and the sun (its rotation in degrees, as an object's).",
+          "inputs": [],
+          "kind": "getLighting",
+          "label": "Get Lighting",
+          "outputs": [
+            {
+              "label": "Sky Color",
+              "name": "skyColor",
+              "type": "color"
+            },
+            {
+              "label": "Horizon Color",
+              "name": "horizonColor",
+              "type": "color"
+            },
+            {
+              "label": "Ground Color",
+              "name": "groundColor",
+              "type": "color"
+            },
+            {
+              "label": "Ambient",
+              "name": "ambient",
+              "type": "float"
+            },
+            {
+              "label": "Fog Distance",
+              "name": "fogDistance",
+              "type": "float"
+            },
+            {
+              "label": "Show Sky",
+              "name": "showSky",
+              "type": "bool"
+            },
+            {
+              "label": "Sun",
+              "name": "sun",
+              "type": "bool"
+            },
+            {
+              "label": "Sun Color",
+              "name": "sunColor",
+              "type": "color"
+            },
+            {
+              "label": "Sun Intensity",
+              "name": "sunIntensity",
+              "type": "float"
+            },
+            {
+              "label": "Sun Rotation",
+              "name": "sunRotation",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Changes the linked values of the scene's lighting after this step, until play stops; values without a link keep theirs. A value out of its range is refused with a line in the console.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Sky Color",
+              "name": "skyColor",
+              "type": "color"
+            },
+            {
+              "label": "Horizon Color",
+              "name": "horizonColor",
+              "type": "color"
+            },
+            {
+              "label": "Ground Color",
+              "name": "groundColor",
+              "type": "color"
+            },
+            {
+              "label": "Ambient",
+              "name": "ambient",
+              "type": "float"
+            },
+            {
+              "label": "Fog Distance",
+              "name": "fogDistance",
+              "type": "float"
+            },
+            {
+              "label": "Show Sky",
+              "name": "showSky",
+              "type": "bool"
+            },
+            {
+              "label": "Sun",
+              "name": "sun",
+              "type": "bool"
+            },
+            {
+              "label": "Sun Color",
+              "name": "sunColor",
+              "type": "color"
+            },
+            {
+              "label": "Sun Intensity",
+              "name": "sunIntensity",
+              "type": "float"
+            },
+            {
+              "label": "Sun Rotation",
+              "name": "sunRotation",
+              "type": "vec3"
+            }
+          ],
+          "kind": "setLighting",
+          "label": "Set Lighting",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
             }
           ],
           "settings": []

@@ -1,0 +1,14 @@
+[package]
+name = "bayleaf-spline"
+description = "L2: curves of points with handles (cubic Bezier segments), open or closed: points, directions and up vectors at a distance along them, their length, and the nearest point to a position. The Spline component itself is in bayleaf-scene; the engine's splines feature uses this."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bayleaf-core = { workspace = true }
+
+[lints]
+workspace = true

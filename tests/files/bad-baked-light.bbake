@@ -1,0 +1,16 @@
+{
+  "format": "bayleaf.bakedLight",
+  "version": 1,
+  "baked": {
+    "counts": [
+      2,
+      1,
+      1
+    ],
+    "light": [
+      0.5,
+      0.1,
+      0.0
+    ]
+  }
+}

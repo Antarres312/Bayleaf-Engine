@@ -24,9 +24,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Sphere.glb",
           "roughness": 0.30000001192092896,
-          "shading": "asMade",
-          "shape": "sphere"
+          "shading": "asMade"
         },
         "name": "Lamp",
         "pointLight": {
@@ -138,9 +138,9 @@
                 1.0
               ],
               "metallic": 0.0,
+              "model": "shapes/Cube.glb",
               "roughness": 0.5,
-              "shading": "asMade",
-              "shape": "cube"
+              "shading": "asMade"
             },
             "name": "Lamp",
             "scripts": [
@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 35
+      "version": 60
     },
     {
       "ids": [
@@ -240,6 +240,11 @@
         "removable": false
       },
       {
+        "label": "Layer",
+        "name": "layer",
+        "removable": true
+      },
+      {
         "label": "Mesh",
         "name": "mesh",
         "removable": true
@@ -285,6 +290,11 @@
         "removable": true
       },
       {
+        "label": "Shadow Caster 2D",
+        "name": "shadowCaster2d",
+        "removable": true
+      },
+      {
         "label": "Environment",
         "name": "environment",
         "removable": true
@@ -292,6 +302,16 @@
       {
         "label": "Effects Area",
         "name": "effectsArea",
+        "removable": true
+      },
+      {
+        "label": "Baked Light Area",
+        "name": "bakedLightArea",
+        "removable": true
+      },
+      {
+        "label": "Decal",
+        "name": "decal",
         "removable": true
       },
       {
@@ -322,6 +342,11 @@
       {
         "label": "Collider 2D",
         "name": "collider2d",
+        "removable": true
+      },
+      {
+        "label": "Character 2D",
+        "name": "characterBody2d",
         "removable": true
       },
       {
@@ -365,6 +390,56 @@
         "removable": true
       },
       {
+        "label": "Navigation Area",
+        "name": "navigationArea",
+        "removable": true
+      },
+      {
+        "label": "Navigation Agent",
+        "name": "navigationAgent",
+        "removable": true
+      },
+      {
+        "label": "Navigation Link",
+        "name": "navigationLink",
+        "removable": true
+      },
+      {
+        "label": "Navigation Obstacle",
+        "name": "navigationObstacle",
+        "removable": true
+      },
+      {
+        "label": "Terrain",
+        "name": "terrain",
+        "removable": true
+      },
+      {
+        "label": "Scatter",
+        "name": "scatter",
+        "removable": true
+      },
+      {
+        "label": "Spline",
+        "name": "spline",
+        "removable": true
+      },
+      {
+        "label": "Follow Spline",
+        "name": "followSpline",
+        "removable": true
+      },
+      {
+        "label": "Spread Along Spline",
+        "name": "spreadAlongSpline",
+        "removable": true
+      },
+      {
+        "label": "Bend Along Spline",
+        "name": "bendAlongSpline",
+        "removable": true
+      },
+      {
         "label": "Player Control",
         "name": "playerControl",
         "removable": true
@@ -377,6 +452,11 @@
       {
         "label": "Player Start",
         "name": "playerStart",
+        "removable": true
+      },
+      {
+        "label": "Behaviour Tree",
+        "name": "behaviourTree",
         "removable": true
       },
       {
@@ -491,7 +571,7 @@
             "parent": null
           }
         ],
-        "version": 35
+        "version": 60
       }
     }
   ]

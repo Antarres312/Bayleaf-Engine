@@ -20,6 +20,35 @@ pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
+/// The values of the scene's lighting Get Lighting gives, by their names in `LIGHTING_FIELDS`.
+const LIGHTING_PINS: &[PinDef] = &[
+    pin("skyColor", "Sky Color", PinType::Color),
+    pin("horizonColor", "Horizon Color", PinType::Color),
+    pin("groundColor", "Ground Color", PinType::Color),
+    pin("ambient", "Ambient", Float),
+    pin("fogDistance", "Fog Distance", Float),
+    pin("showSky", "Show Sky", Bool),
+    pin("sun", "Sun", Bool),
+    pin("sunColor", "Sun Color", PinType::Color),
+    pin("sunIntensity", "Sun Intensity", Float),
+    pin("sunRotation", "Sun Rotation", Vec3),
+];
+
+/// The same values as Set Lighting takes them, each unchanged without a link.
+const SET_LIGHTING_PINS: &[PinDef] = &[
+    RUN,
+    PinDef::with("skyColor", "Sky Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("horizonColor", "Horizon Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("groundColor", "Ground Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("ambient", "Ambient", Float, PinDefault::Implicit("unchanged")),
+    PinDef::with("fogDistance", "Fog Distance", Float, PinDefault::Implicit("unchanged")),
+    PinDef::with("showSky", "Show Sky", Bool, PinDefault::Implicit("unchanged")),
+    PinDef::with("sun", "Sun", Bool, PinDefault::Implicit("unchanged")),
+    PinDef::with("sunColor", "Sun Color", PinType::Color, PinDefault::Implicit("unchanged")),
+    PinDef::with("sunIntensity", "Sun Intensity", Float, PinDefault::Implicit("unchanged")),
+    PinDef::with("sunRotation", "Sun Rotation", Vec3, PinDefault::Implicit("unchanged")),
+];
+
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
 }
@@ -49,6 +78,90 @@ const fn contact(kind: &'static str, label: &'static str, description: &'static 
 }
 
 /// Whether an event node runs on a message: On Message, the interface's events and contacts.
+/// Has each compiled function a tree can call answer the message `call:<name>` (a behaviour tree's
+/// Run Function): its inputs are the calling object's tree values of the same names, and what it
+/// gives back is kept in the tree values named as its outputs.
+fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
+    let graph = c.graph;
+    for (index, function) in graph.functions.iter().enumerate().filter(|(_, f)| answers_call(f)) {
+        let head = format!("(func $fn_{}", function.name);
+        let compiled = functions.match_indices(&head).any(|(at, _)| functions[at + head.len()..].starts_with([' ', '\n']));
+        if !compiled {
+            continue;
+        }
+        let mut args = String::new();
+        for param in &function.inputs {
+            let key = tree_key(c, &param.name);
+            let read = match param.ty {
+                VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
+                VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
+                VariableType::Object => format!(" (call $tree_object {key})"),
+                VariableType::Vector | VariableType::Color => {
+                    let (out, _) = c.reserve(&[], 12);
+                    format!(
+                        " (block (result f32) (drop (call $tree_vector {key} (i32.const {out}))) (f32.load (i32.const {out}))) (f32.load (i32.const {})) (f32.load (i32.const {}))",
+                        out + 4,
+                        out + 8
+                    )
+                }
+                _ => format!(" (f32.demote_f64 (call $tree_number {key}))"),
+            };
+            args.push_str(&read);
+        }
+        // What it gives back goes into globals, last first; then each output into its tree value.
+        let mut kept: Vec<Vec<String>> = Vec::new();
+        for (k, param) in function.outputs.iter().enumerate() {
+            let mut parts = Vec::new();
+            for (j, ty) in wasm_types(param).iter().enumerate() {
+                let global = format!("$tree_ret_{index}_{k}_{j}");
+                c.global(format!("(global {global} (mut {ty}) ({ty}.const 0))"));
+                parts.push(global);
+            }
+            kept.push(parts);
+        }
+        let mut after = String::new();
+        for global in kept.iter().flatten().rev() {
+            let _ = writeln!(after, "        (global.set {global})");
+        }
+        for (param, parts) in function.outputs.iter().zip(&kept) {
+            let key = tree_key(c, &param.name);
+            let get = |j: usize| parts.get(j).map_or_else(String::new, |g| format!("(global.get {g})"));
+            let set = match param.ty {
+                VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
+                VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
+                VariableType::Object => format!("(call $tree_set_object {key} {})", get(0)),
+                VariableType::Vector | VariableType::Color => format!("(call $tree_set_vector {key} {} {} {})", get(0), get(1), get(2)),
+                _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", get(0)),
+            };
+            let _ = writeln!(after, "        (drop {set})");
+        }
+        let (at, len) = c.text(format!("call:{}", function.name).as_bytes());
+        let _ = writeln!(
+            message,
+            "    (if (call $message_is (i32.const {at}) (i32.const {len}))\n      (then\n        (call $fn_{}{args})\n{after}      ))",
+            function.name
+        );
+    }
+}
+
+/// The arguments naming the calling object's tree value `name`: this object, and the name.
+fn tree_key(c: &mut Compiler<'_>, name: &str) -> String {
+    let (at, len) = c.text(name.as_bytes());
+    format!("(call $self_handle) (i32.const {at}) (i32.const {len})")
+}
+
+/// Whether a script function answers a behaviour tree's Run Function: one whose inputs and outputs
+/// are each a value a tree holds (a number, whole number, true/false, vector, colour or object).
+fn answers_call(function: &bayleaf_graph::Function) -> bool {
+    function.inputs.iter().chain(&function.outputs).all(|p| {
+        p.shape.is_single()
+            && matches!(
+                p.ty,
+                VariableType::Number | VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Vector | VariableType::Color | VariableType::Object
+            )
+    })
+}
+
 fn takes_messages(kind: &str) -> bool {
     matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "eventStart" | "componentEventStart") || contact_message(kind).is_some()
 }
@@ -206,6 +319,8 @@ const fn map_node(kind: &'static str, label: &'static str, description: &'static
 const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name", kind: SettingKind::Text("") };
 /// The parameter an animation node sets.
 const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed") };
+/// The morph target of a model a node sets, by its name in the file.
+const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile") };
 /// The interface element a node works on, by its name.
 const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start") };
 /// What Interface Value and Set Interface Value read or set: an element's number, or its text. The
@@ -213,6 +328,8 @@ const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind
 const INTERFACE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&["Number", "Text"]) };
 /// What a search looks for: a component (Point Light, Character), a tag, or a script (by its name).
 const KIND: SettingDef = SettingDef { name: "kind", label: "Component, Tag or Script", kind: SettingKind::Text("Point Light") };
+/// The layers a query looks on, by name and separated by commas; empty for every layer.
+const LAYERS: SettingDef = SettingDef { name: "layers", label: "Layers", kind: SettingKind::Text("") };
 
 const fn node(
     kind: &'static str,
@@ -292,6 +409,16 @@ pub const CATALOG: Catalog = Catalog {
             label: "On Action Pressed",
             category: "Events",
             description: "Runs once in the step an input action goes down, while its map is active.",
+            inputs: &[],
+            outputs: &[THEN],
+            settings: &[ACTION],
+            unique: false,
+        },
+        NodeDef {
+            kind: "actionReleased",
+            label: "On Action Released",
+            category: "Events",
+            description: "Runs once in the step an input action comes up, while its map is active: a short jump ends here.",
             inputs: &[],
             outputs: &[THEN],
             settings: &[ACTION],
@@ -589,6 +716,24 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("position", "Position", Vec3), pin("inside", "Over the View", Bool), pin("overInterface", "Over the Interface", Bool)],
         ),
+        node(
+            "mouseMotion",
+            "Mouse Motion",
+            "Inputs",
+            "How far the mouse itself moved since the last step, in about pixels (x right, y up): unclamped, and also while the pointer is locked; and whether it is locked.",
+            &[],
+            &[pin("motion", "Motion", Vec3), pin("locked", "Pointer Locked", Bool)],
+        ),
+        NodeDef {
+            kind: "lockPointer",
+            label: "Lock Pointer",
+            category: "Inputs",
+            description: "Locks the pointer to the game (hidden and held, for looking around by the mouse), or frees it when Locked is off, after this step. The editor holds it only while the Game view has the focus; Esc always frees it, and the game has to ask again.",
+            inputs: &[RUN, PinDef::with("locked", "Locked", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
         NodeDef {
             kind: "mouseDown",
             label: "Mouse Button Held",
@@ -819,6 +964,36 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "gameText",
+            label: "Game Text",
+            category: "Game",
+            description: "The text of Key from the project's text tables, in the language the game plays in; else the default language's text, else the key itself. Placeholders such as {score} are left as written.",
+            inputs: &[text("key", "Key", "menu.start")],
+            outputs: &[pin("text", "Text", PinType::Text)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "language",
+            label: "Language",
+            category: "Game",
+            description: "The code of the language the game plays in, such as en or pt-BR.",
+            inputs: &[],
+            outputs: &[pin("code", "Language", PinType::Text)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLanguage",
+            label: "Set Language",
+            category: "Game",
+            description: "Plays in the language whose code is Language from now on, when the project offers it (any letter case); game text and interfaces follow at once, and the choice is kept for the next plays. A code the project does not offer changes nothing.",
+            inputs: &[RUN, text("language", "Language", "en")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
             kind: "playParticles",
             label: "Play Particles",
             category: "Effects",
@@ -882,6 +1057,16 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN, TARGET, PinDef::with("value", "Value", PinType::Float, PinDefault::Float(0.0))],
             outputs: &[THEN],
             settings: &[ANIMATION_PARAMETER, OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setMorphWeight",
+            label: "Set Morph Weight",
+            category: "Animation",
+            description: "Holds the model's morph target named in Morph Target (a shape key made in Blender) at Weight: 0 as made, 1 all the way. Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, PinDef::with("weight", "Weight", PinType::Float, PinDefault::Float(1.0))],
+            outputs: &[THEN],
+            settings: &[MORPH, OBJECT_NAME],
             unique: false,
         },
         NodeDef {
@@ -1019,6 +1204,42 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         node("onGround", "On Ground", "Physics", "True while this object's character stands on something.", &[], &[pin("grounded", "On Ground", Bool)]),
+        node(
+            "characterVelocity",
+            "Character Velocity",
+            "Physics",
+            "The velocity this object's character carries from step to step, as the step began: what jumps, gravity and pushes gave it, without its walking (0 when it is not a character).",
+            &[],
+            &[pin("velocity", "Velocity", Vec3)],
+        ),
+        NodeDef {
+            kind: "setCharacterVelocity",
+            label: "Set Character Velocity",
+            category: "Physics",
+            description: "Sets the velocity a character carries (the linked object, else the first one named in Object Name, else this object), in any direction and in the air or not, after this step. Gravity keeps adding to it: set the upward part to jump again in the air, cut it to end a jump early.",
+            inputs: &[RUN, TARGET, vector("velocity", "Velocity", [0.0; 3])],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "pushCharacter",
+            label: "Push Character",
+            category: "Physics",
+            description: "Adds to the velocity a character carries (the linked object, else the first one named in Object Name, else this object) after this step, as a knock-back does; pushes in one step add up.",
+            inputs: &[RUN, TARGET, vector("velocity", "Velocity", [0.0, 0.0, -5.0])],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        node(
+            "gravity",
+            "Gravity",
+            "Physics",
+            "The gravity physics uses, in world units per second squared (0 when no physics world runs).",
+            &[],
+            &[pin("gravity", "Gravity", Vec3)],
+        ),
         NodeDef {
             kind: "addImpulse",
             label: "Add Impulse",
@@ -1048,10 +1269,68 @@ pub const CATALOG: Catalog = Catalog {
             &[pin("velocity", "Velocity", Vec3)],
         ),
         NodeDef {
+            kind: "findPath",
+            label: "Find Path",
+            category: "Navigation",
+            description: "Finds a way on the baked Navigation Areas from From to To, around what is in the way and across open Navigation Links: whether there is one, the next corner to head for after From, and how many corners it has (From and To among them).",
+            inputs: &[vector("from", "From", [0.0; 3]), vector("to", "To", [0.0; 3])],
+            outputs: &[pin("found", "Found", Bool), pin("next", "Next Corner", Vec3), pin("corners", "Corners", PinType::Int)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "moveTo",
+            label: "Move To",
+            category: "Navigation",
+            description: "Sends a Navigation Agent (the linked object, else the first one named in Object Name, else this object) to Point along a path on the baked Navigation Areas, after this step; on the way it goes around other agents. Arrived says when it is there.",
+            inputs: &[RUN, TARGET, vector("point", "Point", [0.0; 3])],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "stopMoving",
+            label: "Stop Moving",
+            category: "Navigation",
+            description: "Stops a Navigation Agent (the linked object, else the first one named in Object Name, else this object) where it is, after this step.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        node(
+            "arrived",
+            "Arrived",
+            "Navigation",
+            "Whether this object's Navigation Agent reached the point it was sent to, is still on its way, or found no way there (as the step began).",
+            &[],
+            &[pin("arrived", "Arrived", Bool), pin("moving", "Moving", Bool), pin("noPath", "No Path", Bool)],
+        ),
+        NodeDef {
+            kind: "splineAt",
+            label: "Point on Spline",
+            category: "Splines",
+            description: "Where the Spline of the linked object (else the first one named in Object Name, else this object) is, Distance world units along it from its first point, as the step began: the point, the way the spline runs there and its up, in world space. A closed spline goes round again; an open one holds at its ends. Found is false when the object has no Spline (or the Splines module is off), and the rest is 0.",
+            inputs: &[TARGET, number("distance", "Distance", Float, 0.0)],
+            outputs: &[pin("found", "Found", Bool), pin("point", "Point", Vec3), pin("direction", "Direction", Vec3), pin("up", "Up", Vec3)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "splineLength",
+            label: "Spline Length",
+            category: "Splines",
+            description: "How long the Spline of the linked object (else the first one named in Object Name, else this object) is, in world units, as the step began; 0 without one.",
+            inputs: &[TARGET],
+            outputs: &[pin("length", "Length", Float)],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
             kind: "raycast",
             label: "Cast Ray",
             category: "Object",
-            description: "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's shape or sprite, how far, and where. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle): Hit Distance is how far its centre went, and Hit Point where it touched.",
+            description: "Sends a ray from Origin along Direction, up to Distance, and says whether it hits another object's collider (or character, or Tile Map's solid tiles), how far, and where. Triggers, and meshes or sprites without a collider, are left out; a Mesh or Convex collider is met as its model's shape. With a Radius above 0 a ball of that size moves along the ray (2D colliders meet it as a circle, model colliders as their box): Hit Distance is how far its centre went, and Hit Point where it touched. Layers names the layers it looks on (separated by commas; every layer when empty).",
             inputs: &[
                 vector("origin", "Origin", [0.0; 3]),
                 vector("direction", "Direction", [0.0, -1.0, 0.0]),
@@ -1059,6 +1338,89 @@ pub const CATALOG: Catalog = Catalog {
                 number("radius", "Radius", Float, 0.0),
             ],
             outputs: &[pin("hit", "Hit", Bool), pin("distance", "Hit Distance", Float), pin("point", "Hit Point", Vec3)],
+            settings: &[LAYERS],
+            unique: false,
+        },
+        NodeDef {
+            kind: "forEachNear",
+            label: "For Each Object Within Radius",
+            category: "Object",
+            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) is within Radius of Centre, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 objects.",
+            inputs: &[RUN, vector("centre", "Centre", [0.0; 3]), number("radius", "Radius", Float, 1.0)],
+            outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
+            settings: &[LAYERS],
+            unique: false,
+        },
+        NodeDef {
+            kind: "forEachInBox",
+            label: "For Each Object in Box",
+            category: "Object",
+            description: "Runs Each once for every other object whose collider (or character, or Tile Map's solid tiles) a box of Size at Centre, turned by Rotation (degrees), touches or holds, as the objects were when the step began, with that object and its index (from 0); then runs Then. Triggers, and meshes or sprites without a collider, are left out; 2D colliders are met at any depth. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 objects.",
+            inputs: &[RUN, vector("centre", "Centre", [0.0; 3]), vector("size", "Size", [1.0; 3]), vector("rotation", "Rotation", [0.0; 3])],
+            outputs: &[pin("each", "Each", Flow), pin("object", "Object", PinType::Object), pin("index", "Index", PinType::Int), THEN],
+            settings: &[LAYERS],
+            unique: false,
+        },
+        NodeDef {
+            kind: "forEachRayHit",
+            label: "For Each Ray Hit",
+            category: "Object",
+            description: "Sends a ray from Origin along Direction, up to Distance, and runs Each once for every other object's collider (or character, or Tile Map's solid tiles) it meets, nearest first, with that object, how far and where; then runs Then. With a Radius above 0 a ball of that size moves along the ray. Triggers, and meshes or sprites without a collider, are left out. Layers names the layers it looks on (separated by commas; every layer when empty). At most 256 hits.",
+            inputs: &[
+                RUN,
+                vector("origin", "Origin", [0.0; 3]),
+                vector("direction", "Direction", [0.0, -1.0, 0.0]),
+                number("distance", "Distance", Float, 100.0),
+                number("radius", "Radius", Float, 0.0),
+            ],
+            outputs: &[
+                pin("each", "Each", Flow),
+                pin("object", "Object", PinType::Object),
+                pin("distance", "Hit Distance", Float),
+                pin("point", "Hit Point", Vec3),
+                pin("index", "Index", PinType::Int),
+                THEN,
+            ],
+            settings: &[LAYERS],
+            unique: false,
+        },
+        NodeDef {
+            kind: "layerOf",
+            label: "Layer Of",
+            category: "Object",
+            description: "The layer the linked object (else this object) is on, as the step began: its name (empty for a layer the project has not named) and its number, 0 to 31.",
+            inputs: &[TARGET],
+            outputs: &[pin("name", "Layer", PinType::Text), pin("number", "Layer Number", PinType::Int)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLayer",
+            label: "Set Layer",
+            category: "Actions",
+            description: "Puts the linked object (else this object) on the layer named in Layer (Project Settings > Layers) after this step. Physics meets only the layers the project's table says meet. A name the project has not given stops the script with a reason.",
+            inputs: &[RUN, TARGET],
+            outputs: &[THEN],
+            settings: &[SettingDef { name: "layer", label: "Layer", kind: SettingKind::Text("Default") }],
+            unique: false,
+        },
+        NodeDef {
+            kind: "getLighting",
+            label: "Get Lighting",
+            category: "Find",
+            description: "The scene's lighting as the step began: the sky, the light around everything, fog and the sun (its rotation in degrees, as an object's).",
+            inputs: &[],
+            outputs: LIGHTING_PINS,
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLighting",
+            label: "Set Lighting",
+            category: "Actions",
+            description: "Changes the linked values of the scene's lighting after this step, until play stops; values without a link keep theirs. A value out of its range is refused with a line in the console.",
+            inputs: SET_LIGHTING_PINS,
+            outputs: &[THEN],
             settings: &[],
             unique: false,
         },
@@ -1793,6 +2155,16 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
                 state.push(format!("(global {was} (mut i32) (i32.const 0))"));
                 let _ = writeln!(update, "    (if (i32.and {held} (i32.eqz (global.get {was})))\n      (then\n{code}      ))\n    (global.set {was} {held})");
             }
+            Ok(code) if event.kind == "actionReleased" => {
+                let action = c.setting_text(event.id, "action", "Jump");
+                let (at, len) = c.text(action.as_bytes());
+                let _ = writeln!(
+                    update,
+                    "    (if (i32.and (call $action_state (i32.const {at}) (i32.const {len})) (i32.const 4))
+      (then
+{code}      ))"
+                );
+            }
             Ok(code) if event.kind == "timer" => {
                 let seconds = c.setting_number(event.id, "seconds", 1.0);
                 if !(seconds.is_finite() && seconds >= 0.01) {
@@ -1827,6 +2199,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         }
     }
     let functions = compile_functions(&mut c, &mut problems);
+    answer_calls(&mut c, &functions, &mut message);
     // A variable node names one value, never a list or map.
     for node in graph.nodes.iter().filter(|n| VariableType::ALL.iter().any(|ty| typed_variable_kinds(*ty).contains(&n.kind.as_str()))) {
         let name = c.setting_text(node.id, "name", "");
@@ -1940,7 +2313,7 @@ fn starting_texts(c: &mut Compiler<'_>) -> Vec<batch::TextSlot> {
 /// object of the file in one instance when the script can run that way (`layout`), else for one.
 fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh: &str, [init, start, update, message]: [&String; 4]) -> String {
     let has_init = graph.nodes.iter().any(|n| n.kind == "init");
-    let has_message = graph.nodes.iter().any(|n| takes_messages(&n.kind));
+    let has_message = graph.nodes.iter().any(|n| takes_messages(&n.kind)) || graph.functions.iter().any(answers_call);
     if let Some(layout) = layout {
         return layout.exports(heap, has_init.then_some(init.as_str()), start, update, has_message.then_some(message.as_str()));
     }
@@ -2006,6 +2379,17 @@ fn title(name: &str) -> String {
         upper = false;
     }
     out
+}
+
+/// What the Pointer Position and Mouse Motion nodes give at `pin`.
+fn pointer_value(kind: &str, pin: &str) -> Val {
+    match (kind, pin) {
+        ("pointer", "inside") => Val::B("(call $pointer_inside)".to_owned()),
+        ("pointer", "overInterface") => Val::B("(call $pointer_over_interface)".to_owned()),
+        ("pointer", _) => Val::V(["(call $pointer_x)".to_owned(), "(call $pointer_y)".to_owned(), lit(0.0)]),
+        (_, "locked") => Val::B("(call $pointer_locked)".to_owned()),
+        _ => Val::V(["(call $motion_x)".to_owned(), "(call $motion_y)".to_owned(), lit(0.0)]),
+    }
 }
 
 /// A WebAssembly f32 literal.
@@ -2356,6 +2740,130 @@ impl Compiler<'_> {
     }
 
     /// The actions that follow the flow output `pin` of `node`.
+    /// The bits of the layers a node's Layers setting names: every layer when it names none.
+    fn layers_mask(&mut self, node: u32) -> String {
+        let names = self.setting_text(node, "layers", "");
+        if names.trim().is_empty() {
+            return "(i32.const -1)".to_owned();
+        }
+        let (at, len) = self.text(names.as_bytes());
+        format!("(call $layer_mask (i32.const {at}) (i32.const {len}))")
+    }
+
+    /// What a Layer Of node gives: the layer's name or its number.
+    fn layer_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        Ok(if pin == "name" { Val::T(format!("(call $layer_text {handle})")) } else { Val::I(format!("(call $layer_of {handle})")) })
+    }
+
+    /// A Set Layer node: the layer it names, by its bit's place.
+    fn set_layer(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let handle = self.target(next, Ok("(call $self_handle)"))?;
+        let name = self.setting_text(next, "layer", "Default");
+        let (at, len) = self.text(name.trim().as_bytes());
+        let _ = writeln!(code, "{indent}(drop (call $layer_set {handle} (i32.ctz (call $layer_mask (i32.const {at}) (i32.const {len})))))");
+        Ok(())
+    }
+
+    /// Set Lighting: each linked value, asked for after the step.
+    fn set_lighting(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
+        for field in &SET_LIGHTING_PINS[1..] {
+            if self.graph.link_into(next, field.name).is_none() {
+                continue;
+            }
+            let value = self.input(next, field.name)?;
+            let zero = lit(0.0);
+            let [x, y, z] = match field.ty {
+                Float => [as_float(next, value)?, zero.clone(), zero],
+                Bool => [format!("(f32.convert_i32_u {})", as_bool(next, value)?), zero.clone(), zero],
+                _ => as_vec(next, value)?,
+            };
+            let (at, len) = self.text(field.name.as_bytes());
+            let _ = writeln!(code, "{indent}(drop (call $set_lighting (i32.const {at}) (i32.const {len}) {x} {y} {z}))");
+        }
+        Ok(())
+    }
+
+    /// A value Get Lighting gives.
+    /// Point on Spline (`at`, which reads its Distance) and Spline Length: the target's Spline
+    /// sampled through `$spline_value`, its found flag straight from the host.
+    fn spline_value(&mut self, node: u32, at: bool, pin: &str) -> Result<Val, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        let distance = if at { self.input(node, "distance").and_then(|v| as_float(node, v))? } else { lit(0.0) };
+        let part = |offset: u32| format!("(call $spline_value {handle} {distance} (i32.const {offset}))");
+        Ok(match pin {
+            "found" => Val::B(format!("(call $spline_sample {handle} {distance} (i32.const 576))")),
+            "point" => Val::V([part(0), part(4), part(8)]),
+            "direction" => Val::V([part(12), part(16), part(20)]),
+            "up" => Val::V([part(24), part(28), part(32)]),
+            _ => Val::F(part(36)),
+        })
+    }
+
+    fn lighting_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let field = LIGHTING_PINS.iter().find(|f| f.name == pin).ok_or_else(|| Problem::on(node, format!("the lighting has no value {pin}")))?;
+        let (at, len) = self.text(field.name.as_bytes());
+        let part = |offset: u32| format!("(call $lighting_value (i32.const {at}) (i32.const {len}) (i32.const {offset}))");
+        Ok(match field.ty {
+            Float => Val::F(part(0)),
+            Bool => Val::B(format!("(f32.ne {} (f32.const 0))", part(0))),
+            _ => Val::V([part(0), part(4), part(8)]),
+        })
+    }
+
+    /// A For Each Object Within Radius, in Box or Ray Hit node: asks once, then runs Each for
+    /// what it found. The query's numbers go first in a buffer, then what it found (from byte 48);
+    /// the buffer, the count and the index live in globals, so the nodes in Each can read them.
+    fn found_loop(&mut self, next: u32, kind: &str, depth: usize, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let vec3 = |c: &mut Self, name: &str| c.input(next, name).and_then(|v| as_vec(next, v));
+        let (buffer, count, index) = (format!("$found_{next}"), format!("$found_count_{next}"), format!("$each_index_{next}"));
+        for global in [&buffer, &count, &index] {
+            self.global(format!("(global {global} (mut i32) (i32.const 0))"));
+        }
+        let layers = self.layers_mask(next);
+        let (numbers, call, size) = match kind {
+            "forEachNear" => {
+                let [x, y, z] = vec3(self, "centre")?;
+                let radius = self.input(next, "radius").and_then(|v| as_float(next, v))?;
+                (
+                    vec![x, y, z, radius, lit(0.0), lit(0.0), lit(0.0), lit(0.0), lit(0.0)],
+                    format!("(call $overlap (i32.const 0) {layers} (global.get {buffer})"),
+                    4,
+                )
+            }
+            "forEachInBox" => {
+                let mut numbers = Vec::from(vec3(self, "centre")?);
+                numbers.extend(vec3(self, "size")?);
+                numbers.extend(vec3(self, "rotation")?);
+                (numbers, format!("(call $overlap (i32.const 1) {layers} (global.get {buffer})"), 4)
+            }
+            _ => {
+                let mut numbers = Vec::from(vec3(self, "origin")?);
+                numbers.extend(vec3(self, "direction")?);
+                // The ABI takes the radius before the distance.
+                numbers.push(self.input(next, "radius").and_then(|v| as_float(next, v))?);
+                numbers.push(self.input(next, "distance").and_then(|v| as_float(next, v))?);
+                (numbers, format!("(call $raycast_all (global.get {buffer}) {layers}"), 20)
+            }
+        };
+        let body = self.chain(next, "each", depth + 2)?;
+        let _ = writeln!(code, "{indent}(global.set {buffer} (call $alloc (i32.const {})))", 48 + FOUND_MAX * size);
+        for (i, value) in numbers.iter().enumerate() {
+            let _ = writeln!(code, "{indent}(f32.store offset={} (global.get {buffer}) {value})", i * 4);
+        }
+        let _ = writeln!(
+            code,
+            "{indent}(global.set {count} {call} (i32.add (global.get {buffer}) (i32.const 48)) (i32.const {FOUND_MAX})))
+{indent}(if (i32.gt_s (global.get {count}) (i32.const {FOUND_MAX})) (then (global.set {count} (i32.const {FOUND_MAX}))))
+{indent}(global.set {index} (i32.const 0))
+{indent}(block $done_{next} (loop $next_{next}
+{indent}  (br_if $done_{next} (i32.ge_s (global.get {index}) (global.get {count})))
+{body}{indent}  (global.set {index} (i32.add (global.get {index}) (i32.const 1)))
+{indent}  (br $next_{next})))"
+        );
+        Ok(())
+    }
+
     fn chain(&mut self, node: u32, pin: &str, depth: usize) -> Result<String, Problem> {
         let graph = self.graph;
         let Some(link) = graph.links_from(node, pin).next() else { return Ok(String::new()) };
@@ -2456,6 +2964,9 @@ impl Compiler<'_> {
                     "{indent}(global.set {index} (i32.const 0))\n{indent}(block $done_{next} (loop $next_{next}\n{indent}  (global.set {object} (call $find_with (i32.const {at}) (i32.const {len}) (global.get {index})))\n{indent}  (br_if $done_{next} (i32.eqz (global.get {object})))\n{body}{indent}  (global.set {index} (i32.add (global.get {index}) (i32.const 1)))\n{indent}  (br $next_{next})))"
                 );
             }
+            "forEachNear" | "forEachInBox" | "forEachRayHit" => self.found_loop(next, &n.kind, depth, &indent, &mut code)?,
+            "setLayer" => self.set_layer(next, &indent, &mut code)?,
+            "setLighting" => self.set_lighting(next, &indent, &mut code)?,
             "spawn" => {
                 let fits = |path: &str| path.ends_with(".bprefab");
                 let (at, len) = self.file(next, "prefab", fits, "choose a .bprefab file to spawn, or link one into File", &mut code, &indent)?;
@@ -2517,6 +3028,10 @@ impl Compiler<'_> {
                 let won = self.input(next, "won").and_then(|v| as_bool(next, v))?;
                 let _ = writeln!(code, "{indent}(drop (call $game_end {won}))");
             }
+            "setLanguage" => {
+                let language = self.input(next, "language").and_then(|v| as_text(next, v))?;
+                let _ = writeln!(code, "{indent}(call $set_language {language})");
+            }
             "playParticles" | "stopParticles" | "burstParticles" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 match n.kind.as_str() {
@@ -2533,6 +3048,16 @@ impl Compiler<'_> {
                             writeln!(code, "{indent}(drop (call $particles_burst {handle} (select (i32.const 0) {count} (i32.lt_s {count} (i32.const 0)))))");
                     }
                 }
+            }
+            "setMorphWeight" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let (at, len) = self.named(next, "morph", "name the morph target")?;
+                // The host refuses a weight out of range; held within -100 to 100 here.
+                let weight = self.input(next, "weight").and_then(|v| as_float(next, v))?;
+                let _ = writeln!(
+                    code,
+                    "{indent}(drop (call $morph_set {handle} (i32.const {at}) (i32.const {len}) (f32.min (f32.max {weight} (f32.const -100)) (f32.const 100))))"
+                );
             }
             "playClip" | "stopClip" | "setAnimationNumber" | "setAnimationFlag" | "triggerAnimation" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
@@ -2608,6 +3133,19 @@ impl Compiler<'_> {
                     let _ = writeln!(code, "{indent}(call $ui_remove_named {handle} {name})");
                 }
             }
+            "lockPointer" => {
+                let locked = self.input(next, "locked").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $pointer_lock {locked}))");
+            }
+            "moveTo" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let [x, y, z] = vec3(self, "point")?;
+                let _ = writeln!(code, "{indent}(drop (call $nav_move_to {handle} {x} {y} {z}))");
+            }
+            "stopMoving" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let _ = writeln!(code, "{indent}(drop (call $nav_stop {handle}))");
+            }
             "walk" | "jump" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 if n.kind == "walk" {
@@ -2618,8 +3156,13 @@ impl Compiler<'_> {
                     let _ = writeln!(code, "{indent}(drop (call $character_jump {handle} {speed}))");
                 }
             }
-            "addImpulse" | "setVelocity" => {
-                let (input, call) = if n.kind == "addImpulse" { ("impulse", "$apply_impulse") } else { ("velocity", "$set_velocity") };
+            "addImpulse" | "setVelocity" | "setCharacterVelocity" | "pushCharacter" => {
+                let (input, call) = match n.kind.as_str() {
+                    "addImpulse" => ("impulse", "$apply_impulse"),
+                    "setVelocity" => ("velocity", "$set_velocity"),
+                    "setCharacterVelocity" => ("velocity", "$character_set_velocity"),
+                    _ => ("velocity", "$character_push"),
+                };
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let [x, y, z] = vec3(self, input)?;
                 let _ = writeln!(code, "{indent}(drop (call {call} {handle} {x} {y} {z}))");
@@ -2962,9 +3505,7 @@ impl Compiler<'_> {
             "rotation" => transform(3),
             "scale" => transform(6),
             "time" => Val::F("(f32.demote_f64 (call $time))".to_owned()),
-            "pointer" if pin == "inside" => Val::B("(call $pointer_inside)".to_owned()),
-            "pointer" if pin == "overInterface" => Val::B("(call $pointer_over_interface)".to_owned()),
-            "pointer" => Val::V(["(call $pointer_x)".to_owned(), "(call $pointer_y)".to_owned(), lit(0.0)]),
+            "pointer" | "mouseMotion" => pointer_value(&n.kind, pin),
             "mouseDown" => {
                 let button = match self.setting_text(node, "button", "Left").as_str() {
                     "Left" => 0,
@@ -3119,6 +3660,14 @@ impl Compiler<'_> {
                 let (at, len) = self.kind(node)?;
                 Val::I(format!("(call $count_with (i32.const {at}) (i32.const {len}))"))
             }
+            "forEachNear" | "forEachInBox" | "forEachRayHit" => found_value(node, &n.kind, pin),
+            "layerOf" => self.layer_value(node, pin)?,
+            "gameText" => {
+                let key = self.input(node, "key").and_then(|v| as_text(node, v))?;
+                Val::T(format!("(call $game_text {key})"))
+            }
+            "language" => Val::T("(call $language_text)".to_owned()),
+            "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
             "gameValue" => {
@@ -3129,17 +3678,43 @@ impl Compiler<'_> {
             "action" => {
                 let name = self.setting_text(node, "action", "Jump");
                 let (at, len) = self.text(name.as_bytes());
-                let value = format!("(call $action (i32.const {at}) (i32.const {len}))");
-                if pin == "held" { Val::B(format!("(f32.gt {value} (f32.const 0.5))")) } else { Val::F(value) }
+                if pin == "held" {
+                    // Held while down, whatever the action's kind: a trigger too, after its first step.
+                    Val::B(format!("(i32.and (call $action_state (i32.const {at}) (i32.const {len})) (i32.const 1))"))
+                } else {
+                    Val::F(format!("(call $action (i32.const {at}) (i32.const {len}))"))
+                }
+            }
+            "arrived" => {
+                let code = match pin {
+                    "arrived" => 2,
+                    "moving" => 1,
+                    _ => 3,
+                };
+                Val::B(format!("(i32.eq (call $nav_status (call $self_handle)) (i32.const {code}))"))
+            }
+            "findPath" => {
+                let [fx, fy, fz] = self.input(node, "from").and_then(|v| as_vec(node, v))?;
+                let [tx, ty, tz] = self.input(node, "to").and_then(|v| as_vec(node, v))?;
+                let args = format!("{fx} {fy} {fz} {tx} {ty} {tz}");
+                match pin {
+                    "found" => Val::B(format!("(i32.gt_s (call $nav_find {args}) (i32.const 0))")),
+                    "corners" => Val::I(format!("(call $nav_corners {args})")),
+                    _ => Val::V([0, 4, 8].map(|offset| format!("(call $nav_next {args} (i32.const {offset}))"))),
+                }
             }
             "onGround" => Val::B("(call $character_grounded (call $self_handle))".to_owned()),
+            "characterVelocity" => Val::V([0, 4, 8].map(|offset| format!("(call $carried_value (i32.const {offset}))"))),
+            "gravity" => Val::V([0, 4, 8].map(|offset| format!("(call $gravity_value (i32.const {offset}))"))),
             "velocity" => Val::V([0, 4, 8].map(|offset| format!("(call $velocity_value (i32.const {offset}))"))),
+            "splineAt" | "splineLength" => self.spline_value(node, n.kind == "splineAt", pin)?,
             "raycast" => {
                 let [ox, oy, oz] = self.input(node, "origin").and_then(|v| as_vec(node, v))?;
                 let [dx, dy, dz] = self.input(node, "direction").and_then(|v| as_vec(node, v))?;
                 let max = self.input(node, "distance").and_then(|v| as_float(node, v))?;
                 let radius = self.input(node, "radius").and_then(|v| as_float(node, v))?;
-                let args = format!("{ox} {oy} {oz} {dx} {dy} {dz} {radius} {max}");
+                let layers = self.layers_mask(node);
+                let args = format!("{ox} {oy} {oz} {dx} {dy} {dz} {radius} {max} {layers}");
                 let at = |offset: u32| format!("(call $ray_value {args} (i32.const {offset}))");
                 match pin {
                     "hit" => Val::B(format!("(i32.ne (call $ray {args}) (i32.const 0))")),
@@ -3477,8 +4052,10 @@ fn event_scope(node: u32) -> String {
 
 /// Node kinds that start a chain on their own.
 fn is_event(kind: &str) -> bool {
-    matches!(kind, "init" | "start" | "update" | "message" | "keyPressed" | "actionPressed" | "timer" | "interfacePressed" | "interfaceChanged")
-        || contact_message(kind).is_some()
+    matches!(
+        kind,
+        "init" | "start" | "update" | "message" | "keyPressed" | "actionPressed" | "actionReleased" | "timer" | "interfacePressed" | "interfaceChanged"
+    ) || contact_message(kind).is_some()
         || kind == "eventStart"
         || kind == "componentEventStart"
 }
@@ -3589,6 +4166,26 @@ fn as_bool(node: u32, value: Val) -> Result<String, Problem> {
     }
 }
 
+/// What a For Each Object Within Radius, in Box or Ray Hit node gives Each: the object, its index,
+/// and for a ray how far and where it met it.
+fn found_value(node: u32, kind: &str, pin: &str) -> Val {
+    if pin == "index" {
+        return Val::I(format!("(global.get $each_index_{node})"));
+    }
+    let size = if kind == "forEachRayHit" { 20 } else { 4 };
+    let at = |offset: usize| {
+        format!("(i32.add (global.get $found_{node}) (i32.add (i32.const {}) (i32.mul (global.get $each_index_{node}) (i32.const {size}))))", 48 + offset)
+    };
+    match pin {
+        "object" => Val::O(format!("(i32.load {})", at(0))),
+        "distance" => Val::F(format!("(f32.load {})", at(4))),
+        _ => Val::V([8, 12, 16].map(|offset| format!("(f32.load {})", at(offset)))),
+    }
+}
+
+/// The most objects or hits a For Each Object Within Radius, in Box or Ray Hit node goes through.
+const FOUND_MAX: usize = 256;
+
 /// Imports, the transform helpers, sine and number formatting shared by every compiled script.
 const PRELUDE: &str = r#"(module
   (import "bayleaf" "log" (func $log (param i32 i32)))
@@ -3606,6 +4203,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "key_down" (func $key_down (param i32 i32) (result i32)))
   (import "bayleaf" "pointer" (func $pointer (param i32) (result i32)))
   (import "bayleaf" "pointer_over_interface" (func $pointer_over_interface (result i32)))
+  (import "bayleaf" "pointer_locked" (func $pointer_locked (result i32)))
+  (import "bayleaf" "pointer_lock" (func $pointer_lock (param i32) (result i32)))
+  (import "bayleaf" "pointer_motion" (func $pointer_motion (param i32) (result i32)))
   (import "bayleaf" "mouse_down" (func $mouse_down (param i32) (result i32)))
   (import "bayleaf" "self_handle" (func $self_handle (result i32)))
   (import "bayleaf" "find" (func $find (param i32 i32) (result i32)))
@@ -3633,6 +4233,12 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "destroy" (func $destroy (param i32) (result i32)))
   (import "bayleaf" "send" (func $send (param i32 i32 i32 f32) (result i32)))
   (import "bayleaf" "message_is" (func $message_is (param i32 i32) (result i32)))
+  (import "bayleaf" "tree_number" (func $tree_number (param i32 i32 i32) (result f64)))
+  (import "bayleaf" "tree_vector" (func $tree_vector (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_object" (func $tree_object (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_set_number" (func $tree_set_number (param i32 i32 i32 f64) (result i32)))
+  (import "bayleaf" "tree_set_vector" (func $tree_set_vector (param i32 i32 i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "tree_set_object" (func $tree_set_object (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))
@@ -3650,7 +4256,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "state_get" (func $state_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "state_set" (func $state_set (param i32 i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "game_end" (func $game_end (param i32) (result i32)))
+  (import "bayleaf" "text_get" (func $text_get (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "language_get" (func $language_get (param i32 i32) (result i32)))
+  (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
+  (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
   (import "bayleaf" "list_put" (func $list_put (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "list_remove" (func $list_remove (param i32 i32 i32) (result i32)))
@@ -3678,6 +4288,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "animation_play" (func $animation_play (param i32 i32 i32 f32 i32) (result i32)))
   (import "bayleaf" "animation_stop" (func $animation_stop (param i32 f32) (result i32)))
   (import "bayleaf" "animation_number" (func $animation_number (param i32 i32 i32 f32) (result i32)))
+  (import "bayleaf" "morph_set" (func $morph_set (param i32 i32 i32 f32) (result i32)))
   (import "bayleaf" "animation_flag" (func $animation_flag (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_trigger" (func $animation_trigger (param i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_state" (func $animation_state (param i32 i32 i32) (result i32)))
@@ -3692,10 +4303,27 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "character_walk" (func $character_walk (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_jump" (func $character_jump (param i32 f32) (result i32)))
   (import "bayleaf" "character_grounded" (func $character_grounded (param i32) (result i32)))
+  (import "bayleaf" "character_velocity" (func $character_velocity (param i32 i32) (result i32)))
+  (import "bayleaf" "character_set_velocity" (func $character_set_velocity (param i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "character_push" (func $character_push (param i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "gravity" (func $gravity (param i32) (result i32)))
+  (import "bayleaf" "nav_path" (func $nav_path (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "nav_move_to" (func $nav_move_to (param i32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "nav_stop" (func $nav_stop (param i32) (result i32)))
+  (import "bayleaf" "nav_status" (func $nav_status (param i32) (result i32)))
   (import "bayleaf" "apply_impulse" (func $apply_impulse (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "set_velocity" (func $set_velocity (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "velocity_of" (func $velocity_of (param i32 i32) (result i32)))
+  (import "bayleaf" "spline_sample" (func $spline_sample (param i32 f32 i32) (result i32)))
   (import "bayleaf" "sweep" (func $sweep (param i32 i32) (result i32)))
+  (import "bayleaf" "overlap" (func $overlap (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "raycast_all" (func $raycast_all (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "layer_of" (func $layer_of (param i32) (result i32)))
+  (import "bayleaf" "layer_set" (func $layer_set (param i32 i32) (result i32)))
+  (import "bayleaf" "layer_name" (func $layer_name (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "layer_mask" (func $layer_mask (param i32 i32) (result i32)))
+  (import "bayleaf" "lighting_get" (func $lighting_get (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "lighting_set" (func $lighting_set (param i32 i32 i32) (result i32)))
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))
@@ -3711,6 +4339,8 @@ const PRELUDE: &str = r#"(module
   (func $pointer_inside (result i32) (call $pointer (i32.const 40)))
   (func $pointer_x (result f32) (drop (call $pointer (i32.const 40))) (f32.load (i32.const 40)))
   (func $pointer_y (result f32) (drop (call $pointer (i32.const 40))) (f32.load (i32.const 44)))
+  (func $motion_x (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 40)))
+  (func $motion_y (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 44)))
   ;; Transform value i of the object with handle h (0: none, which stops the script with a reason).
   (func $t_of (param $h i32) (param $i i32) (result f32)
     (call $transform_get_of (local.get $h) (i32.const 0))
@@ -3719,6 +4349,19 @@ const PRELUDE: &str = r#"(module
   (func $velocity_value (param $offset i32) (result f32)
     (drop (call $velocity_of (call $self_handle) (i32.const 64)))
     (f32.load (i32.add (i32.const 64) (local.get $offset))))
+  ;; Samples the Spline of the object with handle h at distance d through bytes 576..616 (point,
+  ;; direction and up x/y/z, then the length) and returns the value at $offset; 0 without a Spline.
+  (func $spline_value (param $h i32) (param $d f32) (param $offset i32) (result f32)
+    (drop (call $spline_sample (local.get $h) (local.get $d) (i32.const 576)))
+    (f32.load (i32.add (i32.const 576) (local.get $offset))))
+  ;; The velocity this object's character carries, part at $offset, through the same bytes.
+  (func $carried_value (param $offset i32) (result f32)
+    (drop (call $character_velocity (call $self_handle) (i32.const 64)))
+    (f32.load (i32.add (i32.const 64) (local.get $offset))))
+  ;; The physics gravity, part at $offset, through the same bytes.
+  (func $gravity_value (param $offset i32) (result f32)
+    (drop (call $gravity (i32.const 64)))
+    (f32.load (i32.add (i32.const 64) (local.get $offset))))
   ;; A handle, or -1 (no object) for 0, so a player name that finds nothing is no player.
   (func $or_none (param $h i32) (result i32)
     (select (local.get $h) (i32.const -1) (local.get $h)))
@@ -3726,9 +4369,10 @@ const PRELUDE: &str = r#"(module
   (func $state_f64 (param $scope i32) (param $handle i32) (param $at i32) (param $len i32) (result f64)
     (drop (call $state_get (local.get $scope) (local.get $handle) (local.get $at) (local.get $len) (i32.const 128)))
     (f64.load (i32.const 128)))
-  ;; Casts a ray, or a ball of radius $r along it, through bytes 256..288; returns the handle hit
-  ;; and leaves the distance and the hit point x/y/z at bytes 48..64.
-  (func $ray (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (result i32)
+  ;; Casts a ray, or a ball of radius $r along it, on the layers $layers has bits for, through bytes
+  ;; 256..288; returns how many colliders it meets and leaves the nearest one's handle, distance and
+  ;; hit point x/y/z at bytes 288..308.
+  (func $ray (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (param $layers i32) (result i32)
     (f32.store (i32.const 256) (local.get $ox))
     (f32.store (i32.const 260) (local.get $oy))
     (f32.store (i32.const 264) (local.get $oz))
@@ -3737,11 +4381,48 @@ const PRELUDE: &str = r#"(module
     (f32.store (i32.const 276) (local.get $dz))
     (f32.store (i32.const 280) (local.get $r))
     (f32.store (i32.const 284) (local.get $max))
-    (call $sweep (i32.const 256) (i32.const 48)))
-  ;; Casts a ray (or a ball) and returns the result value at $offset (0 distance, 4/8/12 hit point x/y/z).
-  (func $ray_value (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (param $offset i32) (result f32)
-    (drop (call $ray (local.get $ox) (local.get $oy) (local.get $oz) (local.get $dx) (local.get $dy) (local.get $dz) (local.get $r) (local.get $max)))
-    (f32.load (i32.add (i32.const 48) (local.get $offset))))
+    (call $raycast_all (i32.const 256) (local.get $layers) (i32.const 288) (i32.const 1)))
+  ;; Casts a ray (or a ball) and returns the result value at $offset (0 distance, 4/8/12 hit point
+  ;; x/y/z); 0 when it meets nothing.
+  (func $ray_value (param $ox f32) (param $oy f32) (param $oz f32) (param $dx f32) (param $dy f32) (param $dz f32) (param $r f32) (param $max f32) (param $layers i32) (param $offset i32) (result f32)
+    (if (result f32) (call $ray (local.get $ox) (local.get $oy) (local.get $oz) (local.get $dx) (local.get $dy) (local.get $dz) (local.get $r) (local.get $max) (local.get $layers))
+      (then (f32.load (i32.add (i32.const 292) (local.get $offset))))
+      (else (f32.const 0))))
+  ;; Finds a path from f to t through bytes 512..560: its number of corners (-1 when there is no
+  ;; way), with the first two corners at bytes 536..560.
+  (func $nav_find (param $fx f32) (param $fy f32) (param $fz f32) (param $tx f32) (param $ty f32) (param $tz f32) (result i32)
+    (f32.store (i32.const 512) (local.get $fx))
+    (f32.store (i32.const 516) (local.get $fy))
+    (f32.store (i32.const 520) (local.get $fz))
+    (f32.store (i32.const 524) (local.get $tx))
+    (f32.store (i32.const 528) (local.get $ty))
+    (f32.store (i32.const 532) (local.get $tz))
+    (call $nav_path (i32.const 512) (i32.const 536) (i32.const 2)))
+  ;; How many corners the path from f to t has; 0 when there is no way.
+  (func $nav_corners (param $fx f32) (param $fy f32) (param $fz f32) (param $tx f32) (param $ty f32) (param $tz f32) (result i32)
+    (local $n i32)
+    (local.set $n (call $nav_find (local.get $fx) (local.get $fy) (local.get $fz) (local.get $tx) (local.get $ty) (local.get $tz)))
+    (select (local.get $n) (i32.const 0) (i32.gt_s (local.get $n) (i32.const 0))))
+  ;; Part $offset (0, 4 or 8) of the corner after f on the path from f to t (f itself when the path
+  ;; has one corner; 0 when there is no way).
+  (func $nav_next (param $fx f32) (param $fy f32) (param $fz f32) (param $tx f32) (param $ty f32) (param $tz f32) (param $offset i32) (result f32)
+    (local $n i32)
+    (local.set $n (call $nav_find (local.get $fx) (local.get $fy) (local.get $fz) (local.get $tx) (local.get $ty) (local.get $tz)))
+    (if (result f32) (i32.gt_s (local.get $n) (i32.const 1))
+      (then (f32.load (i32.add (i32.const 548) (local.get $offset))))
+      (else (if (result f32) (i32.eq (local.get $n) (i32.const 1))
+        (then (f32.load (i32.add (i32.const 536) (local.get $offset))))
+        (else (f32.const 0))))))
+  ;; A value of the scene's lighting (through bytes 160..172), from byte offset of it.
+  (func $lighting_value (param $f i32) (param $fl i32) (param $offset i32) (result f32)
+    (drop (call $lighting_get (local.get $f) (local.get $fl) (i32.const 160)))
+    (f32.load (i32.add (i32.const 160) (local.get $offset))))
+  ;; Asks to set a value of the scene's lighting to x, y, z (through bytes 176..188).
+  (func $set_lighting (param $f i32) (param $fl i32) (param $x f32) (param $y f32) (param $z f32) (result i32)
+    (f32.store (i32.const 176) (local.get $x))
+    (f32.store (i32.const 180) (local.get $y))
+    (f32.store (i32.const 184) (local.get $z))
+    (call $lighting_set (local.get $f) (local.get $fl) (i32.const 176)))
   ;; Part $offset (0, 4 or 8) of a component field of the object with handle h, read through bytes 160..172.
   (func $field_value (param $h i32) (param $c i32) (param $cl i32) (param $f i32) (param $fl i32) (param $offset i32) (result f32)
     (drop (call $component_get (local.get $h) (local.get $c) (local.get $cl) (local.get $f) (local.get $fl) (i32.const 160)))
@@ -4031,10 +4712,35 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $event_text (local.get $k) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  ;; The game text of key t in the language the game plays in; a key too long to be one is itself,
+  ;; as an unknown key is.
+  (func $game_text (param $t i64) (result i64) (local $n i32) (local $p i32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 128)) (then (return (local.get $t))))
+    (local.set $n (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $text_get (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; The code of the language the game plays in.
+  (func $language_text (result i64) (local $n i32) (local $p i32)
+    (local.set $n (call $language_get (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $language_get (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; Plays in language t when the project offers it; a code too long to be one changes nothing.
+  (func $set_language (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 35))
+      (then (drop (call $language_set (call $tp (local.get $t)) (call $tl (local.get $t)))))))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $name_of (local.get $h) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; The name of the layer the object with handle h is on (empty for one without a name).
+  (func $layer_text (param $h i32) (result i64) (local $l i32) (local $n i32) (local $p i32)
+    (local.set $l (call $layer_of (local.get $h)))
+    (local.set $n (call $layer_name (local.get $l) (i32.const 0) (i32.const 0)))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $layer_name (local.get $l) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
   ;; The animation state of the object with handle h, as text (empty when it runs none).
   (func $anim_state (param $h i32) (result i64) (local $n i32) (local $p i32)

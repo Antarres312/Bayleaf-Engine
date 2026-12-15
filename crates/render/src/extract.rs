@@ -1,13 +1,13 @@
 //! CPU side of a frame: what to draw, from where, and which object a screen point hits.
 
 use bayleaf_core::StableId;
-use bayleaf_core::math::{DMat4, DVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
+use bayleaf_core::math::{DMat4, DVec3, Mat4, Vec2, Vec3, Vec4};
 use bayleaf_scene::Scene;
 use std::sync::Arc;
 
 use bayleaf_scene::components::{
-    Camera, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading, Shape, SpotLight, Sprite, SpriteAnimation,
-    TileMap, Transform,
+    BakedLightArea, Camera, Collider2d, Decal, DirectionalLight, Environment, FollowJoint, Light2d, LightKind2d, Mesh, PointLight, Projection, Shading,
+    ShadowCaster2d, Shadows2d, Shape, SpotLight, Sprite, SpriteAnimation, TileMap, Transform,
 };
 
 use bayleaf_assets::shading::Normals;
@@ -20,19 +20,48 @@ use crate::material::CompiledMaterial;
 /// written in the scene. `None` draws the object without it.
 pub trait AssetSource {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>>;
+    /// The material at `path` for a sprite: `None` also when the 2D path cannot draw it
+    /// ([`CompiledMaterial::in_2d`]), so the sprite draws without it. A source that keeps
+    /// warnings says why.
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
+        self.material(path).filter(|m| m.in_2d().is_ok())
+    }
     fn image(&mut self, path: &str) -> Option<Arc<Image>>;
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>>;
+    /// Node `node`'s triangles of the model at `path`, in the node's own space (a model placed as
+    /// objects); the whole model when `node` is empty.
+    fn model_node(&mut self, path: &str, node: &str) -> Option<Arc<MeshData>>;
     /// `mesh` with its normals made again, smooth or flat. A source with a cache keeps what it
     /// made; this one makes it each time.
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
         Arc::new(bayleaf_assets::shading::shaded(mesh, normals))
     }
+    /// `mesh` with its morphs mixed by `weights` for `object`. A source with a cache keeps what it
+    /// made while the weights stay; this one makes it each time.
+    fn morphed(&mut self, mesh: &Arc<MeshData>, object: StableId, weights: &[f32]) -> Arc<MeshData> {
+        let (id, version) = bayleaf_assets::morph::morphed_id(mesh, object_key(object), weights);
+        Arc::new(bayleaf_assets::morph::morphed(mesh, weights, id, version))
+    }
+    /// Each morph's weight of `object`'s model now, when something animates it (as for
+    /// [`AssetSource::pose`]). `None` leaves them to the object's Model Animation at the frame's
+    /// time, else the file's.
+    fn morph_weights(&mut self, _object: StableId) -> Option<Arc<Vec<f32>>> {
+        None
+    }
     /// A lighting asset (`.blight`) the scene's settings name.
     fn lighting(&mut self, _path: &str) -> Option<Arc<Lighting>> {
         None
     }
+    /// The lighting the game gave the scene while it plays, in place of its settings' asset.
+    fn lighting_now(&mut self) -> Option<Arc<Lighting>> {
+        None
+    }
     /// A post-processing asset (`.bpost`) the scene's settings or a camera name.
     fn post(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
+        None
+    }
+    /// The light baked for a Baked Light Area (`.bbake`).
+    fn baked_light(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
         None
     }
     /// A tile set (`.btileset`) a Tile Map names.
@@ -52,6 +81,12 @@ pub trait AssetSource {
     fn sprite_frame(&mut self, _object: StableId) -> Option<u32> {
         None
     }
+    /// What a module draws for `object`, which has a Terrain, a Scatter, a Spread Along Spline or
+    /// a Bend Along Spline: the terrain's chunks, the things scattered over it, the copies spread
+    /// along a spline and the model bent along one,
+    /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
+    /// terrain or splines module (the engine's features of those names), nothing.
+    fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
 }
 
 /// Reads materials, images and models from files, relative to `base`, through caches that
@@ -71,7 +106,11 @@ impl FileAssets<'_> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                let message = format!("{path}: {error}");
+                // A basic shape's file the project lacks still draws: the engine's own copy.
+                let message = match Shape::of_model(path) {
+                    Some(shape) => format!("{path}: {error}; the engine's own {} is drawn in its place", shape.label().to_lowercase()),
+                    None => format!("{path}: {error}"),
+                };
                 if !self.warnings.contains(&message) {
                     self.warnings.push(message);
                 }
@@ -85,20 +124,42 @@ impl AssetSource for FileAssets<'_> {
     fn material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
         self.load(path, |s, full| s.materials.get(full))
     }
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<CompiledMaterial>> {
+        let material = self.material(path)?;
+        match material.in_2d() {
+            Ok(()) => Some(material),
+            Err(why) => {
+                let message = format!("{path}: {why}; the sprite is drawn without it");
+                if !self.warnings.contains(&message) {
+                    self.warnings.push(message);
+                }
+                None
+            }
+        }
+    }
     fn image(&mut self, path: &str) -> Option<Arc<Image>> {
         self.load(path, |s, full| s.cache.image(full))
     }
     fn model(&mut self, path: &str) -> Option<Arc<MeshData>> {
         self.load(path, |s, full| s.cache.model(full))
     }
+    fn model_node(&mut self, path: &str, node: &str) -> Option<Arc<MeshData>> {
+        self.load(path, |s, full| s.cache.model_node(full, node))
+    }
     fn shaded(&mut self, mesh: &Arc<MeshData>, normals: Normals) -> Arc<MeshData> {
         self.cache.shaded(mesh, normals)
+    }
+    fn morphed(&mut self, mesh: &Arc<MeshData>, object: StableId, weights: &[f32]) -> Arc<MeshData> {
+        self.cache.morphed(mesh, object_key(object), weights)
     }
     fn lighting(&mut self, path: &str) -> Option<Arc<Lighting>> {
         self.load(path, |s, full| s.materials.lighting(full))
     }
     fn post(&mut self, path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         self.load(path, |s, full| s.materials.post(full))
+    }
+    fn baked_light(&mut self, path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
+        self.load(path, |s, full| s.materials.baked_light(full))
     }
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.load(path, |s, full| s.materials.tile_set(full))
@@ -118,12 +179,19 @@ impl AssetSource for NoAssets {
     fn model(&mut self, _: &str) -> Option<Arc<MeshData>> {
         None
     }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<MeshData>> {
+        None
+    }
 }
 
-/// Lights beyond this count are ignored.
+/// Lights that light every point (and may cast shadows): sun-like lights first, then those nearest
+/// the camera. Point and spot lights past them light only what they reach, sorted into clusters
+/// ([`crate::clusters`]), up to [`crate::clusters::MAX_EXTRA_LIGHTS`] more.
 pub const MAX_LIGHTS: usize = 8;
 /// Most point and spot 2D lights a frame lights sprites with: those nearest the camera.
 pub const MAX_LIGHTS_2D: usize = 32;
+/// Most edges of Shadow Casters 2D a frame's 2D lights are stopped by: those nearest the camera.
+pub const MAX_SHADOW_EDGES_2D: usize = 128;
 
 /// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
 /// (then a camera with pixels per unit shows its `size` as if it had none).
@@ -292,10 +360,12 @@ pub struct Ray {
     pub direction: Vec3,
 }
 
-/// One drawn shape.
+/// One drawn thing: a model, a sprite, a particle or a basic shape.
 #[derive(Clone, Debug)]
 pub struct DrawItem {
     pub object: StableId,
+    /// The basic shape drawn when `mesh` is `None`: a sprite's quad, a particle's shape, or the
+    /// shape standing in for a model that cannot be read (see `Mesh::stand_in`).
     pub shape: Shape,
     pub model: Mat4,
     pub color: Vec4,
@@ -322,15 +392,53 @@ pub struct DrawItem {
     pub skin: Option<Arc<Skin>>,
     /// A sprite: drawn by the 2D path, in this order; `None` for 3D shapes.
     pub sprite: Option<SpriteOrder>,
+    /// What a model's own material adds; [`Look::PLAIN`] for everything else.
+    pub look: Look,
+    /// From how far from the eye it starts to fade, and where it is gone (dithered away, so it
+    /// stays opaque); `None` never fades.
+    pub fade: Option<[f32; 2]>,
 }
 
-/// Where a sprite draws among the others (see the Sprite component).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a model's own material adds to an item: light given off, ambient occlusion (its image in
+/// texture slot 3, the light given off's in slot 4), how alpha is used, sides, and which texture
+/// coordinates its images read; and how much the wind sways it (scattered grass and trees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Light given off (linear RGB, may pass 1).
+    pub emissive: Vec3,
+    /// How much of the occlusion image applies: 0 none, 1 all.
+    pub occlusion: f32,
+    /// How alpha is used; `None` blends when the colour or material is see-through.
+    pub alpha: Option<bayleaf_assets::AlphaMode>,
+    /// Both sides of its triangles show; else only the front.
+    pub double_sided: bool,
+    /// A bit for each texture slot that reads the second set of texture coordinates, and bit 5
+    /// when `uv_rect` and `uv_rotation` move the second set instead of the first.
+    pub second_uvs: u8,
+    /// Radians the texture coordinates turn (counter-clockwise) after `uv_rect`'s scale.
+    pub uv_rotation: f32,
+    /// How far the wind sways it: its points move about this share of their height above its
+    /// origin, back and forth with time (none at time 0); 0 keeps it still. Not for skinned models.
+    pub wind: f32,
+}
+
+impl Look {
+    /// Nothing added: both sides show, alpha as the colour says.
+    pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0, wind: 0.0 };
+}
+
+/// Where a sprite draws among the others (see the Sprite component), and how its image is cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpriteOrder {
     pub layer: i32,
     pub order: i32,
     /// Over the 3D scene instead of in it.
     pub overlay: bool,
+    /// A Tile Map's tile among the others of its layer and order: its tile layer, then its row
+    /// (see [`bayleaf_scene::tile_grid::draw_rank`]), lowest first; 0 and 0 for other sprites.
+    pub tile_order: [i32; 2],
+    /// Its image cut in nine; `None` stretches the whole image.
+    pub slices: Option<bayleaf_scene::components::Slices>,
 }
 
 /// Where a skinned model's vertices go: the matrix each of its bindings moves them by (see
@@ -342,16 +450,25 @@ pub struct Skin {
     pub max: Vec3,
 }
 
-/// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image.
-/// Without a tile set that loads, each cell shows the map's colour; a tile past the set's last
-/// shows nothing.
-fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
-    if map.cells.is_empty() {
+/// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image:
+/// its visible layers first to last, tinted by the map's and the layer's colour, an animated tile
+/// showing its frame at `time`. On a square grid a tile fills its cell; on the others it is as wide
+/// as the cell, as tall as the tile set's tiles are for that width, and stands on the bottom of the
+/// cell's box, rows farther up drawn first. Without a tile set that loads, each cell shows the
+/// colour; a tile past the set's last shows nothing.
+fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut dyn AssetSource, items: &mut Vec<DrawItem>) {
+    use bayleaf_scene::components::TileGrid;
+    if map.cell_count() == 0 {
         return;
     }
     let tiles = if map.tile_set.is_empty() { None } else { assets.tile_set(&map.tile_set) };
     let image = tiles.as_ref().and_then(|t| assets.image(&t.image));
+    let normal = tiles.as_ref().filter(|t| !t.normal.is_empty()).and_then(|t| assets.image(&t.normal));
     let [w, h] = map.cell_size;
+    let tall = match (map.grid, &tiles) {
+        (TileGrid::Square, _) | (_, None) => h,
+        (_, Some(t)) => w * t.tile_size[1] as f32 / t.tile_size[0].max(1) as f32,
+    };
     let base = DrawItem {
         object: id,
         shape: Shape::Quad,
@@ -362,27 +479,78 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, assets: &mut dyn AssetSo
         unlit: true,
         material: None,
         mesh: None,
-        textures: image.clone().map(|i| vec![Some(i)]).unwrap_or_default(),
+        textures: sprite_textures(image.clone(), normal),
         part: None,
         additive: false,
+        look: Look::PLAIN,
         uv_rect: WHOLE_IMAGE,
         skin: None,
-        sprite: Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false }),
+        sprite: None,
+        fade: None,
     };
-    for &[x, y, tile] in &map.cells {
-        let uv_rect = match (&tiles, &image) {
-            // The sprite shader reads no nearer a tile's edges than half a pixel, so a
-            // neighbouring tile never bleeds in.
-            (Some(tiles), Some(_)) => match tiles.uv_rect(tile as u32) {
-                Some(uv) => uv,
-                None => continue,
-            },
-            (Some(tiles), None) if tile as u32 >= tiles.count() => continue,
-            _ => WHOLE_IMAGE,
-        };
-        let centre = Vec3::new((x as f32 + 0.5) * w, (y as f32 + 0.5) * h, 0.0);
-        let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, h, 1.0));
-        items.push(DrawItem { model, uv_rect, ..base.clone() });
+    for (index, layer) in map.tile_layers.iter().enumerate().filter(|(_, l)| l.visible) {
+        let color = Vec4::from(map.color) * Vec4::from(layer.color);
+        for &[x, y, painted] in &layer.cells {
+            let tile = tiles.as_ref().map_or(painted as u32, |t| t.shown(painted as u32, time));
+            let uv_rect = match (&tiles, &image) {
+                // The sprite shader reads no nearer a tile's edges than half a pixel, so a
+                // neighbouring tile never bleeds in.
+                (Some(tiles), Some(_)) => match tiles.uv_rect(tile) {
+                    Some(uv) => uv,
+                    None => continue,
+                },
+                (Some(tiles), None) if tile >= tiles.count() => continue,
+                _ => WHOLE_IMAGE,
+            };
+            let [cx, cy] = map.cell_centre(x, y);
+            let centre = Vec3::new(cx, cy - h * 0.5 + tall * 0.5, 0.0);
+            let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, tall, 1.0));
+            let tile_order = [index as i32, bayleaf_scene::tile_grid::draw_rank(map.grid, x, y)];
+            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order, slices: None });
+            items.push(DrawItem { model, uv_rect, color, sprite, ..base.clone() });
+        }
+    }
+}
+
+/// The edges of a Shadow Caster 2D's outline on the plane (its Collider 2D's, else its Sprite's
+/// rectangle), counter-clockwise round it, measured from the frame's origin like `world`.
+fn shadow_edges(scene: &Scene, id: StableId, world: Mat4, edges: &mut Vec<[Vec2; 2]>) {
+    let outline: Vec<[f64; 2]> = match (scene.get::<Collider2d>(id), scene.get::<Sprite>(id)) {
+        (Some(collider), _) => collider.outline(),
+        (None, Some(sprite)) => {
+            let [w, h] = sprite.size.map(|s| f64::from(s) / 2.0);
+            vec![[-w, -h], [w, -h], [w, h], [-w, h]]
+        }
+        (None, None) => return,
+    };
+    let mut points: Vec<Vec2> = outline.iter().map(|[x, y]| world.transform_point3(Vec3::new(*x as f32, *y as f32, 0.0)).truncate()).collect();
+    // A mirrored object turns its outline the other way round.
+    if world.x_axis.truncate().truncate().perp_dot(world.y_axis.truncate().truncate()) < 0.0 {
+        points.reverse();
+    }
+    edges.extend((0..points.len()).map(|i| [points[i], points[(i + 1) % points.len()]]).filter(|[a, b]| a.distance_squared(*b) > 1e-12));
+}
+
+/// A sprite's material, and its images by slot: with a material, the material's images in slots
+/// 0 to 3 and the sprite's own image (the first of `own`) in slot 4, where the sprite material
+/// shader reads it, and no normal map; without, `own`.
+fn sprite_material(sprite: &Sprite, own: Vec<Option<Arc<Image>>>, assets: &mut dyn AssetSource) -> (Option<Arc<CompiledMaterial>>, Vec<Option<Arc<Image>>>) {
+    let Some(material) = (!sprite.material.is_empty()).then(|| assets.sprite_material(&sprite.material)).flatten() else {
+        return (None, own);
+    };
+    let mut slots: Vec<Option<Arc<Image>>> = material.textures.iter().map(|path| assets.image(path)).collect();
+    slots.resize(crate::material::MAX_TEXTURES, None);
+    slots.push(own.into_iter().next().flatten());
+    (Some(material), slots)
+}
+
+/// A sprite's images by slot: its image, then its normal map in slot 2, where the sprite shader
+/// reads it as plain numbers (an empty slot 2 is flat).
+fn sprite_textures(image: Option<Arc<Image>>, normal: Option<Arc<Image>>) -> Vec<Option<Arc<Image>>> {
+    match (image, normal) {
+        (image, Some(normal)) => vec![image, None, Some(normal)],
+        (Some(image), None) => vec![Some(image)],
+        (None, None) => Vec::new(),
     }
 }
 
@@ -406,11 +574,18 @@ impl DrawItem {
     }
 
     pub fn is_transparent(&self) -> bool {
-        self.unlit
-            || match &self.material {
-                Some(material) => material.transparent,
-                None => self.color.w < 1.0,
+        use bayleaf_assets::AlphaMode;
+        match self.look.alpha {
+            Some(AlphaMode::Opaque | AlphaMode::Mask(_)) => false,
+            Some(AlphaMode::Blend) => true,
+            None => {
+                self.unlit
+                    || match &self.material {
+                        Some(material) => material.transparent,
+                        None => self.color.w < 1.0,
+                    }
             }
+        }
     }
 }
 
@@ -422,7 +597,7 @@ pub enum LightKind {
     Spot,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightItem {
     pub kind: LightKind,
     /// World-space position (point and spot lights).
@@ -464,6 +639,8 @@ pub struct Light2dItem {
     /// Cosines of a spot's outer edge and of where its fade starts; -1 for a point light.
     pub cos_outer: f32,
     pub cos_inner: f32,
+    /// Whether the frame's 2D shadow edges stop its light.
+    pub shadows: bayleaf_scene::components::Shadows2d,
 }
 
 /// A sky: colours straight up, at the horizon and below it, in linear RGB.
@@ -472,6 +649,27 @@ pub struct Sky {
     pub zenith: Vec3,
     pub horizon: Vec3,
     pub ground: Vec3,
+}
+
+/// An image of the surroundings (a panorama) a lighting asset names: drawn as the sky, lighting
+/// shapes from all around and reflected by them, in place of the sky's colours.
+#[derive(Clone, Debug)]
+pub struct SkyImage {
+    pub image: Arc<Image>,
+    /// Radians it is turned around the up axis.
+    pub turn: f32,
+    /// How bright it is, drawn and as light.
+    pub strength: f32,
+    /// How strongly its light reaches shapes from all around (the lighting's ambient).
+    pub ambient: f32,
+}
+
+/// The light baked for a Baked Light Area, and where its box is.
+#[derive(Clone, Debug)]
+pub struct BakedLightItem {
+    /// From the frame's space to the box, 0 to 1 along each side.
+    pub to_box: Mat4,
+    pub baked: Arc<bayleaf_scene::baked::BakedLight>,
 }
 
 /// Ambient light and background for a scene without an environment.
@@ -485,12 +683,18 @@ const ENVIRONMENT_AMBIENT: f32 = 0.5;
 pub struct Frame {
     pub camera: CameraView,
     pub items: Vec<DrawItem>,
+    /// Sun-like lights first, then the nearest the camera: the first [`MAX_LIGHTS`] light every
+    /// point, the rest only the clusters they reach.
     pub lights: Vec<LightItem>,
     /// The light sprites in the world get from Global 2D lights (linear RGB); `None` when the scene
     /// has no Light 2D, and sprites show their own colours.
     pub ambient2d: Option<Vec3>,
     /// Point and spot 2D lights, nearest the camera first, at most [`MAX_LIGHTS_2D`].
     pub lights2d: Vec<Light2dItem>,
+    /// The edges of Shadow Casters 2D's outlines on the plane, measured from the frame's origin,
+    /// each going counter-clockwise round its shape (from, to): those nearest the camera, at most
+    /// [`MAX_SHADOW_EDGES_2D`], and none when no 2D light casts shadows.
+    pub shadow_edges2d: Vec<[Vec2; 2]>,
     /// Light from above (the sky) that every shape gets.
     pub ambient: Vec3,
     /// Light from below (the ground).
@@ -498,6 +702,16 @@ pub struct Frame {
     pub clear_color: Vec4,
     /// The sky drawn behind the scene, if the scene has one.
     pub sky: Option<Sky>,
+    /// An image of the surroundings that lights and is reflected, and is the sky when one is drawn.
+    pub sky_image: Option<SkyImage>,
+    /// Light baked ahead from all around, which lights what is inside its box in place of the
+    /// sky's even light.
+    pub baked_light: Option<BakedLightItem>,
+    /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
+    pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
+    /// Objects whose shapes never move, with their places in the world: the renderer draws them
+    /// merged (see [`crate::merge`]).
+    pub still: std::collections::HashMap<StableId, DMat4>,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -583,13 +797,43 @@ fn model_pose(scene: &Scene, id: StableId, skeleton: &bayleaf_assets::skeleton::
     }
 }
 
+/// Object `id`'s `model` with its morphs mixed: by what animates it (see [`model_pose`]), with the
+/// Mesh's own weights written over them by name. A model without morphs, or with every weight 0,
+/// is drawn as it is.
+fn with_morphs(scene: &Scene, id: StableId, mesh: &Mesh, model: Arc<MeshData>, time: f32, assets: &mut dyn AssetSource) -> Arc<MeshData> {
+    if model.morphs.is_empty() {
+        return model;
+    }
+    let animated = match assets.morph_weights(id) {
+        Some(weights) => Some(weights.as_ref().clone()),
+        None => model.skeleton.as_ref().and_then(|skeleton| {
+            let animation = scene.get::<bayleaf_scene::components::ModelAnimation>(id).filter(|a| a.playing)?;
+            let index = skeleton.animation(&animation.animation)?;
+            Some(skeleton.sampled(index, skeleton.clip_time(Some(index), time * animation.speed, animation.looping)).weights)
+        }),
+    };
+    let weights = bayleaf_assets::morph::weights(&model, animated.as_deref(), &mesh.morphs);
+    if weights.iter().all(|w| *w == 0.0) {
+        return model;
+    }
+    assets.morphed(&model, id, &weights)
+}
+
+/// A number that tells objects apart, for the meshes made for each.
+fn object_key(object: StableId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    object.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The skeleton of object `id`'s model, when it has one.
 fn skeleton_of(scene: &Scene, id: StableId, assets: &mut dyn AssetSource) -> Option<Arc<bayleaf_assets::skeleton::Skeleton>> {
     let mesh = scene.get::<Mesh>(id)?;
     if mesh.model.is_empty() {
         return None;
     }
-    assets.model(&mesh.model)?.skeleton.clone()
+    assets.model_node(&mesh.model, &mesh.node)?.skeleton.clone()
 }
 
 /// The matrix of the joint named `joint` of object `id`'s model in the object's own space (with the
@@ -779,9 +1023,66 @@ impl Default for ShadowSettings {
 /// Light used when the scene has none, so a new scene is not black.
 const FALLBACK_LIGHT: LightItem = LightItem::directional(Vec3::new(-0.4, -1.0, -0.6), Vec3::new(2.8, 2.8, 2.8), false);
 
+/// The light baked for the Baked Light Area on `id`, placed by `world`, when it has a file that reads.
+fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn AssetSource) -> Option<BakedLightItem> {
+    let area = scene.get::<BakedLightArea>(id).filter(|a| !a.baked.is_empty())?;
+    let baked = assets.baked_light(&area.baked)?;
+    let to_frame = crate::bake::box_to(world, area.size);
+    (to_frame.determinant().abs() > f32::EPSILON).then(|| BakedLightItem { to_box: to_frame.inverse(), baked })
+}
+
+/// `model`, or the simpler level of it (see [`bayleaf_assets::detail`]) its share of the screen's
+/// height calls for, placed by `world` (relative to `camera`).
+pub fn at_detail(model: Arc<MeshData>, world: Mat4, camera: &CameraView) -> Arc<MeshData> {
+    if model.levels.is_empty() {
+        return model;
+    }
+    let (lo, hi) = (Vec3::from(model.min), Vec3::from(model.max));
+    let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
+    let radius = (hi - lo).length() * 0.5 * scale;
+    let focal = camera.proj.y_axis.y.abs();
+    // Through a lens it shrinks with distance; seen straight on (orthographic) it does not.
+    let size =
+        if camera.proj.w_axis.w == 0.0 { radius * focal / world.transform_point3((lo + hi) * 0.5).distance(camera.position).max(1e-4) } else { radius * focal };
+    match bayleaf_assets::detail::level_for(size, model.detail_size, model.levels.len() + 1) {
+        0 => model,
+        level => model.levels[level - 1].clone(),
+    }
+}
+
 /// Collects the draw items and lights of `scene` as seen by `camera`, without the files it names.
 pub fn extract(scene: &Scene, camera: CameraView, options: FrameOptions) -> Frame {
     extract_with(scene, camera, options, &mut NoAssets)
+}
+
+/// Adds a mesh's item to `items`: a model's own materials tint the mesh colour and set metallic
+/// and roughness, unless a material graph is chosen; a model with several draws one item per part.
+pub fn push_parts(items: &mut Vec<DrawItem>, mut item: DrawItem, model: Option<&Arc<bayleaf_assets::MeshData>>) {
+    match model.filter(|_| item.material.is_none()) {
+        Some(model) if model.parts.len() > 1 => {
+            for part in &model.parts {
+                let mut piece = item.clone();
+                piece.part = Some((part.first, part.count));
+                if let Some(own) = &part.material {
+                    apply_model_material(&mut piece, own);
+                }
+                items.push(piece);
+            }
+        }
+        Some(model) => {
+            if let Some(own) = &model.material {
+                apply_model_material(&mut item, own);
+            }
+            items.push(item);
+        }
+        None => items.push(item),
+    }
+}
+
+/// Whether a mesh's shapes draw merged ([`Frame::still`]): a still one, unless it changes with
+/// distance (levels of detail) or is posed (morphs, a skeleton).
+fn merges(mesh: &Mesh, model: Option<&Arc<bayleaf_assets::MeshData>>) -> bool {
+    mesh.still && model.is_none_or(|m| m.levels.is_empty() && m.skeleton.is_none() && m.morphs.is_empty())
 }
 
 /// Like [`extract`], with `assets` giving the materials, images and models the scene names.
@@ -789,32 +1090,53 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut items = Vec::new();
     let mut lights = Vec::new();
     let (mut ambient2d, mut lights2d): (Option<Vec3>, Vec<Light2dItem>) = (None, Vec::new());
-    // The scene's lighting asset, else (in scenes not yet moved to one) its first Environment.
-    let lighting = Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path));
+    let mut edges2d: Vec<[Vec2; 2]> = Vec::new();
+    // The scene's lighting asset (or what the game made of it while it plays), else (in scenes not
+    // yet moved to one) its first Environment.
+    let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
-    for (id, world) in followed_worlds(scene, options.time, assets) {
-        let world = camera.relative(world);
+    let mut baked_light = None;
+    // Decals are laid once every shape is known, by where the shapes are in the world.
+    let mut decals = Vec::new();
+    let mut mesh_worlds = std::collections::HashMap::new();
+    let mut still = std::collections::HashMap::new();
+    for (id, scene_world) in followed_worlds(scene, options.time, assets) {
+        let world = camera.relative(scene_world);
+        if let Some(decal) = scene.get::<Decal>(id) {
+            decals.push(crate::decal::Placed { id, world: scene_world, decal });
+        }
+        // The first Baked Light Area with its light baked lights what is inside it.
+        if baked_light.is_none() {
+            baked_light = baked_light_of(scene, id, world, assets);
+        }
         if environment.is_none() {
             environment = scene.get::<Environment>(id).cloned();
         }
         has_sun |= scene.get::<DirectionalLight>(id).is_some();
         if let Some(mesh) = scene.get::<Mesh>(id) {
+            mesh_worlds.insert(id, scene_world);
             let material = if mesh.material.is_empty() { None } else { assets.material(&mesh.material) };
-            let model = if mesh.model.is_empty() { None } else { assets.model(&mesh.model) };
-            // Smooth or flat: the model, or the shape as a mesh of its own, with its normals made again.
+            let model = if mesh.model.is_empty() { None } else { assets.model_node(&mesh.model, &mesh.node) };
+            if merges(mesh, model.as_ref()) {
+                still.insert(id, scene_world);
+            }
+            // Far away, a simpler level of the model.
+            let model = model.map(|model| at_detail(model, world, &camera));
+            // Smooth or flat: the model, or the shape standing in for it, with its normals made again.
             let model = match mesh.shading {
                 Shading::AsMade => model,
                 Shading::Smooth | Shading::Flat => {
                     let normals = if mesh.shading == Shading::Smooth { Normals::Smooth } else { Normals::Flat };
-                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.shape));
+                    let made = model.unwrap_or_else(|| crate::mesh::shape_mesh(mesh.stand_in()));
                     Some(assets.shaded(&made, normals))
                 }
             };
+            let model = model.map(|model| with_morphs(scene, id, mesh, model, options.time, assets));
             let skin = model.as_ref().and_then(|model| skin_of(scene, id, model, options.time, assets));
-            let mut item = DrawItem {
+            let item = DrawItem {
                 object: id,
-                shape: mesh.shape,
+                shape: mesh.stand_in(),
                 model: world,
                 color: Vec4::from(mesh.color),
                 metallic: mesh.metallic,
@@ -825,46 +1147,40 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 mesh: model.clone(),
                 part: None,
                 additive: false,
+                look: Look::PLAIN,
                 uv_rect: WHOLE_IMAGE,
                 skin,
                 sprite: None,
+                fade: None,
             };
-            // A model's own materials tint the mesh colour and set metallic and roughness, unless a
-            // material graph is chosen; a model with several draws one item per part.
-            match model.as_ref().filter(|_| item.material.is_none()) {
-                Some(model) if model.parts.len() > 1 => {
-                    for part in &model.parts {
-                        let mut piece = item.clone();
-                        piece.part = Some((part.first, part.count));
-                        if let Some(own) = &part.material {
-                            apply_model_material(&mut piece, own);
-                        }
-                        items.push(piece);
-                    }
-                }
-                Some(model) => {
-                    if let Some(own) = &model.material {
-                        apply_model_material(&mut item, own);
-                    }
-                    items.push(item);
-                }
-                None => items.push(item),
-            }
+            push_parts(&mut items, item, model.as_ref());
         }
         if let Some(sprite) = scene.get::<Sprite>(id) {
             let model = world * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.0));
             // A Sprite Animation shows a frame of its sheet in place of the sprite's image.
             let frame = scene.get::<SpriteAnimation>(id).filter(|a| !a.sheet.is_empty()).and_then(|animation| {
                 let sheet = assets.tile_set(&animation.sheet)?;
-                let tile = assets.sprite_frame(id).or_else(|| animation.frame_at(options.time))?;
+                let clips = animation.clips_with(&sheet.clips);
+                let tile = assets.sprite_frame(id).or_else(|| animation.frame_in(clips, options.time))?;
                 let image = assets.image(&sheet.image)?;
                 let uv = sheet.uv_rect(tile)?;
-                Some((image, uv))
+                // The sheet's own normal map, else the sprite's.
+                let normal = if sheet.normal.is_empty() { None } else { assets.image(&sheet.normal) };
+                Some((image, normal, uv, sheet.pivot))
             });
-            let (textures, uv_rect) = match frame {
-                Some((image, uv)) => (vec![Some(image)], uv),
-                None => (if sprite.image.is_empty() { Vec::new() } else { vec![assets.image(&sprite.image)] }, WHOLE_IMAGE),
+            let own_normal = |assets: &mut dyn AssetSource| if sprite.normal.is_empty() { None } else { assets.image(&sprite.normal) };
+            let (textures, uv_rect, pivot) = match frame {
+                Some((image, normal, uv, pivot)) => (sprite_textures(Some(image), normal.or_else(|| own_normal(assets))), uv, pivot),
+                None => {
+                    let image = if sprite.image.is_empty() { None } else { assets.image(&sprite.image) };
+                    let uv = image.as_ref().map_or(WHOLE_IMAGE, |i| sprite.region.uv_rect(i.width, i.height));
+                    (sprite_textures(image, own_normal(assets)), uv, [0.5, 0.5])
+                }
             };
+            let (material, textures) = sprite_material(sprite, textures, assets);
+            // A sheet's pivot stands on the object: the quad moves so that point of it is there.
+            let shift = Vec3::new(0.5 - pivot[0], 0.5 - pivot[1], 0.0);
+            let model = model * Mat4::from_translation(shift);
             items.push(DrawItem {
                 object: id,
                 shape: Shape::Quad,
@@ -873,18 +1189,33 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 metallic: 0.0,
                 roughness: 1.0,
                 unlit: true,
-                material: None,
+                material,
                 mesh: None,
                 textures,
                 part: None,
                 additive: false,
+                look: Look::PLAIN,
                 uv_rect,
                 skin: None,
-                sprite: Some(SpriteOrder { layer: sprite.layer, order: sprite.order, overlay: sprite.overlay }),
+                sprite: Some(SpriteOrder {
+                    layer: sprite.layer,
+                    order: sprite.order,
+                    overlay: sprite.overlay,
+                    tile_order: [0, 0],
+                    slices: sprite.slices.cut().then_some(sprite.slices),
+                }),
+                fade: None,
             });
         }
         if let Some(map) = scene.get::<TileMap>(id) {
-            tile_items(id, map, world, assets, &mut items);
+            tile_items(id, map, world, options.time, assets, &mut items);
+        }
+        if scene.get::<bayleaf_scene::terrain::Terrain>(id).is_some()
+            || scene.get::<bayleaf_scene::terrain::Scatter>(id).is_some()
+            || scene.get::<bayleaf_scene::spline::SpreadAlongSpline>(id).is_some()
+            || scene.get::<bayleaf_scene::spline::BendAlongSpline>(id).is_some()
+        {
+            assets.module_items(scene, id, world, &camera, &mut items);
         }
         let direction = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Y);
         let position = world.w_axis.truncate();
@@ -927,8 +1258,12 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     falloff: light.falloff,
                     cos_outer,
                     cos_inner,
+                    shadows: light.shadows,
                 });
             }
+        }
+        if scene.get::<ShadowCaster2d>(id).is_some() {
+            shadow_edges(scene, id, world, &mut edges2d);
         }
         if let Some(light) = scene.get::<SpotLight>(id) {
             let radiance = Vec3::from(light.color) * light.intensity;
@@ -937,6 +1272,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
             lights.push(LightItem { kind: LightKind::Spot, position, direction, radiance, range: light.range, cos_outer, cos_inner, shadows: light.shadows });
         }
     }
+    let laid = crate::decal::items(&decals, &items, &mesh_worlds, &camera, assets);
+    items.extend(laid);
     // The lighting asset's sun lights a scene that has no Directional Light of its own.
     if let Some(sun) = lighting.as_ref().map(|l| &l.sun).filter(|sun| sun.enabled && !has_sun) {
         let turn = bayleaf_scene::components::Transform { rotation: sun.rotation, ..Default::default() }.matrix().as_mat4();
@@ -948,11 +1285,18 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         let rank = |l: &LightItem| if l.kind == LightKind::Directional { 0.0 } else { 1.0 + l.position.distance_squared(camera.position) };
         rank(a).total_cmp(&rank(b))
     });
-    lights.truncate(MAX_LIGHTS);
+    lights.truncate(MAX_LIGHTS + crate::clusters::MAX_EXTRA_LIGHTS);
     // The 2D lights nearest the camera on the plane.
     let on_plane = |l: &Light2dItem| (l.position.truncate() - camera.position.truncate()).length_squared();
     lights2d.sort_by(|a, b| on_plane(a).total_cmp(&on_plane(b)));
     lights2d.truncate(MAX_LIGHTS_2D);
+    if lights2d.iter().all(|l| l.shadows == Shadows2d::None) {
+        edges2d.clear();
+    }
+    let eye = camera.position.truncate();
+    let middle = |e: &[Vec2; 2]| ((e[0] + e[1]) * 0.5 - eye).length_squared();
+    edges2d.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    edges2d.truncate(MAX_SHADOW_EDGES_2D);
     // A scene without lights gets a soft default light, so a new scene is not black.
     if lights.is_empty() {
         lights.push(FALLBACK_LIGHT);
@@ -962,6 +1306,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         Some(env) => environment_light(env),
         None => (DEFAULT_AMBIENT, DEFAULT_AMBIENT * 0.35, DEFAULT_CLEAR, None),
     };
+    let sky_image = lighting.as_ref().filter(|l| !l.sky_image.is_empty()).and_then(|l| {
+        let image = assets.image(&l.sky_image)?;
+        Some(SkyImage { image, turn: l.sky_turn.to_radians(), strength: l.sky_strength, ambient: l.ambient })
+    });
     let post = frame_post(scene, &options, assets, camera.origin + camera.position.as_dvec3());
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
@@ -974,10 +1322,15 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         lights,
         ambient2d,
         lights2d,
+        shadow_edges2d: edges2d,
         ambient,
         ambient_ground,
         clear_color,
         sky,
+        sky_image,
+        baked_light,
+        particle_systems: Vec::new(),
+        still,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -993,7 +1346,22 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
     item.color *= Vec4::from(own.base_color);
     item.metallic = own.metallic;
     item.roughness = own.roughness;
-    item.textures = vec![own.image.clone(), own.metal_roughness.clone(), own.normal.clone()];
+    item.unlit = own.unlit;
+    item.textures = vec![own.image.clone(), own.metal_roughness.clone(), own.normal.clone(), own.occlusion.clone(), own.emissive_image.clone()];
+    let mut second_uvs = own.second_uvs & 0b1_1111;
+    if let Some(t) = own.uv_transform {
+        item.uv_rect = [t.offset[0], t.offset[1], t.scale[0], t.scale[1]];
+        second_uvs |= t.set.min(1) << 5;
+    }
+    item.look = Look {
+        emissive: Vec3::from(own.emissive),
+        occlusion: if own.occlusion.is_some() { own.occlusion_strength } else { 0.0 },
+        alpha: Some(own.alpha),
+        double_sided: own.double_sided,
+        second_uvs,
+        uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
+        wind: 0.0,
+    };
 }
 
 /// Ambient light from above and below, the background colour and the sky of an environment.
@@ -1023,9 +1391,11 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         textures,
         part: None,
         additive: false,
+        look: Look::PLAIN,
         uv_rect: WHOLE_IMAGE,
         skin: None,
         sprite: None,
+        fade: None,
     };
     Frame {
         camera: CameraView::look_at(Vec3::new(0.0, 0.3, 1.9), Vec3::ZERO, 36.0, aspect),
@@ -1033,10 +1403,15 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         lights: vec![sun],
         ambient2d: None,
         lights2d: Vec::new(),
+        shadow_edges2d: Vec::new(),
         ambient,
         ambient_ground,
         clear_color,
         sky,
+        sky_image: None,
+        baked_light: None,
+        particle_systems: Vec::new(),
+        still: std::collections::HashMap::new(),
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,
@@ -1182,10 +1557,4 @@ fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
         }
     }
     Some(t_min)
-}
-
-/// Inverse transpose of the upper 3×3 of `model`, for transforming normals.
-pub(crate) fn normal_matrix(model: Mat4) -> Mat3 {
-    let m = Mat3::from_mat4(model);
-    if m.determinant().abs() < 1e-12 { m } else { m.inverse().transpose() }
 }

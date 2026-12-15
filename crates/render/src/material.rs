@@ -191,7 +191,7 @@ pub const CATALOG: Catalog = Catalog {
             "objectColor",
             "Object Color",
             "Inputs",
-            "The colour set on the object's Mesh component.",
+            "The colour set on the object's Mesh component; on a sprite, its colour times its image.",
             &[],
             &[pin("color", "Color", Color), pin("alpha", "Alpha", Float)],
         ),
@@ -368,6 +368,23 @@ pub struct CompiledMaterial {
     pub animated: bool,
     /// An outline around the shape: its colour (linear RGB) and width in world units.
     pub outline: Option<([f32; 3], f32)>,
+    /// Reads the 3D lights (Main Light, Other Lights), which sprites do not take.
+    pub lights: bool,
+}
+
+/// What material graphs are compiled against, in every shader that draws with them: the
+/// `Surface` and `SurfaceIn` structs and the pattern helpers the nodes call. A shader puts it at
+/// its `// @material` mark, and the compiled `surface` at its `// @surface` mark.
+pub const SURFACE_WGSL: &str = include_str!("shaders/material.wgsl");
+
+impl CompiledMaterial {
+    /// Whether the 2D path can draw this material on sprites, and why not.
+    pub fn in_2d(&self) -> Result<(), String> {
+        if self.lights {
+            return Err("its Main Light or Other Lights node reads the 3D lights, which sprites do not take (they take the light of Lights 2D)".to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -425,8 +442,9 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         let (color, alpha) = (fields[0].clone(), fields[1].clone());
         fields = vec!["vec3<f32>(0.0)".to_owned(), "0.0".to_owned(), "1.0".to_owned(), color, alpha];
     }
-    // Material graphs keep the surface's own normal.
+    // Material graphs keep the surface's own normal, and all the light from around.
     fields.push("s.normal".to_owned());
+    fields.push("1.0".to_owned());
     let opacity = if custom { "alpha" } else { "opacity" };
     let transparent = graph.link_into(output.id, opacity).is_some() || graph.value(output.id, opacity).and_then(bayleaf_graph::as_f32).is_some_and(|v| v < 1.0);
     let width = graph.value(output.id, "outlineWidth").and_then(bayleaf_graph::as_f32).filter(|w| w.is_finite() && *w > 0.0);
@@ -443,7 +461,8 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.hash(&mut hasher);
     transparent.hash(&mut hasher);
-    Ok(CompiledMaterial { surface, key: hasher.finish() | 1, transparent, animated: compiler.animated, textures: compiler.textures, outline })
+    let lights = compiler.uses_lights;
+    Ok(CompiledMaterial { surface, key: hasher.finish() | 1, transparent, animated: compiler.animated, textures: compiler.textures, outline, lights })
 }
 
 /// Widest outline, in world units.
@@ -462,7 +481,7 @@ fn convert((code, ty): Code, want: Ty) -> Result<String, String> {
 }
 
 /// A WGSL float literal.
-fn lit(value: f32) -> String {
+pub(crate) fn lit(value: f32) -> String {
     let text = format!("{value:?}");
     let text = if text.contains(['.', 'e']) { text } else { format!("{text}.0") };
     // The `f` suffix makes the literal an f32, so built-ins like `mix` never see only abstract floats.
@@ -773,7 +792,12 @@ pub struct MaterialLibrary {
     posts: HashMap<PathBuf, PostEntry>,
     /// Tile sets, read once and again when the file changes.
     tile_sets: HashMap<PathBuf, TileSetEntry>,
+    /// Baked light files, read once and again when the file changes.
+    baked: HashMap<PathBuf, BakedEntry>,
 }
+
+/// A baked light file as last read: when it changed, and what it held or why it did not read.
+type BakedEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::baked::BakedLight>, String>);
 
 /// A tile set file as last read: when it changed, and what it held or why it did not read.
 type TileSetEntry = (Option<SystemTime>, Result<Arc<bayleaf_scene::tiles::TileSet>, String>);
@@ -806,6 +830,21 @@ impl MaterialLibrary {
         }
         let result = bayleaf_scene::lighting::Lighting::load(&key).map(Arc::new).map_err(|e| e.to_string());
         self.lightings.insert(key, (modified, result.clone()));
+        result
+    }
+
+    /// A baked light file (`.bbake`), read again when it changes on disk.
+    pub fn baked_light(&mut self, path: &Path) -> Result<Arc<bayleaf_scene::baked::BakedLight>, String> {
+        let key = normalize(path);
+        let modified = bayleaf_core::files::modified(&key);
+        if let Some((seen, result)) = self.baked.get(&key)
+            && *seen == modified
+            && modified.is_some()
+        {
+            return result.clone();
+        }
+        let result = bayleaf_scene::baked::BakedLight::load(&key).map(Arc::new).map_err(|e| e.to_string());
+        self.baked.insert(key, (modified, result.clone()));
         result
     }
 

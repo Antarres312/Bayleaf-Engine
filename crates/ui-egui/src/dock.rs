@@ -26,23 +26,30 @@ pub enum Panel {
     Profiler,
     /// A game interface layout edited visually, a tab beside the scene view.
     Interface,
+    /// The project's languages and a game text table's keys by language, a tab beside the scene view
+    /// that opens with a table or from the Window menu.
+    GameText,
     /// The open keyframe animation's tracks under a time ruler, below the scene view.
     Keyframes,
+    /// How to work the editor (Help > Editor Guide, F1), below the scene view.
+    Guide,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 11] = [
+    pub const ALL: [Panel; 13] = [
         Panel::Hierarchy,
         Panel::Scene,
         Panel::Game,
         Panel::Graph(0),
         Panel::Interface,
+        Panel::GameText,
         Panel::Inspector,
         Panel::Project,
         Panel::Console,
         Panel::ProjectSettings,
         Panel::Profiler,
         Panel::Keyframes,
+        Panel::Guide,
     ];
 
     pub fn title(self) -> &'static str {
@@ -57,7 +64,9 @@ impl Panel {
             Panel::Game => tl("Game"),
             Panel::Profiler => tl("Profiler"),
             Panel::Interface => tl("Interface"),
+            Panel::GameText => tl("Game Text"),
             Panel::Keyframes => tl("Keyframes"),
+            Panel::Guide => tl("Editor Guide"),
         }
     }
 
@@ -90,21 +99,25 @@ impl Layout {
     }
 
     pub fn build(self) -> DockState<Panel> {
+        // Game Text is not among them: it opens with a text table, or from the Window menu.
         let mut state = DockState::new(vec![Panel::Scene, Panel::Game, Panel::Graph(0), Panel::Interface, Panel::ProjectSettings]);
         let surface = state.main_surface_mut();
         match self {
             Layout::Standard => {
-                let [top, _] = surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes]);
+                let [top, _] =
+                    surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes, Panel::Guide]);
                 let [scene, _] = surface.split_right(top, 0.76, vec![Panel::Inspector]);
                 surface.split_left(scene, 0.24, vec![Panel::Hierarchy]);
             }
             Layout::WideScene => {
-                let [top, _] = surface.split_below(NodeIndex::root(), 0.8, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes]);
+                let [top, _] =
+                    surface.split_below(NodeIndex::root(), 0.8, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes, Panel::Guide]);
                 let [_, side] = surface.split_right(top, 0.74, vec![Panel::Hierarchy]);
                 surface.split_below(side, 0.42, vec![Panel::Inspector]);
             }
             Layout::Mirrored => {
-                let [top, _] = surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes]);
+                let [top, _] =
+                    surface.split_below(NodeIndex::root(), 0.76, vec![Panel::Project, Panel::Console, Panel::Profiler, Panel::Keyframes, Panel::Guide]);
                 let [scene, _] = surface.split_left(top, 0.26, vec![Panel::Inspector]);
                 surface.split_right(scene, 0.76, vec![Panel::Hierarchy]);
             }
@@ -118,19 +131,22 @@ impl Layout {
 struct SavedLayout {
     version: u32,
     dock: DockState<Panel>,
+    /// The Game view's Frame Readout; missing in layouts saved before it.
+    #[serde(default)]
+    readout: crate::frame_readout::Remembered,
 }
 
 /// Version 2 added the Project and Console panels, version 3 the Graph panel; older saved layouts
 /// fall back to the default.
 const LAYOUT_VERSION: u32 = 3;
 
-pub(crate) fn to_text(dock: &DockState<Panel>) -> Option<String> {
-    ron::to_string(&SavedLayout { version: LAYOUT_VERSION, dock: dock.clone() }).ok()
+pub(crate) fn to_text(dock: &DockState<Panel>, readout: crate::frame_readout::Remembered) -> Option<String> {
+    ron::to_string(&SavedLayout { version: LAYOUT_VERSION, dock: dock.clone(), readout }).ok()
 }
 
 /// Restores a saved layout. Unknown versions and broken data give `None`; the panel set is
 /// completed so a hidden scene view can never get lost.
-pub(crate) fn from_text(text: &str) -> Option<DockState<Panel>> {
+pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, crate::frame_readout::Remembered)> {
     let saved: SavedLayout = ron::from_str(text).ok()?;
     if saved.version != LAYOUT_VERSION {
         return None;
@@ -141,7 +157,7 @@ pub(crate) fn from_text(text: &str) -> Option<DockState<Panel>> {
     if dock.find_tab(&Panel::Scene).is_none() {
         dock.push_to_first_leaf(Panel::Scene);
     }
-    Some(dock)
+    Some((dock, saved.readout))
 }
 
 pub(crate) fn is_open(dock: &DockState<Panel>, panel: Panel) -> bool {
@@ -160,13 +176,13 @@ pub(crate) fn set_open(dock: &mut DockState<Panel>, panel: Panel, open: bool) {
                 let node = scene.node_path().node;
                 match panel {
                     // The graph editor shares the scene view's area, as another tab.
-                    Panel::Graph(_) | Panel::ProjectSettings | Panel::Game | Panel::Interface => {
+                    Panel::Graph(_) | Panel::ProjectSettings | Panel::Game | Panel::Interface | Panel::GameText => {
                         surface[node].append_tab(panel);
                     }
                     Panel::Hierarchy => {
                         surface.split_left(node, 0.24, vec![panel]);
                     }
-                    Panel::Console | Panel::Project | Panel::Profiler | Panel::Keyframes => {
+                    Panel::Console | Panel::Project | Panel::Profiler | Panel::Keyframes | Panel::Guide => {
                         surface.split_below(node, 0.76, vec![panel]);
                     }
                     _ => {
@@ -230,7 +246,9 @@ impl TabViewer for Panels<'_> {
             Panel::Game => game_view::show(self.editor, ui, self.gpu),
             Panel::Profiler => profiler_view::show(self.editor, ui),
             Panel::Interface => crate::interface_view::show(self.editor, ui),
+            Panel::GameText => crate::game_text_view::show(self.editor, ui),
             Panel::Keyframes => crate::timeline_view::show(self.editor, ui),
+            Panel::Guide => crate::guide::show(ui),
         }
     }
 
@@ -335,13 +353,24 @@ mod tests {
     use super::{Layout, Panel, from_text, is_open, set_open, to_text};
 
     #[test]
-    fn every_layout_contains_every_panel_once() {
+    fn every_layout_contains_every_panel_once_but_game_text_opens_when_asked() {
         for layout in Layout::ALL {
             let dock = layout.build();
             for panel in Panel::ALL {
-                assert_eq!(dock.iter_all_tabs().filter(|(_, p)| **p == panel).count(), 1, "{layout:?} / {panel:?}");
+                let wanted = usize::from(panel != Panel::GameText);
+                assert_eq!(dock.iter_all_tabs().filter(|(_, p)| **p == panel).count(), wanted, "{layout:?} / {panel:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_saved_layout_keeps_game_text_and_showing_it_puts_it_beside_the_scene() {
+        let mut dock = Layout::Standard.build();
+        set_open(&mut dock, Panel::GameText, true);
+        let scene = dock.find_tab(&Panel::Scene).map(|path| path.node_path());
+        assert_eq!(dock.find_tab(&Panel::GameText).map(|path| path.node_path()), scene, "a tab beside the scene view");
+        let (restored, _) = from_text(&to_text(&dock, Default::default()).unwrap()).unwrap();
+        assert!(is_open(&restored, Panel::GameText), "a layout saved with it open keeps it");
     }
 
     #[test]
@@ -358,8 +387,10 @@ mod tests {
     #[test]
     fn saved_layouts_restore_and_broken_ones_are_ignored() {
         let dock = Layout::WideScene.build();
-        let restored = from_text(&to_text(&dock).unwrap()).unwrap();
+        let readout = crate::frame_readout::Remembered { shown: true, rows: crate::frame_readout::Rows { gpu: true, ..Default::default() } };
+        let (restored, remembered) = from_text(&to_text(&dock, readout).unwrap()).unwrap();
         assert_eq!(restored.iter_all_tabs().count(), dock.iter_all_tabs().count());
+        assert_eq!(remembered, readout, "the Frame Readout comes back with the layout");
         assert!(from_text("{not json").is_none());
         assert!(from_text("(version: 99, dock: ())").is_none());
     }

@@ -207,6 +207,21 @@ impl Data {
     }
 }
 
+/// A value of the scene's lighting, as the step began: `skyColor`, `horizonColor`, `groundColor`
+/// (colours), `ambient`, `fogDistance`, `sunIntensity` (numbers in the first part), `showSky`,
+/// `sun` (true/false as 1 or 0) or `sunRotation` (the sun's direction as an object's rotation, in
+/// degrees). `None` for another name.
+pub fn lighting(field: &str) -> Option<[f32; 3]> {
+    abi::lighting_get(field)
+}
+
+/// Sets a value of the scene's lighting after this step, the way [`lighting`] reads it, until play
+/// stops (the lighting file does not change). A value out of its range is refused with a line in the
+/// console. False for another name, or when this call asked too often.
+pub fn set_lighting(field: &str, value: [f32; 3]) -> bool {
+    abi::lighting_set(field, value)
+}
+
 /// Sets a number property of this script on this object, for the rest of play. A whole-number
 /// property takes it rounded, a true/false one non-zero as true. False when there is no such
 /// property of a number type.
@@ -287,10 +302,40 @@ pub enum Button {
     Middle = 2,
 }
 
+/// The gravity physics uses, in world units per second squared (the project's Physics setting);
+/// zeros when no physics world runs.
+pub fn gravity() -> [f32; 3] {
+    abi::gravity()
+}
+
+/// Mouse wheel notches turned this step over the game view, +up (away from the player): zoom a
+/// camera by it. 0 while the pointer is outside the view or over an interface that takes it.
+pub fn wheel() -> f32 {
+    abi::wheel()
+}
+
 /// True while the pointer is over an interface element that takes it: its clicks are then the
 /// interface's, and `mouse_down` reads nothing.
 pub fn pointer_over_interface() -> bool {
     abi::pointer_over_interface()
+}
+
+/// Asks to lock the pointer to the game (hidden and held, for looking around by the mouse) or to
+/// free it, after this step. The editor holds it only while the Game view has the focus; Esc always
+/// frees it, and the game has to ask again. False when this call already asked too much.
+pub fn set_pointer_lock(on: bool) -> bool {
+    abi::pointer_lock(on)
+}
+
+/// True while the pointer is locked to the game (as the step began).
+pub fn pointer_locked() -> bool {
+    abi::pointer_locked()
+}
+
+/// How far the mouse itself moved since the last step, in about pixels (+Y up): unclamped, and
+/// also while the pointer is locked. Zeros while the pointer is outside the view and not locked.
+pub fn pointer_motion() -> [f32; 2] {
+    abi::pointer_motion()
 }
 
 /// True while the mouse button is held.
@@ -313,6 +358,69 @@ pub fn load_scene(path: &str, additive: bool) -> bool {
 /// After this step, removes the objects of the scenes added from `path` while playing.
 pub fn unload_scene(path: &str) -> bool {
     abi::scene_unload(path)
+}
+
+/// The game text of `key` (from the project's text tables, `.btext`) in the language the game
+/// plays in; a key without text in it gives the default language's text, and an unknown key gives
+/// the key itself.
+pub fn game_text(key: &str) -> String {
+    abi::text_get(key)
+}
+
+/// [`game_text`] with its `{name}` placeholders filled in from `values`; a name not among them
+/// stays as written, and `{{` and `}}` are a brace.
+pub fn game_text_with(key: &str, values: &[(&str, &str)]) -> String {
+    fill_text(&game_text(key), values)
+}
+
+/// `template` with each `{name}` put in from `values`, as game text fills its placeholders.
+pub fn fill_text(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find(['{', '}']) {
+        out.push_str(&rest[..at]);
+        let here = &rest[at..];
+        let after = &rest[at + 1..];
+        if here.starts_with("{{") || here.starts_with("}}") {
+            out.push_str(&here[..1]);
+            rest = &after[1..];
+            continue;
+        }
+        let filled = here
+            .starts_with('{')
+            .then(|| after.find('}'))
+            .flatten()
+            .filter(|end| (1..=64).contains(end) && !after[..*end].contains(['{', '}']))
+            .and_then(|end| values.iter().find(|(name, _)| *name == &after[..end]).map(|(_, value)| (end, *value)));
+        match filled {
+            Some((end, value)) => {
+                out.push_str(value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&here[..1]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The language the game plays in now, as the project writes its code (`en`, `pl`, `pt-BR`).
+pub fn language() -> String {
+    abi::language_get()
+}
+
+/// The project's languages, in the order Project Settings lists them.
+pub fn languages() -> Vec<String> {
+    abi::languages()
+}
+
+/// Plays in `code` from now on, which the game keeps for the next plays; game text and interfaces
+/// follow at once. False when the project does not offer that language.
+pub fn set_language(code: &str) -> bool {
+    abi::language_set(code)
 }
 
 /// An object kept from step to step, from [`Object::keep`].
@@ -347,6 +455,16 @@ impl Object {
     /// The object this script is on.
     pub fn this() -> Option<Self> {
         Some(abi::self_handle()).filter(|h| *h != 0).map(Self)
+    }
+
+    /// The layer the object is on (0 to 31), as the step began.
+    pub fn layer(self) -> u32 {
+        abi::layer_of(self.0)
+    }
+
+    /// Puts the object on a layer (0 to 31) after the step; false when there were too many requests.
+    pub fn set_layer(self, layer: u32) -> bool {
+        abi::layer_set(self.0, layer)
     }
 
     /// The first object with this name, in hierarchy order.
@@ -404,6 +522,17 @@ impl Object {
         abi::animation_number(self.0, name, value)
     }
 
+    /// Holds the morph target `name` of the object's model at `weight` (0 as made, 1 all the way;
+    /// -100 to 100), over its animations and the file, after this step.
+    pub fn set_morph(self, name: &str, weight: f32) -> bool {
+        abi::morph_set(self.0, name, weight)
+    }
+
+    /// Gives the morph target `name` back to the model's animations and the file, after this step.
+    pub fn clear_morph(self, name: &str) -> bool {
+        abi::morph_clear(self.0, name)
+    }
+
     /// Sets a true/false parameter of the object's animation.
     pub fn set_animation_flag(self, name: &str, value: bool) -> bool {
         abi::animation_flag(self.0, name, value)
@@ -424,6 +553,44 @@ impl Object {
     pub fn joint(self, joint: &str) -> Option<Transform> {
         let v = abi::joint_transform(self.0, joint)?;
         Some(Transform { position: [v[0], v[1], v[2]], rotation: [v[3], v[4], v[5]], scale: [v[6], v[7], v[8]] })
+    }
+
+    /// The number value `name` of the object's behaviour tree, as the last step left it (whole
+    /// numbers too, and true or false as 1 or 0); 0 when it has no such value.
+    pub fn tree_number(self, name: &str) -> f64 {
+        abi::tree_number(self.0, name)
+    }
+
+    /// The vector value `name` of the object's behaviour tree; `None` when it has no such value.
+    pub fn tree_vector(self, name: &str) -> Option<[f32; 3]> {
+        abi::tree_vector(self.0, name)
+    }
+
+    /// The object value `name` of the object's behaviour tree; `None` when it holds none.
+    pub fn tree_object(self, name: &str) -> Option<Object> {
+        Some(abi::tree_object(self.0, name)).filter(|h| *h != 0).map(Object)
+    }
+
+    /// Sets the number value `name` of the object's behaviour tree, after this step (a whole number
+    /// rounds, and true or false is whether it is not 0).
+    pub fn set_tree_number(self, name: &str, value: f64) -> bool {
+        abi::tree_set_number(self.0, name, value)
+    }
+
+    /// Sets the vector value `name` of the object's behaviour tree, after this step.
+    pub fn set_tree_vector(self, name: &str, value: [f32; 3]) -> bool {
+        abi::tree_set_vector(self.0, name, value)
+    }
+
+    /// Sets the object value `name` of the object's behaviour tree (or clears it), after this step.
+    pub fn set_tree_object(self, name: &str, object: Option<Object>) -> bool {
+        abi::tree_set_object(self.0, name, object.map_or(0, |o| o.0))
+    }
+
+    /// Finishes the Run Function task the object's behaviour tree waits on (one whose Finishes is
+    /// When the Script Says), as succeeded or failed, after this step.
+    pub fn finish_tree_task(self, succeeded: bool) -> bool {
+        abi::tree_finish(self.0, succeeded)
     }
 
     /// Sets the text of the element named `element` in the object's Interface, after this step.
@@ -513,7 +680,7 @@ impl Object {
 
     /// Sets a field of one of its components after this step, the way `field` reads it. False when
     /// it has no such field, the component is read only in play (Rigid Body, Collider, Character and the 2D ones),
-    /// or this call asked too often.
+    /// or this call asked too often; the console says once why, except for the last.
     pub fn set_field(self, component: &str, field: &str, value: [f32; 3]) -> bool {
         abi::component_set(self.0, component, field, value)
     }
@@ -562,6 +729,47 @@ impl Object {
         abi::character_grounded(self.0)
     }
 
+    /// The velocity its character carries from step to step, as the step began: what jumps,
+    /// gravity and pushes gave it, without its walking. `None` when it is not a character.
+    pub fn character_velocity(self) -> Option<[f32; 3]> {
+        abi::character_velocity(self.0)
+    }
+
+    /// Sets the velocity its character carries, in any direction and in the air or not, after
+    /// this step: a short jump cuts the upward part, an air jump sets it, a dash sets the rest.
+    /// Gravity keeps adding to it. A 2D character keeps X and Y.
+    pub fn set_character_velocity(self, velocity: [f32; 3]) -> bool {
+        abi::character_set_velocity(self.0, velocity, false)
+    }
+
+    /// Adds to the velocity its character carries after this step, as a knock-back does; pushes
+    /// from several scripts in one step add up.
+    pub fn push_character(self, velocity: [f32; 3]) -> bool {
+        abi::character_set_velocity(self.0, velocity, true)
+    }
+
+    /// Sends its Navigation Agent to `point` (world space) along a path on the baked Navigation
+    /// Areas after this step; on the way it goes around other agents. False when this call already
+    /// asked too much.
+    pub fn move_to(self, point: [f32; 3]) -> bool {
+        abi::nav_move_to(self.0, point)
+    }
+
+    /// Stops its Navigation Agent where it is after this step.
+    pub fn stop_moving(self) -> bool {
+        abi::nav_stop(self.0)
+    }
+
+    /// Where its Navigation Agent is in going somewhere, as the step began.
+    pub fn navigation(self) -> Navigation {
+        match abi::nav_status(self.0) {
+            1 => Navigation::Moving,
+            2 => Navigation::Arrived,
+            3 => Navigation::NoPath,
+            _ => Navigation::Idle,
+        }
+    }
+
     /// Pushes its physics body by an impulse (world space, mass times change of velocity) after
     /// this step. False when this call already asked too much.
     pub fn push(self, impulse: [f32; 3]) -> bool {
@@ -576,6 +784,23 @@ impl Object {
     /// Its physics body's velocity as the step began, if it has a body.
     pub fn velocity(self) -> Option<[f32; 3]> {
         abi::velocity_of(self.0)
+    }
+
+    /// Where its Spline is `distance` world units along from its first point, as the step began
+    /// (round again on a closed spline, held at the ends of an open one), in world space; `None`
+    /// when it has no Spline or the Splines module is off.
+    pub fn spline_at(self, distance: f32) -> Option<SplinePlace> {
+        abi::spline_sample(self.0, distance).map(|v| SplinePlace {
+            point: [v[0], v[1], v[2]],
+            direction: [v[3], v[4], v[5]],
+            up: [v[6], v[7], v[8]],
+            length: v[9],
+        })
+    }
+
+    /// How long its Spline is, in world units, as the step began; `None` when it has none.
+    pub fn spline_length(self) -> Option<f32> {
+        self.spline_at(0.0).map(|place| place.length)
     }
 
     /// Sends a message and a number to its scripts ([`Script::message`]), after this step.
@@ -767,6 +992,18 @@ pub fn spawn(prefab: &str, position: [f32; 3]) -> bool {
     abi::spawn(prefab, position)
 }
 
+/// A place on a Spline ([`Object::spline_at`]), in world space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplinePlace {
+    pub point: [f32; 3],
+    /// The way the spline runs there, unit length.
+    pub direction: [f32; 3],
+    /// Square to the direction, as near to world +Y as that allows.
+    pub up: [f32; 3],
+    /// The whole spline's length, in world units.
+    pub length: f32,
+}
+
 /// What a ray or a moving ball hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
@@ -777,20 +1014,119 @@ pub struct Hit {
     pub point: [f32; 3],
 }
 
-/// The first object's shape or sprite a ray from `origin` along `direction` hits within `max`
-/// (this script's own object is left out), as the objects were when the step began.
+/// The first collider a ray from `origin` along `direction` hits within `max` (this script's own
+/// object is left out), as the objects were when the step began. Rays meet colliders only, as
+/// physics does: a Mesh Collider by its model's triangles, a Convex one by the convex shape around
+/// its model; triggers, and meshes and sprites without a collider, are left out.
 pub fn raycast(origin: [f32; 3], direction: [f32; 3], max: f32) -> Option<Hit> {
     let (handle, v) = abi::raycast(origin, direction, max);
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
 }
 
-/// The first object's shape or sprite a ball of `radius` touches when it moves from `origin` along
+/// The first collider a ball of `radius` touches when it moves from `origin` along
 /// `direction` up to `max` (this script's own object is left out), as the objects were when the
 /// step began: `distance` is how far the ball's centre went and `point` where it touched. 2D
-/// colliders meet it as a circle; a radius of 0 is a ray.
+/// colliders meet it as a circle, Mesh and Convex Colliders as the box around their model; a
+/// radius of 0 is a ray.
 pub fn sweep(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32) -> Option<Hit> {
     let (handle, v) = abi::sweep(origin, direction, radius, max);
     (handle != 0).then_some(Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
+}
+
+/// The layers a query looks on: bit `n` for layer `n` (0 to 31). The project names them in
+/// Project Settings > Layers; 0 is Default, 1 Player and 2 Triggers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layers(pub u32);
+
+impl Layers {
+    /// Every layer.
+    pub const ALL: Layers = Layers(u32::MAX);
+
+    /// The layers named, by the names the project gives them (letter case aside). A name the
+    /// project has not given stops the script with a reason.
+    pub fn named(names: &[&str]) -> Layers {
+        if names.is_empty() {
+            return Layers(0);
+        }
+        Layers(abi::layer_mask(&names.join(",")))
+    }
+
+    /// One layer, by number; none for a number past 31.
+    pub fn only(layer: u32) -> Layers {
+        Layers(1u32.checked_shl(layer).unwrap_or(0))
+    }
+}
+
+/// The number of the layer the project names `name` (letter case aside).
+pub fn layer_named(name: &str) -> Option<u32> {
+    abi::layer_named(name)
+}
+
+/// The name the project gives a layer; empty for one without a name.
+pub fn layer_name(layer: u32) -> String {
+    abi::layer_name(layer)
+}
+
+/// An area to look in with [`overlap`]: where it is turned, in degrees about X, Y and Z, as a
+/// transform's rotation is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Area {
+    Ball {
+        radius: f32,
+    },
+    /// Its whole size.
+    Box {
+        size: [f32; 3],
+        rotation: [f32; 3],
+    },
+    /// Upright before it is turned: its radius and whole height.
+    Capsule {
+        radius: f32,
+        height: f32,
+        rotation: [f32; 3],
+    },
+}
+
+/// The objects whose colliders an area around `centre` touches or holds, as the objects were when
+/// the step began: a character's capsule, a collider (not a trigger) or a Tile Map's solid tiles,
+/// not a mesh or sprite without one; this script's own object is left out. Only colliders on
+/// `layers` count. In hierarchy order. 2D colliders are met at any depth.
+pub fn overlap(centre: [f32; 3], area: Area, layers: Layers) -> Vec<Object> {
+    let (kind, size, rotation) = match area {
+        Area::Ball { radius } => (0, [radius, 0.0, 0.0], [0.0; 3]),
+        Area::Box { size, rotation } => (1, size, rotation),
+        Area::Capsule { radius, height, rotation } => (2, [radius, height, 0.0], rotation),
+    };
+    abi::overlap(kind, centre, size, rotation, layers.0).into_iter().map(Object).collect()
+}
+
+/// Every collider a ray from `origin` along `direction` meets within `max`, each once, nearest
+/// first, as [`overlap`] finds colliders. With a `radius` above 0 a ball of that size moves along
+/// the ray, as [`sweep`] moves it. Only colliders on `layers` count.
+pub fn raycast_all(origin: [f32; 3], direction: [f32; 3], radius: f32, max: f32, layers: Layers) -> Vec<Hit> {
+    abi::raycast_all(origin, direction, radius, max, layers.0)
+        .into_iter()
+        .map(|(handle, v)| Hit { object: Object(handle), distance: v[0], point: [v[1], v[2], v[3]] })
+        .collect()
+}
+
+/// Where a Navigation Agent is in going somewhere ([`Object::navigation`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    /// Not sent anywhere, stopped, or not an agent.
+    Idle,
+    /// On its way.
+    Moving,
+    /// It reached the point it was sent to.
+    Arrived,
+    /// There is no way to the point it was sent to.
+    NoPath,
+}
+
+/// The corners of a way on the baked Navigation Areas from `from` to `to`, around what is in the
+/// way and across open Navigation Links, the first where it starts; `None` when there is none.
+pub fn find_path(from: [f32; 3], to: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+    abi::nav_path(from, to)
 }
 
 /// A gamepad's sticks and triggers.
@@ -833,9 +1169,25 @@ pub fn action(name: &str) -> f32 {
     abi::action(name)
 }
 
-/// True while an input action reads more than half: held down, or a trigger in its step.
+/// True while an input action reads more than half: held down, or a trigger in its step. A
+/// trigger reads only in its first step; [`action_down`] says whether it is still held.
 pub fn action_held(name: &str) -> bool {
     abi::action(name) > 0.5
+}
+
+/// True while the action is held down, whatever its kind (a value action past half).
+pub fn action_down(name: &str) -> bool {
+    abi::action_state(name) & 1 != 0
+}
+
+/// True in the step the action went down, whatever its kind.
+pub fn action_pressed(name: &str) -> bool {
+    abi::action_state(name) & 2 != 0
+}
+
+/// True in the step the action came up, whatever its kind: a short jump ends here.
+pub fn action_released(name: &str) -> bool {
+    abi::action_state(name) & 4 != 0
 }
 
 /// Makes another map of the project's Input Map active (`Menu`, `Player`). False when it has no
@@ -1623,6 +1975,44 @@ mod tests {
         let text = super::describe(&[], "", &[], &events, false);
         assert_eq!(text, r#"{"properties": [], "events": [{"name": "Died", "params": ["by:object", "amount:number"]}]}"#, "events as visual scripts list them");
         assert_eq!(super::describe(&[], "", &[], &[], true), r#"{"properties": [], "alone": true}"#, "a script that runs alone says so");
+    }
+
+    /// The same cases as the engine's own filling (`bayleaf_scene::text::fill`), so a text reads
+    /// the same in a script as in an interface.
+    #[test]
+    fn game_text_placeholders_fill_as_the_engine_fills_them() {
+        let values = [("score", "12")];
+        assert_eq!(super::fill_text("Score: {score}!", &values), "Score: 12!");
+        assert_eq!(super::fill_text("{other} and {score}", &values), "{other} and 12", "an unknown name stays as written");
+        assert_eq!(super::fill_text("{{score}} {", &values), "{score} {", "doubled braces are braces");
+    }
+
+    /// A host that stops the script at its first call, as it does for a key or a language code
+    /// longer than any it holds.
+    struct Stopping(Vec<String>);
+
+    impl crate::native::Bridge for Stopping {
+        fn call(&mut self, name: &str, _: &[crate::native::Value]) -> Option<crate::native::Value> {
+            self.0.push(name.to_owned());
+            None
+        }
+        fn read(&mut self, _: u32, _: &mut [u8]) -> bool {
+            true
+        }
+        fn write(&mut self, _: u32, _: &[u8]) -> bool {
+            true
+        }
+    }
+
+    /// A key no table holds gives itself, and a language no project offers is refused, as their
+    /// docs promise, without the host stopping the script.
+    #[test]
+    fn game_text_of_a_key_too_long_is_the_key_and_a_language_too_long_is_refused() {
+        let mut host = Stopping(Vec::new());
+        let key = "a".repeat(129);
+        let (text, set) = crate::native::with_bridge(&mut host, || (super::game_text(&key), super::set_language(&"x".repeat(36))));
+        assert_eq!((text, set), (key, false));
+        assert!(!host.0.iter().any(|name| name == "text_get" || name == "language_set"), "the host is not asked: {:?}", host.0);
     }
 
     #[test]

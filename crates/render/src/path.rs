@@ -15,7 +15,7 @@ use crate::material::CompiledMaterial;
 pub use crate::extract::item_bounds;
 pub use crate::gpu::{
     DEPTH_FORMAT, Globals, GpuMesh, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Light2dRaw, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, SHADOW_FORMAT,
-    TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key, shadow_map, shadow_sampler, texture_key, with_common,
+    TextureKey, VERTEX_ATTRIBUTES, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
 };
 pub use crate::mesh::Vertex;
 
@@ -101,8 +101,8 @@ pub struct Placed<'a> {
 /// One drawing path.
 pub trait DrawPath {
     /// Before anything is drawn: makes what this frame needs (pipelines of new materials, a shadow
-    /// map of the asked size).
-    fn prepare(&mut self, _device: &wgpu::Device, _layouts: &Layouts<'_>, _frame: &Frame) {}
+    /// map of the asked size) and writes what changed to the GPU.
+    fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _layouts: &Layouts<'_>, _frame: &Frame) {}
 
     /// Writes this path's part of the frame's values.
     fn globals(&self, _frame: &Frame, _globals: &mut Globals) {}

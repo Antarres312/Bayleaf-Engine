@@ -6,6 +6,8 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod asset_picker;
+mod behaviour_panel;
 pub mod brand;
 mod console;
 mod data_editor;
@@ -13,23 +15,37 @@ mod dialog;
 mod dock;
 mod drag_wrap;
 mod enum_choices;
+mod export_progress;
 mod export_window;
 mod file_drop;
 mod file_inspector;
 mod fonts;
+mod frame_readout;
 pub mod game_interface;
 mod game_view;
+pub use game_view::picture_rect;
+mod area_select;
+mod bounds_tool;
+mod folder_icon;
+mod game_text_view;
 pub mod gamepad;
 mod gizmo;
 mod graph_view;
+mod guide;
 mod hierarchy;
+mod hint;
 pub mod i18n;
 mod input_editor;
 mod inspector;
+pub mod interface_picture;
 mod interface_view;
 mod markdown_view;
+mod modules_window;
 mod new_project_window;
+mod number;
+mod packs_view;
 pub mod personalization;
+pub mod pointer_lock;
 mod profiler_view;
 mod project;
 mod project_settings;
@@ -38,8 +54,10 @@ mod scene_tools;
 mod scene_view;
 mod script_info;
 mod script_panel;
+mod spline_tool;
 mod sprite_card;
 mod style_editor;
+mod terrain_brush;
 mod theme;
 mod thumbnails;
 mod tile_palette;
@@ -49,10 +67,15 @@ pub mod world_interface;
 
 /// The window's GPU settings: egui's own, also asking for timestamp queries where the adapter has
 /// them, so the Profiler can show the GPU's time, block-compressed images (BC) where it has those,
-/// and the adapter's own sample counts, so multisampling can use 2 or 8 where the GPU has them.
+/// and the adapter's own sample counts, so multisampling can use 2 or 8 where the GPU has them. On
+/// a computer, the backends are [`bayleaf_render::native_backends`] (OpenGL only without another).
 pub fn wgpu_configuration() -> egui_wgpu::WgpuConfiguration {
     let mut config = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            setup.instance_descriptor.backends = bayleaf_render::native_backends();
+        }
         let base = std::sync::Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut descriptor = base(adapter);
@@ -91,6 +114,8 @@ pub struct Editor {
     profiler_view: profiler_view::ProfilerView,
     /// The Keyframes panel: the selected keys and where its keyboard is.
     keyframes_view: timeline_view::KeyframesView,
+    /// What is typed in Add Component, and what was added lately.
+    add_component: inspector::AddComponentSearch,
     /// The selection of each level underneath an open prefab, the scene's first.
     prefab_selections: Vec<(Option<StableId>, Vec<StableId>)>,
     /// Bumped when an edit gesture (a drag, a text field) ends, so the next edit gets its own undo step.
@@ -105,12 +130,17 @@ pub struct Editor {
     world_scene: world_interface::WorldInterfaces,
     /// The Interface panel: the layout open in it and what is picked.
     interface_view: interface_view::InterfaceView,
+    /// The Game Text panel: the text table open in it and what is being typed.
+    game_text_view: game_text_view::GameTextView,
     /// The screen size the Inspector previews an interface layout at (an index of the sizes offered).
     interface_preview_screen: usize,
     /// Material pictures for the Project panel and the Inspector.
     thumbnails: thumbnails::Thumbnails,
     /// Play mode as last frame saw it: starting raises the Game view, stopping the scene view.
     was_playing: bool,
+    /// When the model files that objects were placed from last changed, and when they were last
+    /// looked at: a model exported again updates its objects.
+    model_copies: ModelCopies,
     /// Projects opened lately, newest first, for File > Open Recent.
     recent_projects: Vec<std::path::PathBuf>,
     /// The project folder as last frame saw it, to notice when another one opens.
@@ -157,10 +187,12 @@ pub struct Editor {
     export_window: Option<export_window::ExportWindow>,
     /// The New Project window, while it is open.
     pub(crate) new_project_window: Option<new_project_window::NewProjectWindow>,
+    /// The Modules window, while it is open.
+    pub(crate) modules_window: Option<modules_window::ModulesWindow>,
     /// The sample counts the window's GPU can draw with, once it is known.
     pub(crate) gpu_samples: Option<Vec<u32>>,
-    /// A native player building in the background, from Export Game.
-    native_build: Option<export_window::Building>,
+    /// The export running in the background, from Export Game, and how the last one went.
+    pub(crate) exports: export_progress::Exports,
     /// The interface language setting (Window > Language).
     language: String,
     /// How the editor looks to the person using it (Project Settings > Preferences).
@@ -175,19 +207,31 @@ pub struct Editor {
     inspected_file: Option<file_inspector::Inspected>,
     /// Tile sets as shown, and the brush tile maps are painted with.
     tiles: tile_palette::Tiles,
+    /// The Scene view's ground brushes (Sculpt Terrain, Paint Terrain, Paint Scatter).
+    terrain_brush: terrain_brush::Brush,
+    /// The chosen point of the selected Spline, and what the last change to its points did.
+    spline: spline_tool::SplineState,
     /// The Sprite Animation card's clip and frame being edited.
     sprite_clips: sprite_card::ClipEditing,
     /// Gamepads, read in play mode.
     gamepads: gamepad::Gamepads,
     /// The settings the Project Settings panel shows.
     project_settings: project_settings::Shown,
+    /// The open project's packs and what each holds, as last read.
+    packs: packs_view::PackCache,
+}
+
+/// `session`, drawing the game's interfaces into the pictures `scene.render` makes.
+pub fn with_interface_pictures(mut session: Session) -> Session {
+    session.set_interface_painter(Box::new(interface_picture::InterfacePictures::default()));
+    session
 }
 
 impl Default for Editor {
     fn default() -> Self {
         Self {
             registry: CommandRegistry::with_builtins(),
-            session: Session::default(),
+            session: with_interface_pictures(Session::default()),
             status: String::new(),
             selected: None,
             also_selected: Vec::new(),
@@ -195,6 +239,7 @@ impl Default for Editor {
             prefab_selections: Vec::new(),
             profiler_view: profiler_view::ProfilerView::default(),
             keyframes_view: timeline_view::KeyframesView::default(),
+            add_component: inspector::AddComponentSearch::default(),
             title: String::new(),
             scene_view: scene_view::SceneView::new(),
             game_view: game_view::GameView::default(),
@@ -202,9 +247,11 @@ impl Default for Editor {
             world_game: world_interface::WorldInterfaces::default(),
             world_scene: world_interface::WorldInterfaces::default(),
             interface_view: interface_view::InterfaceView::default(),
+            game_text_view: game_text_view::GameTextView::default(),
             interface_preview_screen: 0,
             thumbnails: thumbnails::Thumbnails::default(),
             was_playing: false,
+            model_copies: ModelCopies::default(),
             recent_projects: Vec::new(),
             last_project: None,
             dock: Layout::Standard.build(),
@@ -232,8 +279,9 @@ impl Default for Editor {
             scene_selected: false,
             export_window: None,
             new_project_window: None,
+            modules_window: None,
             gpu_samples: None,
-            native_build: None,
+            exports: export_progress::Exports::default(),
             language: "en".to_owned(),
             personalization: personalization::Personalization::default(),
             fonts_language: "en",
@@ -241,9 +289,12 @@ impl Default for Editor {
             builds: Vec::new(),
             inspected_file: None,
             tiles: tile_palette::Tiles::default(),
+            terrain_brush: terrain_brush::Brush::default(),
+            spline: spline_tool::SplineState::default(),
             sprite_clips: sprite_card::ClipEditing::default(),
             gamepads: gamepad::Gamepads::default(),
             project_settings: project_settings::Shown::default(),
+            packs: packs_view::PackCache::default(),
         }
     }
 }
@@ -277,6 +328,7 @@ impl Editor {
         self.handle_shortcuts(ui.ctx());
         file_drop::begin(ui.ctx());
         self.poll_builds(ui.ctx());
+        self.update_model_copies(ui.ctx());
         self.run_play_frame(ui.ctx());
         self.note_recent_project();
         if self.session.is_playing() != self.was_playing {
@@ -298,9 +350,7 @@ impl Editor {
                     // A visible sign that an agent can change the scene.
                     theme::tag(ui, &crate::i18n::tf("Open to agents: {note}", &[("note", &note.to_string())]), t.accent, t.on_accent);
                 }
-                if let Some(build) = &self.native_build {
-                    export_window::progress_bar(ui, build, 260.0);
-                }
+                export_progress::status_indicator(self, ui);
                 ui.label(egui::RichText::new(&self.status).color(t.text_muted));
             });
         });
@@ -345,9 +395,11 @@ impl Editor {
             ui.ctx().copy_text(text);
         }
         self.show_form(ui.ctx());
-        export_window::poll_build(self, ui.ctx());
+        export_progress::poll(self, ui.ctx());
         export_window::show(self, ui.ctx());
+        export_progress::toast(self, ui.ctx());
         new_project_window::show(self, ui.ctx());
+        modules_window::show(self, ui.ctx());
         self.guard_close(ui.ctx());
         // Before objects that left with a level are pruned from the selection, it waits for that level.
         self.follow_prefab_levels();
@@ -384,6 +436,20 @@ impl Editor {
         self.select_only(None);
         self.scene_selected = true;
         self.inspected_file = self.session.scene_path().map(|path| file_inspector::Inspected::new(path.to_path_buf()));
+    }
+
+    /// Adds `id` to the selection, keeping the primary object (it becomes primary only when nothing
+    /// was selected); an object already selected leaves the selection as it is.
+    pub(crate) fn add_to_selection(&mut self, id: StableId) {
+        if self.is_selected(id) {
+            return;
+        }
+        self.scene_selected = false;
+        if self.selected.is_some() {
+            self.also_selected.push(id);
+        } else {
+            self.selected = Some(id);
+        }
     }
 
     /// Adds `id` to the selection as the primary object, or takes it out if it is already in.
@@ -436,7 +502,7 @@ impl Editor {
         confinement: &bayleaf_engine::confine::Confinement,
     ) -> Result<serde_json::Value, String> {
         self.session.set_confinement(Some(confinement.clone()));
-        let result = self.registry.execute(&mut self.session, command, params).map_err(|e| e.to_string());
+        let result = self.registry.execute(&mut self.session, command, params).map_err(|e| crate::i18n::failure(&e));
         self.session.set_confinement(None);
         let label = self.registry.get(command).map_or(command, |c| c.label).trim_end_matches(['…', '.']);
         self.status = match &result {
@@ -510,6 +576,9 @@ impl Editor {
 
     /// In play mode: passes the held keys to the scripts and advances the simulation by one frame.
     fn run_play_frame(&mut self, ctx: &egui::Context) {
+        // Keys typed into a text field are not game input; Esc frees a pointer the game locked.
+        let mut keys = if self.session.is_playing() && !ctx.text_edit_focused() { ctx.input(held_keys) } else { Default::default() };
+        self.game_view.pointer_lock.begin_frame(ctx, &mut self.session, &mut keys);
         if !self.session.is_playing() {
             // Outside play mode only the animation previews move.
             if self.session.animation_previewing() {
@@ -518,8 +587,6 @@ impl Editor {
             }
             return;
         }
-        // Keys typed into a text field are not game input.
-        let keys = if ctx.text_edit_focused() { Default::default() } else { ctx.input(|i| i.keys_down.iter().map(|k| k.name().to_owned()).collect()) };
         self.session.set_keys(keys);
         #[cfg(test)]
         let pad = self.pad_for_tests.or_else(|| self.gamepads.read());
@@ -596,7 +663,8 @@ impl Editor {
 
     /// The panel layout as text, for saving between runs.
     pub fn saved_layout(&self) -> Option<String> {
-        dock::to_text(&self.dock)
+        let readout = frame_readout::Remembered { shown: self.session.profiler().is_watching(), rows: self.game_view.readout.rows };
+        dock::to_text(&self.dock, readout)
     }
 
     /// Plays sounds out loud in play mode (the app does; tests stay silent).
@@ -608,8 +676,12 @@ impl Editor {
     /// layout when the data is from another version or broken.
     pub fn restore_layout(&mut self, text: &str) -> bool {
         match dock::from_text(text) {
-            Some(dock) => {
+            Some((dock, readout)) => {
                 self.dock = dock;
+                self.game_view.readout.rows = readout.rows;
+                if readout.shown {
+                    self.dispatch("profile.readout", &json!({ "show": true }), None);
+                }
                 true
             }
             None => false,
@@ -663,6 +735,11 @@ impl Editor {
                 if response.changed() {
                     dock::set_open(&mut self.dock, panel, open);
                 }
+                // The project's modules have a window of their own, beside its settings.
+                if panel == Panel::ProjectSettings && ui.button(tl("Modules…")).clicked() {
+                    self.open_modules_window();
+                    ui.close();
+                }
             }
             ui.separator();
             for layout in Layout::ALL {
@@ -690,6 +767,13 @@ impl Editor {
         });
     }
 
+    /// Opens the Modules window, or keeps the one open.
+    pub(crate) fn open_modules_window(&mut self) {
+        if self.modules_window.is_none() {
+            self.modules_window = Some(modules_window::ModulesWindow::new());
+        }
+    }
+
     fn menus(&mut self, ui: &mut egui::Ui) {
         let entries: Vec<CommandInfo> = self.registry.list(&self.session).into_iter().filter(|c| !c.menu.is_empty()).collect();
         let mut top_menus: Vec<&str> = MENU_ORDER.to_vec();
@@ -701,6 +785,7 @@ impl Editor {
         let mut clicked = None;
         let mut clipboard_action = None;
         let mut open_recent = None;
+        let mut open_guide = false;
         for top in top_menus {
             let items: Vec<&CommandInfo> = entries.iter().filter(|c| c.menu.split('/').next() == Some(top)).collect();
             if top == "Help" {
@@ -710,14 +795,21 @@ impl Editor {
                 continue;
             }
             ui.menu_button(crate::i18n::tc("menu", top), |ui| {
+                if top == "Help" {
+                    if ui.add(egui::Button::new(tl("Editor Guide")).shortcut_text("F1")).clicked() {
+                        open_guide = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                }
                 for entry in items {
                     let label = entry.menu.rsplit('/').next().unwrap_or(entry.label);
                     let label = crate::i18n::tid(entry.id, label);
                     let enabled = entry.enabled && (entry.prompt != Prompt::SelectedObject || self.selected.is_some());
                     let button = egui::Button::new(label).shortcut_text(entry.shortcut);
                     let response = ui.add_enabled(enabled, button);
-                    let response = match &entry.disabled_reason {
-                        Some(reason) => response.on_disabled_hover_text(reason),
+                    let response = match &entry.disabled_message {
+                        Some(reason) => response.on_disabled_hover_text(crate::i18n::said(reason)),
                         None => response,
                     };
                     if response.clicked() {
@@ -751,6 +843,9 @@ impl Editor {
         }
         if let Some(id) = clicked {
             self.run_with_prompt(id);
+        }
+        if open_guide {
+            self.show_panel(Panel::Guide);
         }
         if let Some(path) = open_recent
             && !(self.session.is_dirty() && !confirm_discard())
@@ -839,6 +934,40 @@ impl Editor {
         }
     }
 
+    /// Once a second, outside play mode: the objects placed from a model file that changed since
+    /// (exported again) read it again, keeping what was changed here.
+    fn update_model_copies(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if self.session.is_playing() || now < self.model_copies.next {
+            return;
+        }
+        self.model_copies.next = now + 1.0;
+        let scene = self.session.scene();
+        let mut sources: Vec<String> = scene
+            .world_matrices()
+            .into_iter()
+            .filter_map(|(id, _)| scene.get::<bayleaf_engine::scene::components::Prefab>(id).map(|l| l.source.clone()))
+            .filter(|s| {
+                std::path::Path::new(s).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
+            })
+            .collect();
+        sources.sort();
+        sources.dedup();
+        let base = self.session.script_dir();
+        let mut changed = Vec::new();
+        for source in sources {
+            let path = base.join(&source);
+            let stamp = (bayleaf_core::files::modified(&path), bayleaf_core::files::modified(bayleaf_render::assets::import::settings_path(&path)));
+            match self.model_copies.seen.insert(source.clone(), stamp) {
+                Some(before) if before != stamp && stamp.0.is_some() => changed.push(source),
+                _ => {}
+            }
+        }
+        if !changed.is_empty() {
+            self.dispatch("scene.prefab.update", &json!({ "sources": changed }), None);
+        }
+    }
+
     /// Reports finished script builds in the console and the status bar.
     fn poll_builds(&mut self, ctx: &egui::Context) {
         let mut finished = Vec::new();
@@ -893,6 +1022,12 @@ impl Editor {
     pub(crate) fn open_interface(&mut self, path: &std::path::Path) {
         self.interface_view = interface_view::InterfaceView::open(path);
         self.show_panel(Panel::Interface);
+    }
+
+    /// Opens a game text table in the Game Text panel, opening the panel when it is closed.
+    pub(crate) fn open_game_text(&mut self, path: &std::path::Path) {
+        self.game_text_view = game_text_view::GameTextView::open(path, self.session.project_dir());
+        self.show_panel(Panel::GameText);
     }
 
     pub(crate) fn place_prefab(&mut self, path: &std::path::Path) {
@@ -1096,6 +1231,10 @@ impl Editor {
         let graph_keys = self.graph_view.focused || (self.graph_view.active && self.session.graph().is_some());
         // Likewise a file in the Project panel: Delete moves the file, not the selected object.
         let panel_keys = graph_keys || self.project.focused || keyframe_keys;
+        // F1 opens the Editor Guide.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.show_panel(Panel::Guide);
+        }
         // F2 renames the selected object in place, in the hierarchy.
         if let Some(id) = self.selected
             && !panel_keys
@@ -1258,7 +1397,7 @@ impl Editor {
                 Some(result)
             }
             Err(error) => {
-                self.status = crate::i18n::tf("{command}: {error}", &[("command", label), ("error", &error.to_string())]);
+                self.status = crate::i18n::tf("{command}: {error}", &[("command", label), ("error", &crate::i18n::failure(&error))]);
                 None
             }
         }
@@ -1342,6 +1481,38 @@ struct Form {
     focus: bool,
 }
 
+/// The keys a game sees held, by name (`docs/script-abi.md`): egui's held keys, and `Shift`, `Ctrl`,
+/// `Alt` and (on macOS, Command) `Meta`, which egui keeps apart as modifiers.
+pub fn held_keys(input: &egui::InputState) -> std::collections::HashSet<String> {
+    let mut keys: std::collections::HashSet<String> = input.keys_down.iter().map(|k| k.name().to_owned()).collect();
+    let m = input.modifiers;
+    for (held, name) in [(m.shift, "Shift"), (m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.mac_cmd, "Meta")] {
+        if held {
+            keys.insert(name.to_owned());
+        }
+    }
+    keys
+}
+
+/// Points of scrolling that make one wheel notch, for wheels and touchpads that report points.
+const POINTS_PER_NOTCH: f32 = 50.0;
+
+/// Mouse wheel notches turned this frame, +up (away from the player), from egui's raw wheel events.
+pub fn wheel_notches(input: &egui::InputState) -> f32 {
+    input
+        .events
+        .iter()
+        .map(|event| match event {
+            egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                egui::MouseWheelUnit::Line => delta.y,
+                egui::MouseWheelUnit::Point => delta.y / POINTS_PER_NOTCH,
+                egui::MouseWheelUnit::Page => delta.y * 3.0,
+            },
+            _ => 0.0,
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod ui_tests;
 
@@ -1358,4 +1529,13 @@ mod tests {
             }
         }
     }
+}
+
+/// The model files objects were placed from, and when each last changed (with its import
+/// settings), so a file exported again updates its objects.
+#[derive(Default)]
+struct ModelCopies {
+    seen: std::collections::HashMap<String, (Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
+    /// When to look again (seconds of the editor's clock).
+    next: f64,
 }

@@ -6,6 +6,12 @@
       "scene": "$out/t/scenes/main.bscene"
     },
     {
+      "id": "<id 0>",
+      "ids": [
+        "<id 0>"
+      ]
+    },
+    {
       "path": "$out/t/prefabs/cube.bprefab",
       "source": "prefabs/cube.bprefab"
     },
@@ -18,11 +24,12 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 30,
         "length": 3.0,
         "looping": false,
         "parts": [],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {},
@@ -54,6 +61,7 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 30,
         "length": 3.0,
         "looping": false,
         "parts": [
@@ -108,7 +116,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -122,9 +130,9 @@
             1.0
           ],
           "metallic": 0.0,
+          "model": "shapes/Cube.glb",
           "roughness": 0.44999998807907104,
-          "shading": "asMade",
-          "shape": "cube"
+          "shading": "asMade"
         },
         "name": "Cube",
         "prefab": {
@@ -199,6 +207,32 @@
       ]
     },
     {
+      "time": 0.0
+    },
+    {
+      "keys": [
+        {
+          "part": "<id 0>",
+          "time": 0.875,
+          "track": {
+            "component": "transform",
+            "field": "rotation"
+          }
+        },
+        {
+          "part": "<id 0>",
+          "time": 1.75,
+          "track": {
+            "component": "transform",
+            "field": "rotation"
+          }
+        }
+      ]
+    },
+    {
+      "dropped": 0
+    },
+    {
       "dropped": 1
     },
     {
@@ -219,6 +253,7 @@
       "recording": true,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 24,
         "length": 3.0,
         "looping": false,
         "parts": [
@@ -228,8 +263,14 @@
               {
                 "keys": [
                   {
-                    "ease": "linear",
-                    "time": 0.0,
+                    "curve": [
+                      0.25,
+                      -0.5,
+                      0.75,
+                      1.5
+                    ],
+                    "ease": "curve",
+                    "time": 0.875,
                     "value": [
                       0,
                       0,
@@ -299,7 +340,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {
@@ -328,6 +369,7 @@
       "recording": false,
       "timeline": {
         "format": "bayleaf.timeline",
+        "frameRate": 24,
         "length": 3.0,
         "looping": false,
         "parts": [
@@ -337,8 +379,14 @@
               {
                 "keys": [
                   {
-                    "ease": "linear",
-                    "time": 0.0,
+                    "curve": [
+                      0.25,
+                      -0.5,
+                      0.75,
+                      1.5
+                    ],
+                    "ease": "curve",
+                    "time": 0.875,
                     "value": [
                       0,
                       0,
@@ -399,7 +447,7 @@
           }
         ],
         "prefab": "prefabs/cube.bprefab",
-        "version": 1
+        "version": 2
       }
     },
     {},
@@ -486,9 +534,9 @@
                 ],
                 "material": "materials/ground.bmaterial",
                 "metallic": 0.0,
+                "model": "shapes/Plane.glb",
                 "roughness": 0.8999999761581421,
-                "shading": "asMade",
-                "shape": "plane"
+                "shading": "asMade"
               },
               "name": "Ground",
               "transform": {
@@ -522,9 +570,9 @@
                   1.0
                 ],
                 "metallic": 0.0,
+                "model": "shapes/Cube.glb",
                 "roughness": 0.44999998807907104,
-                "shading": "asMade",
-                "shape": "cube"
+                "shading": "asMade"
               },
               "name": "Cube",
               "prefab": {
@@ -560,7 +608,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 35
+        "version": 60
       }
     }
   ]

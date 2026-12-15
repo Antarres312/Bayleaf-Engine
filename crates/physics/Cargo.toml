@@ -17,6 +17,7 @@ two = ["dep:rapier2d", "dep:rapier2d-f64"]
 [dependencies]
 bayleaf-core = { workspace = true }
 bayleaf-scene = { workspace = true }
+bayleaf-assets = { workspace = true }
 rapier3d = { workspace = true, optional = true }
 rapier3d-f64 = { workspace = true, optional = true }
 rapier2d = { workspace = true, optional = true }

@@ -62,18 +62,18 @@ struct IdParams {
 
 fn play_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: IdParams = parse(params)?;
-    set_playing(session, p.id, true).map_err(CommandError::Failed)?;
+    set_playing(session, p.id, true).map_err(CommandError::Said)?;
     Ok(json!({}))
 }
 
 fn stop_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: IdParams = parse(params)?;
-    set_playing(session, p.id, false).map_err(CommandError::Failed)?;
+    set_playing(session, p.id, false).map_err(CommandError::Said)?;
     Ok(json!({}))
 }
 
 /// Plays the Keyframe Animation of `object` from its start, or stops it where it is.
-pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -> Result<(), String> {
+pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -> Result<(), crate::Message> {
     if !session.play.as_ref().is_some_and(|p| p.timelines.players.iter().any(|t| t.root == object)) {
         // Added since it started, or never started: it is read now.
         if let Some(problem) = start_under(session, Some(&[object])).into_iter().next() {
@@ -81,7 +81,7 @@ pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -
         }
     }
     let player = session.play.as_mut().and_then(|p| p.timelines.players.iter_mut().find(|t| t.root == object));
-    let Some(player) = player else { return Err("it has no Keyframe Animation with an animation file".to_owned()) };
+    let Some(player) = player else { return Err(crate::msg!("it has no Keyframe Animation with an animation file")) };
     if play {
         player.time = 0.0;
     }
@@ -91,7 +91,7 @@ pub(crate) fn set_playing(session: &mut Session, object: StableId, play: bool) -
 
 /// Reads the Keyframe Animations of `roots` and everything under them (the whole scene for
 /// `None`), and starts those that play on start. Returns what could not be read.
-pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>) -> Vec<String> {
+pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
     let found: Vec<(StableId, KeyframeAnimation)> = session
         .scene
         .world_matrices()
@@ -106,7 +106,7 @@ pub(crate) fn start_under(session: &mut Session, roots: Option<&[StableId]>) -> 
         let timeline = match read(session, &component.animation) {
             Ok(timeline) => timeline,
             Err(why) => {
-                problems.push(format!("[{who}] cannot play {}: {why}", component.animation));
+                problems.push(crate::msg!("[{who}] cannot play {animation}: {why}", who = who, animation = component.animation, why = why));
                 continue;
             }
         };

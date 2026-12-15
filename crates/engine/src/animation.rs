@@ -37,6 +37,8 @@ pub(crate) struct Animation {
     objects: HashMap<StableId, Animated>,
     /// Each animated object's nodes, as the views draw them (see [`bayleaf_render::AssetSource::pose`]).
     poses: HashMap<StableId, Arc<Vec<Mat4>>>,
+    /// Each animated object's morph weights (see [`bayleaf_render::AssetSource::morph_weights`]).
+    weights: HashMap<StableId, Arc<Vec<f32>>>,
     /// The tile each sprite's player shows (see [`bayleaf_render::AssetSource::sprite_frame`]).
     frames: HashMap<StableId, u32>,
 }
@@ -60,8 +62,10 @@ pub(crate) struct Animated {
 }
 
 impl Animated {
-    fn world(&self) -> Vec<Mat4> {
-        self.skeleton.world(&self.player.pose(&self.skeleton, &self.clips))
+    /// Its model's nodes and morph weights as the player poses them now.
+    fn posed(&self) -> (Vec<Mat4>, Vec<f32>) {
+        let pose = self.player.pose(&self.skeleton, &self.clips);
+        (self.skeleton.world(&pose), pose.weights)
     }
 
     /// The tile a sprite's player shows now: of the clip its base layer shows (a mix's heaviest
@@ -79,6 +83,7 @@ impl Animation {
     pub(crate) fn clear(&mut self) {
         self.objects.clear();
         self.poses.clear();
+        self.weights.clear();
         self.frames.clear();
     }
 
@@ -86,8 +91,13 @@ impl Animation {
     fn keep(&mut self, id: StableId) {
         let Some(a) = self.objects.get(&id) else { return };
         if a.frames.is_empty() {
-            let world = Arc::new(a.world());
-            self.poses.insert(id, world);
+            let (world, weights) = a.posed();
+            self.poses.insert(id, Arc::new(world));
+            if weights.is_empty() {
+                self.weights.remove(&id);
+            } else {
+                self.weights.insert(id, Arc::new(weights));
+            }
         } else if let Some(frame) = a.frame() {
             self.frames.insert(id, frame);
         } else {
@@ -107,6 +117,12 @@ impl Session {
     /// view's assets in [`Posed`]).
     pub fn sprite_frames(&self) -> &HashMap<StableId, u32> {
         &self.animation.frames
+    }
+
+    /// The morph weights of each object an animation player poses, for the views to draw (wrap
+    /// the view's assets in [`Posed`]).
+    pub fn animation_weights(&self) -> &HashMap<StableId, Arc<Vec<f32>>> {
+        &self.animation.weights
     }
 
     /// The preview of object `id` outside play mode: the clip its player shows, how far in, and
@@ -158,13 +174,25 @@ pub struct PreviewState {
 pub struct Posed<'a> {
     pub assets: &'a mut dyn bayleaf_render::AssetSource,
     pub poses: &'a HashMap<StableId, Arc<Vec<Mat4>>>,
+    pub weights: &'a HashMap<StableId, Arc<Vec<f32>>>,
     pub frames: &'a HashMap<StableId, u32>,
+    /// The lighting the game gave the scene, while it plays.
+    pub lighting: Option<Arc<bayleaf_scene::lighting::Lighting>>,
+    /// The session, for what its modules draw (Terrains and Scatters).
+    pub session: &'a Session,
 }
 
 impl<'a> Posed<'a> {
     /// `assets` with what `session`'s animation players show now.
     pub fn new(assets: &'a mut dyn bayleaf_render::AssetSource, session: &'a Session) -> Self {
-        Self { assets, poses: session.animation_poses(), frames: session.sprite_frames() }
+        Self {
+            assets,
+            poses: session.animation_poses(),
+            weights: session.animation_weights(),
+            frames: session.sprite_frames(),
+            lighting: session.play_lighting(),
+            session,
+        }
     }
 }
 
@@ -172,11 +200,17 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
         self.assets.material(path)
     }
+    fn sprite_material(&mut self, path: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        self.assets.sprite_material(path)
+    }
     fn image(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::Image>> {
         self.assets.image(path)
     }
     fn model(&mut self, path: &str) -> Option<Arc<bayleaf_render::assets::MeshData>> {
         self.assets.model(path)
+    }
+    fn model_node(&mut self, path: &str, node: &str) -> Option<Arc<bayleaf_render::assets::MeshData>> {
+        self.assets.model_node(path, node)
     }
     fn shaded(
         &mut self,
@@ -188,6 +222,9 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn lighting(&mut self, path: &str) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
         self.assets.lighting(path)
     }
+    fn lighting_now(&mut self) -> Option<Arc<bayleaf_scene::lighting::Lighting>> {
+        self.lighting.clone()
+    }
     fn post(&mut self, path: &str) -> Option<Arc<bayleaf_scene::post::PostProcessing>> {
         self.assets.post(path)
     }
@@ -197,21 +234,44 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn pose(&mut self, object: StableId) -> Option<Arc<Vec<Mat4>>> {
         self.poses.get(&object).cloned()
     }
+    fn morph_weights(&mut self, object: StableId) -> Option<Arc<Vec<f32>>> {
+        self.weights.get(&object).cloned()
+    }
+    fn morphed(&mut self, mesh: &Arc<bayleaf_render::assets::MeshData>, object: StableId, weights: &[f32]) -> Arc<bayleaf_render::assets::MeshData> {
+        self.assets.morphed(mesh, object, weights)
+    }
     fn sprite_frame(&mut self, object: StableId) -> Option<u32> {
         self.frames.get(&object).copied()
+    }
+    fn module_items(
+        &mut self,
+        scene: &bayleaf_scene::Scene,
+        object: StableId,
+        world: Mat4,
+        camera: &bayleaf_render::CameraView,
+        items: &mut Vec<bayleaf_render::DrawItem>,
+    ) {
+        #[cfg(feature = "terrain")]
+        crate::terrain_cmds::draw(self.session, scene, object, &mut bayleaf_terrain::draw::Out { world, camera, assets: &mut *self.assets, items });
+        #[cfg(feature = "splines")]
+        crate::spline_play::draw(self.session, scene, object, world, camera, &mut *self.assets, items);
+        #[cfg(feature = "splines")]
+        crate::spline_bend::draw(self.session, scene, object, world, camera, &mut *self.assets, items);
+        #[cfg(not(any(feature = "terrain", feature = "splines")))]
+        let _ = (scene, object, world, camera, items);
     }
 }
 
 /// The skeleton of object `id`'s model, read through the session's confinement.
 fn load_skeleton(session: &mut Session, id: StableId) -> Result<(String, Arc<Skeleton>), CommandError> {
-    let mesh = session.scene.get::<Mesh>(id).ok_or_else(|| CommandError::Failed(format!("object {id} has no Mesh, so no model to animate")))?;
+    let mesh = session.scene.get::<Mesh>(id).ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no Mesh, so no model to animate", id = id)))?;
     if mesh.model.is_empty() {
-        return Err(CommandError::Failed(format!("object {id}'s Mesh has no model to animate")));
+        return Err(CommandError::Said(crate::msg!("object {id}'s Mesh has no model to animate", id = id)));
     }
     let model = mesh.model.clone();
     let path = session.allowed(&session.script_dir().join(&model), Access::Read)?;
-    let data = session.animation.cache.model(&path).map_err(|e| CommandError::Failed(format!("{model}: {e}")))?;
-    let skeleton = data.skeleton.clone().ok_or_else(|| CommandError::Failed(format!("{model} has no skeleton or animations")))?;
+    let data = session.animation.cache.model(&path).map_err(|e| CommandError::Said(crate::msg!("{model}: {e}", model = model, e = e)))?;
+    let skeleton = data.skeleton.clone().ok_or_else(|| CommandError::Said(crate::msg!("{model} has no skeleton or animations", model = model)))?;
     Ok((model, skeleton))
 }
 
@@ -227,7 +287,7 @@ fn new_animated(session: &mut Session, id: StableId, model: String, skeleton: Ar
     if let Some(s) = settings.as_ref().filter(|s| autoplay && s.root_motion) {
         player.root = if s.root_joint.is_empty() { bayleaf_animation::default_root(&skeleton) } else { skeleton.node_named(&s.root_joint) };
         if player.root.is_none() {
-            session.log(Level::Error, format!("Root motion: the model has no joint named \"{}\"", s.root_joint));
+            session.say(Level::Error, crate::msg!("Root motion: the model has no joint named \"{root_joint}\"", root_joint = s.root_joint));
         }
     }
     match settings.filter(|_| autoplay) {
@@ -242,16 +302,21 @@ fn new_animated(session: &mut Session, id: StableId, model: String, skeleton: Ar
                 for path in named.iter().filter(|n| n.to_ascii_lowercase().ends_with(&format!(".{}", bayleaf_scene::timeline::EXTENSION))) {
                     match timeline_clip(session, path) {
                         Ok(clip) => clips.insert(path, Arc::new(clip)),
-                        Err(problem) => session.log(Level::Error, format!("{}: the clip {path} does not read: {problem}", settings.states)),
+                        Err(problem) => session.say(
+                            Level::Error,
+                            crate::msg!("{states}: the clip {path} does not read: {problem}", states = settings.states, path = path, problem = problem),
+                        ),
                     }
                 }
                 let problems: Vec<String> = machine.states.iter().flat_map(|s| s.motion.problems(&skeleton, &clips)).collect();
                 for problem in problems {
-                    session.log(Level::Error, format!("{}: {problem}", settings.states));
+                    session.say(Level::Error, crate::msg!("{states}: {problem}", states = settings.states, problem = problem));
                 }
                 player.run_states(machine);
             }
-            Err(problem) => session.log(Level::Error, format!("{}: {problem}; the object plays no animation states", settings.states)),
+            Err(problem) => {
+                session.say(Level::Error, crate::msg!("{states}: {problem}; the object plays no animation states", states = settings.states, problem = problem))
+            }
         },
         Some(settings) if settings.playing => {
             let index = skeleton.animation(&settings.animation);
@@ -272,7 +337,13 @@ fn new_sprite(session: &mut Session, id: StableId, autoplay: bool) -> Animated {
     let skeleton = Arc::new(Skeleton::empty());
     let mut clips = Clips::default();
     let mut frames = HashMap::new();
-    for clip in &settings.clips {
+    // Its own clips, or its sheet's when it has none (a sheet made from rendered frames).
+    let sheet_clips = if settings.clips.is_empty() && !settings.sheet.is_empty() {
+        crate::tile_cmds::load_tile_set(session, &settings.sheet).map(|set| set.clips).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for clip in settings.clips_with(&sheet_clips) {
         let events = clip.events.iter().map(|e| ClipEvent { time: e.frame as f32 / clip.rate, name: e.event.clone() }).collect();
         let made = Arc::new(FrameClip { frames: clip.frames.clone(), rate: clip.rate, events });
         clips.insert(&clip.name, made.clone());
@@ -284,15 +355,17 @@ fn new_sprite(session: &mut Session, id: StableId, autoplay: bool) -> Animated {
             Ok(machine) => {
                 let problems: Vec<String> = machine.states.iter().flat_map(|s| s.motion.problems(&skeleton, &clips)).collect();
                 for problem in problems {
-                    session.log(Level::Error, format!("{}: {problem}", settings.states));
+                    session.say(Level::Error, crate::msg!("{states}: {problem}", states = settings.states, problem = problem));
                 }
                 player.run_states(machine);
             }
-            Err(problem) => session.log(Level::Error, format!("{}: {problem}; the object plays no animation states", settings.states)),
+            Err(problem) => {
+                session.say(Level::Error, crate::msg!("{states}: {problem}; the object plays no animation states", states = settings.states, problem = problem))
+            }
         }
     } else if autoplay
         && settings.playing
-        && let Some(clip) = settings.clip_named(&settings.clip)
+        && let Some(clip) = settings.frame_clip(&sheet_clips)
     {
         let _ = player.play("", Motion::Clip { clip: clip.name.clone(), speed: settings.speed, looping: settings.looping }, 0.0);
     }
@@ -377,7 +450,7 @@ fn load_states(session: &Session, path: &str) -> Result<Arc<Machine>, String> {
 /// Object `id`'s player, made when it has none (or its model changed).
 fn animated(session: &mut Session, id: StableId) -> Result<&mut Animated, CommandError> {
     if !session.scene.contains(id) {
-        return Err(CommandError::Failed(format!("there is no object {id}")));
+        return Err(CommandError::Said(crate::msg!("there is no object {id}", id = id)));
     }
     // A Sprite Animation animates its sprite; else the Mesh's model is animated.
     let sprite = session.scene.get::<SpriteAnimation>(id).map(|s| format!("{SPRITE}{}", s.sheet));
@@ -392,7 +465,7 @@ fn animated(session: &mut Session, id: StableId) -> Result<&mut Animated, Comman
         };
         session.animation.objects.insert(id, made);
     }
-    session.animation.objects.get_mut(&id).ok_or_else(|| CommandError::Failed(format!("object {id} has no animation")))
+    session.animation.objects.get_mut(&id).ok_or_else(|| CommandError::Said(crate::msg!("object {id} has no animation", id = id)))
 }
 
 /// Play mode started: every object with a Model Animation gets a player.
@@ -407,6 +480,7 @@ fn sync(session: &mut Session) {
     let scene = &session.scene;
     session.animation.objects.retain(|id, _| scene.contains(*id));
     session.animation.poses.retain(|id, _| scene.contains(*id));
+    session.animation.weights.retain(|id, _| scene.contains(*id));
     session.animation.frames.retain(|id, _| scene.contains(*id));
     let sprites = crate::modules::is_on(session, "animation2d");
     let wanted: Vec<(StableId, bool)> = session
@@ -489,27 +563,67 @@ fn script_view(session: &Session) -> bayleaf_script::AnimationView {
 /// what cannot be done goes to the console.
 pub(crate) fn apply_script(session: &mut Session, by: StableId, object: StableId, action: bayleaf_script::AnimationAction) {
     use bayleaf_script::AnimationAction;
-    let result = animated(session, object).and_then(|a| {
-        match action {
-            AnimationAction::Play { clip, fade, looping } => {
-                let motion = Motion::Clip { clip, speed: 1.0, looping };
-                if let Some(problem) = motion.problems(&a.skeleton, &a.clips).first() {
-                    return Err(CommandError::Failed(problem.clone()));
+    let result = match action {
+        // A morph weight is the Mesh's own, so a model without animations has them too.
+        AnimationAction::Morph { name, weight } => hold_morph(session, object, &name, weight),
+        action => animated(session, object).and_then(|a| {
+            match action {
+                AnimationAction::Play { clip, fade, looping } => {
+                    let motion = Motion::Clip { clip, speed: 1.0, looping };
+                    if let Some(problem) = motion.problems(&a.skeleton, &a.clips).first() {
+                        return Err(CommandError::Failed(problem.clone()));
+                    }
+                    a.player.play("", motion, fade).map_err(CommandError::Failed)?;
                 }
-                a.player.play("", motion, fade).map_err(CommandError::Failed)?;
+                AnimationAction::Stop { fade } => a.player.stop("", fade),
+                AnimationAction::Number { name, value } => a.player.set_parameter(&name, Parameter::Number(value)).map_err(CommandError::Failed)?,
+                AnimationAction::Flag { name, value } => a.player.set_parameter(&name, Parameter::Flag(value)).map_err(CommandError::Failed)?,
+                AnimationAction::Trigger { name } => a.player.set_parameter(&name, Parameter::Trigger(true)).map_err(CommandError::Failed)?,
+                AnimationAction::Morph { .. } => {}
             }
-            AnimationAction::Stop { fade } => a.player.stop("", fade),
-            AnimationAction::Number { name, value } => a.player.set_parameter(&name, Parameter::Number(value)).map_err(CommandError::Failed)?,
-            AnimationAction::Flag { name, value } => a.player.set_parameter(&name, Parameter::Flag(value)).map_err(CommandError::Failed)?,
-            AnimationAction::Trigger { name } => a.player.set_parameter(&name, Parameter::Trigger(true)).map_err(CommandError::Failed)?,
-        }
-        Ok(())
-    });
+            Ok(())
+        }),
+    };
     if let Err(error) = result {
         let who = session.scene.name(by).unwrap_or("Object").to_owned();
         let target = session.scene.name(object).unwrap_or("Object").to_owned();
-        session.log(Level::Error, format!("[{who}] cannot change the animation of {target}: {error}"));
+        session.say(Level::Error, crate::msg!("[{who}] cannot change the animation of {target}: {error}", who = who, target = target, error = error));
     }
+}
+
+/// Plays clip `clip` on object `id` (a behaviour tree's Play Animation), fading over `fade`.
+pub(crate) fn play_clip(session: &mut Session, id: StableId, clip: &str, fade: f32, looping: bool) -> Result<(), String> {
+    let a = animated(session, id).map_err(|e| e.to_string())?;
+    let motion = Motion::Clip { clip: clip.to_owned(), speed: 1.0, looping };
+    if let Some(problem) = motion.problems(&a.skeleton, &a.clips).first() {
+        return Err(problem.clone());
+    }
+    a.player.play("", motion, fade)
+}
+
+/// Sends object `id`'s animation states to state `state` (a behaviour tree's Play Animation).
+pub(crate) fn go_to_state(session: &mut Session, id: StableId, state: &str, fade: f32) -> Result<(), String> {
+    animated(session, id).map_err(|e| e.to_string())?.player.go_to(state, fade)
+}
+
+/// Holds morph target `name` of object `id`'s model at `weight` in its Mesh, or (`None`) gives it
+/// back to the model's animations and the file. A morph the model does not have is refused.
+fn hold_morph(session: &mut Session, id: StableId, name: &str, weight: Option<f32>) -> Result<(), CommandError> {
+    let mut mesh = session.scene.get::<Mesh>(id).cloned().filter(|m| !m.model.is_empty()).ok_or_else(|| CommandError::Failed("it has no model".to_owned()))?;
+    let path = session.allowed(&session.script_dir().join(&mesh.model), Access::Read)?;
+    let model = session.animation.cache.model_node(&path, &mesh.node).map_err(CommandError::Failed)?;
+    if !model.morphs.iter().any(|m| m.name == name) {
+        return Err(CommandError::Failed(format!("its model has no morph target named {name}")));
+    }
+    match weight {
+        Some(weight) => {
+            mesh.morphs.insert(name.to_owned(), weight);
+        }
+        None => {
+            mesh.morphs.remove(name);
+        }
+    }
+    session.scene.set(id, mesh).map_err(CommandError::from)
 }
 
 /// Moves object `id` by `delta`, a move in its model (with the import scale and axes): through
@@ -751,7 +865,11 @@ fn play(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let a = animated(session, p.id)?;
     let problems = motion.problems(&a.skeleton, &a.clips);
     if !p.layer.is_empty() && a.skeleton.mask(&p.layer).is_none() {
-        return Err(CommandError::Failed(format!("there is no joint named \"{}\"; the model has {}", p.layer, a.skeleton.names.join(", "))));
+        return Err(CommandError::Said(crate::msg!(
+            "there is no joint named \"{layer}\"; the model has {names}",
+            layer = p.layer,
+            names = a.skeleton.names.join(", ")
+        )));
     }
     if let Some(problem) = problems.first() {
         return Err(CommandError::Failed(problem.clone()));
@@ -779,7 +897,7 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     check_fade(p.fade)?;
     let a = animated(session, p.id)?;
     if !p.layer.is_empty() && a.player.layer(&p.layer).is_none() {
-        return Err(CommandError::Failed(format!("no layer plays on \"{}\"", p.layer)));
+        return Err(CommandError::Said(crate::msg!("no layer plays on \"{layer}\"", layer = p.layer)));
     }
     a.player.stop(&p.layer, p.fade);
     let out = describe(a);
@@ -847,18 +965,18 @@ struct JointParams {
 /// Where joint `joint` of object `id`'s model is in the world now: by its player when it has one,
 /// else at rest.
 pub(crate) fn joint_world(session: &mut Session, id: StableId, joint: &str) -> Result<bayleaf_core::math::DMat4, CommandError> {
-    let world = session.scene.world_matrix(id).ok_or_else(|| CommandError::Failed(format!("there is no object {id}")))?;
+    let world = session.scene.world_matrix(id).ok_or_else(|| CommandError::Said(crate::msg!("there is no object {id}", id = id)))?;
     let (skeleton, nodes) = match session.animation.objects.get(&id).filter(|a| session.scene.get::<Mesh>(id).is_some_and(|m| m.model == a.model)) {
-        Some(a) => (Arc::clone(&a.skeleton), a.world()),
+        Some(a) => (Arc::clone(&a.skeleton), a.posed().0),
         None => {
             let (_, skeleton) = load_skeleton(session, id)?;
             let nodes = skeleton.pose(None, 0.0);
             (skeleton, nodes)
         }
     };
-    let node = skeleton
-        .node_named(joint)
-        .ok_or_else(|| CommandError::Failed(format!("there is no joint named \"{joint}\"; the model has {}", skeleton.names.join(", "))))?;
+    let node = skeleton.node_named(joint).ok_or_else(|| {
+        CommandError::Said(crate::msg!("there is no joint named \"{joint}\"; the model has {names}", joint = joint, names = skeleton.names.join(", ")))
+    })?;
     let in_model = skeleton.root * nodes.get(node).copied().unwrap_or(Mat4::IDENTITY);
     Ok(world * in_model.as_dmat4())
 }
@@ -891,8 +1009,8 @@ fn state_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     Ok(out)
 }
 
-fn outside_play(session: &Session) -> Result<(), String> {
-    if session.is_playing() { Err("previews are for outside play mode".to_owned()) } else { Ok(()) }
+fn outside_play(session: &Session) -> Result<(), crate::Message> {
+    if session.is_playing() { Err(crate::msg!("previews are for outside play mode")) } else { Ok(()) }
 }
 
 #[derive(Deserialize)]
@@ -936,6 +1054,7 @@ fn preview_stop(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let p: IdParams = parse(params)?;
     session.animation.objects.remove(&p.id);
     session.animation.poses.remove(&p.id);
+    session.animation.weights.remove(&p.id);
     session.animation.frames.remove(&p.id);
     Ok(json!({ "stopped": p.id }))
 }
@@ -954,7 +1073,7 @@ mod tests {
         bayleaf_render::assets::fixtures::skinned_arm(&dir).unwrap();
         let registry = CommandRegistry::with_builtins();
         let mut session = Session::default();
-        let mesh = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
+        let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
         let animation = json!({"animation": "Stretch", "playing": true, "looping": false, "speed": 1});
         let created =
             registry.execute(&mut session, "scene.object.create", &json!({"name": "Arm", "components": {"mesh": mesh, "modelAnimation": animation}})).unwrap();
@@ -1157,7 +1276,7 @@ mod tests {
         let registry = CommandRegistry::with_builtins();
         let mut session = Session::default();
         let run = |session: &mut Session, command: &str, params: Value| registry.execute(session, command, &params);
-        let mesh = json!({"shape": "cube", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
+        let mesh = json!({"color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "model": "arm.gltf"});
         let animation = json!({"animation": "Stretch", "playing": true, "looping": true, "speed": 1, "rootMotion": true,
             "events": [{"clip": "Stretch", "time": 0.25, "event": "footstep"}]});
         let components = json!({"mesh": mesh, "modelAnimation": animation, "scripts": [{"module": "listen.wasm"}]});
@@ -1259,7 +1378,7 @@ mod tests {
         std::fs::write(dir.join("rig.bprefab"), prefab.to_string()).unwrap();
         let mut timeline = bayleaf_scene::timeline::Timeline::new("rig.bprefab", 1.0);
         let target = bayleaf_scene::timeline::Target::field("transform", "position");
-        let key = |time: f32, y: f64| bayleaf_scene::timeline::Key { time, value: json!([0.0, y, 0.0]), ease: bayleaf_scene::timeline::Ease::Linear };
+        let key = |time: f32, y: f64| bayleaf_scene::timeline::Key::new(time, json!([0.0, y, 0.0]), bayleaf_scene::timeline::Ease::Linear);
         timeline.parts.push(bayleaf_scene::timeline::Part {
             id: arm_part,
             tracks: vec![bayleaf_scene::timeline::Track { target, keys: vec![key(0.0, 0.0), key(1.0, 2.0)] }],

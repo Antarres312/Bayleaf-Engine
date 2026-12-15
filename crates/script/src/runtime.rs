@@ -189,6 +189,20 @@ impl ScriptHost {
         each!(&self.0, host => host.with_input(change))
     }
 
+    /// The characters' carried velocities scripts read in the next calls.
+    pub fn set_character_velocities(&mut self, carried: Velocities) {
+        each!(&mut self.0, host => host.set_character_velocities(carried))
+    }
+
+    /// The agents' statuses and the paths scripts find, in the next calls.
+    pub fn set_navigation(&mut self, navigation: crate::NavigationView) {
+        each!(&mut self.0, host => host.set_navigation(navigation))
+    }
+
+    pub fn set_splines(&mut self, splines: crate::SplineView) {
+        each!(&mut self.0, host => host.set_splines(splines))
+    }
+
     pub fn set_grounded(&mut self, grounded: impl IntoIterator<Item = StableId>) {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }
@@ -199,9 +213,39 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_data(data))
     }
 
+    /// The game's text and the language it starts in; scripts loaded after this share it.
+    pub fn set_game_text(&mut self, text: crate::SharedText) {
+        each!(&mut self.0, host => host.set_game_text(text))
+    }
+
+    /// The game's text and the language it plays in now.
+    pub fn game_text(&self) -> crate::SharedText {
+        each!(&self.0, host => host.game_text())
+    }
+
     /// The tile sets of the scene's Tile Maps, by the path each map gives, so rays meet their solid tiles.
     pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
         each!(&mut self.0, host => host.set_tile_sets(tile_sets))
+    }
+
+    /// The shapes Mesh and Convex Colliders take from models, so rays meet them as physics does.
+    pub fn set_collider_models(&mut self, models: crate::ColliderModels) {
+        each!(&mut self.0, host => host.set_collider_models(models))
+    }
+
+    /// The project's layer names, by number, which scripts find layers by.
+    pub fn set_layer_names(&mut self, names: Vec<String>) {
+        each!(&mut self.0, host => host.set_layer_names(names))
+    }
+
+    /// The gravity physics uses, as scripts read it (`gravity`); zeros when no physics world runs.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        each!(&mut self.0, host => host.set_gravity(gravity))
+    }
+
+    /// The scene's lighting as scripts read it this step, by the names in `LIGHTING_FIELDS`.
+    pub fn set_lighting(&mut self, lighting: serde_json::Value) {
+        each!(&mut self.0, host => host.set_lighting(lighting))
     }
 
     pub fn set_interface_values(&mut self, values: crate::InterfaceValues) {
@@ -214,6 +258,10 @@ impl ScriptHost {
 
     pub fn set_animation(&mut self, view: crate::AnimationView) {
         each!(&mut self.0, host => host.set_animation(view.clone()))
+    }
+
+    pub fn set_behaviour(&mut self, view: crate::BehaviourView) {
+        each!(&mut self.0, host => host.set_behaviour(view.clone()))
     }
 
     pub fn trigger_events(&mut self, scene: &mut Scene, events: &[(StableId, String)], time: f64, input: &Arc<Input>) {

@@ -1,0 +1,147 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "Bayleaf Engine tests, by hand"
+ },
+ "buffers": [
+  {
+   "byteLength": 168,
+   "uri": "data:application/octet-stream;base64,AACAvwAAAAAAAAC/AACAvwAAAAAAAAA/AACAvwAAAEAAAAC/AACAvwAAAEAAAAA/AACAPwAAAAAAAAC/AACAPwAAAAAAAAA/AACAPwAAAEAAAAC/AACAPwAAAEAAAAA/AAABAAMAAAADAAIABAAGAAcABAAHAAUAAAAEAAUAAAAFAAEAAgADAAcAAgAHAAYAAAACAAYAAAAGAAQAAQAFAAcAAQAHAAMA"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteLength": 96,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 96,
+   "byteLength": 72,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 8,
+   "type": "VEC3",
+   "min": [
+    -1.0,
+    0.0,
+    -0.5
+   ],
+   "max": [
+    1.0,
+    2.0,
+    0.5
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5123,
+   "count": 36,
+   "type": "SCALAR"
+  }
+ ],
+ "meshes": [
+  {
+   "name": "block",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0
+     },
+     "indices": 1
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "Crate",
+   "mesh": 0,
+   "extras": {
+    "collider": "box",
+    "body": "dynamic",
+    "mass": 4,
+    "tags": "loot, wooden"
+   }
+  },
+  {
+   "name": "Ball",
+   "mesh": 0,
+   "translation": [
+    3,
+    0,
+    0
+   ],
+   "extras": {
+    "collider": "sphere",
+    "trigger": 1
+   }
+  },
+  {
+   "name": "Wall_collider.001",
+   "mesh": 0,
+   "translation": [
+    0,
+    0,
+    -4
+   ]
+  },
+  {
+   "name": "Door",
+   "mesh": 0,
+   "translation": [
+    -3,
+    0,
+    0
+   ],
+   "extras": {
+    "script": "door.wasm",
+    "speed": 2.5,
+    "locked": true,
+    "label": "Front",
+    "hinge": {
+     "x": 1
+    }
+   }
+  },
+  {
+   "name": "Spot",
+   "translation": [
+    0,
+    0,
+    4
+   ],
+   "extras": {
+    "prefab": "lamp.bprefab",
+    "collider": "mesh"
+   }
+  },
+  {
+   "name": "Odd",
+   "extras": {
+    "collider": "cone",
+    "body": "floaty",
+    "colour": 3
+   }
+  }
+ ],
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  }
+ ],
+ "scene": 0
+}

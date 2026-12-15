@@ -1,0 +1,319 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "Bayleaf Engine tests, by hand"
+ },
+ "buffers": [
+  {
+   "byteLength": 396,
+   "uri": "data:application/octet-stream;base64,AACAvwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAEAAAAAAAACAvwAAAEAAAAAAAAABAAIAAAACAAMAAAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIC/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAAAAACAPgAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAACAvwAAAAAAAIA/AAAAAAAAgD8AAAAAAAAAAAAAgD8AAAA/"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 48,
+   "byteLength": 12,
+   "target": 34963
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 60,
+   "byteLength": 16,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 76,
+   "byteLength": 64,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 140,
+   "byteLength": 48
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 188,
+   "byteLength": 48
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 236,
+   "byteLength": 36,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 272,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 308,
+   "byteLength": 64
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 372,
+   "byteLength": 8
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 380,
+   "byteLength": 16
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "min": [
+    -1,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    2,
+    0
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5123,
+   "count": 6,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5121,
+   "count": 4,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    0,
+    1,
+    0
+   ]
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "min": [
+    -1,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    0,
+    0
+   ]
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "min": [
+    -0.5,
+    0,
+    0
+   ],
+   "max": [
+    0.5,
+    0.25,
+    0
+   ]
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    0,
+    0.5,
+    0
+   ]
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5126,
+   "count": 1,
+   "type": "MAT4"
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5126,
+   "count": 2,
+   "type": "SCALAR",
+   "min": [
+    0.0
+   ],
+   "max": [
+    1.0
+   ]
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5126,
+   "count": 4,
+   "type": "SCALAR"
+  }
+ ],
+ "meshes": [
+  {
+   "name": "Face",
+   "weights": [
+    0.25,
+    0.0
+   ],
+   "extras": {
+    "targetNames": [
+     "Smile",
+     "Wide"
+    ]
+   },
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "JOINTS_0": 2,
+      "WEIGHTS_0": 3
+     },
+     "indices": 1,
+     "targets": [
+      {
+       "POSITION": 4
+      },
+      {
+       "POSITION": 5
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Brow",
+   "extras": {
+    "targetNames": [
+     "Smile"
+    ]
+   },
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 6
+     },
+     "targets": [
+      {
+       "POSITION": 7
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "skins": [
+  {
+   "joints": [
+    1
+   ],
+   "inverseBindMatrices": 8
+  }
+ ],
+ "nodes": [
+  {
+   "name": "Face",
+   "mesh": 0,
+   "skin": 0
+  },
+  {
+   "name": "Head",
+   "translation": [
+    0,
+    1,
+    0
+   ]
+  },
+  {
+   "name": "Brow",
+   "mesh": 1,
+   "translation": [
+    0,
+    3,
+    0
+   ],
+   "scale": [
+    2,
+    2,
+    2
+   ]
+  }
+ ],
+ "animations": [
+  {
+   "name": "Talk",
+   "samplers": [
+    {
+     "input": 9,
+     "output": 10,
+     "interpolation": "LINEAR"
+    }
+   ],
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "node": 0,
+      "path": "weights"
+     }
+    }
+   ]
+  }
+ ],
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1,
+    2
+   ]
+  }
+ ],
+ "scene": 0
+}
