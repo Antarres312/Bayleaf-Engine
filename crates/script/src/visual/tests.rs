@@ -1006,6 +1006,66 @@ fn every_node_kind_compiles_and_runs() {
     let loaded = b.node("gameLoaded", json!({}));
     let said_loaded = b.node("log", json!({ "message": "loaded" }));
     b.link(loaded, "then", said_loaded, "run");
+    // Touch, gestures, vibration and rebinding: no fingers, no gamepad and no project Input Map
+    // here, so each reads nothing and asks nothing.
+    let touches = b.node("touches", json!({ "index": 0 }));
+    let fingers = b.node("log", json!({ "message": "" }));
+    b.link(timed, "then", fingers, "run");
+    b.link(touches, "count", fingers, "value");
+    let finger_gate = b.node("branch", json!({}));
+    b.link(fingers, "then", finger_gate, "run");
+    b.link(touches, "down", finger_gate, "condition");
+    let to_finger = b.node("setPosition", json!({}));
+    b.link(finger_gate, "true", to_finger, "run");
+    b.link(touches, "position", to_finger, "position");
+    let gestures = b.node("gestures", json!({}));
+    let mut gesture_then = (finger_gate, "false");
+    for flag in ["tapped", "doubleTapped", "longPressed", "dragging"] {
+        let gate = b.node("branch", json!({}));
+        b.link(gesture_then.0, gesture_then.1, gate, "run");
+        b.link(gestures, flag, gate, "condition");
+        gesture_then = (gate, "false");
+    }
+    let gesture_log = b.node("log", json!({ "message": "" }));
+    b.link(gesture_then.0, gesture_then.1, gesture_log, "run");
+    b.link(gestures, "swipe", gesture_log, "value");
+    let pinch_log = b.node("log", json!({ "message": "" }));
+    b.link(gesture_log, "then", pinch_log, "run");
+    b.link(gestures, "pinch", pinch_log, "value");
+    let turn_log = b.node("log", json!({ "message": "" }));
+    b.link(pinch_log, "then", turn_log, "run");
+    b.link(gestures, "turn", turn_log, "value");
+    let dragged = b.node("moveBy", json!({}));
+    b.link(turn_log, "then", dragged, "run");
+    b.link(gestures, "drag", dragged, "offset");
+    let to_gesture = b.node("moveBy", json!({}));
+    b.link(dragged, "then", to_gesture, "run");
+    b.link(gestures, "position", to_gesture, "offset");
+    let can_vibrate = b.node("padCanVibrate", json!({}));
+    let vibrate_gate = b.node("branch", json!({}));
+    b.link(to_gesture, "then", vibrate_gate, "run");
+    b.link(can_vibrate, "can", vibrate_gate, "condition");
+    let vibrate = b.node("vibratePad", json!({ "strong": 0.5 }));
+    b.link(vibrate_gate, "false", vibrate, "run");
+    let rebind = b.node("rebindAction", json!({ "action": "Jump", "slot": 1 }));
+    b.link(vibrate, "then", rebind, "run");
+    let cancel = b.node("cancelRebind", json!({}));
+    b.link(rebind, "then", cancel, "run");
+    let reset = b.node("resetBindings", json!({}));
+    b.link(cancel, "then", reset, "run");
+    let bound = b.node("actionBindings", json!({ "action": "Jump" }));
+    let bound_count = b.node("log", json!({ "message": "" }));
+    b.link(reset, "then", bound_count, "run");
+    b.link(bound, "count", bound_count, "value");
+    let bound_name = b.node("log", json!({ "message": "" }));
+    b.link(bound_count, "then", bound_name, "run");
+    b.link(bound, "name", bound_name, "text");
+    let shared = b.node("log", json!({ "message": "" }));
+    b.link(bound_name, "then", shared, "run");
+    b.link(bound, "conflicts", shared, "text");
+    let listening_gate = b.node("branch", json!({}));
+    b.link(shared, "then", listening_gate, "run");
+    b.link(bound, "listening", listening_gate, "condition");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }

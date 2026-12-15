@@ -117,8 +117,13 @@ impl Player {
         let pad = self.gamepads.read();
         self.interfaces.set_pad(pad.as_ref());
         self.session.set_pad(pad);
+        self.session.set_pad_vibrates(self.gamepads.can_vibrate());
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.session.tick(dt);
+        // A vibration the game asked for, where the gamepad can.
+        if let Some(asked) = self.session.take_vibration() {
+            self.gamepads.vibrate(asked.strong, asked.weak, asked.seconds);
+        }
         if !self.session.is_playing() {
             // A script stopped the game, or play mode ended with an error.
             self.failure = Some("The game stopped.".to_owned());
@@ -184,6 +189,8 @@ impl Player {
         let response = ui.put(rect, image);
         self.world.expose(ui);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Game view"));
+        // Fingers on the view: the game's, or holding an on-screen control.
+        let finger_pointer = bayleaf_ui_egui::game_interface::feed_touches(ui, response.rect, &mut self.session, &mut self.interfaces);
         // The screen's interface follows the gamepad unless a world panel has it.
         let over_screen = if self.world.has_keyboard() {
             self.interfaces.without_pad(|cache| bayleaf_ui_egui::game_interface::show(ui, response.rect, &mut self.session, cache, true))
@@ -191,7 +198,8 @@ impl Player {
             bayleaf_ui_egui::game_interface::show(ui, response.rect, &mut self.session, &mut self.interfaces, true)
         };
         let over_interface = over_screen || over_world_panel;
-        let pointer = response.hover_pos().map(|p| {
+        // A finger is no pointer when the Input Map says touch does not stand in for the mouse.
+        let pointer = response.hover_pos().filter(|_| !finger_pointer).map(|p| {
             let local = (p - response.rect.min) / response.rect.size();
             [local.x * 2.0 - 1.0, 1.0 - local.y * 2.0]
         });

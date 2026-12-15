@@ -262,6 +262,67 @@ type `prefab`, `sound`, `material` or `data`: a path from the project folder of 
 (`property_text`); the Inspector chooses it from the project's files of that kind. Rust:
 `Property::Prefab`, `Property::Sound`, `Property::Material`, `Property::Data`.
 
+### Touch
+
+Fingers on the game view (a touch screen, or the web player on a phone) are read as they were when
+the step began, at most 10, in the order they went down, each from -1 to 1 (x right, y up) with a
+number that stays its own while it is down. Each step also tells the gestures they made:
+
+- a **tap** (a finger down and up within 0.3 s, moving at most 12 points), and a **double tap** (a
+  second tap within 0.35 s and 40 points of the first), each in the step it lifts;
+- a **long press** (a finger resting 0.5 s), once, in the step it is reached;
+- a **drag** (one finger moving: how far this step, in the view's units) and a **swipe** (one finger
+  moving 60 points or more within 0.5 s and lifting: its main way);
+- a **pinch** (two fingers: how far apart they are now over the last step, above 1 spreading) and a
+  **two-finger turn** (radians this step, counterclockwise).
+
+Input Map bindings read them too: `touch:Touching`, `touch:Tap`, `touch:DoubleTap`,
+`touch:LongPress`, `touch:SwipeLeft` (`Right`, `Up`, `Down`), `touch:DragX+` (`X-`, `Y+`, `Y-`;
+a drag counts fully at 0.05 of the view in a step, as mouse movement does), `touch:PinchOut`,
+`touch:PinchIn`, `touch:RotateLeft` and `touch:RotateRight`. On-screen controls (interface sticks and
+buttons) are bound by element name: `screen:Jump` reads a button held (or a stick touched),
+`screen:Move/X+` (`X-`, `Y+`, `Y-`) how far a stick leans. Fingers that start on an on-screen
+control drive it, and scripts do not see them. The Input Map's `touch` settings say whether a finger
+also moves the pointer and presses the left mouse button (`mouseFromTouch`, on unless turned off)
+and whether the left mouse button acts as a finger (`touchFromMouse`, off unless turned on, for
+trying touch games with a mouse).
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `touch_count` | `() -> i32` | how many fingers are on the game view. Rust: `touch_count()` |
+| `touch_point` | `(index: i32, out: i32) -> i32` | writes 2 `f32` at `out`: where the finger at `index` is (0 the first down), and returns its number; zeros and `0` past the last. Rust: `touches()` |
+| `gesture` | `(kind: i32) -> f32` | this step's gesture value: `0` tap, `1` double tap, `2` long press (each `1` or `0`), `3` swipe (`1` left, `2` right, `3` up, `4` down, `0` none), `4` and `5` drag x and y, `6` pinch (`1` when there is none), `7` turn, `8` dragging (`1` or `0`); another kind reads `0`. Rust: `tapped`, `double_tapped`, `long_pressed`, `swiped`, `drag`, `pinch`, `two_finger_turn` |
+| `gesture_at` | `(out: i32) -> i32` | writes 2 `f32` at `out`: where this step's gesture happened (the finger, or the middle of two), and returns `1`; zeros and `0` when no finger made one. Rust: `gesture_position()` |
+
+### Rebinding
+
+Players may change the bindings of the project's Input Map from the game's own menu. What they
+choose is kept in the project's `saves/input.json` (an exported game's own folder), read when play
+starts, and overrides the Input Map's; the Input Map's own stay the defaults to go back to. An
+action is named `Jump` (the active map) or `Player/Jump`. While rebinding listens, no action reads
+(they read `0` up to the step after it ends); the next key, mouse button, gamepad button, or stick
+or trigger leaning past half becomes the binding, what was held when it began counts only once it
+is let go, and Esc cancels. Two actions of a map with the same binding is a conflict: allowed, and
+told, for the game to show.
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `binding_listen` | `(ptr: i32, len: i32, slot: i32) -> i32` | starts listening for the action's binding at `slot` (0 the first; one past the last adds one). `1` when it listens; `0` for an unknown action, a slot further on, or no project Input Map. Rust: `rebind_action` |
+| `binding_cancel` | `() -> i32` | stops listening; `1` when it was. Rust: `cancel_rebind` |
+| `binding_listening` | `() -> i32` | `1` while listening. Rust: `rebinding` |
+| `binding_reset` | `(ptr: i32, len: i32) -> i32` | gives the action (an empty name: every action) the Input Map's bindings again, and keeps that; `1` when done, `0` for an unknown action. Rust: `reset_bindings` |
+| `binding_get` | `(ptr: i32, len: i32, index: i32, readable: i32, out: i32, cap: i32) -> i32` | with `index` below 0, how many bindings the action has. Otherwise writes up to `cap` bytes of the binding at `index`, as written (`key:Space`) or, with `readable` not `0`, as players read it (`Space`, `Left Mouse Button`, `Gamepad South`, `Double Tap`), and returns its full length; `-1` past the last or for an unknown action. Rust: `bindings`, `binding_names` |
+| `binding_conflicts` | `(ptr: i32, len: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the actions (`map/action`, separated by `, `) of the same map that share a binding with this one, and returns the full length; `-1` for an unknown action. Rust: `binding_conflicts` |
+
+A name over 129 bytes is a fault for each of them.
+
+### Gamepad vibration
+
+| Import | Signature | What it does |
+| --- | --- | --- |
+| `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player and other systems may not). Rust: `pad_can_vibrate()` |
+| `pad_vibrate` | `(strong: f32, weak: f32, seconds: f32) -> i32` | asks the gamepad to vibrate after the step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for up to 10 s (each kept in its range); a new vibration replaces the one before, and strengths of 0 stop it. `1` when asked, `-1` when no gamepad can vibrate here (nothing happens), `0` when this call already asked too much. A number that is not finite is a fault. Rust: `vibrate_pad` (`Vibration::Asked`, `NotSupported`, `TooMany`) |
+
 ### Messages
 
 A script declares its events in `bayleaf_describe` as `"events": [{"name": "Damaged", "params":

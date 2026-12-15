@@ -1311,6 +1311,150 @@ pub fn set_input_map(map: &str) -> bool {
     abi::input_map_set(0, map)
 }
 
+/// Starts listening for a new binding for an action of the project's Input Map (`Jump`, or
+/// `Player/Jump` for a map that is not active): the next key, mouse button, gamepad button or
+/// stick pressed takes its binding at `slot` (0 the first; one past the last adds one). What is
+/// held when listening begins counts only once let go, Esc cancels, and no action reads while it
+/// listens. The player's bindings are kept between plays. False for an unknown action or a slot
+/// past the end.
+pub fn rebind_action(action: &str, slot: usize) -> bool {
+    abi::binding_listen(action, slot)
+}
+
+/// Stops listening for a new binding; false when it was not listening.
+pub fn cancel_rebind() -> bool {
+    abi::binding_cancel()
+}
+
+/// Whether rebinding listens for the next input now.
+pub fn rebinding() -> bool {
+    abi::binding_listening()
+}
+
+/// Gives an action its bindings from the Input Map again (`None`: every action), and keeps that.
+pub fn reset_bindings(action: Option<&str>) -> bool {
+    abi::binding_reset(action.unwrap_or(""))
+}
+
+/// The action's bindings as a player reads them (`Space`, `Gamepad South`, `Left Stick Up`);
+/// `None` for an action the project's Input Map does not have.
+pub fn binding_names(action: &str) -> Option<Vec<String>> {
+    abi::bindings(action, true)
+}
+
+/// The action's bindings as an Input Map writes them (`key:Space`, `pad:South`).
+pub fn bindings(action: &str) -> Option<Vec<String>> {
+    abi::bindings(action, false)
+}
+
+/// The actions of the same map that share a binding with this one (`Player/Fire`), so a menu can
+/// say so after a rebinding.
+pub fn binding_conflicts(action: &str) -> Vec<String> {
+    abi::binding_conflicts(action)
+}
+
+/// One finger on the game view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    /// The finger's number while it is down, from 1; a finger put down later gets a new one.
+    pub id: u32,
+    /// Where it is, from -1 to 1 across the view (x right, y up).
+    pub position: [f32; 2],
+}
+
+/// The fingers on the game view, in the order they went down.
+pub fn touches() -> Vec<Touch> {
+    (0..abi::touch_count()).filter_map(|i| abi::touch_point(i).map(|(id, position)| Touch { id, position })).collect()
+}
+
+/// How many fingers are on the game view.
+pub fn touch_count() -> usize {
+    abi::touch_count()
+}
+
+/// Which way a swipe went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swipe {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// True in the step a finger tapped (down and up quickly without moving).
+pub fn tapped() -> bool {
+    abi::gesture(0) != 0.0
+}
+
+/// True in the step a second tap came soon after the first, near it.
+pub fn double_tapped() -> bool {
+    abi::gesture(1) != 0.0
+}
+
+/// True in the step a finger has rested long enough without moving (once per press).
+pub fn long_pressed() -> bool {
+    abi::gesture(2) != 0.0
+}
+
+/// The way a finger swept across the view and lifted, in that step.
+pub fn swiped() -> Option<Swipe> {
+    match abi::gesture(3) as i32 {
+        1 => Some(Swipe::Left),
+        2 => Some(Swipe::Right),
+        3 => Some(Swipe::Up),
+        4 => Some(Swipe::Down),
+        _ => None,
+    }
+}
+
+/// While one finger drags: how far it moved in this step, in the view's units (+Y up).
+pub fn drag() -> Option<[f32; 2]> {
+    (abi::gesture(8) != 0.0).then(|| [abi::gesture(4), abi::gesture(5)])
+}
+
+/// Two fingers: how far apart they are now over how far they were at the last step (above 1
+/// spreading, below 1 pinching; 1 otherwise). Multiply a zoom by it.
+pub fn pinch() -> f32 {
+    abi::gesture(6)
+}
+
+/// Two fingers: how far they turned in this step, in radians, counterclockwise positive.
+pub fn two_finger_turn() -> f32 {
+    abi::gesture(7)
+}
+
+/// Where this step's gesture is (the tap, the long press, where a swipe started, the dragging
+/// finger, between two fingers), in the view's units.
+pub fn gesture_position() -> Option<[f32; 2]> {
+    abi::gesture_at()
+}
+
+/// What asking a gamepad to vibrate came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vibration {
+    /// It vibrates after this step.
+    Asked,
+    /// No gamepad here can vibrate: none is connected, or this system or browser cannot.
+    NotSupported,
+    /// This call asked too much already.
+    TooMany,
+}
+
+/// Makes the gamepad vibrate after this step: its strong (low, heavy) and weak (high, light)
+/// motors, each 0 to 1, for `seconds` (at most 10); a new ask replaces the one before.
+pub fn vibrate_pad(strong: f32, weak: f32, seconds: f32) -> Vibration {
+    match abi::pad_vibrate(strong, weak, seconds) {
+        1 => Vibration::Asked,
+        -1 => Vibration::NotSupported,
+        _ => Vibration::TooMany,
+    }
+}
+
+/// Whether a gamepad that can vibrate is connected here.
+pub fn pad_can_vibrate() -> bool {
+    abi::pad_can_vibrate()
+}
+
 /// A value of the game's state, shared by every script while the game runs; `None` until a
 /// script or an agent sets it (the state starts empty).
 pub fn game_value(name: &str) -> Option<f64> {

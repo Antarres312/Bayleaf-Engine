@@ -428,3 +428,57 @@ fn a_layout_or_style_using_slices_is_written_as_version_3_and_older_ones_keep_th
     sheet.rules.clear();
     assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 2);
 }
+
+#[test]
+fn a_stick_leans_toward_the_finger_up_to_its_edge_with_a_still_middle() {
+    let rect = Rect { x: 100.0, y: 200.0, w: 100.0, h: 100.0 };
+    let middle = [150.0, 250.0];
+    assert_eq!(stick_value(rect, middle), [0.0, 0.0]);
+    assert_eq!(stick_value(rect, [153.0, 252.0]), [0.0, 0.0], "inside the dead zone");
+    let right = stick_value(rect, [190.0, 250.0]);
+    assert!(right[0] > 0.0 && right[0] < 1.0 && right[1] == 0.0, "partly right: {right:?}");
+    let up = stick_value(rect, [150.0, 210.0]);
+    assert!(up[1] > 0.0 && up[0] == 0.0, "y is up, the screen's down is negative: {up:?}");
+    let far = stick_value(rect, [400.0, -100.0]);
+    assert!((far[0].hypot(far[1]) - 1.0).abs() < 1e-5, "beyond the edge, leaning fully and no further: {far:?}");
+    assert!(far[0] > 0.0 && far[1] > 0.0);
+    let nearer = stick_value(rect, [180.0, 250.0]);
+    assert!(nearer[0] < right[0], "farther from the middle leans more");
+    assert_eq!(stick_value(Rect { w: 0.0, ..rect }, [400.0, 0.0]), [0.0, 0.0], "no room, no lean");
+    assert_eq!(stick_value(rect, [f32::NAN, 0.0]), [0.0, 0.0]);
+}
+
+#[test]
+fn on_screen_controls_are_written_as_version_4_and_only_they_say_when_they_show() {
+    let mut layout = Layout::starter();
+    layout.version = 3;
+    assert!(layout.to_text().contains("\"version\": 3"), "nothing new in it");
+    let mut stick = Element::new(Kind::Stick);
+    stick.name = "Move".to_owned();
+    let mut jump = Element::new(Kind::ScreenButton);
+    jump.name = "Jump".to_owned();
+    jump.shown = Shown::Always;
+    layout.root.children.extend([stick, jump]);
+    let text = layout.to_text();
+    let written = Layout::from_text(&text).unwrap();
+    assert_eq!(written.version, 4, "an editor without on-screen controls says the file is newer");
+    assert_eq!(written.find("Jump").map(|e| e.shown), Some(Shown::Always));
+    assert_eq!(written.find("Move").map(|e| e.shown), Some(Shown::Touch), "on touch devices unless it says");
+    assert!(!text.contains("\"shown\": \"touch\""), "the usual is not written");
+    assert!(Kind::Stick.is_control() && Kind::ScreenButton.is_control(), "keyboard-reachable");
+    // Version 3 files, without them, still read.
+    let mut old = Layout::starter();
+    old.version = 3;
+    assert!(Layout::from_text(&old.to_text()).is_ok());
+    // Only an on-screen control says when it shows.
+    layout.root.children[1].shown = Shown::Always;
+    assert!(layout.validate().is_err());
+}
+
+#[test]
+fn a_style_picking_an_on_screen_control_is_written_as_version_4() {
+    let sheet: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 3, "rules": [{"kind": "stick", "set": {"width": "120px"}}]}"#).unwrap();
+    assert!(sheet.validate().is_ok());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 4);
+}

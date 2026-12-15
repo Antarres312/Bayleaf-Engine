@@ -42,6 +42,27 @@ impl Rect {
     }
 }
 
+/// How far from a stick's middle, over its reach, a finger must be before it leans the stick.
+pub const STICK_DEAD_ZONE: f32 = 0.15;
+
+/// How a virtual stick placed at `rect` leans with a finger (or the pointer) at `point`: -1 to 1
+/// each way (x right, y up), at most 1 long, reaching its full lean at the box's edge (the smaller
+/// side's half); zeros inside the dead zone near the middle, and rescaled past it so the lean
+/// starts at 0.
+pub fn stick_value(rect: Rect, point: [f32; 2]) -> [f32; 2] {
+    let reach = rect.w.min(rect.h) / 2.0;
+    if reach.is_nan() || reach <= 0.0 || !point.iter().all(|v| v.is_finite()) {
+        return [0.0, 0.0];
+    }
+    let (x, y) = ((point[0] - (rect.x + rect.w / 2.0)) / reach, ((rect.y + rect.h / 2.0) - point[1]) / reach);
+    let length = x.hypot(y);
+    if length <= STICK_DEAD_ZONE {
+        return [0.0, 0.0];
+    }
+    let lean = ((length - STICK_DEAD_ZONE) / (1.0 - STICK_DEAD_ZONE)).min(1.0);
+    [x / length * lean, y / length * lean]
+}
+
 /// An image `image` pixels big drawn into `rect` cut in nine: `slices` are its borders in its own
 /// pixels (top, right, bottom, left) and `size` how wide they are drawn. The corners keep that
 /// size and the edges and middle stretch between them. Borders wider than the image, or drawn
@@ -201,7 +222,7 @@ fn content_size(node: &Node<'_>, width: Option<f32>, measure: &dyn TextMeasure) 
         }
         Kind::Image => measure.image(&e.image).unwrap_or([0.0, 0.0]),
         // A part left in place (one that could not be read) takes no room.
-        Kind::Slider | Kind::Progress | Kind::Part => [0.0, 0.0],
+        Kind::Slider | Kind::Progress | Kind::Part | Kind::Stick | Kind::ScreenButton => [0.0, 0.0],
         Kind::Panel | Kind::Row | Kind::Column | Kind::List => {
             let row = style.direction == Direction::Row;
             let (mut main, mut cross) = (0.0f32, 0.0f32);

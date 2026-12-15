@@ -1,5 +1,6 @@
 //! L2: game interfaces. A layout file (`.bui`) holds nested elements: panels, rows and columns,
-//! text, images, buttons, toggles, sliders, text fields, lists and progress bars. A style file
+//! text, images, buttons, toggles, sliders, text fields, lists and progress bars, and on-screen
+//! controls for touch screens (virtual sticks and on-screen buttons). A style file
 //! (`.bstyle`) holds rules that pick elements by kind, class or name and set their look. Styles
 //! cascade in one plain order (the kind's defaults, kind rules, class rules, name rules, then the
 //! element's own), with no selectors beyond that, and every length has its unit written out.
@@ -14,16 +15,20 @@ use serde::{Deserialize, Serialize};
 mod layout;
 mod style;
 
-pub use layout::{Placed, Rect, TextMeasure, layout, nine_slices};
+pub use layout::{Placed, Rect, STICK_DEAD_ZONE, TextMeasure, layout, nine_slices, stick_value};
 pub use style::{Align, Color, Direction, Justify, Length, PROPERTIES, Rule, STYLE_EXTENSION, STYLE_FORMAT, Style, StyleSheet, TextAlign};
 
 pub const LAYOUT_FORMAT: &str = "bayleaf.interface";
 pub const LAYOUT_EXTENSION: &str = "bui";
 /// Version 2 lets a part change the text of named elements inside it (`texts`); version 3 adds the
-/// `slices` style property (images cut in nine), and a file using it is written as version 3.
-pub const VERSION: u32 = 3;
+/// `slices` style property (images cut in nine), and a file using it is written as version 3;
+/// version 4 adds on-screen controls (`stick`, `screenButton`, and when they show, `shown`), and a
+/// file holding one is written as version 4.
+pub const VERSION: u32 = 4;
 /// The first version with the `slices` style property.
 pub(crate) const SLICES_VERSION: u32 = 3;
+/// The first version with on-screen controls.
+pub(crate) const SCREEN_CONTROLS_VERSION: u32 = 4;
 /// Most elements in one layout.
 pub const MAX_ELEMENTS: usize = 4096;
 /// Deepest nesting.
@@ -59,10 +64,33 @@ pub enum Kind {
     /// Another layout file (`layout`) put in its place: a part made once and used in bigger
     /// interfaces, such as a character menu inside the main display.
     Part,
+    /// A virtual stick for touch screens: a finger (or the mouse, or the arrow keys while it has
+    /// the focus) leans it, -1 to 1 each way, read by `screen:` bindings of the Input Map.
+    Stick,
+    /// An on-screen button for touch screens, held while a finger is on it, read by `screen:`
+    /// bindings of the Input Map.
+    ScreenButton,
+}
+
+/// When an on-screen control shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Shown {
+    /// Only on a touch device (one a finger touched, or the system says has a touch screen).
+    #[default]
+    Touch,
+    /// Always, also with a mouse and keyboard.
+    Always,
+}
+
+impl Shown {
+    fn is_touch(&self) -> bool {
+        *self == Shown::Touch
+    }
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Panel,
         Kind::Row,
         Kind::Column,
@@ -75,6 +103,8 @@ impl Kind {
         Kind::List,
         Kind::Progress,
         Kind::Part,
+        Kind::Stick,
+        Kind::ScreenButton,
     ];
 
     pub fn name(self) -> &'static str {
@@ -91,7 +121,14 @@ impl Kind {
             Kind::List => "list",
             Kind::Progress => "progress",
             Kind::Part => "part",
+            Kind::Stick => "stick",
+            Kind::ScreenButton => "screenButton",
         }
+    }
+
+    /// Whether it is an on-screen control, for touch screens.
+    pub fn is_on_screen(self) -> bool {
+        matches!(self, Kind::Stick | Kind::ScreenButton)
     }
 
     /// Whether the kind holds other elements.
@@ -101,7 +138,7 @@ impl Kind {
 
     /// Whether the player can press, change or type into it (and so move focus to it).
     pub fn is_control(self) -> bool {
-        matches!(self, Kind::Button | Kind::Toggle | Kind::Slider | Kind::TextField)
+        matches!(self, Kind::Button | Kind::Toggle | Kind::Slider | Kind::TextField | Kind::Stick | Kind::ScreenButton)
     }
 }
 
@@ -150,6 +187,9 @@ pub struct Element {
     /// of the part's own (a character card's name, say, different where each card is used).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<String, String>,
+    /// When an on-screen control shows: on touch devices (the default) or always.
+    #[serde(default, skip_serializing_if = "Shown::is_touch")]
+    pub shown: Shown,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Element>,
 }
@@ -182,6 +222,7 @@ impl Element {
             bind: String::new(),
             style: BTreeMap::new(),
             texts: BTreeMap::new(),
+            shown: Shown::Touch,
             children: Vec::new(),
         }
     }
@@ -237,11 +278,19 @@ impl Layout {
         Ok(layout)
     }
 
-    /// The file's text; a layout whose elements use `slices` is written as at least version 3, so
-    /// an editor that cannot read them says the file is newer.
+    /// The file's text; a layout whose elements use `slices` is written as at least version 3, and
+    /// one holding an on-screen control as at least version 4, so an editor that cannot read them
+    /// says the file is newer.
     pub fn to_text(&self) -> String {
-        let sliced = self.root.walk().iter().any(|e| e.style.contains_key("slices"));
-        let written = if sliced && self.version < SLICES_VERSION { &Self { version: SLICES_VERSION, ..self.clone() } } else { self };
+        let elements = self.root.walk();
+        let needed = if elements.iter().any(|e| e.kind.is_on_screen()) {
+            SCREEN_CONTROLS_VERSION
+        } else if elements.iter().any(|e| e.style.contains_key("slices")) {
+            SLICES_VERSION
+        } else {
+            0
+        };
+        let written = if self.version < needed { &Self { version: needed, ..self.clone() } } else { self };
         let mut text = serde_json::to_string_pretty(written).unwrap_or_default();
         text.push('\n');
         text
@@ -319,6 +368,9 @@ fn check_element(element: &Element) -> Result<(), String> {
     }
     if !element.texts.is_empty() && element.kind != Kind::Part {
         return Err(format!("{what}: only a part changes the texts inside it"));
+    }
+    if !element.shown.is_touch() && !element.kind.is_on_screen() {
+        return Err(format!("{what}: only a stick or an on-screen button says when it shows"));
     }
     if element.texts.len() > 256 || element.texts.iter().any(|(name, text)| name.is_empty() || name.len() > MAX_PART_NAME || text.len() > MAX_TEXT) {
         return Err(format!("{what}: texts holds at most 256 names, each of an element inside the part, and texts of at most {MAX_TEXT} bytes"));
