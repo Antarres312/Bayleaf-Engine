@@ -2080,7 +2080,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
             painter.add(egui::Shape::convex_polygon(vec![top, right, mid, left], lid, egui::Stroke::NONE));
             painter.add(egui::Shape::convex_polygon(vec![left, mid, bottom, lb], near, egui::Stroke::NONE));
             painter.add(egui::Shape::convex_polygon(vec![mid, right, rb, bottom], far, egui::Stroke::NONE));
-            painter.add(egui::Shape::closed_line(vec![top, right, rb, bottom, lb, left], stroke(color)));
+            painter.add(egui::Shape::closed_line(crate::folder_icon::round_corners(&[top, right, rb, bottom, lb, left], s * 0.05), stroke(color)));
             painter.add(egui::Shape::line(vec![left, mid, right], stroke(color)));
             painter.line_segment([mid, bottom], stroke(color));
         }
@@ -2116,28 +2116,6 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 painter.hline(frame.left()..=frame.right(), row, stroke(color));
             }
         }
-        Kind::DataFile => {
-            // A store of values: a drum, filled, with bands.
-            let color = t.pin_number;
-            let (left, right, top, bottom) = (at(0.16, 0.0).x, at(0.84, 0.0).x, at(0.0, 0.24).y, at(0.0, 0.78).y);
-            let radius = egui::vec2((right - left) * 0.5, s * 0.1);
-            let x = (left + right) * 0.5;
-            let body = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
-            painter.add(egui::Shape::ellipse_filled(egui::pos2(x, bottom), radius, color.gamma_multiply(0.7)));
-            painter.rect_filled(body, 0.0, color.gamma_multiply(0.7));
-            let bands = if s >= 24.0 { vec![0.36, 0.68] } else { vec![0.5] };
-            for band in bands {
-                let y = top + (bottom - top) * band;
-                let arc: Vec<egui::Pos2> = (0..=12)
-                    .map(|i| {
-                        let angle = std::f32::consts::PI * i as f32 / 12.0;
-                        egui::pos2(x - radius.x * angle.cos(), y + radius.y * angle.sin())
-                    })
-                    .collect();
-                painter.add(egui::Shape::line(arc, stroke(t.surface_active)));
-            }
-            painter.add(egui::Shape::ellipse_filled(egui::pos2(x, top), radius, color));
-        }
         Kind::Enum => {
             // A list to choose from: a closed box with an arrow, and the choices under it.
             let color = t.pin_component;
@@ -2160,6 +2138,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         }
         Kind::Script
         | Kind::ScriptSource
+        | Kind::DataFile
         | Kind::VisualScript
         | Kind::AnimationStates
         | Kind::BehaviourTree
@@ -2190,107 +2169,245 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::Image => t.axis_y,
                 Kind::TileSet => t.pin_int,
                 Kind::HeightMap => t.axis_x,
+                Kind::DataFile => t.pin_number,
                 Kind::Sound | Kind::GameText => t.pin_text,
                 _ => t.text_muted,
             };
-            painter.add(egui::Shape::convex_polygon(page, t.surface_active, stroke(accent)));
-            painter.add(egui::Shape::line(vec![egui::pos2(r - fold, top), egui::pos2(r - fold, top + fold), egui::pos2(r, top + fold)], stroke(accent)));
+            let page = crate::folder_icon::round_corners(&page, s * 0.06);
+            painter.add(egui::Shape::convex_polygon(page.clone(), t.surface_active, egui::Stroke::NONE));
+            painter.add(egui::Shape::closed_line(page, stroke(accent)));
+            let crease = crate::folder_icon::round_corners(&[egui::pos2(r - fold, top), egui::pos2(r - fold, top + fold), egui::pos2(r, top + fold)], s * 0.04);
+            let crease: Vec<egui::Pos2> =
+                std::iter::once(egui::pos2(r - fold, top)).chain(crease[5..10].iter().copied()).chain(std::iter::once(egui::pos2(r, top + fold))).collect();
+            painter.add(egui::Shape::line(crease, stroke(accent)));
             let inner = egui::Rect::from_min_max(egui::pos2(l + s * 0.1, top + fold + s * 0.06), egui::pos2(r - s * 0.1, bottom - s * 0.1));
-            match kind {
-                Kind::VisualScript if s >= 24.0 => {
-                    // Two linked nodes.
-                    let a = egui::Rect::from_min_size(inner.min, inner.size() * egui::vec2(0.4, 0.35));
-                    let b = egui::Rect::from_min_size(inner.min + inner.size() * egui::vec2(0.6, 0.65), inner.size() * egui::vec2(0.4, 0.35));
-                    painter.rect_filled(a, 2.0, accent);
-                    painter.rect_filled(b, 2.0, accent);
-                    painter.line_segment([a.right_center(), b.left_center()], stroke(accent));
-                }
-                Kind::InputMap if s >= 24.0 => {
-                    // Four keys.
-                    let key = inner.size() * egui::vec2(0.42, 0.36);
-                    for (x, y) in [(0.0, 0.0), (0.58, 0.0), (0.0, 0.64), (0.58, 0.64)] {
-                        let min = inner.min + inner.size() * egui::vec2(x, y);
-                        painter.rect_stroke(egui::Rect::from_min_size(min, key), 2.0, stroke(accent), egui::StrokeKind::Inside);
-                    }
-                }
-                Kind::Interface if s >= 24.0 => {
-                    // A screen with a title bar and a button.
-                    let bar = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), inner.height() * 0.22));
-                    painter.rect_filled(bar, 1.0, accent);
-                    let button = egui::Rect::from_center_size(inner.center() + egui::vec2(0.0, inner.height() * 0.2), inner.size() * egui::vec2(0.55, 0.24));
-                    painter.rect_stroke(button, 2.0, stroke(accent), egui::StrokeKind::Inside);
-                }
-                Kind::InterfaceStyle if s >= 24.0 => {
-                    // Lines of rules, indented.
-                    for (i, (x, w)) in [(0.0, 0.7), (0.2, 0.6), (0.2, 0.45), (0.0, 0.7)].into_iter().enumerate() {
-                        let y = inner.top() + inner.height() * (0.15 + 0.23 * i as f32);
-                        painter.line_segment(
-                            [egui::pos2(inner.left() + inner.width() * x, y), egui::pos2(inner.left() + inner.width() * (x + w), y)],
-                            stroke(accent),
-                        );
-                    }
-                }
-                Kind::GameText if s >= 24.0 => {
-                    // Two columns of lines side by side: a text and its translation.
-                    for column in [0.0, 0.56] {
-                        for (i, w) in [0.4, 0.3, 0.44].into_iter().enumerate() {
-                            let y = inner.top() + inner.height() * (0.2 + 0.3 * i as f32);
-                            let x = inner.left() + inner.width() * column;
-                            painter.line_segment([egui::pos2(x, y), egui::pos2(x + inner.width() * w, y)], stroke(accent));
-                        }
-                    }
-                }
-                Kind::PostProcessing if s >= 24.0 => {
-                    // A lens: a ring with a glint.
-                    let center = inner.center();
-                    let radius = inner.width().min(inner.height()) * 0.36;
-                    painter.circle_stroke(center, radius, stroke(accent));
-                    painter.circle_filled(center + egui::vec2(-radius * 0.35, -radius * 0.35), radius * 0.25, accent);
-                }
-                Kind::Lighting if s >= 24.0 => {
-                    // A sun: a disc with rays.
-                    let center = inner.center();
-                    let radius = inner.width().min(inner.height()) * 0.22;
-                    painter.circle_filled(center, radius, accent);
-                    for i in 0..8 {
-                        let angle = i as f32 * std::f32::consts::TAU / 8.0;
-                        let dir = egui::vec2(angle.cos(), angle.sin());
-                        painter.line_segment([center + dir * radius * 1.4, center + dir * radius * 2.0], stroke(accent));
-                    }
-                }
-                Kind::Script if s >= 24.0 => {
-                    painter.text(inner.center(), egui::Align2::CENTER_CENTER, "{ }", egui::FontId::monospace(s * 0.24), accent);
-                }
-                Kind::ScriptSource if s >= 24.0 => {
-                    painter.text(inner.center(), egui::Align2::CENTER_CENTER, "rs", egui::FontId::monospace(s * 0.24), accent);
-                }
-                Kind::Image => {
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![inner.left_bottom(), inner.center_top() + egui::vec2(-s * 0.05, s * 0.1), inner.right_bottom()],
-                        accent,
-                        egui::Stroke::NONE,
-                    ));
-                    painter.circle_filled(inner.right_top() + egui::vec2(-s * 0.06, s * 0.06), s * 0.05, t.warning);
-                }
-                Kind::Sound => {
-                    // A sound wave: bars of different heights.
-                    let bars = [0.35, 0.8, 0.55, 1.0, 0.45];
-                    let width = inner.width() / bars.len() as f32;
-                    for (i, height) in bars.into_iter().enumerate() {
-                        let x = inner.left() + width * (i as f32 + 0.5);
-                        let half = inner.height() * height * 0.5;
-                        painter.line_segment([egui::pos2(x, inner.center().y - half), egui::pos2(x, inner.center().y + half)], stroke(accent));
-                    }
-                }
-                Kind::Other if s >= 24.0 => {
-                    for i in 0..3 {
-                        let y = inner.top() + inner.height() * (0.2 + 0.3 * i as f32);
-                        painter.line_segment([egui::pos2(inner.left(), y), egui::pos2(inner.right(), y)], stroke(accent));
-                    }
-                }
-                _ => {}
+            // A square in the page's body for the drawings that need one.
+            let glyph = egui::Rect::from_center_size(egui::pos2((l + r) * 0.5, (top + fold + bottom) * 0.5 + s * 0.02), egui::Vec2::splat((r - l) * 0.66));
+            page_drawing(painter, kind, s, inner, glyph, accent, t);
+        }
+    }
+}
+
+/// The drawing inside a file's page: `inner` is the page's body, `glyph` a square in it.
+fn page_drawing(painter: &egui::Painter, kind: Kind, s: f32, inner: egui::Rect, glyph: egui::Rect, accent: egui::Color32, t: &Tokens) {
+    let stroke = |color| egui::Stroke::new((s / 20.0).max(1.0), color);
+    match kind {
+        Kind::VisualScript | Kind::BehaviourTree | Kind::AnimationStates | Kind::DataFile | Kind::TileSet | Kind::HeightMap if s >= 24.0 => {
+            diagram_drawing(painter, kind, s, inner, glyph, accent, t);
+        }
+        Kind::InputMap if s >= 24.0 => {
+            // Four keys.
+            let key = inner.size() * egui::vec2(0.42, 0.36);
+            for (x, y) in [(0.0, 0.0), (0.58, 0.0), (0.0, 0.64), (0.58, 0.64)] {
+                let min = inner.min + inner.size() * egui::vec2(x, y);
+                painter.rect_stroke(egui::Rect::from_min_size(min, key), 2.0, stroke(accent), egui::StrokeKind::Inside);
             }
         }
+        Kind::Interface if s >= 24.0 => {
+            // A window: a heading, two lines of text and a button.
+            let radius = (s * 0.03).max(1.0);
+            let heading = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), inner.height() * 0.24));
+            painter.rect_filled(heading, radius, accent);
+            for (y, w) in [(0.42, 0.8), (0.58, 0.55)] {
+                let y = inner.top() + inner.height() * y;
+                painter.line_segment([egui::pos2(inner.left(), y), egui::pos2(inner.left() + inner.width() * w, y)], stroke(accent));
+            }
+            let button = egui::Rect::from_min_max(egui::pos2(inner.left() + inner.width() * 0.45, inner.bottom() - inner.height() * 0.24), inner.max);
+            painter.rect_filled(button, radius, accent);
+        }
+        Kind::InterfaceStyle if s >= 24.0 => {
+            // Lines of rules, indented.
+            for (i, (x, w)) in [(0.0, 0.7), (0.2, 0.6), (0.2, 0.45), (0.0, 0.7)].into_iter().enumerate() {
+                let y = inner.top() + inner.height() * (0.15 + 0.23 * i as f32);
+                painter.line_segment([egui::pos2(inner.left() + inner.width() * x, y), egui::pos2(inner.left() + inner.width() * (x + w), y)], stroke(accent));
+            }
+        }
+        Kind::GameText if s >= 24.0 => {
+            // Two columns of lines side by side: a text and its translation.
+            for column in [0.0, 0.56] {
+                for (i, w) in [0.4, 0.3, 0.44].into_iter().enumerate() {
+                    let y = inner.top() + inner.height() * (0.2 + 0.3 * i as f32);
+                    let x = inner.left() + inner.width() * column;
+                    painter.line_segment([egui::pos2(x, y), egui::pos2(x + inner.width() * w, y)], stroke(accent));
+                }
+            }
+        }
+        Kind::PostProcessing if s >= 24.0 => {
+            // A lens: a ring with a glint.
+            let center = inner.center();
+            let radius = inner.width().min(inner.height()) * 0.36;
+            painter.circle_stroke(center, radius, stroke(accent));
+            painter.circle_filled(center + egui::vec2(-radius * 0.35, -radius * 0.35), radius * 0.25, accent);
+        }
+        Kind::Lighting if s >= 24.0 => {
+            // A sun: a disc with rays.
+            let center = inner.center();
+            let radius = inner.width().min(inner.height()) * 0.22;
+            painter.circle_filled(center, radius, accent);
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::TAU / 8.0;
+                let dir = egui::vec2(angle.cos(), angle.sin());
+                painter.line_segment([center + dir * radius * 1.4, center + dir * radius * 2.0], stroke(accent));
+            }
+        }
+        Kind::Script if s >= 24.0 => {
+            painter.text(inner.center(), egui::Align2::CENTER_CENTER, "{ }", egui::FontId::monospace(s * 0.24), accent);
+        }
+        Kind::ScriptSource if s >= 24.0 => {
+            painter.text(inner.center(), egui::Align2::CENTER_CENTER, "rs", egui::FontId::monospace(s * 0.24), accent);
+        }
+        Kind::Image => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![inner.left_bottom(), inner.center_top() + egui::vec2(-s * 0.05, s * 0.1), inner.right_bottom()],
+                accent,
+                egui::Stroke::NONE,
+            ));
+            painter.circle_filled(inner.right_top() + egui::vec2(-s * 0.06, s * 0.06), s * 0.05, t.warning);
+        }
+        Kind::Sound => {
+            // A sound wave: bars of different heights.
+            let bars = [0.35, 0.8, 0.55, 1.0, 0.45];
+            let width = inner.width() / bars.len() as f32;
+            for (i, height) in bars.into_iter().enumerate() {
+                let x = inner.left() + width * (i as f32 + 0.5);
+                let half = inner.height() * height * 0.5;
+                painter.line_segment([egui::pos2(x, inner.center().y - half), egui::pos2(x, inner.center().y + half)], stroke(accent));
+            }
+        }
+        Kind::Other if s >= 24.0 => {
+            for i in 0..3 {
+                let y = inner.top() + inner.height() * (0.2 + 0.3 * i as f32);
+                painter.line_segment([egui::pos2(inner.left(), y), egui::pos2(inner.right(), y)], stroke(accent));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The diagrams some pages carry (node graphs, trees, states, stores, tiles and hills), in the
+/// page's body `inner` or the square `glyph` in it.
+fn diagram_drawing(painter: &egui::Painter, kind: Kind, s: f32, inner: egui::Rect, glyph: egui::Rect, accent: egui::Color32, t: &Tokens) {
+    let stroke = |color| egui::Stroke::new((s / 20.0).max(1.0), color);
+    let node_radius = (s * 0.035).max(1.0);
+    match kind {
+        Kind::VisualScript => {
+            // A node graph: one node on the left wired to two on the right.
+            let g = glyph;
+            let side = g.width() * 0.32;
+            let node = |x: f32, y: f32| egui::Rect::from_min_size(g.min + egui::vec2(x, y) * g.width(), egui::Vec2::splat(side));
+            let (from, up, down) = (node(0.0, 0.34), node(0.68, 0.0), node(0.68, 0.68));
+            for to in [up, down] {
+                let (a, b) = (from.right_center(), to.left_center());
+                let bend = (b.x - a.x) * 0.5;
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    [a, a + egui::vec2(bend, 0.0), b - egui::vec2(bend, 0.0), b],
+                    false,
+                    egui::Color32::TRANSPARENT,
+                    stroke(accent),
+                ));
+            }
+            for n in [from, up, down] {
+                painter.rect_filled(n, node_radius, accent);
+            }
+        }
+        Kind::BehaviourTree => {
+            // A tree: a root above two children, joined by square-cornered branches.
+            let g = glyph;
+            let node = egui::vec2(g.width() * 0.36, g.height() * 0.28);
+            let root = egui::Rect::from_min_size(egui::pos2(g.center().x - node.x * 0.5, g.top()), node);
+            let left = egui::Rect::from_min_size(egui::pos2(g.left(), g.bottom() - node.y), node);
+            let right = egui::Rect::from_min_size(g.max - node, node);
+            let mid = (root.bottom() + left.top()) * 0.5;
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(left.center().x, left.top()),
+                    egui::pos2(left.center().x, mid),
+                    egui::pos2(right.center().x, mid),
+                    egui::pos2(right.center().x, right.top()),
+                ],
+                stroke(accent),
+            ));
+            painter.line_segment([root.center_bottom(), egui::pos2(root.center().x, mid)], stroke(accent));
+            for n in [root, left, right] {
+                painter.rect_filled(n, node_radius, accent);
+            }
+        }
+        Kind::AnimationStates => {
+            // States: a filled one over an outlined one, a move down from the first to the second.
+            let g = glyph;
+            let state = egui::vec2(g.width(), g.height() * 0.3);
+            let first = egui::Rect::from_min_size(g.min, state);
+            let second = egui::Rect::from_min_size(egui::pos2(g.left(), g.bottom() - state.y), state);
+            let pill = egui::CornerRadius::same((state.y * 0.5) as u8);
+            painter.rect_filled(first, pill, accent);
+            painter.rect_stroke(second, pill, stroke(accent), egui::StrokeKind::Inside);
+            let head = (s * 0.06).max(2.0);
+            let (start, end) = (egui::pos2(g.center().x, first.bottom() + s * 0.02), egui::pos2(g.center().x, second.top() - s * 0.02));
+            painter.line_segment([start, end - egui::vec2(0.0, head)], stroke(accent));
+            painter.add(egui::Shape::convex_polygon(
+                vec![end, end + egui::vec2(head, -head * 1.3), end + egui::vec2(-head, -head * 1.3)],
+                accent,
+                egui::Stroke::NONE,
+            ));
+        }
+        Kind::DataFile => {
+            // A store of values: a drum of three stacked discs.
+            let g = glyph;
+            let radius = egui::vec2(g.width() * 0.5, g.height() * 0.14);
+            let x = g.center().x;
+            let (top, bottom) = (g.top() + radius.y, g.bottom() - radius.y);
+            let lower_half = |y: f32| -> Vec<egui::Pos2> {
+                (0..=16)
+                    .map(|i| {
+                        let angle = std::f32::consts::PI * i as f32 / 16.0;
+                        egui::pos2(x - radius.x * angle.cos(), y + radius.y * angle.sin())
+                    })
+                    .collect()
+            };
+            let body = accent.gamma_multiply(0.75);
+            painter.add(egui::Shape::ellipse_filled(egui::pos2(x, bottom), radius, body));
+            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(g.left(), top), egui::pos2(g.right(), bottom)), 0.0, body);
+            let gap = egui::Stroke::new((s / 28.0).max(1.0), t.surface_active);
+            for k in [1.0, 2.0] {
+                painter.add(egui::Shape::line(lower_half(top + (bottom - top) * k / 3.0), gap));
+            }
+            painter.add(egui::Shape::ellipse_filled(egui::pos2(x, top), radius, accent));
+        }
+        Kind::TileSet => {
+            // Tiles cut from a sheet: a grid of squares, every other one filled.
+            let gap = (s * 0.03).max(1.0);
+            let side = (inner.width().min(inner.height()) - gap * 2.0) / 3.0;
+            let origin = inner.center() - egui::vec2(side * 1.5 + gap, side * 1.5 + gap);
+            for row in 0..3 {
+                for column in 0..3 {
+                    let min = origin + egui::vec2(column as f32, row as f32) * (side + gap);
+                    let tile = egui::Rect::from_min_size(min, egui::vec2(side, side));
+                    if (row + column) % 2 == 0 {
+                        painter.rect_filled(tile, 1.0, accent);
+                    } else {
+                        painter.rect_stroke(tile, 1.0, egui::Stroke::new((s / 40.0).max(1.0), accent), egui::StrokeKind::Inside);
+                    }
+                }
+            }
+        }
+        Kind::HeightMap => {
+            // Hills: a far peak in a paler shade behind a near one, standing on the ground.
+            let ground = inner.bottom();
+            let (w, h) = (inner.width(), inner.height());
+            let far = vec![
+                egui::pos2(inner.left() + w * 0.3, ground),
+                egui::pos2(inner.left() + w * 0.68, inner.top() + h * 0.05),
+                egui::pos2(inner.right(), ground),
+            ];
+            painter.add(egui::Shape::convex_polygon(crate::folder_icon::round_corners(&far, s * 0.03), accent.gamma_multiply(0.55), egui::Stroke::NONE));
+            let near = vec![
+                egui::pos2(inner.left(), ground),
+                egui::pos2(inner.left() + w * 0.34, inner.top() + h * 0.35),
+                egui::pos2(inner.left() + w * 0.72, ground),
+            ];
+            painter.add(egui::Shape::convex_polygon(crate::folder_icon::round_corners(&near, s * 0.03), accent, egui::Stroke::NONE));
+        }
+        _ => {}
     }
 }
 
