@@ -88,8 +88,8 @@ impl EditHost {
     fn draw(&mut self, session: &mut Session, selected: &[StableId]) -> Vec<Drawn> {
         let key = (session.scene.structure(), session.script_dir());
         self.drawings += 1;
-        let changed = self.drawings.is_multiple_of(CHECK_EVERY)
-            && self.modules.iter().any(|(path, (modified, _))| bayleaf_core::files::modified(path) != *modified);
+        let changed =
+            self.drawings.is_multiple_of(CHECK_EVERY) && self.modules.iter().any(|(path, (modified, _))| bayleaf_core::files::modified(path) != *modified);
         if self.loaded.as_ref() != Some(&key) || changed {
             self.load(session, key);
         }
@@ -194,12 +194,7 @@ impl Said {
             let who = name(session, object);
             session.say(
                 Level::Error,
-                crate::msg!(
-                    "[{who} · {script}] drew more than {limit} shapes at once; the rest are not drawn",
-                    who = who,
-                    script = script,
-                    limit = MAX_SHAPES
-                ),
+                crate::msg!("[{who} · {script}] drew more than {limit} shapes at once; the rest are not drawn", who = who, script = script, limit = MAX_SHAPES),
             );
         }
     }

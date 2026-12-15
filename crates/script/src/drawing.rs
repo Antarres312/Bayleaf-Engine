@@ -22,21 +22,46 @@ pub const POINT_SIZE: f32 = 6.0;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Shape {
-    Line { from: [f32; 3], to: [f32; 3] },
+    Line {
+        from: [f32; 3],
+        to: [f32; 3],
+    },
     /// From `from`, as long as `direction`.
-    Ray { from: [f32; 3], direction: [f32; 3] },
+    Ray {
+        from: [f32; 3],
+        direction: [f32; 3],
+    },
     /// A line with a head at `to`.
-    Arrow { from: [f32; 3], to: [f32; 3] },
+    Arrow {
+        from: [f32; 3],
+        to: [f32; 3],
+    },
     /// The edges of a box lined up with the world's axes: its centre and full size.
-    WireBox { center: [f32; 3], size: [f32; 3] },
+    WireBox {
+        center: [f32; 3],
+        size: [f32; 3],
+    },
     /// Three circles across the axes.
-    WireSphere { center: [f32; 3], radius: f32 },
+    WireSphere {
+        center: [f32; 3],
+        radius: f32,
+    },
     /// A circle around `normal`.
-    WireCircle { center: [f32; 3], normal: [f32; 3], radius: f32 },
+    WireCircle {
+        center: [f32; 3],
+        normal: [f32; 3],
+        radius: f32,
+    },
     /// A dot `size` pixels across, whatever the distance.
-    Point { at: [f32; 3], size: f32 },
+    Point {
+        at: [f32; 3],
+        size: f32,
+    },
     /// Text in the world, facing the view.
-    Text { at: [f32; 3], text: String },
+    Text {
+        at: [f32; 3],
+        text: String,
+    },
 }
 
 /// The ABI's shape kinds for `draw` (see `docs/script-abi.md`).

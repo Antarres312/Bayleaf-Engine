@@ -16,6 +16,7 @@ use super::rt::{self, Caller, Engine, Linker, Module, Store, TypedFunc};
 use super::{Error, LinkError, error, instantiate, limits, out_of_fuel, trap_message};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{from_val, to_val};
+use crate::drawing::{Drawn, Shape};
 use crate::{
     ABI_VERSION, DeclaredEvent, Description, EVERY_OBJECT, EventArg, FUEL_PER_CALL, GameState, Input, LogLine, MAX_COLLECTION_ITEMS, MAX_DECLARED_EVENTS,
     MAX_DESCRIPTION_BYTES, MAX_EVENT_ARGS, MAX_EVENT_TEXT, MAX_FUEL_PER_CALL, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_MESSAGE_NAME, MAX_MESSAGES_PER_CALL,
@@ -25,7 +26,6 @@ use crate::{
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
-use crate::drawing::{Drawn, Shape};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2614,7 +2614,17 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         linker.func_wrap(
             "bayleaf",
             "draw_text",
-            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, x: f32, y: f32, z: f32, red: f32, green: f32, blue: f32, alpha: f32| -> Result<i32, Error> {
+            |mut caller: Caller<'_, HostState>,
+             ptr: i32,
+             len: i32,
+             x: f32,
+             y: f32,
+             z: f32,
+             red: f32,
+             green: f32,
+             blue: f32,
+             alpha: f32|
+             -> Result<i32, Error> {
                 let text = read_text(&mut caller, ptr, len, crate::drawing::MAX_TEXT).map_err(|m| fault(&mut caller, format!("draw_text: {m}")))?;
                 if ![x, y, z, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
                     return Err(fault(&mut caller, "draw_text: give finite numbers".to_owned()));

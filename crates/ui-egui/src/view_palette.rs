@@ -58,16 +58,8 @@ pub(crate) enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 8] = [
-        Overlay::Grid,
-        Overlay::Colliders,
-        Overlay::Skeletons,
-        Overlay::Effects,
-        Overlay::Icons,
-        Overlay::ViewLines,
-        Overlay::Scripts,
-        Overlay::Navigation,
-    ];
+    pub const ALL: [Overlay; 8] =
+        [Overlay::Grid, Overlay::Colliders, Overlay::Skeletons, Overlay::Effects, Overlay::Icons, Overlay::ViewLines, Overlay::Scripts, Overlay::Navigation];
 
     pub fn label(self) -> &'static str {
         match self {

@@ -69,7 +69,8 @@ pub(crate) fn paint(ui: &egui::Ui, drawn: &[Drawn], projector: &Projector, clip:
             }
             Shape::WireBox { center, size } => {
                 let (c, h) = (at(*center), Vec3::from(*size) * 0.5);
-                let corner = |i: usize| c + h * Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
+                let corner =
+                    |i: usize| c + h * Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
                 for i in 0..8 {
                     for bit in [1, 2, 4] {
                         if i & bit == 0 {
