@@ -1,0 +1,8 @@
+[
+  {"cmd": "project.new", "params": {"path": "$out/g", "start": "empty"}},
+  {"cmd": "save.slot.list"},
+  {"cmd": "save.slot.delete", "params": {"name": "Never Saved"}},
+  {"cmd": "play.start"},
+  {"cmd": "play.stop"},
+  {"cmd": "console.read", "params": {"errors": true}}
+]

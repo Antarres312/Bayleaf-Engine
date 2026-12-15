@@ -454,6 +454,44 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "save.slot.list",
+    "label": "List Save Games",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the project's save slots (saves/slots/<name>.bsave), newest first: {slots: [{name, label, scene, savedAt (RFC 3339, UTC), shown (as people read it), playTime, picture (whether it has one)} or {name, problem} for a file that cannot be read]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "save.slot.save",
+    "label": "Save Game",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, label?, picture? = false}: saves the playing game to the slot name (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit), over a slot of that name: each object with a Saved Object as it says, the copies of prefabs placed and the objects removed, and the game's and players' values; with picture, a small picture of the game. Play mode only; returns {name, path, savedAt, objects, spawned, removed, picture, pictureProblem?}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "save.slot.load",
+    "label": "Load Game",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, keepScene? = false}: loads the slot: its scene starts again (with keepScene, the playing scene stays), its objects take the state it kept, and every script then gets the message gameLoaded. Play mode only; returns {name, scene, objects, problems: [text]} (objects the slot names that the scene does not have, components that could not be set)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "save.slot.delete",
+    "label": "Delete Save Game",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: deletes the slot's file; returns {removed} (false when there was none)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "audio.playing",
     "label": "Sounds Playing",
     "menu": "",

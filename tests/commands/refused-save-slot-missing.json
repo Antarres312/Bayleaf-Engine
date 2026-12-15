@@ -1,0 +1,5 @@
+[
+  {"cmd": "project.new", "params": {"path": "$out/m", "start": "empty"}},
+  {"cmd": "play.start"},
+  {"cmd": "save.slot.load", "params": {"name": "Never Saved"}}
+]

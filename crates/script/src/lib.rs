@@ -321,6 +321,13 @@ pub enum Request {
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },
+    /// Save the game to a slot: the playing scene's kept objects, with the game's label and, when
+    /// `picture`, a small picture of the game.
+    SaveSlot { by: StableId, name: String, label: String, picture: bool },
+    /// Load a slot: its scene again, and the state it kept.
+    LoadSlot { by: StableId, name: String },
+    /// Delete a slot.
+    DeleteSlot { by: StableId, name: String },
 }
 
 /// Finds a path on the baked navigation from one world point to another: its corners, the first
@@ -494,6 +501,49 @@ impl GameText {
 
 /// The game's text, shared by every script of a play session.
 pub type SharedText = Arc<GameText>;
+
+/// A save slot as scripts list it (`list_slots`): its name, the game's label and when it was saved
+/// (RFC 3339, UTC).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotInfo {
+    pub name: String,
+    pub label: String,
+    pub saved_at: String,
+}
+
+/// The game's save slots as scripts see them, newest first. The engine sets them when play starts
+/// and again after each save or delete, so a slot saved in a step is listed from the next.
+#[derive(Debug, Default)]
+pub struct SaveSlots {
+    list: std::sync::Mutex<Vec<SlotInfo>>,
+}
+
+impl SaveSlots {
+    pub fn set(&self, list: Vec<SlotInfo>) {
+        *self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = list;
+    }
+
+    pub fn list(&self) -> Vec<SlotInfo> {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The slot at `index`, newest first.
+    pub fn get(&self, index: usize) -> Option<SlotInfo> {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(index).cloned()
+    }
+
+    /// Whether there is a slot of this name, in any letter case (as file names on Windows and
+    /// macOS are).
+    pub fn has(&self, name: &str) -> bool {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|slot| slot.name.to_lowercase() == name.to_lowercase())
+    }
+}
+
+/// The game's save slots, shared by every script of a play session.
+pub type SharedSlots = Arc<SaveSlots>;
+
+/// The message every script gets after a save is loaded (value 0).
+pub const LOADED_MESSAGE: &str = "gameLoaded";
 
 /// The state shared by every script of a play session.
 pub type SharedState = Arc<std::sync::Mutex<GameState>>;
@@ -1072,6 +1122,8 @@ struct HostState<L> {
     data: SharedData,
     /// The game's text and the language it plays in, for `text_get` and `language_*`.
     text: SharedText,
+    /// The save slots, for `list_slots`, `load_slot` and `delete_slot`.
+    slots: SharedSlots,
     transform: [f32; 9],
     transform_changed: bool,
     properties: Properties,
@@ -1370,6 +1422,7 @@ impl<L> HostState<L> {
             state: SharedState::default(),
             data: SharedData::default(),
             text: crate::SharedText::default(),
+            slots: crate::SharedSlots::default(),
             transform,
             transform_changed: false,
             properties,

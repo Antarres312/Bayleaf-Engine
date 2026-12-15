@@ -32,6 +32,11 @@ scripts must be inside the readable folders. Scripts that `play.start` would loa
 be inside a readable folder. `play.start` takes `{scripts?}`: `interpreted` (the default) or
 `compiled` (machine code, in programs built with the `compiled-scripts` feature, as the player is);
 a program without it interprets them and says so in the console. Its result names the `runtime` used.
+Save games live in the project's `saves/slots/<name>.bsave`: `save.slot.list` lists them (at any time,
+from a readable folder), `save.slot.save` (`{name, label?, picture?}`) and `save.slot.load`
+(`{name, keepScene?}`) save and load the playing game, and `save.slot.delete` (`{name}`) deletes one.
+Saving and deleting need `saves/slots` inside a write root; a slot name that is not 1 to 64 letters,
+digits, spaces, `-`, `_` and `.` (so no `/`, `\` or `..`) is refused before any file is touched.
 
 The limits apply only to the agent's requests: in the editor, your own commands are not limited.
 

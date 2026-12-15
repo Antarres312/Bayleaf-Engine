@@ -3427,6 +3427,179 @@
         "unique": false
       },
       {
+        "category": "Game",
+        "description": "Saves the game to the slot named Slot after this step, with Label to show in a list of saves (and a small picture of the game when With Picture is on): the objects with a Saved Object keep what it says, and the game's and players' values. A slot of that name is saved over. A name that cannot be a slot's (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit) saves nothing.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "text": "slot1"
+            },
+            "label": "Slot",
+            "name": "slot",
+            "type": "text"
+          },
+          {
+            "default": {
+              "text": ""
+            },
+            "label": "Label",
+            "name": "label",
+            "type": "text"
+          },
+          {
+            "default": {
+              "bool": false
+            },
+            "label": "With Picture",
+            "name": "picture",
+            "type": "bool"
+          }
+        ],
+        "kind": "saveGame",
+        "label": "Save Game",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Game",
+        "description": "Loads the slot named Slot after this step: its scene starts again and its objects take the state the slot kept; then every script runs On Loaded. A slot not listed when the step began loads nothing.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "text": "slot1"
+            },
+            "label": "Slot",
+            "name": "slot",
+            "type": "text"
+          }
+        ],
+        "kind": "loadGame",
+        "label": "Load Game",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Game",
+        "description": "Deletes the slot named Slot after this step. A slot not listed when the step began is left alone.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "text": "slot1"
+            },
+            "label": "Slot",
+            "name": "slot",
+            "type": "text"
+          }
+        ],
+        "kind": "deleteSave",
+        "label": "Delete Save",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Game",
+        "description": "The game's save slots, newest first: how many there are, and the name, label and time (as 2026-12-15T10:30:00Z, UTC) of the one at Index (0 the newest; empty past the last). A slot saved in this step is listed from the next.",
+        "inputs": [
+          {
+            "default": {
+              "float": 0.0
+            },
+            "label": "Index",
+            "name": "index",
+            "type": "int"
+          }
+        ],
+        "kind": "saveSlots",
+        "label": "Slots",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Count",
+            "name": "count",
+            "type": "int"
+          },
+          {
+            "default": null,
+            "label": "Name",
+            "name": "name",
+            "type": "text"
+          },
+          {
+            "default": null,
+            "label": "Label",
+            "name": "label",
+            "type": "text"
+          },
+          {
+            "default": null,
+            "label": "Saved At",
+            "name": "savedAt",
+            "type": "text"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
+        "category": "Events",
+        "description": "Runs when a save was loaded, after the objects took the state it kept, in every script.",
+        "inputs": [],
+        "kind": "gameLoaded",
+        "label": "On Loaded",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
+      },
+      {
         "category": "Effects",
         "description": "Starts the Particle Emitter of the linked object, else the first object named in Object Name, else this object's: a new cycle, with its burst. After this step.",
         "inputs": [

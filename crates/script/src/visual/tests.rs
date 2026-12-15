@@ -134,6 +134,53 @@ fn log_writes_the_message_and_the_number() {
 }
 
 #[test]
+fn save_game_nodes_ask_the_engine_and_on_loaded_runs_after_a_load() {
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let save = b.node("saveGame", json!({ "slot": "Chapter 2", "label": "The harbour", "picture": true }));
+    b.link(start, "then", save, "run");
+    // A name that cannot be a slot's, and one too long to be one, ask nothing and stop nothing.
+    let bad = b.node("saveGame", json!({ "slot": "../outside", "label": "" }));
+    b.link(save, "then", bad, "run");
+    let long = b.node("loadGame", json!({ "slot": "x".repeat(100) }));
+    b.link(bad, "then", long, "run");
+    let load = b.node("loadGame", json!({ "slot": "older" }));
+    b.link(long, "then", load, "run");
+    let missing = b.node("deleteSave", json!({ "slot": "never saved" }));
+    b.link(load, "then", missing, "run");
+    let slots = b.node("saveSlots", json!({ "index": 0 }));
+    let named = b.node("log", json!({ "message": "" }));
+    b.link(missing, "then", named, "run");
+    b.link(slots, "name", named, "text");
+    let counted = b.node("log", json!({ "message": "" }));
+    b.link(named, "then", counted, "run");
+    b.link(slots, "count", counted, "value");
+    let loaded = b.node("gameLoaded", json!({}));
+    let said = b.node("log", json!({ "message": "loaded" }));
+    b.link(loaded, "then", said, "run");
+
+    let mut scene = Scene::new();
+    let id = scene.create_object(None, "Scripted").unwrap();
+    let script = ScriptRef { module: "test.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.save_slots().set(vec![crate::SlotInfo { name: "Older".to_owned(), label: "Before".to_owned(), saved_at: "2026-12-15T10:30:00Z".to_owned() }]);
+    let input = Arc::new(Input::default());
+    host.load_bytes(id, 0, Path::new("test.bscript"), None, &b.bytes(), &script, &mut scene, 0.0, &input).unwrap();
+    assert!(host.take_faults().is_empty());
+    let asked: Vec<String> = host.take_requests().into_iter().map(|r| format!("{r:?}")).collect();
+    assert_eq!(asked.len(), 2, "a save and a load of a listed slot (in any letter case), nothing else: {asked:?}");
+    assert!(
+        asked[0].contains("SaveSlot") && asked[0].contains("Chapter 2") && asked[0].contains("The harbour") && asked[0].contains("picture: true"),
+        "{asked:?}"
+    );
+    assert!(asked[1].contains("LoadSlot") && asked[1].contains("older"), "{asked:?}");
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["Older", "1"]);
+    host.broadcast(&mut scene, crate::LOADED_MESSAGE, 0.0, 1.0, &input);
+    assert_eq!(host.take_logs().into_iter().map(|l| l.text).collect::<Vec<_>>(), ["loaded"]);
+}
+
+#[test]
 fn game_text_follows_the_language_a_script_sets() {
     let mut table = bayleaf_scene::text::TextTable::default();
     table.set("menu.quit", "en", "Quit");
@@ -866,6 +913,30 @@ fn every_node_kind_compiles_and_runs() {
     let spline_log = b.node("log", json!({ "message": "spline" }));
     b.link(spline_gate, "false", spline_log, "run");
     b.link(spline_length, "length", spline_log, "value");
+    // Save games: save, load and delete (no slots are listed, so load and delete ask nothing), the
+    // slots (none: a count of 0 and empty names), and On Loaded.
+    let save = b.node("saveGame", json!({ "slot": "slot1", "label": "Here" }));
+    b.link(spline_log, "then", save, "run");
+    let load = b.node("loadGame", json!({}));
+    b.link(save, "then", load, "run");
+    let forget = b.node("deleteSave", json!({}));
+    b.link(load, "then", forget, "run");
+    let slots = b.node("saveSlots", json!({ "index": 0 }));
+    let slot_log = b.node("log", json!({ "message": "slots" }));
+    b.link(forget, "then", slot_log, "run");
+    b.link(slots, "name", slot_log, "text");
+    let slot_count = b.node("log", json!({ "message": "" }));
+    b.link(slot_log, "then", slot_count, "run");
+    b.link(slots, "count", slot_count, "value");
+    let labelled = b.node("log", json!({ "message": "" }));
+    b.link(slot_count, "then", labelled, "run");
+    b.link(slots, "label", labelled, "text");
+    let timed = b.node("log", json!({ "message": "" }));
+    b.link(labelled, "then", timed, "run");
+    b.link(slots, "savedAt", timed, "text");
+    let loaded = b.node("gameLoaded", json!({}));
+    let said_loaded = b.node("log", json!({ "message": "loaded" }));
+    b.link(loaded, "then", said_loaded, "run");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }

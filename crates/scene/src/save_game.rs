@@ -168,6 +168,11 @@ pub fn time_text(seconds: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0).unwrap_or_default().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// A slot's time as seconds since 1970 (UTC), to order slots by; `None` when it is not a time.
+pub fn seconds_of(saved_at: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(saved_at).ok().map(|t| t.timestamp())
+}
+
 /// A slot's time as people read it: `2026-12-15 10:30 UTC`; the text itself when it is not a time.
 pub fn time_shown(saved_at: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(saved_at)
@@ -177,7 +182,7 @@ pub fn time_shown(saved_at: &str) -> String {
 
 /// Whether a path from a slot is a project file of this kind: relative, inside the project
 /// (no `..`, no drive or root), with this extension.
-fn project_file(path: &str, extension: &str) -> bool {
+pub fn project_file(path: &str, extension: &str) -> bool {
     let p = std::path::Path::new(path);
     path.len() <= 1024
         && !path.contains('\0')

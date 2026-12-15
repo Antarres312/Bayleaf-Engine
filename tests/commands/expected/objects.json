@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 62
+      "version": 64
     },
     {
       "ids": [
@@ -460,6 +460,11 @@
         "removable": true
       },
       {
+        "label": "Saved Object",
+        "name": "savedObject",
+        "removable": true
+      },
+      {
         "label": "Input Map",
         "name": "inputMap",
         "removable": true
@@ -571,7 +576,7 @@
             "parent": null
           }
         ],
-        "version": 62
+        "version": 64
       }
     }
   ]
