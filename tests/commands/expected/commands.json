@@ -1058,7 +1058,7 @@
     "label": "Profile Frames",
     "menu": "",
     "shortcut": "",
-    "params": "{last?}: the last frames recorded (all, at most 3000): {recording, gpuMeasured, frames: [{time, step, scripts, byScript, physics, streaming, sound, particles, extract, draw, gpu, drawCalls, triangles, meshBytes, imageBytes}], average}; gpu is the GPU's own time (null where the device gives no timestamps: gpuMeasured false; null while unknown)",
+    "params": "{last?}: the last frames recorded (all, at most 3000): {recording, gpuMeasured, frames: [{time, step, scripts, byScript, physics, streaming, sound, particles, extract, draw, gpu, drawCalls, triangles, meshBytes, imageBytes, hidden, unsorted}], average}; hidden counts shapes left out as covered, unsorted blended particle emitters on the GPU with room for more than 4096 particles, drawn in the order their particles started rather than back to front; gpu is the GPU's own time (null where the device gives no timestamps: gpuMeasured false; null while unknown)",
     "prompt": "none",
     "enabled": true
   },
