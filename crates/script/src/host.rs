@@ -25,6 +25,8 @@ use crate::{
 };
 use crate::{FRAME_CHANGED, FRAME_CURRENT, FRAME_ENTRY, FRAME_HANDLE_SHIFT, FRAME_PROPERTIES, FRAME_RUNNING, StepFrame};
 use bayleaf_script_sdk::native::NativeObject;
+use crate::drawing::{Drawn, Shape};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use bayleaf_script_sdk::native::{Bridge, Value};
@@ -64,12 +66,14 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
         None => Vec::new(),
     };
     let events = described_events(value.get("events")).map_err(invalid)?;
-    let alone = match value.get("alone") {
-        None => false,
-        Some(serde_json::Value::Bool(alone)) => *alone,
-        Some(other) => return Err(invalid(format!("alone must be true or false, not {other}"))),
+    let flag = |key: &str| match value.get(key) {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(on)) => Ok(*on),
+        Some(other) => Err(invalid(format!("{key} must be true or false, not {other}"))),
     };
-    Ok(Description { properties: out, menu, inspector, events, kept, alone })
+    let alone = flag("alone")?;
+    let (draw, draw_selected) = (flag("draw")?, flag("drawSelected")?);
+    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected })
 }
 
 /// Properties (or variables) a description lists: each `[name, default]` or `[name, default, type]`,
@@ -187,6 +191,10 @@ struct Instance {
     /// on several threads, the step waits for every update before it and runs it by itself, as with
     /// one thread.
     alone: bool,
+    /// `bayleaf_draw` and `bayleaf_draw_selected` (or their forms for a slot), when its description
+    /// says it draws (see [`crate::drawing`]).
+    draw: Option<Phase>,
+    draw_selected: Option<Phase>,
 }
 
 impl Instance {
@@ -312,6 +320,18 @@ pub struct ScriptHost {
     parallel: bool,
     /// Instructions each call of a script loaded from now may run ([`ScriptHost::set_fuel_per_call`]).
     fuel: u64,
+    /// Scripts' drawings are kept ([`ScriptHost::set_drawing`]); off, drawing calls keep nothing.
+    drawing: bool,
+    /// Set by a store when one of its objects drew, so the host looks through the stores only then.
+    drew: Arc<AtomicBool>,
+    /// What the last step's calls drew, until the next step.
+    step_drawn: Vec<Drawn>,
+    /// The scripts (an object and the script's place) already said to draw past the limit.
+    draw_told: HashSet<(StableId, usize)>,
+    /// Scripts that drew past the limit and were not said to yet: the object and the script's name.
+    draw_notices: Vec<(StableId, String)>,
+    /// The instances with drawing events, as of `version`.
+    drawers: (u64, Vec<usize>),
 }
 
 impl ScriptHost {
@@ -362,6 +382,12 @@ impl ScriptHost {
             groups: Groups::default(),
             parallel: false,
             fuel: FUEL_PER_CALL,
+            drawing: false,
+            drew: Arc::new(AtomicBool::new(false)),
+            step_drawn: Vec::new(),
+            draw_told: HashSet::new(),
+            draw_notices: Vec::new(),
+            drawers: (u64::MAX, Vec::new()),
         }
     }
 
@@ -438,7 +464,7 @@ impl ScriptHost {
         index: usize,
         path: &Path,
         script: &ScriptRef,
-        scene: &mut Scene,
+        scene: &Scene,
         time: f64,
         input: &Arc<Input>,
         ready: &mut HashMap<PathBuf, Ready>,
@@ -508,7 +534,7 @@ impl ScriptHost {
         modified: Option<SystemTime>,
         bytes: &[u8],
         script: &ScriptRef,
-        scene: &mut Scene,
+        scene: &Scene,
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
@@ -549,7 +575,7 @@ impl ScriptHost {
         path: &Path,
         ready: &Ready,
         script: &ScriptRef,
-        scene: &mut Scene,
+        scene: &Scene,
         time: f64,
         input: &Arc<Input>,
     ) -> Result<(), ScriptError> {
@@ -642,6 +668,18 @@ impl ScriptHost {
             let start = instance.get_typed_func::<(), ()>(&mut *locked, "bayleaf_start").ok().map(Phase::Own);
             (Calls::Own { update, on_message }, init, start)
         };
+        // The drawing events, only when the script says it draws: no call at all for the others.
+        let drawing_call = |locked: &mut Store<HostState>, on: bool, name: &str| -> Option<Phase> {
+            if !on {
+                None
+            } else if batched {
+                instance.get_typed_func::<i32, ()>(&mut *locked, &format!("{name}_slot")).ok().map(Phase::Slot)
+            } else {
+                instance.get_typed_func::<(), ()>(&mut *locked, name).ok().map(Phase::Own)
+            }
+        };
+        let draw = drawing_call(&mut locked, description.draw, "bayleaf_draw");
+        let draw_selected = drawing_call(&mut locked, description.draw_selected, "bayleaf_draw_selected");
         drop(locked);
         let script_name = script.display_name();
         self.instances.push(Instance {
@@ -661,6 +699,8 @@ impl ScriptHost {
             view_index: 0,
             view_structure: u64::MAX,
             alone: description.alone,
+            draw,
+            draw_selected,
         });
         self.placed.insert((object, index));
         self.version += 1;
@@ -691,6 +731,8 @@ impl ScriptHost {
         state.volumes = Arc::clone(&self.volumes);
         state.slots = Arc::clone(&self.slots);
         state.fuel = self.fuel;
+        state.draw.on = self.drawing;
+        state.draw.drew = Arc::clone(&self.drew);
         // The world view comes before each call (init, start, every step), so a script just loaded
         // keeps none: loading stays linear in the scene, not objects times scripts.
         state.world = Arc::default();
@@ -770,6 +812,9 @@ impl ScriptHost {
     /// once per object for a module of its own, `bayleaf_update_all(dt)` once for all the objects of
     /// a module that runs many.
     pub fn update(&mut self, scene: &mut Scene, dt: f32, time: f64, input: &Arc<Input>) {
+        // A step's drawings last until the next step.
+        self.sweep_drawings(false);
+        self.step_drawn.clear();
         // Every script sees the objects as the step began; what scripts set during it goes to the
         // poses, which later scripts of the step read, and reaches the scene once per object.
         let world = self.world_view(scene);
@@ -1399,6 +1444,165 @@ impl ScriptHost {
             self.logs.drain(..excess);
         }
     }
+
+    /// Keeps what scripts draw (the editor), or not (a game): off, drawing calls answer 0, keep
+    /// nothing and the drawing events never run. Off unless set.
+    pub fn set_drawing(&mut self, on: bool) {
+        self.drawing = on;
+        for entry in &self.instances {
+            entry.store().data_mut().draw.on = on;
+        }
+        if !on {
+            self.sweep_drawings(false);
+            self.step_drawn.clear();
+        }
+    }
+
+    /// Loads scripts only to draw (the editor outside play): each script's module as script `index`
+    /// of its object, without running its init or start. Returns the scripts that could not load.
+    pub fn load_drawing(&mut self, scripts: &[(StableId, usize, PathBuf, ScriptRef)], scene: &Scene) -> Vec<(StableId, usize, ScriptError)> {
+        let mut failed = Vec::new();
+        let mut ready = HashMap::new();
+        let input = Arc::new(Input::default());
+        for (object, index, path, script) in scripts {
+            if let Err(error) = self.instantiate_file(*object, *index, path, script, scene, 0.0, &input, &mut ready) {
+                failed.push((*object, *index, error));
+            }
+        }
+        failed
+    }
+
+    /// Takes out every script, keeping the modules compiled (to load them again).
+    pub fn unload(&mut self) {
+        for entry in &self.instances {
+            entry.release();
+        }
+        self.instances.clear();
+        self.placed.clear();
+        self.shared.clear();
+        self.subscriptions.clear();
+        self.step_drawn.clear();
+        self.version += 1;
+    }
+
+    /// What scripts drew for this frame: the last step's drawings, then what the drawing events
+    /// draw now. Every script that draws runs `bayleaf_draw`, and those of `selected` objects
+    /// `bayleaf_draw_selected` too. The events see the scene as it is and change nothing: their
+    /// transforms, requests, messages, property writes and writes to the game's state are dropped.
+    pub fn draw(&mut self, scene: &Scene, selected: &[StableId], time: f64, input: &Arc<Input>) -> Vec<Drawn> {
+        if !self.drawing {
+            return Vec::new();
+        }
+        let step = self.sweep_drawings(true);
+        self.step_drawn.extend(step);
+        let mut out = self.step_drawn.clone();
+        if self.drawers.0 != self.version {
+            let places = self.instances.iter().enumerate().filter(|(_, i)| i.draw.is_some() || i.draw_selected.is_some()).map(|(place, _)| place).collect();
+            self.drawers = (self.version, places);
+        }
+        if self.drawers.1.is_empty() {
+            return out;
+        }
+        let world = self.world_view(scene);
+        let mut logs = Vec::new();
+        let mut stopped = Vec::new();
+        let mut faults = Vec::new();
+        for &place in &self.drawers.1 {
+            let Some(entry) = self.instances.get(place).filter(|e| !e.stopped) else { continue };
+            let chosen = selected.contains(&entry.object);
+            let calls: Vec<&Phase> = entry.draw.iter().chain(entry.draw_selected.iter().filter(|_| chosen)).collect();
+            for phase in calls {
+                let mut store = entry.store();
+                let kept = {
+                    let state = store.data_mut();
+                    state.world = Arc::clone(&world);
+                    state.transform = read_transform(scene, entry.object);
+                    state.position = read_position(scene, entry.object);
+                    state.transform_changed = false;
+                    state.time = time;
+                    state.input = Arc::clone(input);
+                    state.draw.event = true;
+                    state.defer = true;
+                    (state.requests.len(), state.outbox.len(), state.property_writes.len(), state.writes.len(), state.subscribing.len(), state.deferred.len())
+                };
+                let result = call(&mut store, &entry.module_name, 1, |store| match phase {
+                    Phase::Own(draw) => draw.call(store, ()),
+                    Phase::Slot(draw) => draw.call(store, entry.slot as i32),
+                });
+                drain_logs(&mut store, &entry.script_name, &mut logs);
+                let state = store.data_mut();
+                // Nothing a drawing event asked for happens.
+                state.requests.truncate(kept.0);
+                state.outbox.truncate(kept.1);
+                state.property_writes.truncate(kept.2);
+                state.writes.truncate(kept.3);
+                state.subscribing.truncate(kept.4);
+                state.deferred.truncate(kept.5);
+                state.transform_changed = false;
+                state.draw.event = false;
+                state.defer = false;
+                release_view(state);
+                if let Err(error) = result {
+                    state.running = false;
+                    stopped.push(place);
+                    faults.push(ScriptFault { object: entry.object, script: entry.script_name.clone(), error });
+                    break;
+                }
+            }
+        }
+        for place in stopped {
+            if let Some(entry) = self.instances.get_mut(place) {
+                entry.stopped = true;
+            }
+            self.version += 1;
+        }
+        self.faults.extend(faults);
+        self.push_logs(logs);
+        out.extend(self.sweep_drawings(true));
+        out
+    }
+
+    /// Scripts that drew past the limit since the last call, once each: the object and the script.
+    pub fn take_draw_notices(&mut self) -> Vec<(StableId, String)> {
+        std::mem::take(&mut self.draw_notices)
+    }
+
+    /// The name of the script at `index` of `object`, as the console says it.
+    pub fn script_name(&self, object: StableId, index: usize) -> Option<&str> {
+        self.instances.iter().find(|i| i.object == object && i.index == index).map(|i| i.script_name.as_str())
+    }
+
+    /// Takes what every store drew since the last sweep (keeping the shapes, or dropping them), and
+    /// starts counting each script's shapes again. Looks through the stores only when one drew.
+    fn sweep_drawings(&mut self, keep: bool) -> Vec<Drawn> {
+        let mut shapes = Vec::new();
+        if !self.drew.swap(false, Ordering::Relaxed) {
+            return shapes;
+        }
+        let mut seen = HashSet::new();
+        let mut over = Vec::new();
+        for entry in &self.instances {
+            if !seen.insert(Arc::as_ptr(&entry.store) as usize) {
+                continue;
+            }
+            let mut store = entry.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pad = &mut store.data_mut().draw;
+            if keep {
+                shapes.append(&mut pad.shapes);
+            } else {
+                pad.shapes.clear();
+            }
+            pad.recount();
+            over.append(&mut pad.over);
+        }
+        for (object, index) in over {
+            if self.draw_told.insert((object, index)) {
+                let name = self.script_name(object, index).unwrap_or_default().to_owned();
+                self.draw_notices.push((object, name));
+            }
+        }
+        shapes
+    }
 }
 
 /// What every call of one step shares: the world view, the time and input, and what physics and
@@ -1650,6 +1854,12 @@ impl Poses {
         self.values[index] = values;
         self.positions[index] = position;
     }
+}
+
+/// Keeps a shape the selected object's script drew, its colour kept between 0 and 1.
+fn drawn(state: &mut HostState, shape: Shape, color: [f32; 4]) -> bool {
+    let (slot, object, index) = (state.current, state.object, state.index);
+    state.draw.add(slot, object, index, shape, color.map(|c| c.clamp(0.0, 1.0)))
 }
 
 /// A view with nothing in it, which a store holds between calls so the host can change the kept one
@@ -2218,6 +2428,8 @@ fn link_native(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     linker.func_wrap("native", "message", |mut caller: Caller<'_, HostState>, value: f32| -> Result<(), Error> {
         run_native(&mut caller, |o| o.message(value))
     })?;
+    linker.func_wrap("native", "draw", |mut caller: Caller<'_, HostState>| -> Result<(), Error> { run_native(&mut caller, |o| o.draw()) })?;
+    linker.func_wrap("native", "draw_selected", |mut caller: Caller<'_, HostState>| -> Result<(), Error> { run_native(&mut caller, |o| o.draw_selected()) })?;
     // The description is written at the start of the exchange memory: `(0 << 32) | len`.
     linker.func_wrap("native", "describe", |mut caller: Caller<'_, HostState>| -> Result<i64, Error> {
         let text = caller.data().native.as_ref().map(|o| o.describe()).unwrap_or_default();
@@ -2366,6 +2578,45 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             caller.data_mut().logs.push(text);
             Ok(())
         })?;
+        // A shape for this frame (see `crate::drawing`): its kind, two points (or a point and a
+        // direction or size), a size and a colour. 1 kept, 0 not (past the limit, or drawings off).
+        linker.func_wrap(
+            "bayleaf",
+            "draw",
+            |mut caller: Caller<'_, HostState>,
+             kind: i32,
+             ax: f32,
+             ay: f32,
+             az: f32,
+             bx: f32,
+             by: f32,
+             bz: f32,
+             size: f32,
+             red: f32,
+             green: f32,
+             blue: f32,
+             alpha: f32|
+             -> Result<i32, Error> {
+                if ![ax, ay, az, bx, by, bz, size, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
+                    return Err(fault(&mut caller, "draw: give finite numbers".to_owned()));
+                }
+                let Some(shape) = Shape::of(kind, [ax, ay, az], [bx, by, bz], size) else {
+                    return Err(fault(&mut caller, format!("draw: {kind} is not a shape (0 to 6)")));
+                };
+                Ok(i32::from(drawn(caller.data_mut(), shape, [red, green, blue, alpha])))
+            },
+        )?;
+        linker.func_wrap(
+            "bayleaf",
+            "draw_text",
+            |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, x: f32, y: f32, z: f32, red: f32, green: f32, blue: f32, alpha: f32| -> Result<i32, Error> {
+                let text = read_text(&mut caller, ptr, len, crate::drawing::MAX_TEXT).map_err(|m| fault(&mut caller, format!("draw_text: {m}")))?;
+                if ![x, y, z, red, green, blue, alpha].iter().all(|v| v.is_finite()) {
+                    return Err(fault(&mut caller, "draw_text: give finite numbers".to_owned()));
+                }
+                Ok(i32::from(drawn(caller.data_mut(), Shape::Text { at: [x, y, z], text }, [red, green, blue, alpha])))
+            },
+        )?;
         linker.func_wrap("bayleaf", "transform_get", |mut caller: Caller<'_, HostState>, out: i32| -> Result<(), Error> {
             let memory = caller.get_export("memory").and_then(rt::Extern::into_memory).ok_or_else(|| error("no memory"))?;
             let bytes: Vec<u8> = caller.data().transform.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -2442,6 +2693,10 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(fault(&mut caller, "property_set: give finite numbers".to_owned()));
             }
+            // A drawing event changes no property.
+            if caller.data().draw.event {
+                return Ok(0);
+            }
             let Some((ty, slot)) = caller.data_mut().properties.get_mut(&key) else { return Ok(0) };
             match PropertyValue::from_numbers(*ty, [x, y, z]) {
                 Some(value) => {
@@ -2458,6 +2713,9 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 let key = read_text(&mut caller, ptr, len, 256).map_err(|m| fault(&mut caller, format!("property_set_text: {m}")))?;
                 let text = read_text(&mut caller, t_ptr, t_len, bayleaf_scene::components::MAX_PROPERTY_TEXT)
                     .map_err(|m| fault(&mut caller, format!("property_set_text: {m}")))?;
+                if caller.data().draw.event {
+                    return Ok(0);
+                }
                 let Some((ty, slot)) = caller.data_mut().properties.get_mut(&key) else { return Ok(0) };
                 let value = PropertyValue::Text(text);
                 if !value.fits(*ty) {
@@ -3529,6 +3787,9 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         })?;
         linker.func_wrap("bayleaf", "language_set", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let code = read_text(&mut caller, ptr, len, bayleaf_scene::text::MAX_LANGUAGE).map_err(|m| fault(&mut caller, format!("language_set: {m}")))?;
+            if caller.data().draw.event {
+                return Ok(0);
+            }
             Ok(i32::from(caller.data().text.set_language(&code)))
         })?;
         linker.func_wrap("bayleaf", "sound_group_volume", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<f32, Error> {
@@ -3540,6 +3801,9 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 read_text(&mut caller, ptr, len, crate::MAX_GROUP_NAME_BYTES).map_err(|m| fault(&mut caller, format!("sound_group_set_volume: {m}")))?;
             if !volume.is_finite() {
                 return Err(fault(&mut caller, "sound_group_set_volume: give a finite volume".to_owned()));
+            }
+            if caller.data().draw.event {
+                return Ok(0);
             }
             Ok(i32::from(caller.data().volumes.set(&group, volume)))
         })?;

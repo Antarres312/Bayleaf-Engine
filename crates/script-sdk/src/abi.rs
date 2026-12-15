@@ -8,6 +8,8 @@ mod raw {
     #[link(wasm_import_module = "bayleaf")]
     unsafe extern "C" {
         pub fn log(ptr: *const u8, len: usize);
+        pub fn draw(kind: i32, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, size: f32, red: f32, green: f32, blue: f32, alpha: f32) -> i32;
+        pub fn draw_text(ptr: *const u8, len: usize, x: f32, y: f32, z: f32, red: f32, green: f32, blue: f32, alpha: f32) -> i32;
         pub fn transform_get(out: *mut f32);
         pub fn transform_set(ptr: *const f32);
         pub fn property(key_ptr: *const u8, key_len: usize) -> f32;
@@ -1283,6 +1285,15 @@ mod raw {
     pub unsafe fn pad_vibrate(strong: f32, weak: f32, seconds: f32) -> i32 {
         plain("pad_vibrate", &[F32(strong), F32(weak), F32(seconds)])
     }
+    /// `draw`'s numbers after its kind, in order.
+    pub fn draw(kind: i32, numbers: [f32; 11]) -> i32 {
+        let args: Vec<_> = std::iter::once(I32(kind)).chain(numbers.map(F32)).collect();
+        plain("draw", &args)
+    }
+    /// `draw_text`'s text and its numbers after it, in order.
+    pub fn draw_text(text: &str, numbers: [f32; 7]) -> i32 {
+        text_call("draw_text", text.as_bytes(), &numbers.map(F32))
+    }
     pub unsafe fn touch_count() -> i32 {
         plain("touch_count", &[])
     }
@@ -2363,6 +2374,38 @@ pub(crate) fn pad_can_vibrate() -> bool {
     crate::batch::sync();
     // SAFETY: a plain number out.
     unsafe { raw::pad_can_vibrate() != 0 }
+}
+
+/// A shape kept for this frame (see [`crate::draw`]); numbers that are not finite are not sent
+/// (the host stops a script that sends them).
+pub(crate) fn draw(kind: i32, a: [f32; 3], b: [f32; 3], size: f32, color: [f32; 4]) -> bool {
+    if !(a.iter().chain(&b).chain(&color).all(|v| v.is_finite()) && size.is_finite()) {
+        return false;
+    }
+    crate::batch::sync();
+    let ([ax, ay, az], [bx, by, bz], [red, green, blue, alpha]) = (a, b, color);
+    #[cfg(target_arch = "wasm32")]
+    // SAFETY: plain numbers in and out.
+    let kept = unsafe { raw::draw(kind, ax, ay, az, bx, by, bz, size, red, green, blue, alpha) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let kept = raw::draw(kind, [ax, ay, az, bx, by, bz, size, red, green, blue, alpha]);
+    kept != 0
+}
+
+/// A text label kept for this frame; longer than 256 bytes, or numbers that are not finite, it is
+/// not sent.
+pub(crate) fn draw_text(text: &str, at: [f32; 3], color: [f32; 4]) -> bool {
+    if text.len() > 256 || !at.iter().chain(&color).all(|v| v.is_finite()) {
+        return false;
+    }
+    crate::batch::sync();
+    let ([x, y, z], [red, green, blue, alpha]) = (at, color);
+    #[cfg(target_arch = "wasm32")]
+    // SAFETY: the pointer and length describe `text`; the host only reads.
+    let kept = unsafe { raw::draw_text(text.as_ptr(), text.len(), x, y, z, red, green, blue, alpha) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let kept = raw::draw_text(text, [x, y, z, red, green, blue, alpha]);
+    kept != 0
 }
 
 /// 1 asked, 0 asked too often in this call, -1 no gamepad here that vibrates. Numbers that are

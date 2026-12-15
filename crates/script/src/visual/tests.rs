@@ -1068,6 +1068,18 @@ fn every_node_kind_compiles_and_runs() {
     b.link(bound, "listening", listening_gate, "condition");
     let sprite_image = b.node("setSpriteImage", json!({ "image": "art/hero.png" }));
     b.link(listening_gate, "false", sprite_image, "run");
+    // Scripts that draw: every drawing node, on the drawing events.
+    let mut drawing = b.node("draw", json!({}));
+    let mut pin = "then";
+    for kind in ["drawLine", "drawRay", "drawArrow", "drawWireBox", "drawWireSphere", "drawWireCircle", "drawPoint", "drawText"] {
+        let shape = b.node(kind, json!({}));
+        b.link(drawing, pin, shape, "run");
+        (drawing, pin) = (shape, "then");
+    }
+    let selected = b.node("drawSelected", json!({}));
+    let selected_line = b.node("drawLine", json!({}));
+    b.link(selected, "then", selected_line, "run");
+    b.link(position, "position", selected_line, "to");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -3501,4 +3513,31 @@ fn set_sprite_image_asks_for_the_image_chosen_or_linked_and_a_path_that_is_no_im
     assert!(host.take_requests().is_empty());
     let faults = host.take_faults();
     assert!(faults.iter().any(|f| f.error.to_string().contains("notes.txt")), "{faults:?}");
+}
+
+#[test]
+fn a_visual_script_draws_on_its_drawing_events_and_while_selected() {
+    use crate::drawing::Shape;
+    let mut b = Builder::new();
+    let draw = b.node("draw", json!({}));
+    let line = b.node("drawLine", json!({ "to": [0.0, 2.0, 0.0], "color": [1.0, 0.0, 0.0] }));
+    b.link(draw, "then", line, "run");
+    let position = b.node("position", json!({}));
+    b.link(position, "position", line, "from");
+    let move_by = b.node("moveBy", json!({ "offset": [5.0, 0.0, 0.0] }));
+    b.link(line, "then", move_by, "run");
+    let selected = b.node("drawSelected", json!({}));
+    let label = b.node("drawText", json!({ "text": "Picked" }));
+    b.link(selected, "then", label, "run");
+    let (scene, id, mut host) = run(&b.bytes(), &[]);
+    host.set_drawing(true);
+    let input = Arc::new(Input::default());
+    let drawn = host.draw(&scene, &[], 0.0, &input);
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    assert!(matches!(drawn[0].shape, Shape::Line { to, .. } if to == [0.0, 2.0, 0.0]));
+    assert_eq!(drawn[0].color, [1.0, 0.0, 0.0, 1.0]);
+    let drawn = host.draw(&scene, &[id], 0.0, &input);
+    assert!(matches!(&drawn[..], [_, d] if d.shape == Shape::Text { at: [0.0; 3], text: "Picked".to_owned() }), "{drawn:?}");
+    assert_eq!(transform(&scene, id).position, [0.0; 3], "Move By on a drawing event does nothing");
+    assert!(host.take_faults().is_empty());
 }

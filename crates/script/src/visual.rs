@@ -15,6 +15,7 @@ use PinType::{Any, Bool, Float, Flow, Vec3};
 mod batch;
 mod collections;
 pub use collections::adopted_item;
+mod drawing;
 mod fields;
 pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
 mod typed;
@@ -387,6 +388,24 @@ pub const CATALOG: Catalog = Catalog {
         ),
         node("start", "On Start", "Events", "Runs once when play mode starts, after every script ran On Init.", &[], &[THEN]),
         node("update", "On Update", "Events", "Runs every simulation step.", &[], &[THEN, pin("dt", "Step Seconds", Float)]),
+        // Scripts that draw (see `drawing`): the events that run to draw, and the shapes.
+        node(
+            "draw",
+            "On Draw",
+            "Events",
+            "Runs each time the Scene view draws, for every object with this script, in the editor outside play too. Draw with the Draw nodes; what it changes of the scene or the game does not happen.",
+            &[],
+            &[THEN],
+        ),
+        node("drawSelected", "On Draw Selected", "Events", "As On Draw, only while the object is selected.", &[], &[THEN]),
+        action("drawLine", "Draw Line", "Draws a line for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("from", "From", [0.0; 3]), vector("to", "To", [0.0, 1.0, 0.0]), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawRay", "Draw Ray", "Draws a line from a point, as long as Direction, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("from", "From", [0.0; 3]), vector("direction", "Direction", [0.0, 0.0, 1.0]), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawArrow", "Draw Arrow", "Draws a line with a head at To, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("from", "From", [0.0; 3]), vector("to", "To", [0.0, 1.0, 0.0]), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawWireBox", "Draw Wire Box", "Draws the edges of a box lined up with the world's axes (its centre and full size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("center", "Center", [0.0; 3]), vector("size", "Size", [1.0; 3]), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawWireSphere", "Draw Wire Sphere", "Draws a sphere's outline (three circles across the axes) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("center", "Center", [0.0; 3]), number("radius", "Radius", Float, 1.0), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawWireCircle", "Draw Wire Circle", "Draws a circle around Normal (a direction; up lays it on the ground) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("center", "Center", [0.0; 3]), vector("normal", "Normal", [0.0, 1.0, 0.0]), number("radius", "Radius", Float, 1.0), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawPoint", "Draw Point", "Draws a dot Size pixels across at any distance (0 for the usual size) for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("position", "Position", [0.0; 3]), number("size", "Size", Float, 0.0), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
+        action("drawText", "Draw Text", "Draws text at a point in the world, facing the view, for this frame, over the scene in the Scene view (and while playing in the Game view, where its toggle shows drawings).", &[RUN, vector("position", "Position", [0.0; 3]), text("text", "Text", "Label"), PinDef::with("color", "Color", PinType::Color, PinDefault::Color([1.0, 0.85, 0.2]))]),
         NodeDef {
             kind: "message",
             label: "On Message",
@@ -2462,6 +2481,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
             return Err(vec![Problem::graph("the script is too large; reuse fewer shared chains")]);
         }
     }
+    let drawn = drawing::Events::compile(&mut c, graph, &mut problems);
     let functions = compile_functions(&mut c, &mut problems);
     answer_calls(&mut c, &functions, &mut message);
     // A variable node names one value, never a list or map.
@@ -2480,7 +2500,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     if !problems.is_empty() {
         return Err(problems);
     }
-    let description = description(graph, &c.properties).map_err(|p| vec![p])?;
+    let description = drawn.describe(description(graph, &c.properties).map_err(|p| vec![p])?);
     let (describe_at, describe_len) = c.text(description.as_bytes());
     let texts = starting_texts(&mut c);
     let pages = c.next.div_ceil(65536).max(1);
@@ -2535,7 +2555,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     for global in state.iter().chain(&c.globals) {
         let _ = writeln!(out, "  {global}");
     }
-    let layout = batch::Layout::of(out[kept_from..].lines().filter(|l| !l.trim().is_empty()), texts);
+    let layout = batch::Layout::of(out[kept_from..].lines().filter(|l| !l.trim().is_empty()), texts).filter(|_| drawn.is_empty());
     let _ = writeln!(out, "  (memory (export \"memory\") {pages})");
     for (at, bytes) in &c.data {
         let mut escaped = String::with_capacity(bytes.len() * 3);
@@ -2549,6 +2569,7 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         "  (func (export \"bayleaf_describe\") (result i64) (i64.or (i64.shl (i64.const {describe_at}) (i64.const 32)) (i64.const {describe_len})))"
     );
     out.push_str(&entry_points(graph, layout.as_ref(), heap, &fresh, [&init, &start, &update, &message]));
+    out.push_str(&drawn.exports(&fresh));
     out.push_str(&functions);
     let mut out = without_unused_fields(out);
     // Running many objects, this object's transform, the time and the properties come from the
@@ -3619,7 +3640,8 @@ impl Compiler<'_> {
                 }
                 let _ = writeln!(code, "{indent}(return {})", values.join(" "));
             }
-            _ => return Err(Problem::on(next, format!("{} is not an action; link flow only into actions", def.label))),
+            // The drawing nodes, or a node that is no action.
+            other => return drawing::chained(self, next, (other, def.label), &indent, code, depth),
         }
         code.push_str(&self.chain(next, "then", depth)?);
         Ok(code)
@@ -4618,6 +4640,8 @@ const FOUND_MAX: usize = 256;
 /// Imports, the transform helpers, sine and number formatting shared by every compiled script.
 const PRELUDE: &str = r#"(module
   (import "bayleaf" "log" (func $log (param i32 i32)))
+  (import "bayleaf" "draw" (func $draw (param i32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+  (import "bayleaf" "draw_text" (func $draw_text (param i32 i32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
   (import "bayleaf" "transform_get" (func $transform_get (param i32)))
   (import "bayleaf" "transform_set" (func $transform_set (param i32)))
   (import "bayleaf" "property" (func $property (param i32 i32) (result f32)))
