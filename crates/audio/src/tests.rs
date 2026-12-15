@@ -106,6 +106,28 @@ fn silent_audio_reads_clips_once_and_keeps_time() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A sound read once before its file got a stand-in (a sound in the language the game plays in)
+/// plays the stand-in from then on, loaded whole or streamed, and the file again once the stand-in
+/// is taken away.
+#[test]
+fn a_sound_with_a_stand_in_plays_the_stand_in_from_when_it_is_given() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-audio-stand-in-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, polish) = (dir.join("hello.wav"), dir.join("hello.pl.wav"));
+    std::fs::write(&file, wav(8_000, 0.25)).unwrap();
+    std::fs::write(&polish, wav(8_000, 0.5)).unwrap();
+    let mut audio = Audio::silent(8_000);
+    let english = audio.clip(&file).unwrap();
+    bayleaf_core::files::set_stand_ins(&dir, [(file.clone(), polish.clone())].into_iter().collect());
+    let spoken = audio.clip(&file).unwrap();
+    assert!(spoken.frames() > english.frames() * 3 / 2, "the stand-in's half second, not the file's quarter");
+    let super::Sound::Streamed(streamed) = audio.sound(&file, true).unwrap() else { panic!("a WAV file streams") };
+    assert_eq!(streamed.path, polish, "a streamed sound reads the stand-in as it plays");
+    bayleaf_core::files::set_stand_ins(&dir, std::collections::BTreeMap::new());
+    assert!(Arc::ptr_eq(&english, &audio.clip(&file).unwrap()), "the file itself again, still read once");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_flac_file_decodes_like_any_other_clip() {
     use craft_audio::flac::{Encoder, EncoderConfig, STREAMINFO_OFFSET};

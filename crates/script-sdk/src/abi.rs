@@ -55,6 +55,14 @@ mod raw {
         pub fn tree_set_number(handle: i32, ptr: *const u8, len: usize, value: f64) -> i32;
         pub fn tree_set_vector(handle: i32, ptr: *const u8, len: usize, x: f32, y: f32, z: f32) -> i32;
         pub fn tree_set_object(handle: i32, ptr: *const u8, len: usize, target: i32) -> i32;
+        pub fn tree_text(handle: i32, ptr: *const u8, len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn tree_set_text(handle: i32, ptr: *const u8, len: usize, text_ptr: *const u8, text_len: usize) -> i32;
+        pub fn tree_list_len(handle: i32, ptr: *const u8, len: usize) -> i32;
+        pub fn tree_list_get(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8) -> i32;
+        pub fn tree_list_text(handle: i32, ptr: *const u8, len: usize, index: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn tree_list_put(handle: i32, ptr: *const u8, len: usize, op: i32, index: i32, value: *const u8) -> i32;
+        pub fn tree_list_remove(handle: i32, ptr: *const u8, len: usize, index: i32) -> i32;
+        pub fn tree_list_clear(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn tree_finish(handle: i32, succeeded: i32) -> i32;
         pub fn ui_set_text(handle: i32, name_ptr: *const u8, name_len: usize, text_ptr: *const u8, text_len: usize) -> i32;
         pub fn ui_set_value(handle: i32, name_ptr: *const u8, name_len: usize, value: f64) -> i32;
@@ -642,6 +650,95 @@ mod raw {
     pub unsafe fn tree_set_object(handle: i32, ptr: *const u8, n: usize, target: i32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         around_text("tree_set_object", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(target)])
+    }
+    /// A call that names a tree value and writes up to `cap` bytes of text at `out`; the text's
+    /// whole length (-1 without a host).
+    ///
+    /// # Safety
+    /// `ptr` and `n` describe a live slice, and `out` points to `cap` writable bytes.
+    unsafe fn tree_text_call(name: &'static str, handle: i32, ptr: *const u8, n: usize, index: Option<i32>, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the caller promises a live slice.
+        let value = unsafe { bytes(ptr, n) };
+        let (full, data) = run(|x| {
+            let at = x.put(value)?;
+            let room = x.room(cap)?;
+            let mut args = vec![I32(handle), at, len(value.len())];
+            args.extend(index.map(I32));
+            args.extend([room, len(cap)]);
+            let full = x.call(name, &args)?.i32()?;
+            let got = usize::try_from(full).unwrap_or(0).min(cap);
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: the caller promises `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
+    }
+    pub unsafe fn tree_text(handle: i32, ptr: *const u8, n: usize, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and `cap` writable bytes at `out`.
+        unsafe { tree_text_call("tree_text", handle, ptr, n, None, out, cap) }
+    }
+    pub unsafe fn tree_set_text(handle: i32, ptr: *const u8, n: usize, text_ptr: *const u8, text_len: usize) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, text) = unsafe { (bytes(ptr, n), bytes(text_ptr, text_len)) };
+        run(|x| {
+            let at = x.put(name)?;
+            let text_at = x.put(text)?;
+            x.call("tree_set_text", &[I32(handle), at, len(name.len()), text_at, len(text.len())])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn tree_list_len(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        run(|x| {
+            let at = x.put(name)?;
+            x.call("tree_list_len", &[I32(handle), at, len(name.len())])?.i32()
+        })
+        .unwrap_or(-1)
+    }
+    pub unsafe fn tree_list_get(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        let name = unsafe { bytes(ptr, n) };
+        let (found, data) = run(|x| {
+            let at = x.put(name)?;
+            let room = x.room(16)?;
+            let found = x.call("tree_list_get", &[I32(handle), at, len(name.len()), I32(index), room])?.i32()?;
+            Some((found, x.get(room, 16)?))
+        })
+        .unwrap_or((0, Vec::new()));
+        // SAFETY: callers pass 16 writable bytes at `out`.
+        unsafe { bytes_out(out, 16, &data) }
+        found
+    }
+    pub unsafe fn tree_list_text(handle: i32, ptr: *const u8, n: usize, index: i32, out: *mut u8, cap: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice and `cap` writable bytes at `out`.
+        unsafe { tree_text_call("tree_list_text", handle, ptr, n, Some(index), out, cap) }
+    }
+    /// `tree_list_put` with its value as a slot: a text goes into the exchange memory first.
+    pub fn tree_list_put(handle: i32, name: &[u8], op: i32, index: i32, value: &super::EventSlot<'_>) -> i32 {
+        run(|x| {
+            let at = x.put(name)?;
+            let place = match value {
+                super::EventSlot::Text(text) => {
+                    let crate::native::Value::I32(place) = x.put(text.as_bytes())? else { return None };
+                    Some(u32::try_from(place).ok()?)
+                }
+                _ => None,
+            };
+            let listed = super::encode_event(std::slice::from_ref(value), |_| place)?;
+            let slot = x.put(&listed)?;
+            x.call("tree_list_put", &[I32(handle), at, len(name.len()), I32(op), I32(index), slot])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn tree_list_remove(handle: i32, ptr: *const u8, n: usize, index: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_list_remove", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(index)])
+    }
+    pub unsafe fn tree_list_clear(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("tree_list_clear", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
     }
     pub unsafe fn tree_finish(handle: i32, succeeded: i32) -> i32 {
         plain("tree_finish", &[I32(handle), I32(succeeded)])
@@ -1755,6 +1852,97 @@ pub(crate) fn tree_set_object(handle: i32, name: &str, target: i32) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`; the host only reads.
     unsafe { raw::tree_set_object(handle, name.as_ptr(), name.len(), target) != 0 }
+}
+
+pub(crate) fn tree_text(handle: i32, name: &str) -> Option<String> {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; a null pointer with no room only asks for the length.
+    let len = unsafe { raw::tree_text(handle, name.as_ptr(), name.len(), std::ptr::null_mut(), 0) };
+    let len = usize::try_from(len).ok()?;
+    let mut bytes = vec![0u8; len];
+    // SAFETY: `bytes` has exactly `len` writable bytes, at most what the host writes.
+    unsafe { raw::tree_text(handle, name.as_ptr(), name.len(), bytes.as_mut_ptr(), bytes.len()) };
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) fn tree_set_text(handle: i32, name: &str, text: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointers and lengths describe `name` and `text`; the host only reads.
+    unsafe { raw::tree_set_text(handle, name.as_ptr(), name.len(), text.as_ptr(), text.len()) != 0 }
+}
+
+/// An item of a list tree value as the host lists it: a kind and three words, a text's bytes
+/// read apart.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TreeSlot {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    Vector([f32; 3]),
+    Text(String),
+    Object(i32),
+}
+
+pub(crate) fn tree_list(handle: i32, name: &str) -> Option<Vec<TreeSlot>> {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    let count = unsafe { raw::tree_list_len(handle, name.as_ptr(), name.len()) };
+    let count = usize::try_from(count).ok()?;
+    let mut items = Vec::with_capacity(count);
+    for i in 0..count {
+        let index = i32::try_from(i).ok()?;
+        let mut slot = [0u8; 16];
+        // SAFETY: the pointer and length describe `name`; `slot` is the 16 bytes the host writes.
+        let found = unsafe { raw::tree_list_get(handle, name.as_ptr(), name.len(), index, slot.as_mut_ptr()) };
+        if found == 0 {
+            break;
+        }
+        let word = |k: usize| u32::from_le_bytes([slot[4 * k], slot[4 * k + 1], slot[4 * k + 2], slot[4 * k + 3]]);
+        items.push(match word(0) {
+            0 => TreeSlot::Number(f32::from_bits(word(1))),
+            1 => TreeSlot::Whole(word(1) as i32),
+            2 => TreeSlot::Flag(word(1) != 0),
+            3 => TreeSlot::Vector([f32::from_bits(word(1)), f32::from_bits(word(2)), f32::from_bits(word(3))]),
+            4 => {
+                let mut bytes = vec![0u8; word(1) as usize];
+                // SAFETY: the pointer and length describe `name`; `bytes` has room for the text's length the host gave.
+                unsafe { raw::tree_list_text(handle, name.as_ptr(), name.len(), index, bytes.as_mut_ptr(), bytes.len()) };
+                TreeSlot::Text(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            _ => TreeSlot::Object(word(1) as i32),
+        });
+    }
+    Some(items)
+}
+
+/// Asks to change the list tree value `name`: `op` 0 adds `value` at the end, 1 inserts it at
+/// `index`, 2 puts it in place of the item at `index`.
+pub(crate) fn tree_list_put(handle: i32, name: &str, op: i32, index: i32, value: &EventSlot<'_>) -> bool {
+    crate::batch::sync();
+    #[cfg(target_arch = "wasm32")]
+    {
+        // In WebAssembly a text's place is its address in the script's memory.
+        let Some(slot) = encode_event(std::slice::from_ref(value), |text| u32::try_from(text.as_ptr() as usize).ok()) else { return false };
+        // SAFETY: the pointers and lengths describe `name` and the 16 bytes of `slot`, and a text
+        // in it lives for this call; the host only reads.
+        unsafe { raw::tree_list_put(handle, name.as_ptr(), name.len(), op, index, slot.as_ptr()) != 0 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        raw::tree_list_put(handle, name.as_bytes(), op, index, value) != 0
+    }
+}
+
+pub(crate) fn tree_list_remove(handle: i32, name: &str, index: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_list_remove(handle, name.as_ptr(), name.len(), index) != 0 }
+}
+
+pub(crate) fn tree_list_clear(handle: i32, name: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`; the host only reads.
+    unsafe { raw::tree_list_clear(handle, name.as_ptr(), name.len()) != 0 }
 }
 
 pub(crate) fn tree_finish(handle: i32, succeeded: bool) -> bool {

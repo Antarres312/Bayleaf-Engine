@@ -4,7 +4,8 @@
 //! A cell without a text says Missing (in words, not only by its mark), and the search and Only
 //! Missing narrow the rows. Only the rows in view are drawn. Every change goes through the `text.*`
 //! commands, and files for translators go out and come back as CSV or TSV through `text.export` and
-//! `text.import`.
+//! `text.import`. Above the table, the pictures and sounds with a stand-in per language
+//! (`text.file.*`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -217,6 +218,9 @@ enum Change {
     SetDefault(String),
     Export(char),
     Import,
+    AddFile(String),
+    StandIn { file: String, language: String, stand_in: String },
+    RemoveFile(String),
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
@@ -237,6 +241,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     languages(ui, t, &settings, in_project, &mut view, &mut changes);
     ui.add_space(theme::SECTION_GAP);
+    if in_project {
+        let base = editor.session.script_dir();
+        let choices = LanguageFileChoices { pictures: editor.project.image_files(), sounds: editor.project.sound_files() };
+        files_per_language(ui, t, &base, &settings, &choices, &mut changes);
+        ui.add_space(theme::SECTION_GAP);
+    }
     match view.path.clone() {
         Some(path) => table(editor, ui, t, &path, &settings, &mut view, &mut changes),
         None => crate::inspector::empty_state(ui, "No text table open", "Double-click a game text table (.btext) in the Project panel to edit it here."),
@@ -291,6 +301,11 @@ fn apply(editor: &mut Editor, settings: &TextSettings, view: &mut GameTextView, 
             }
             (Change::RemoveLanguage(code), _) => editor.dispatch("text.language.remove", &json!({ "language": code }), None),
             (Change::SetDefault(code), _) => editor.dispatch("text.language.setDefault", &json!({ "language": code }), None),
+            (Change::AddFile(file), _) => editor.dispatch("text.file.add", &json!({ "file": file }), None),
+            (Change::StandIn { file, language, stand_in }, _) => {
+                editor.dispatch("text.file.set", &json!({ "file": file, "language": language, "standIn": stand_in }), None)
+            }
+            (Change::RemoveFile(file), _) => editor.dispatch("text.file.remove", &json!({ "file": file }), None),
             (Change::Text { key, language, text }, Some(path)) => {
                 let done = editor.dispatch("text.set", &json!({ "path": path, "key": key, "language": language, "text": text }), None);
                 view.settle(&(key, Column::Text(language)), done.is_some());
@@ -381,6 +396,109 @@ fn languages(ui: &mut egui::Ui, t: &Tokens, settings: &TextSettings, in_project:
             }
         });
     });
+}
+
+/// Width of a stand-in's field.
+const STAND_IN_WIDTH: f32 = 160.0;
+/// Most rows of files per language shown at once; more scroll.
+const FILE_ROWS: usize = 6;
+
+/// The project's pictures and sounds, which files per language choose from.
+struct LanguageFileChoices {
+    pictures: Vec<String>,
+    sounds: Vec<String>,
+}
+
+/// Pictures and sounds per language: each listed file with a field per language choosing its
+/// stand-in among the project's files of its kind (a file dragged from the Project panel chooses
+/// it too; a stand-in that is not there says so in words), Remove, and a field to list another.
+fn files_per_language(ui: &mut egui::Ui, t: &Tokens, base: &Path, settings: &TextSettings, choices: &LanguageFileChoices, changes: &mut Vec<Change>) {
+    let about = tl(
+        "A picture or sound can have a stand-in for each language, which the game reads in its place while it plays in that language. A language without one reads the default language's, else the file itself.",
+    );
+    theme::headed(t, "Pictures and Sounds per Language").about(about).show(ui, |ui| {
+        let files: Vec<(&String, &std::collections::BTreeMap<String, String>)> = settings.files.iter().collect();
+        if files.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(tl("No files yet. Add a picture or sound below.")).color(t.text_muted)).wrap());
+        } else {
+            // The headings and the rows go sideways together; the rows scroll down on their own.
+            egui::ScrollArea::horizontal().id_salt("files per language sideways").auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    heading(ui, tl("File"), KEY_WIDTH);
+                    for language in &settings.languages {
+                        let text =
+                            if *language == settings.default_language { tf("{language} (default)", &[("language", language)]) } else { language.clone() };
+                        heading(ui, &text, STAND_IN_WIDTH);
+                    }
+                });
+                let step = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                egui::ScrollArea::vertical().id_salt("files per language").max_height(step * FILE_ROWS as f32).auto_shrink([true, true]).show_rows(
+                    ui,
+                    ROW_HEIGHT,
+                    files.len(),
+                    |ui, rows| {
+                        let here = FileRows { t, base, settings, choices };
+                        for (file, stand_ins) in files.iter().skip(rows.start).take(rows.len()) {
+                            ui.horizontal(|ui| file_row(ui, &here, file, stand_ins, changes));
+                        }
+                    },
+                );
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(tl("Add File"));
+            let both: Vec<String> = choices.pictures.iter().chain(&choices.sounds).filter(|f| !settings.files.contains_key(*f)).cloned().collect();
+            let choice = crate::asset_picker::Choice { current: "", files: &both, none: None, no_files: "No other pictures or sounds in the project." };
+            let (response, picked) = crate::asset_picker::pick(ui, "add file per language", &choice, |path| both.iter().any(|f| f == path), KEY_WIDTH);
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tl("Add File: a picture or sound of the project")));
+            response.on_hover_text(tl("A picture or sound of the project to give stand-ins per language"));
+            if let Some(file) = picked.filter(|f| !f.is_empty()) {
+                changes.push(Change::AddFile(file));
+            }
+        });
+    });
+}
+
+/// What every row of files per language is drawn from.
+struct FileRows<'a> {
+    t: &'a Tokens,
+    /// The project folder, which the paths start from.
+    base: &'a Path,
+    settings: &'a TextSettings,
+    choices: &'a LanguageFileChoices,
+}
+
+/// One file's row: its path, a stand-in's field per language, and Remove.
+fn file_row(ui: &mut egui::Ui, here: &FileRows, file: &str, stand_ins: &std::collections::BTreeMap<String, String>, changes: &mut Vec<Change>) {
+    let FileRows { t, base, settings, choices } = *here;
+    ui.add_sized([KEY_WIDTH, ROW_HEIGHT], egui::Label::new(egui::RichText::new(file).strong()).truncate());
+    let sound = bayleaf_engine::language_files::kind_of(file) == Some(bayleaf_engine::language_files::Kind::Sound);
+    let kind = if sound { &choices.sounds } else { &choices.pictures };
+    let offered: Vec<String> = kind.iter().filter(|f| *f != file).cloned().collect();
+    for language in &settings.languages {
+        let current = stand_ins.iter().find(|(code, _)| code.eq_ignore_ascii_case(language)).map(|(_, s)| s.as_str()).unwrap_or_default();
+        let none = if *language == settings.default_language { "The file itself" } else { "As the default" };
+        let choice = crate::asset_picker::Choice { current, files: &offered, none: Some(none), no_files: "No other files of its kind in the project." };
+        let (response, picked) = crate::asset_picker::pick(ui, ("stand-in", file, language), &choice, |path| offered.iter().any(|f| f == path), STAND_IN_WIDTH);
+        let gone = !current.is_empty() && !bayleaf_core::files::is_file(base.join(current));
+        if gone {
+            ui.painter().vline(response.rect.left() + 1.0, response.rect.y_range().shrink(3.0), egui::Stroke::new(2.0, t.warning));
+        }
+        let args = [("file", file), ("language", language.as_str())];
+        let name = if gone { tf("{file} in {language}, not there", &args) } else { tf("{file} in {language}", &args) };
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(name));
+        if gone {
+            response.on_hover_text(tl("This stand-in is not there: the game shows the file itself in this language"));
+        }
+        if let Some(stand_in) = picked.filter(|p| p != current) {
+            changes.push(Change::StandIn { file: file.to_owned(), language: language.clone(), stand_in });
+        }
+    }
+    let remove = ui.button(tl("Remove"));
+    ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(tf("Remove the stand-ins of {file}", &[("file", file)])));
+    if remove.on_hover_text(tl("The file is read as itself in every language")).clicked() {
+        changes.push(Change::RemoveFile(file.to_owned()));
+    }
 }
 
 /// The open table, or why it does not read.

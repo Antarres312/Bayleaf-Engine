@@ -122,10 +122,12 @@ impl GameInterfaces {
         loaded
     }
 
-    /// Puts every image the tree shows on the GPU, once each (again when the file changes).
+    /// Puts every image the tree shows on the GPU, once each (again when the file changes). An image
+    /// with a stand-in in the language the game plays in is kept by the stand-in's path, so a
+    /// change of language shows the other picture at once.
     fn load_images(&mut self, ctx: &egui::Context, base: &Path, root: &bayleaf_interface::Element) {
         for element in root.walk().into_iter().filter(|e| !e.image.is_empty()) {
-            let path = base.join(&element.image);
+            let path = bayleaf_core::files::stand_in(&base.join(&element.image)).into_owned();
             let stamp = modified(&path);
             if self.images.get(&path).is_some_and(|(seen, _)| *seen == stamp) {
                 continue;
@@ -156,7 +158,7 @@ impl TextMeasure for Measure<'_> {
     }
 
     fn image(&self, path: &str) -> Option<[f32; 2]> {
-        let texture = self.images.get(&self.base.join(path))?.1.as_ref()?;
+        let texture = self.images.get(&*bayleaf_core::files::stand_in(&self.base.join(path)))?.1.as_ref()?;
         let size = texture.size_vec2();
         Some([size.x, size.y])
     }
@@ -725,7 +727,7 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
             painter.rect_filled(fill_rect, style.radius, fade(style.accent));
         }
         Kind::Image => {
-            if let Some((_, Some(texture))) = cache.images.get(&base.join(&element.image)) {
+            if let Some((_, Some(texture))) = cache.images.get(&*bayleaf_core::files::stand_in(&base.join(&element.image))) {
                 draw_image(&painter, texture, inner, style);
             }
         }

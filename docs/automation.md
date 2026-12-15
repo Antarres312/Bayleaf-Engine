@@ -707,9 +707,11 @@ its own, used in its place; `asset.create` makes them (kinds `interface` and `in
 shows (`{visible, elements: [{name, kind, text, value, visible}]}`), `play.ui.press` (`{id,
 element}`) presses a button or flips a toggle, and `play.ui.change` (`{id, element, value | text}`)
 moves a slider or types into a text field, as the player would; the object's scripts hear it.
-An element whose `bind` is `text:<key>` shows that game text in the language the game plays in;
-one that holds others bound to `language:menu` holds a button per language (`language:<code>`,
-pressed to play in it; `ui.element.add` takes `bind`).
+An element whose `bind` is `text:<key>` shows that game text in the language the game plays in,
+and `text:<key>#<value name>` a counted text in the form the language uses for that game value's
+number (rounded; 0 while not set), with `{count}` filled; one that holds others bound to
+`language:menu` holds a button per language (`language:<code>`, pressed to play in it;
+`ui.element.add` takes `bind`).
 
 Game text (the game's own words, not the editor's) lives in text tables (`.btext`, format
 `bayleaf.text` version 1: `{texts: {key: {language: text}}}`); `asset.create` with kind `gameText`
@@ -735,6 +737,21 @@ one back, its non-empty cells only; both stay inside the read and write roots. A
 4 MiB; a change that would make it larger is refused. While the game plays, `play.language.get` gives the language it
 plays in and `play.language.set` (`{language}`) changes it as a script would: the choice is kept in
 the project's `saves/language.json` for the next plays. None of these records an undo step.
+
+Pictures and sounds per language are the project's settings too (`settings.text.files: {file:
+{language: stand-in}}`, project format 23; paths relative to the project folder). While the game
+plays in a language, every read of a file listed reads its stand-in for that language, else the
+default language's, else the file itself; a stand-in that is not there, or outside the read
+roots, is not read. Pictures shown switch at once when the language changes; sounds already
+playing go on, and each one played after the change is in the new language. `text.file.list`
+gives `{files: [{file, standIns, notThere, reads?}], languages, defaultLanguage}` (`reads`, while
+playing, is the file read now), `text.file.add` (`{file}`) lists a file, `text.file.set` (`{file,
+language, standIn}`: a picture for a picture, a sound for a sound, both inside the project and the
+read roots; an empty `standIn` takes that language's away) and `text.file.remove` (`{file}`)
+change them, writing the project file; `text.language.rename` renames the codes here too.
+`project.export.check` warns of a stand-in that is not there or is in a folder the game leaves
+behind; an exported game takes the stand-ins along and keeps those pictures out of its sprite
+sheets.
 
 Sound groups are in the project's settings (`settings.sound.groups`, Master first, each with `name`,
 `parent`, `volume`, `muted`, `lowPass` and `highPass` (`{on, cutoff}` in Hz), `echo` (`{on, delay,

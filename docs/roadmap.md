@@ -696,11 +696,20 @@ What a larger 3D scene needs to stay fast and look finished.
   use; the script import `text_count` with the Rust SDK's `game_text_count`, the node Game Text by
   Count, and `text.lookup`'s `count`. A language menu the game gets without building one: an
   element that holds others bound to `language:menu` holds a button per language, named in that
-  language, that plays in it (the Interface panel's Add > Language Menu). Still to come: fonts
-  chosen per language (scripts such as Chinese, Japanese and Korean need their own faces in
-  exported games, and the language menu names those languages in their own letters), right-to-left
-  text, pictures and sounds per language (a table of each file's stand-in per language, used when
-  the file is loaded), and counted text in interfaces' binds.)
+  language, that plays in it (the Interface panel's Add > Language Menu). Pictures and sounds per
+  language: the project's settings hold each picture's or sound's stand-in per language (project
+  format 23, `settings.text.files`); while the game plays, every read of the file reads the
+  stand-in of its language (else the default language's, else the file itself) through the game's
+  files, so scenes, interfaces, scripts and exported games read it alike; at a change of language
+  pictures switch at once and each sound played after it is in the new language, while sounds
+  already playing go on. `text.file.list`, `text.file.add`, `text.file.set` and `text.file.remove`;
+  the Game Text panel's Pictures and Sounds per Language; the export check names stand-ins that are
+  not there or are left behind, and an exported game keeps those pictures out of sprite sheets.
+  Counted text in interfaces' binds: `text:<key>#<value name>` shows the form the language uses
+  for a game value's number, following the value and the language. Still to come: fonts chosen
+  per language (scripts such as Chinese, Japanese and Korean need their own faces in exported
+  games, and the language menu names those languages in their own letters), and right-to-left
+  text.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
   run by a component on the object, a few times a second or every step:
@@ -734,8 +743,15 @@ What a larger 3D scene needs to stay fast and look finished.
   path around walls (by the object's Navigation Agent when it has one, else walking the path's
   corners), finding a new way when its target moves far enough, and goes straight without it. Sight
   without physics has no walls. The Inspector's Behaviour Tree card shows the object's tree values
-  while it plays.
-  Still to come: more value types (text, files) and lists.)
+  while it plays. Tree values also hold text, files (a prefab, sound, material or data file) and
+  lists of any of their types; the list nodes (Add to List, Remove from List, Remove Value from
+  List, Clear List, List Item, List Length, List Contains) and Compare Text work on them, the panel
+  and the Inspector show them by type, agents set them through `behaviour.value.set`, and scripts
+  read and change them through `tree_text`, `tree_set_text` and the `tree_list_*` calls (a list
+  changes in place, and is copied for scripts only after it changed). A visual script function's text
+  and file inputs and outputs answer Run Function.
+  Still to come: maps as tree values; lists through a visual script function's inputs and outputs;
+  Spawn and Play Sound taking their prefab or sound from a file value.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made

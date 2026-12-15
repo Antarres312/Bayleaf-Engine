@@ -117,9 +117,12 @@ pub fn shown(root: &Element, state: Option<&InterfaceState>, game: Option<&bayle
     let mut pending = vec![&mut root];
     while let Some(element) = pending.pop() {
         match bind_target(&element.bind) {
-            Some((BindScope::Text, key)) => {
+            Some((BindScope::Text, name)) => {
                 if let Some(text) = text {
-                    element.text = crate::game_text::shown_text(text, key, game);
+                    element.text = match bayleaf_interface::text_bind(name) {
+                        (key, Some(value)) => crate::game_text::shown_counted_text(text, key, value, game),
+                        (key, None) => crate::game_text::shown_text(text, key, game),
+                    };
                 }
             }
             Some((BindScope::LanguageMenu, _)) => {

@@ -65,8 +65,9 @@ fn packable(components: &Value) -> Option<String> {
 }
 
 /// Packs the images of the sprites in `files` into sheets, adds the sheets to `files` and turns
-/// the sprites to them. Files it cannot read are left as they are.
-pub fn pack_sprite_images(files: &mut Files) -> Packed {
+/// the sprites to them. Files it cannot read are left as they are, and so are the images in `kept`
+/// (pictures with a stand-in per language, which the game reads by their own path).
+pub fn pack_sprite_images(files: &mut Files, kept: &std::collections::BTreeSet<String>) -> Packed {
     let index: HashMap<String, usize> = files.iter().enumerate().map(|(n, (path, _))| (path.clone(), n)).collect();
     // The scenes and prefabs, read, and their sprites by image.
     let mut documents: BTreeMap<usize, Value> = BTreeMap::new();
@@ -91,7 +92,7 @@ pub fn pack_sprite_images(files: &mut Files) -> Packed {
     // The images that can go, grouped by their import settings.
     let mut groups: BTreeMap<Vec<u8>, Vec<(String, bayleaf_render::assets::Image)>> = BTreeMap::new();
     let mut sizes: HashMap<String, (f64, f64)> = HashMap::new();
-    for path in uses.keys() {
+    for path in uses.keys().filter(|path| !kept.contains(*path)) {
         let Some(&n) = index.get(path) else { continue };
         let Ok(image) = bayleaf_render::assets::decode_image(&files[n].1) else { continue };
         if image.light.is_some() || image.width == 0 || image.height == 0 || image.width > MAX_PACKED_SIDE || image.height > MAX_PACKED_SIDE {
@@ -217,6 +218,7 @@ fn blit(sheet: &mut [u8], width: u32, image: &bayleaf_render::assets::Image, x: 
 mod tests {
     use super::{Packed, pack_sprite_images};
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
 
     /// A PNG `width` by `height` whose pixels differ from each other and from other seeds', and its pixels.
     fn png(width: u32, height: u32, seed: u8) -> (Vec<u8>, Vec<u8>) {
@@ -264,7 +266,7 @@ mod tests {
             ("art/b.png".to_owned(), b),
             ("art/n.png".to_owned(), n),
         ];
-        assert_eq!(pack_sprite_images(&mut files), Packed { sheets: 1, images: 2 }, "a normal-mapped sprite keeps its image");
+        assert_eq!(pack_sprite_images(&mut files, &BTreeSet::new()), Packed { sheets: 1, images: 2 }, "a normal-mapped sprite keeps its image");
         let scene: Value = serde_json::from_slice(file(&files, "scenes/s.bscene")).unwrap();
         let sheet = bayleaf_render::assets::decode_image(file(&files, "sheets/sheet-1.png")).unwrap();
         let shown = |object: usize| scene["objects"][object]["components"]["sprite"].clone();
@@ -290,10 +292,27 @@ mod tests {
         files.push(("scenes/s.bscene".to_owned(), serde_json::to_vec(&scene).unwrap()));
         let sharp = json!({"format": "bayleaf.import", "version": 3, "image": {"mipmaps": false, "sharp": true}});
         files.push(("art/sharp.png.bimport".to_owned(), serde_json::to_vec(&sharp).unwrap()));
-        assert_eq!(pack_sprite_images(&mut files), Packed { sheets: 1, images: 2 }, "the sharp image would be alone in its sheet");
+        assert_eq!(pack_sprite_images(&mut files, &BTreeSet::new()), Packed { sheets: 1, images: 2 }, "the sharp image would be alone in its sheet");
         let scene: Value = serde_json::from_slice(file(&files, "scenes/s.bscene")).unwrap();
         let named: Vec<&str> = (0..3).map(|n| scene["objects"][n]["components"]["sprite"]["image"].as_str().unwrap()).collect();
         assert_eq!(named, ["sheets/sheet-1.png", "sheets/sheet-1.png", "art/sharp.png"]);
+    }
+
+    /// A picture with a stand-in per language stays out of the sheets: the game reads it by its own
+    /// path, and so shows its stand-in in the language it plays in.
+    #[test]
+    fn a_picture_with_stand_ins_per_language_stays_out_of_the_sheets() {
+        let images = ["art/a.png", "art/b.png", "art/sign.png"];
+        let objects: Vec<Value> = images.iter().enumerate().map(|(n, i)| object(n as u32 + 1, sprite(i, json!({})))).collect();
+        let scene = json!({"format": "bayleaf.scene", "version": 57, "objects": objects});
+        let mut files: Vec<(String, Vec<u8>)> = images.iter().enumerate().map(|(n, i)| ((*i).to_owned(), png(2, 2, n as u8).0)).collect();
+        files.push(("scenes/s.bscene".to_owned(), serde_json::to_vec(&scene).unwrap()));
+        let kept: BTreeSet<String> = ["art/sign.png".to_owned()].into();
+        assert_eq!(pack_sprite_images(&mut files, &kept), Packed { sheets: 1, images: 2 });
+        let scene: Value = serde_json::from_slice(file(&files, "scenes/s.bscene")).unwrap();
+        let sign = &scene["objects"][2]["components"]["sprite"];
+        assert_eq!(sign["image"], "art/sign.png", "it keeps its own path");
+        assert!(sign.get("region").is_none());
     }
 
     #[test]

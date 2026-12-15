@@ -36,7 +36,7 @@ Each element has a `kind` and may have:
 | `value` | A toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1) |
 | `min`, `max` | A slider's range (0 and 1 when left out) |
 | `onClick` | The message the object's scripts get when the player clicks it, such as `openInventory`; any kind can have it (a panel, an image, a text), and it then answers the pointer and the keyboard as a button does |
-| `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value. `text:<key>` shows a game text (below) instead of `text` |
+| `bind` | Shows a game state value with no script: `game:<name>`, or `player:<name>` for the first player. Text and buttons show it as text; other kinds take it as their value. `text:<key>` shows a game text (below) instead of `text`, and `text:<key>#<value name>` a counted text whose form a game value's number picks |
 | `style` | Its own style properties, applied last |
 | `shown` | When an on-screen control shows: `touch` (on touch devices, the usual) or `always` (layout version 4) |
 | `children` | The elements inside it; only panels, rows, columns and lists hold others |
@@ -217,6 +217,14 @@ of that name (the game's, then the first player's), as `game:` binds show them. 
 agent (`play.language.set`) or the player's earlier choice changes the language, every such element
 follows at once. In the Interface panel, write `text:<key>` in the Bind field. Outside play the
 element shows its own `text`, so write the default language's text there too.
+
+A counted text (a key per plural form, `coins.one`, `coins.few`, `coins.other`) takes its count from
+a game value: `text:<key>#<value name>`, such as `text:coins#coins`, shows the form the language
+uses for the number of the game state value `coins` (the game's, then the first player's; rounded to
+a whole number, and 0 while it is not set, as scripts read it) and fills `{count}` with it; other
+placeholders are filled as above. It follows when the value or the language changes. The key is 1
+to 128 bytes and the value name 1 to 64, with one `#` between them; a layout with another `text:`
+form is refused when it is checked.
 
 A panel, row, column or list whose `bind` is `language:menu` is the game's language menu: while
 the game plays it holds a button for each of the project's languages, named in that language

@@ -299,8 +299,10 @@ fn read_limited(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), String> {
 pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "exr"];
 
 /// Reads a PNG, JPEG or OpenEXR file. The kind comes from the file's first bytes, not its name.
-/// Its import settings apply.
+/// Its import settings apply. A file with a stand-in (`bayleaf_core::files::stand_in`, a picture in
+/// the language the game plays in) reads as the stand-in, with the stand-in's own import settings.
 pub fn load_image(path: &Path) -> Result<Image, String> {
+    let path = &*bayleaf_core::files::stand_in(path);
     let settings = import::ImportSettings::read_for(path)?;
     let (bytes, modified) = read_limited(path)?;
     let mut image = decode_image(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1446,8 +1448,11 @@ fn flat_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     normals
 }
 
-/// Each file's result, by when the file and its import settings last changed.
-type Cached<T> = HashMap<PathBuf, ((Option<SystemTime>, Option<SystemTime>), Result<T, String>)>;
+/// The file read for a path (itself, or its stand-in), and when it and its import settings last changed.
+type Seen = (PathBuf, Option<SystemTime>, Option<SystemTime>);
+
+/// Each file's result, by the file read and when it and its import settings last changed.
+type Cached<T> = HashMap<PathBuf, (Seen, Result<T, String>)>;
 
 /// Loaded images and models, read again when their file changes.
 #[derive(Default)]
@@ -1526,16 +1531,20 @@ impl AssetCache {
 const MAX_SHADED: usize = 512;
 
 fn cached<T: Clone>(map: &mut Cached<T>, path: &Path, load: impl Fn(&Path) -> Result<T, String>) -> Result<T, String> {
-    // The file and its import settings: either changing loads it again.
-    let modified = (bayleaf_core::files::modified(path), settings_modified(path));
-    if let Some((seen, result)) = map.get(path)
-        && *seen == modified
+    // The file read (a stand-in when the game's language gives it one) and its import settings:
+    // any of them changing loads it again.
+    let read = bayleaf_core::files::stand_in(path);
+    let modified = (bayleaf_core::files::modified(&read), settings_modified(&read));
+    if let Some(((seen_read, seen_file, seen_settings), result)) = map.get(path)
+        && *seen_read == *read
+        && (*seen_file, *seen_settings) == modified
         && modified.0.is_some()
     {
         return result.clone();
     }
+    let seen = (read.into_owned(), modified.0, modified.1);
     let result = load(path);
-    map.insert(path.to_path_buf(), (modified, result.clone()));
+    map.insert(path.to_path_buf(), (seen, result.clone()));
     result
 }
 

@@ -310,16 +310,70 @@ pub use imp::take_written;
 pub use imp::{mount, mount_part, unmount};
 pub use memory::Part;
 
+/// Files read in place of others: a game's pictures and sounds in the language it plays in. Each
+/// owner (a project folder) gives its own table of a file and the file read in its place; reading
+/// a file of the table (its bytes, size, time, whether it is there) reads its stand-in when the
+/// stand-in is there, else the file itself. Writes are never turned.
+mod stand_ins {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{PoisonError, RwLock};
+
+    use super::{Path, PathBuf, plain};
+
+    type Table = BTreeMap<PathBuf, PathBuf>;
+
+    static TABLES: RwLock<BTreeMap<PathBuf, Table>> = RwLock::new(BTreeMap::new());
+    /// Whether any owner has a table, so reads without stand-ins take no lock.
+    static ANY: AtomicBool = AtomicBool::new(false);
+
+    pub fn set(owner: &Path, files: BTreeMap<PathBuf, PathBuf>) {
+        let owner = plain(owner);
+        let table: Table = files.iter().map(|(from, to)| (plain(from), plain(to))).filter(|(from, to)| from != to).collect();
+        let mut tables = TABLES.write().unwrap_or_else(PoisonError::into_inner);
+        if table.is_empty() {
+            tables.remove(&owner);
+        } else {
+            tables.insert(owner, table);
+        }
+        ANY.store(!tables.is_empty(), Ordering::Release);
+    }
+
+    /// The stand-in given for `path`, there or not.
+    pub fn given(path: &Path) -> Option<PathBuf> {
+        if !ANY.load(Ordering::Acquire) {
+            return None;
+        }
+        let path = plain(path);
+        TABLES.read().unwrap_or_else(PoisonError::into_inner).values().find_map(|table| table.get(&path).cloned())
+    }
+}
+
+/// Gives the files of `owner` (a project folder) their stand-ins: each key of `files` is read as
+/// its value from now on, where the value is there. It replaces what `owner` gave before; an empty
+/// table takes its stand-ins away.
+pub fn set_stand_ins(owner: &Path, files: std::collections::BTreeMap<PathBuf, PathBuf>) {
+    stand_ins::set(owner, files);
+}
+
+/// The file reads of `path` read: its stand-in when it has one that is there, else `path`.
+pub fn stand_in(path: &Path) -> std::borrow::Cow<'_, Path> {
+    match stand_ins::given(path) {
+        Some(found) if imp::is_file(&found) => std::borrow::Cow::Owned(found),
+        _ => std::borrow::Cow::Borrowed(path),
+    }
+}
+
 /// The whole file.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    let path = path.as_ref();
-    imp::read(path)
+    let path = stand_in(path.as_ref());
+    imp::read(&path)
 }
 
 /// The whole file as UTF-8 text.
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
-    let path = path.as_ref();
-    String::from_utf8(imp::read(path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    let path = stand_in(path.as_ref());
+    String::from_utf8(imp::read(&path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Writes the whole file, replacing what it held.
@@ -330,14 +384,14 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> 
 
 /// The file's size in bytes.
 pub fn len(path: impl AsRef<Path>) -> io::Result<u64> {
-    let path = path.as_ref();
-    imp::len(path)
+    let path = stand_in(path.as_ref());
+    imp::len(&path)
 }
 
 /// When the file last changed, where the system says (never in a browser, where files stay as packed).
 pub fn modified(path: impl AsRef<Path>) -> Option<SystemTime> {
-    let path = path.as_ref();
-    imp::modified(path)
+    let path = stand_in(path.as_ref());
+    imp::modified(&path)
 }
 
 /// How coarsely file systems may keep a file's time: to about 16 ms on Windows, 2 s on FAT.
@@ -369,8 +423,8 @@ impl Stamp {
 }
 
 pub fn is_file(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    imp::is_file(path)
+    let path = stand_in(path.as_ref());
+    imp::is_file(&path)
 }
 
 pub fn is_dir(path: impl AsRef<Path>) -> bool {
@@ -431,6 +485,32 @@ mod tests {
         assert_eq!(listed, [dir.join("game.bproject"), dir.join("saves")], "a folder lists both");
         super::write(dir.join("saves").join("new.json"), "kept").unwrap();
         assert!(dir.join("saves").join("new.json").is_file(), "saved values go to the disk");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file with a stand-in reads as the stand-in while it is there; its owner's stand-ins
+    /// change together, other owners keep theirs, and writes go to the file itself.
+    #[test]
+    fn a_file_with_a_stand_in_reads_as_the_stand_in_while_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("bayleaf-files-stand-in-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("pl")).unwrap();
+        std::fs::write(dir.join("title.png"), b"english").unwrap();
+        std::fs::write(dir.join("pl").join("title.png"), b"polski!!").unwrap();
+        let other = dir.join("other");
+        let table = |pairs: &[(PathBuf, PathBuf)]| pairs.iter().cloned().collect::<std::collections::BTreeMap<_, _>>();
+        super::set_stand_ins(&other, table(&[(other.join("a.png"), other.join("b.png"))]));
+        super::set_stand_ins(&dir, table(&[(dir.join("title.png"), dir.join("pl/./title.png"))]));
+        assert_eq!(super::read(dir.join("scenes").join("..").join("title.png")).unwrap(), b"polski!!", "any spelling of the path");
+        assert_eq!(super::len(dir.join("title.png")).unwrap(), 8);
+        super::write(dir.join("title.png"), b"english, again").unwrap();
+        assert_eq!(std::fs::read(dir.join("title.png")).unwrap(), b"english, again", "writes are not turned");
+        std::fs::remove_file(dir.join("pl").join("title.png")).unwrap();
+        assert_eq!(super::read(dir.join("title.png")).unwrap(), b"english, again", "a stand-in that is not there leaves the file");
+        super::set_stand_ins(&dir, std::collections::BTreeMap::new());
+        assert_eq!(super::stand_in(&dir.join("title.png")), dir.join("title.png"));
+        assert!(super::stand_ins::given(&other.join("a.png")).is_some(), "another owner keeps its stand-ins");
+        super::set_stand_ins(&other, std::collections::BTreeMap::new());
         std::fs::remove_dir_all(&dir).ok();
     }
 
