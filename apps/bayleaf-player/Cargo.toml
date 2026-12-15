@@ -28,7 +28,7 @@ wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 log = { workspace = true }
 js-sys = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "Node", "HtmlCanvasElement", "Navigator", "Response", "Storage", "console"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "Node", "HtmlCanvasElement", "Location", "Navigator", "Response", "Storage", "console"] }
 
 # The Windows program's icon resource, from the engine's logo (build.rs).
 [build-dependencies]
