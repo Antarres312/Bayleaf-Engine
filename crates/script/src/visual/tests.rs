@@ -3568,3 +3568,51 @@ fn trace_points_tell_a_watching_host_what_the_watched_object_did_and_a_breakpoin
     host.update(&mut scene, 0.1, 0.0, &input);
     assert!(host.take_debug().is_empty());
 }
+
+/// Get Component, Try Get Component and Set Component with nothing linked into Object work on the
+/// script's own object; linked to an object variable that holds none, they find nothing (a mistake
+/// stays visible, not this object instead).
+#[test]
+fn component_nodes_with_no_object_linked_work_on_this_object_and_a_linked_none_stays_none() {
+    let mut b = Builder::new();
+    b.0.add_variable("nobody", VariableType::Object, None).unwrap();
+    let start = b.node("start", json!({}));
+    let light = b.node("getComponent", json!({ "component": "Point Light" }));
+    let read = b.node("log", json!({ "message": "own" }));
+    b.link(start, "then", read, "run");
+    b.link(light, "intensity", read, "value");
+    let mine = b.node("tryGetComponent", json!({ "component": "Point Light" }));
+    let found = b.node("choose", json!({ "a": 1.0, "b": 0.0 }));
+    b.link(mine, "found", found, "condition");
+    let said = b.node("log", json!({ "message": "found" }));
+    b.link(read, "then", said, "run");
+    b.link(found, "result", said, "value");
+    let nobody = b.node("variable", json!({ "name": "nobody", "item": ["object"] }));
+    let none = b.node("tryGetComponent", json!({ "component": "Point Light" }));
+    b.link(nobody, "value", none, "target");
+    let none_found = b.node("choose", json!({ "a": 1.0, "b": 0.0 }));
+    b.link(none, "found", none_found, "condition");
+    let said_none = b.node("log", json!({ "message": "none" }));
+    b.link(said, "then", said_none, "run");
+    b.link(none_found, "result", said_none, "value");
+    let set = b.node("setComponent", json!({ "component": "pointLight", "intensity": 5.0 }));
+    b.link(said_none, "then", set, "run");
+    b.link(light, "intensity", set, "intensity");
+    let bytes = b.bytes();
+
+    let mut scene = Scene::new();
+    let id = scene.create_object(None, "Lamp").unwrap();
+    scene.add_component(id, "pointLight").unwrap();
+    scene.set_component(id, "pointLight", json!({ "color": [1, 1, 1], "intensity": 3, "range": 10, "shadows": false })).unwrap();
+    let script = ScriptRef { module: "own.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.load_bytes(id, 0, Path::new("own.bscript"), None, &bytes, &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["own 3", "found 1", "none 0"]);
+    let requests = host.take_requests();
+    let set_own = requests
+        .iter()
+        .any(|r| matches!(r, crate::Request::SetField { object, component, field, .. } if *object == id && *component == "pointLight" && field == "intensity"));
+    assert!(set_own, "Set Component sets this object's light: {requests:?}");
+}

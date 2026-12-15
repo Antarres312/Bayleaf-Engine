@@ -1625,7 +1625,18 @@ fn pin_ui(
             .collect()
     };
     let side = if output { tl("Output") } else { tl("Input") };
-    let linked = if links.is_empty() {
+    // A visual script node's Object input with nothing linked works on this object (or every object).
+    let unlinked_object = (!output
+        && links.is_empty()
+        && pin.name == "target"
+        && pin.ty == PinType::Object
+        && catalog.domain == bayleaf_engine::script::visual::CATALOG.domain
+        && node.values.get("object").and_then(Value::as_str).is_none_or(|name| name.trim().is_empty()))
+    .then(|| bayleaf_engine::script::visual::unlinked_object(&node.kind))
+    .flatten();
+    let linked = if let Some(object) = unlinked_object {
+        crate::i18n::tf("not linked: {object}", &[("object", tl(object))])
+    } else if links.is_empty() {
         tl("not linked").to_owned()
     } else if output {
         crate::i18n::tf("linked to {nodes}", &[("nodes", &links.join(", "))])
@@ -1655,10 +1666,13 @@ fn pin_ui(
             ),
         )
     });
-    let hint = match &last {
-        Some(value) => format!("{}\n{}", pin_hint(pin), crate::i18n::tf("Last value: {value}", &[("value", value)])),
-        None => pin_hint(pin),
-    };
+    let mut hint = pin_hint(pin);
+    if let Some(object) = unlinked_object {
+        hint = format!("{hint}\n{}", crate::i18n::tf("Not linked: works on {object}", &[("object", tl(object))]));
+    }
+    if let Some(value) = &last {
+        hint = format!("{hint}\n{}", crate::i18n::tf("Last value: {value}", &[("value", value)]));
+    }
     let response = response.on_hover_text(hint);
     screen_bounds(ui, &response);
 

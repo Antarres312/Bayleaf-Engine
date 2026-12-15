@@ -1983,6 +1983,18 @@ pub const CATALOG: Catalog = Catalog {
     ],
 };
 
+/// What a node's Object input works on while nothing is linked there and its Object Name (where
+/// it has one) is empty: this object for most nodes, every object for Send Message and Trigger
+/// Event; `None` where the node needs one (Position Of, Set Position Of). An object linked in that
+/// holds none stays none.
+pub fn unlinked_object(kind: &str) -> Option<&'static str> {
+    match kind {
+        "sendMessage" | "triggerEvent" => Some("Every Object"),
+        "positionOf" | "setPositionOf" => None,
+        _ => Some("This Object"),
+    }
+}
+
 /// The value of a behaviour tree that a Tree Value or Set Tree Value node names.
 const TREE_VALUE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") };
 /// The types a Tree Value or Set Tree Value node reads or sets, as its Type says; its Value pin

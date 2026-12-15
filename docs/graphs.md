@@ -408,6 +408,11 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
 - Position Of, Set Position Of, Send Message, Walk, Jump, Add Impulse, Set Velocity and **Destroy
   Object** take an Object input. Unlinked, they use the first object named in Object Name, else
   their own default (this object, or for Send Message every object).
+  So do Get Component, Try Get Component, Set Component and the other nodes with an Object input:
+  with nothing linked they work on this object (Position Of and Set Position Of need one). The
+  pin's tooltip, and its name for screen readers, say so ("Not linked: works on This Object"). An
+  object linked in that holds none, such as an empty object variable, stays none: Try Get
+  Component's Found is then false, so a mistake shows instead of acting on this object.
 - **Text** pins (squares) carry text; an unlinked one is typed in the node. **Text**, **Join Text**,
   **Text Length**, **Part of Text** (Start and Count in characters), **Find in Text** (the index in
   characters, -1 when missing), **Replace Text**, **Upper Case**, **Lower Case** and **Trim Text**
