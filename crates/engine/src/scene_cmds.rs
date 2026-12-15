@@ -445,7 +445,7 @@ fn default_height() -> u32 {
 /// Largest image side `scene.render` accepts.
 const MAX_RENDER_SIDE: u32 = 8192;
 
-fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: RenderParams = parse(params)?;
     // Checked before any rendering work.
     let path = p.path.as_ref().map(|path| session.allowed(path, crate::confine::Access::Write)).transpose()?;

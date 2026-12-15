@@ -150,8 +150,13 @@ pub(crate) fn keep_saved(session: &mut Session, ctx: &egui::Context) {
     let (Some(prefix), Some(storage)) = (STORAGE_PREFIX.get(), storage()) else { return };
     for path in bayleaf_core::files::take_written() {
         let Ok(relative) = path.strip_prefix(GAME_ROOT) else { continue };
-        let Ok(text) = bayleaf_core::files::read_to_string(&path) else { continue };
         let key = format!("{prefix}{}", relative.to_string_lossy());
+        // A file removed since (a deleted save slot) is forgotten.
+        if !bayleaf_core::files::is_file(&path) {
+            let _ = storage.remove_item(&key);
+            continue;
+        }
+        let Ok(text) = bayleaf_core::files::read_to_string(&path) else { continue };
         if storage.set_item(&key, &text).is_err() {
             web_sys::console::warn_1(&format!("{key} could not be kept: the browser's storage for this site is full or turned off").into());
         }

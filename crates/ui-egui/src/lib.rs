@@ -49,6 +49,7 @@ pub mod pointer_lock;
 mod profiler_view;
 mod project;
 mod project_settings;
+mod saves_section;
 mod scene_settings;
 mod scene_tools;
 mod scene_view;

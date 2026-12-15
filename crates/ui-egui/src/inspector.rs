@@ -279,6 +279,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             });
         }
 
+        let saved_choices = saved_choices(&components, &kinds, &cards);
         for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab") && *n != Scripts::NAME) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
@@ -328,7 +329,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
-                        if let Some((key, kept)) = &kept {
+                        for (key, kept) in &kept {
                             object.insert((*key).to_owned(), kept.clone());
                         }
                         if let Some(morphs) = &morphs {
@@ -401,10 +402,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 {
                     pending = Some(command);
                 }
-                if *name == "behaviourTree"
-                    && let Some(values) = &tree_values
-                {
-                    tree_value_rows(ui, t, values);
+                if let Some(asked) = rows_below(ui, t, (name, value), tree_values.as_deref(), &saved_choices) {
+                    pending = Some(asked);
                 }
             });
             if chosen.removed {
@@ -539,16 +538,38 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
 }
 
-/// The field of component `name` its card shows instead of the rows that edit values, taken out
-/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them) and a
-/// Scatter's painted ones (placed by its brush). A Terrain's height map is a file field.
-fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
-    let field = match name {
-        "tileMap" => "tileLayers",
-        "scatter" => "painted",
-        _ => return None,
+/// The fields of component `name` its card shows instead of the rows that edit values, taken out
+/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them), a
+/// Scatter's painted ones (placed by its brush) and a Saved Object's lists (check boxes, shown
+/// when it keeps only some). A Terrain's height map is a file field.
+fn kept_from_editing(name: &str, edited: &mut Value) -> Vec<(&'static str, Value)> {
+    let fields: &[&'static str] = match name {
+        "tileMap" => &["tileLayers"],
+        "scatter" => &["painted"],
+        "savedObject" => &["components", "properties"],
+        _ => &[],
     };
-    edited.as_object_mut()?.remove(field).map(|value| (field, value))
+    let Some(object) = edited.as_object_mut() else { return Vec::new() };
+    fields.iter().filter_map(|field| object.remove(*field).map(|value| (*field, value))).collect()
+}
+
+/// The rows a card shows below its values: a Behaviour Tree's values now, a Saved Object's
+/// lists; returns a change to make.
+fn rows_below(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    (name, value): (&str, &Value),
+    tree_values: Option<&[(String, String)]>,
+    saved_choices: &SavedChoices,
+) -> Option<Pending> {
+    match name {
+        "behaviourTree" => {
+            tree_value_rows(ui, t, tree_values?);
+            None
+        }
+        "savedObject" => saved_object_rows(ui, t, value, saved_choices).map(|value| Pending::Set { component: "savedObject", value }),
+        _ => None,
+    }
 }
 
 /// The brush rows of a Tile Map's, a Terrain's or a Scatter's card (`name`); returns a command
@@ -1692,6 +1713,79 @@ fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, Stri
             ui.end_row();
         }
     });
+}
+
+/// What a Saved Object's card offers to keep when it keeps only some: the object's other
+/// components (name and label) and the single-value properties its scripts have.
+#[derive(Default)]
+struct SavedChoices {
+    components: Vec<(String, String)>,
+    properties: Vec<String>,
+}
+
+fn saved_choices(components: &[(&'static str, Value)], kinds: &[bayleaf_engine::scene::registry::ComponentKind], cards: &[ScriptCard]) -> SavedChoices {
+    if !components.iter().any(|(name, _)| *name == "savedObject") {
+        return SavedChoices::default();
+    }
+    let kept = bayleaf_engine::scene::components::SavedObject::default();
+    let components = components
+        .iter()
+        .filter(|(name, _)| !matches!(*name, "name" | "layer" | "prefab") && kept.keeps_component(name))
+        .map(|(name, _)| ((*name).to_owned(), kinds.iter().find(|k| k.name == *name).map_or(*name, |k| k.label).to_owned()))
+        .collect();
+    let mut properties: Vec<String> = Vec::new();
+    for card in cards {
+        let declared = card.declared.as_deref().unwrap_or_default();
+        let single = declared.iter().filter(|p| p.shape == bayleaf_engine::scene::components::PropertyShape::Single).map(|p| p.name.clone());
+        for name in single.chain(card.script.properties.keys().cloned()) {
+            if !properties.contains(&name) {
+                properties.push(name);
+            }
+        }
+    }
+    SavedChoices { components, properties }
+}
+
+/// The lists of a Saved Object's card that keeps only some components or script properties: a
+/// check box for each the object has, and for each the list names that it no longer has. Returns
+/// the new value when one changed.
+fn saved_object_rows(ui: &mut egui::Ui, t: &theme::Tokens, value: &Value, choices: &SavedChoices) -> Option<Value> {
+    let mut changed = None;
+    let properties: Vec<(String, String)> = choices.properties.iter().map(|p| (p.clone(), p.clone())).collect();
+    let lists = [
+        ("allComponents", "components", "Components to Keep", "This object has no other components.", &choices.components),
+        ("allProperties", "properties", "Properties to Keep", "This object's scripts have no properties a save keeps.", &properties),
+    ];
+    for (all, list, heading, none, offered) in lists {
+        if value[all].as_bool().unwrap_or(true) {
+            continue;
+        }
+        let listed: Vec<String> = value[list].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let mut options = offered.clone();
+        for name in listed.iter().filter(|name| !offered.iter().any(|(n, _)| n == *name)) {
+            options.push((name.clone(), name.clone()));
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(tl(heading)).strong());
+        if options.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(tl(none)).small().color(t.text_muted)).wrap());
+        }
+        for (name, label) in &options {
+            let mut on = listed.contains(name);
+            if ui.checkbox(&mut on, tl(label)).changed() {
+                let mut names = listed.clone();
+                if on {
+                    names.push(name.clone());
+                } else {
+                    names.retain(|n| n != name);
+                }
+                let mut next = value.clone();
+                next[list] = json!(names);
+                changed = Some(next);
+            }
+        }
+    }
+    changed
 }
 
 /// The button on a card whose component bakes something from the scene (light, walkable ground)

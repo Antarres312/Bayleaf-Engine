@@ -91,6 +91,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
         json!({"id": road, "indices": "all", "offset": 1e300}),
         json!({"id": road, "collider": "sideways"}),
+        json!({"name": "../../etc/passwd", "label": 5, "keepScene": "yes", "picture": 1}),
+        json!({"name": "CON", "label": "x".repeat(10_000), "keepScene": true}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

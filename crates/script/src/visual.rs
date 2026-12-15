@@ -166,13 +166,15 @@ fn takes_messages(kind: &str) -> bool {
     matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "eventStart" | "componentEventStart") || contact_message(kind).is_some()
 }
 
-/// The message the physics step sends for a contact event node.
+/// The message the engine sends for an event node that runs on one of its own: the physics step's
+/// contacts, and a save being loaded.
 fn contact_message(kind: &str) -> Option<&'static str> {
     match kind {
         "triggerEntered" => Some("triggerEnter"),
         "triggerLeft" => Some("triggerExit"),
         "collisionStarted" => Some("collision"),
         "collisionEnded" => Some("collisionEnd"),
+        "gameLoaded" => Some(crate::LOADED_MESSAGE),
         _ => None,
     }
 }
@@ -989,6 +991,61 @@ pub const CATALOG: Catalog = Catalog {
             category: "Game",
             description: "Plays in the language whose code is Language from now on, when the project offers it (any letter case); game text and interfaces follow at once, and the choice is kept for the next plays. A code the project does not offer changes nothing.",
             inputs: &[RUN, text("language", "Language", "en")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "saveGame",
+            label: "Save Game",
+            category: "Game",
+            description: "Saves the game to the slot named Slot after this step, with Label to show in a list of saves (and a small picture of the game when With Picture is on): the objects with a Saved Object keep what it says, and the game's and players' values. A slot of that name is saved over. A name that cannot be a slot's (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit) saves nothing.",
+            inputs: &[RUN, text("slot", "Slot", "slot1"), text("label", "Label", ""), PinDef::with("picture", "With Picture", Bool, PinDefault::Bool(false))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "loadGame",
+            label: "Load Game",
+            category: "Game",
+            description: "Loads the slot named Slot after this step: its scene starts again and its objects take the state the slot kept; then every script runs On Loaded. A slot not listed when the step began loads nothing.",
+            inputs: &[RUN, text("slot", "Slot", "slot1")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "deleteSave",
+            label: "Delete Save",
+            category: "Game",
+            description: "Deletes the slot named Slot after this step. A slot not listed when the step began is left alone.",
+            inputs: &[RUN, text("slot", "Slot", "slot1")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "saveSlots",
+            label: "Slots",
+            category: "Game",
+            description: "The game's save slots, newest first: how many there are, and the name, label and time (as 2026-12-15T10:30:00Z, UTC) of the one at Index (0 the newest; empty past the last). A slot saved in this step is listed from the next.",
+            inputs: &[number("index", "Index", PinType::Int, 0.0)],
+            outputs: &[
+                pin("count", "Count", PinType::Int),
+                pin("name", "Name", PinType::Text),
+                pin("label", "Label", PinType::Text),
+                pin("savedAt", "Saved At", PinType::Text),
+            ],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "gameLoaded",
+            label: "On Loaded",
+            category: "Events",
+            description: "Runs when a save was loaded, after the objects took the state it kept, in every script.",
+            inputs: &[],
             outputs: &[THEN],
             settings: &[],
             unique: false,
@@ -2810,6 +2867,19 @@ impl Compiler<'_> {
         })
     }
 
+    /// The Slots node's outputs: how many slots there are, and the name, label or time of the one
+    /// at Index.
+    fn slot_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let field = match pin {
+            "count" => return Ok(Val::I("(call $list_slots (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0))".to_owned())),
+            "name" => 0,
+            "label" => 1,
+            _ => 2,
+        };
+        let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+        Ok(Val::T(format!("(call $slot_text {index} (i32.const {field}))")))
+    }
+
     fn lighting_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
         let field = LIGHTING_PINS.iter().find(|f| f.name == pin).ok_or_else(|| Problem::on(node, format!("the lighting has no value {pin}")))?;
         let (at, len) = self.text(field.name.as_bytes());
@@ -3041,6 +3111,17 @@ impl Compiler<'_> {
             "setLanguage" => {
                 let language = self.input(next, "language").and_then(|v| as_text(next, v))?;
                 let _ = writeln!(code, "{indent}(call $set_language {language})");
+            }
+            "saveGame" => {
+                let slot = self.input(next, "slot").and_then(|v| as_text(next, v))?;
+                let label = self.input(next, "label").and_then(|v| as_text(next, v))?;
+                let picture = self.input(next, "picture").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(call $save_game {slot} {label} {picture})");
+            }
+            "loadGame" | "deleteSave" => {
+                let slot = self.input(next, "slot").and_then(|v| as_text(next, v))?;
+                let delete = i32::from(n.kind == "deleteSave");
+                let _ = writeln!(code, "{indent}(call $slot_ask (i32.const {delete}) {slot})");
             }
             "playParticles" | "stopParticles" | "burstParticles" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
@@ -3680,6 +3761,7 @@ impl Compiler<'_> {
                 Val::T(format!("(call $game_text {key})"))
             }
             "language" => Val::T("(call $language_text)".to_owned()),
+            "saveSlots" => self.slot_value(node, pin)?,
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
@@ -4272,6 +4354,10 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "text_get" (func $text_get (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "language_get" (func $language_get (param i32 i32) (result i32)))
   (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
+  (import "bayleaf" "save_slot" (func $save_slot (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "load_slot" (func $load_slot (param i32 i32) (result i32)))
+  (import "bayleaf" "delete_slot" (func $delete_slot (param i32 i32) (result i32)))
+  (import "bayleaf" "list_slots" (func $list_slots (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
   (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
@@ -4744,6 +4830,26 @@ const PRELUDE: &str = r#"(module
   (func $set_language (param $t i64)
     (if (i32.le_u (call $tl (local.get $t)) (i32.const 35))
       (then (drop (call $language_set (call $tp (local.get $t)) (call $tl (local.get $t)))))))
+  ;; Saves to slot t with label l, with a picture when p; a name or label too long to be one saves
+  ;; nothing.
+  (func $save_game (param $t i64) (param $l i64) (param $p i32)
+    (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 64)) (i32.le_u (call $tl (local.get $l)) (i32.const 256)))
+      (then (drop (call $save_slot (call $tp (local.get $t)) (call $tl (local.get $t)) (call $tp (local.get $l)) (call $tl (local.get $l)) (local.get $p))))))
+  ;; Loads (d 0) or deletes (d 1) slot t; a name too long to be one does nothing.
+  (func $slot_ask (param $d i32) (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 64))
+      (then
+        (if (local.get $d)
+          (then (drop (call $delete_slot (call $tp (local.get $t)) (call $tl (local.get $t)))))
+          (else (drop (call $load_slot (call $tp (local.get $t)) (call $tl (local.get $t)))))))))
+  ;; Field f (0 name, 1 label, 2 time) of the slot at index i, newest first; empty past the last.
+  (func $slot_text (param $i i32) (param $f i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $n (call $list_slots (local.get $i) (local.get $f) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $list_slots (local.get $i) (local.get $f) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))
