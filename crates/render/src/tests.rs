@@ -185,6 +185,26 @@ fn a_material_using_every_node_compiles() {
     assert!(compiled.animated, "the graph uses Time");
 }
 
+/// A changed number or colour changes only the material's values, not its shader, so dragging
+/// one in the editor needs no new pipelines.
+#[test]
+fn a_changed_value_keeps_the_shader_and_changes_the_values() {
+    let mut g = Graph::new(&CATALOG);
+    let out = g.nodes[0].id;
+    let number = g.add_node(&CATALOG, "number", [0.0, 0.0]).unwrap();
+    link(&mut g, number, "value", out, "roughness");
+    g.set_value(&CATALOG, out, "baseColor", json!([0.2, 0.4, 0.6])).unwrap();
+    g.set_value(&CATALOG, number, "value", json!(0.25)).unwrap();
+    let before = compile(&g).unwrap();
+    g.set_value(&CATALOG, number, "value", json!(0.75)).unwrap();
+    g.set_value(&CATALOG, out, "baseColor", json!([0.9, 0.1, 0.1])).unwrap();
+    let after = compile(&g).unwrap();
+    assert_eq!(before.surface, after.surface, "the same shader");
+    assert_eq!(before.key, after.key);
+    assert_ne!(before.values_key, after.values_key, "other values");
+    assert!(after.values.iter().any(|v| v[0] == 0.75) && after.values.iter().any(|v| v[..3] == [0.9, 0.1, 0.1]), "{:?}", after.values);
+}
+
 #[test]
 fn a_vector_into_a_number_input_is_a_problem_on_that_node() {
     let mut g = Graph::new(&CATALOG);

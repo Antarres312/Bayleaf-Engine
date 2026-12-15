@@ -410,6 +410,16 @@ impl Editor {
         }
         if let Some(pressed) = pressed {
             self.graph_view.active = self.graph_view.panel_rect.is_some_and(|panel| panel.contains(pressed));
+            // A press elsewhere (the Scene view, the hierarchy) takes the keyboard from a focused
+            // node or pin, so Delete and the clipboard keys then act on what was pressed.
+            if !self.graph_view.active && self.graph_view.focused {
+                ui.ctx().memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.graph_view.focused = false;
+            }
         }
         file_drop::finish(self, ui.ctx());
         project::finish_drag(self, ui.ctx());
