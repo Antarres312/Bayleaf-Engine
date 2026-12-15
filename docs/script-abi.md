@@ -419,6 +419,22 @@ the same results either way. Within a stage, updates of different objects run at
   the same step, what scripts of other objects set (their transforms, or the game's state), or that
   works on all its objects together.
 
+### Trace points (visual scripts in the editor)
+
+Play mode in the editor and the CLI compiles visual scripts with trace points, for debugging them
+(`docs/graphs.md`). Such a module exports a mutable `i32` global `bayleaf_debug`, `0` at first, and
+calls these imports only while the host has set it to `1` (the host does so for the files watched
+or with breakpoints); otherwise each trace point costs one test of the global. Exported games and the
+player compile without them, and the host does not offer them to a module that does not import them.
+`at, len` is the node's pin name in the module's memory.
+
+| Import | Signature | What it does |
+|---|---|---|
+| `debug_node` | `(node: i32, from: i32) -> ()` | node `node` runs, its flow coming from node `from` (`-1`: an event or function starts there) |
+| `debug_number` | `(node, at, len, part: i32, value: f32) -> ()` | the input pin read `value`: one number (`part` `-1`) or a vector's `x`, `y`, `z` (`0` to `2`) |
+| `debug_whole` | `(node, at, len, kind: i32, value: i32) -> ()` | the input pin read a whole number (`kind` `0`), true or false (`1`) or an object's handle (`2`) |
+| `debug_text` | `(node, at, len: i32, text: i64) -> ()` | the input pin read a text (`text` packs its address and length, as visual scripts keep texts) |
+
 ## Modules that run many objects
 
 A module may run every object of its file in one instance, so a step is one call for all of them

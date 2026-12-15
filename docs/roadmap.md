@@ -964,6 +964,20 @@ What a larger 3D scene needs to stay fast and look finished.
   in an update (not only in the two events) show for that frame, for debugging while playing.
 - **Debugging visual scripts.** Breakpoints on nodes, stepping, the values on pins while playing, and
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
+  (Done for visual scripts: while the game plays, a script's graph follows the object chosen in its
+  Watch Object bar: the nodes it just ran light up, the flow links it took pulse, and a linked pin
+  tells the value it read last. F9 or a node's menu sets a breakpoint, which stops play after the
+  step in which the node ran, on any object; the node is marked and takes the keyboard, and the
+  graph shows the step's path to it with the values as they were there. Step to Next Node (F11)
+  walks the rest of the step, then plays on to the next node; Continue (F5). All through
+  `script.debug.watch`, `.breakpoint.set`, `.continue`, `.step` and `.state`. Decisions: trace
+  points are behind a host flag, not a debug build: play mode compiles visual scripts with them
+  (`visual::compile_traced`), and they call the host only while its file is watched or has
+  breakpoints (the module's `bayleaf_debug` global), else one test of that global each; exported
+  games and the player compile without them. A step always finishes, since a script cannot halt
+  halfway through a call, so the stop shows the step as recorded, node by node. Breakpoints are each
+  user's own, in the project's `.user/breakpoints.json`, never in the `.bscript`. Lists, maps and
+  components show no value yet; the guide for debugging Rust scripts is still to do.)
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
   data files), and renaming or moving a file mends every reference.
   (Done: `asset.usages` lists every file naming a file or folder and where (the object, node or

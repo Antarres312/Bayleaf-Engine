@@ -23,6 +23,7 @@ use crate::Editor;
 use crate::drag_wrap::WrapDrag;
 use crate::theme::{self, Tokens};
 
+mod debug;
 mod drop;
 
 /// Node width, title height and row height, in canvas units.
@@ -111,6 +112,8 @@ pub(crate) struct GraphView {
     drop_menu: Option<drop::DropMenu>,
     /// A file of the project chosen in the Project panel's Add to Graph, offered once the canvas shows.
     pending_drop: Option<String>,
+    /// A saved visual script: its breakpoints, and while it plays what the watched object's script does.
+    debug: Option<debug::Live>,
 }
 
 /// Nodes being dragged: where the pointer was on the canvas when the drag began, and each moving
@@ -376,6 +379,7 @@ impl Default for GraphView {
             search: SearchChoices::default(),
             drop_menu: None,
             pending_drop: None,
+            debug: None,
         }
     }
 }
@@ -562,8 +566,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
     }
     let problems = bayleaf_engine::problems(&doc.graph);
+    if catalog.domain == bayleaf_engine::script::visual::CATALOG.domain {
+        debug::refresh(editor, doc.path.as_deref(), &doc.graph, &mut view);
+    } else {
+        view.debug = None;
+    }
 
     toolbar(editor, ui, &doc, catalog, &mut view);
+    debug::bar(editor, ui, &view);
     let t = theme::tokens(ui);
     let strip_height = if problems.is_empty() { theme::ROW_HEIGHT } else { (problems.len().min(4) as f32) * theme::ROW_HEIGHT + 8.0 };
     egui::Panel::bottom(ui.make_persistent_id("graph problems"))
@@ -972,7 +982,10 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
                     Some((pin_pos(from, fd, &link.from.pin, true)?, pin_pos(to, td, &link.to.pin, false)?, ty))
                 });
                 if let Some((a, b, ty)) = ends {
-                    paint_link(ui.painter(), a, b, pin_color(t, ty), if ty == PinType::Flow { 3.0 } else { 2.0 });
+                    // A flow link that just carried the watched script's flow pulses.
+                    let pulse = if ty == PinType::Flow { debug::link_style(view, link.from.node, link.to.node, t) } else { None };
+                    let (color, width) = pulse.unwrap_or((pin_color(t, ty), if ty == PinType::Flow { 3.0 } else { 2.0 }));
+                    paint_link(ui.painter(), a, b, color, width);
                 }
             }
             let mut problem_nodes: Vec<u32> = problems.iter().filter_map(|p| p.node).collect();
@@ -1364,6 +1377,8 @@ fn node_ui(
     );
 
     let mark_note = view.marks.get(&node.id).map_or("", |mark| paint_mark(&painter, t, rect, *mark));
+    let mark_note = format!("{mark_note}{}", debug::paint_node(&painter, t, rect, node.id, view));
+    let breaks = debug::runs(def) && catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
 
     // The title is the node's handle: click selects, drag moves, keys move and delete.
     let id = ui.scope_id().with(("graph node", node.id));
@@ -1376,7 +1391,7 @@ fn node_ui(
             selected,
             crate::i18n::tf(
                 "{node} node {id}{problem_note}{mark_note}",
-                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", mark_note)],
+                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", &mark_note)],
             ),
         )
     });
@@ -1449,6 +1464,10 @@ fn node_ui(
             }
             (d, i.key_pressed(egui::Key::Delete))
         });
+        // F9 sets or clears a breakpoint on a node that runs.
+        if breaks && debug::can_break(view) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9)) {
+            debug::toggle(view, node.id, requests);
+        }
         if step != Vec2::ZERO {
             requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
         }
@@ -1478,6 +1497,14 @@ fn node_ui(
         if ui.add(egui::Button::new(tl("Delete Node")).shortcut_text("Delete")).clicked() {
             requests.run("graph.node.remove", json!({ "node": node.id }));
             ui.close();
+        }
+        if breaks {
+            ui.separator();
+            let toggle = ui.add_enabled(debug::can_break(view), egui::Button::new(tl("Toggle Breakpoint")).shortcut_text("F9"));
+            if toggle.on_disabled_hover_text(tl("Save the script first: breakpoints are kept by file")).clicked() {
+                debug::toggle(view, node.id, requests);
+                ui.close();
+            }
         }
     });
     title.on_hover_text(tl(def.description));
@@ -1606,13 +1633,16 @@ fn pin_ui(
         crate::i18n::tf("linked from {nodes}", &[("nodes", &links.join(", "))])
     };
     let picked_here = view.picked.as_ref() == Some(&pick);
+    // The value it carried last, while the watched script runs.
+    let last = debug::pin_value(view, graph, (node.id, pin.name, output)).map(str::to_owned);
+    let last_note = last.as_ref().map_or_else(String::new, |value| crate::i18n::tf(", last value {value}", &[("value", value)]));
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
             true,
             picked_here,
             crate::i18n::tf(
-                "{side} {pin} ({type}) of {node} {id}, {linked}",
+                "{side} {pin} ({type}) of {node} {id}, {linked}{last}",
                 &[
                     ("side", side),
                     ("pin", tl(pin.label)),
@@ -1620,11 +1650,16 @@ fn pin_ui(
                     ("node", tl(def.label)),
                     ("id", &node.id.to_string()),
                     ("linked", &linked.to_string()),
+                    ("last", &last_note),
                 ],
             ),
         )
     });
-    let response = response.on_hover_text(pin_hint(pin));
+    let hint = match &last {
+        Some(value) => format!("{}\n{}", pin_hint(pin), crate::i18n::tf("Last value: {value}", &[("value", value)])),
+        None => pin_hint(pin),
+    };
+    let response = response.on_hover_text(hint);
     screen_bounds(ui, &response);
 
     let hot = response.hovered() || response.has_focus() || picked_here;

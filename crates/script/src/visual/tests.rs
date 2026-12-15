@@ -3502,3 +3502,58 @@ fn set_sprite_image_asks_for_the_image_chosen_or_linked_and_a_path_that_is_no_im
     let faults = host.take_faults();
     assert!(faults.iter().any(|f| f.error.to_string().contains("notes.txt")), "{faults:?}");
 }
+
+#[test]
+fn trace_points_tell_a_watching_host_what_the_watched_object_did_and_a_breakpoint_follows_any() {
+    use crate::{DebugKind, DebugValue, DebugWatch};
+    let b = spinner();
+    let ids: Vec<u32> = b.0.nodes.iter().map(|n| n.id).collect();
+    let (update, degrees, rotate) = (ids[0], ids[3], ids[4]);
+    assert!(!super::to_wat(&b.0).unwrap().contains("debug_node"), "a game's module has no trace points");
+    let bytes = super::compile_traced(&b.0).unwrap_or_else(|p| panic!("{p:?}"));
+    let mut scene = Scene::new();
+    let watched = scene.create_object(None, "Watched").unwrap();
+    let other = scene.create_object(None, "Other").unwrap();
+    let script = ScriptRef { module: "spin.bscript".into(), properties: BTreeMap::new() };
+    let file = Path::new("spin.bscript");
+    let input = Arc::new(Input::default());
+    let mut host = ScriptHost::new();
+    for id in [watched, other] {
+        host.load_bytes(id, 0, file, None, &bytes, &script, &mut scene, 0.0, &input).unwrap();
+    }
+    assert!(host.traced(file));
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_debug().is_empty(), "nothing is told while the file is not watched");
+
+    host.set_debug(vec![(file.to_path_buf(), DebugWatch { object: Some(watched), breakpoints: Vec::new() })]);
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let events = host.take_debug();
+    assert!(events.iter().all(|e| e.object == watched), "only the watched object is told: {events:?}");
+    let ran: Vec<(u32, Option<u32>)> =
+        events.iter().filter_map(|e| if let DebugKind::Ran { node, from } = e.kind { Some((node, from)) } else { None }).collect();
+    assert_eq!(ran, [(update, None), (rotate, Some(update))]);
+    let turned = events.iter().find_map(|e| match &e.kind {
+        DebugKind::Value { node, pin, value: DebugValue::Part(1, y) } if *node == rotate && pin == "degrees" => Some(*y),
+        _ => None,
+    });
+    assert!(turned.is_some_and(|y| (y - 9.0).abs() < 1e-3), "90°/s for a tenth of a second: {events:?}");
+    assert!(events.iter().any(|e| matches!(&e.kind, DebugKind::Value { node, pin, .. } if *node == degrees && pin == "y")));
+    // The script turns as it does without trace points.
+    assert!((transform(&scene, watched).rotation[1] - transform(&scene, other).rotation[1]).abs() < 1e-4);
+
+    // A breakpoint stops on any object: the other one is followed from there on.
+    host.set_debug(vec![(file.to_path_buf(), DebugWatch { object: Some(watched), breakpoints: vec![rotate] })]);
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let events = host.take_debug();
+    for object in [watched, other] {
+        assert!(events.iter().any(|e| e.object == object && e.kind == DebugKind::Hit(rotate)), "{events:?}");
+    }
+    let others: Vec<&DebugKind> = events.iter().filter(|e| e.object == other).map(|e| &e.kind).collect();
+    assert_eq!(others.first(), Some(&&DebugKind::Hit(rotate)));
+    assert!(others.iter().any(|k| matches!(k, DebugKind::Ran { node, .. } if *node == rotate)));
+    assert!(!others.iter().any(|k| matches!(k, DebugKind::Ran { node, .. } if *node == update)), "nothing before the breakpoint");
+
+    host.set_debug(Vec::new());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_debug().is_empty());
+}

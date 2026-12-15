@@ -6753,3 +6753,50 @@ fn fingers_and_on_screen_controls_drive_actions_and_gestures_are_told() {
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Hostile params for the visual script debugger, in play mode with a script running: nothing
+/// panics, a refusal changes neither the scene nor the breakpoints, and no file is written but the
+/// breakpoints' own.
+#[test]
+fn hostile_script_debug_params_change_nothing() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-script-debug-hostile-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    script_file(&dir.join("walker.bscript"), &[("log", json!({ "message": "hello" }))]);
+    let real = create(&registry, &mut session, json!({"name": "Walker", "components": {"scripts": [{"module": "walker.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("walk.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    let hostile = [
+        json!({"file": "../../outside.bscript", "node": 1, "on": true}),
+        json!({"file": "C:/Windows/win.ini", "node": 1, "on": true}),
+        json!({"file": format!("{}.bscript", "x".repeat(10_000)), "node": u32::MAX, "on": true}),
+        json!({"file": "walker.bscript", "node": -1, "on": "yes"}),
+        json!({"file": "walker.bscript", "node": 99_999, "on": true}),
+        json!({"file": "", "node": 1, "on": true}),
+        json!({"file": "walker.bscript", "object": "0".repeat(32)}),
+        json!({"file": "walker.bscript", "object": "not-hex"}),
+        json!({"file": null, "object": real}),
+        json!({"file": 5}),
+        json!({"file": "\u{0}.bscript", "node": 1, "on": false, "extra": 1}),
+        json!({"unexpected": true}),
+    ];
+    let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).filter(|id| id.starts_with("script.debug.")).collect();
+    assert_eq!(ids.len(), 5, "{ids:?}");
+    for id in &ids {
+        for bad in &hostile {
+            let (scene, breakpoints) =
+                (session.scene().to_doc(), registry.execute(&mut session, "script.debug.state", &json!({})).unwrap()["breakpoints"].clone());
+            if registry.execute(&mut session, id, bad).is_err() {
+                assert_eq!(session.scene().to_doc(), scene, "{id} changed the scene on failure with {bad}");
+                let after = registry.execute(&mut session, "script.debug.state", &json!({})).unwrap()["breakpoints"].clone();
+                assert_eq!(after, breakpoints, "{id} changed the breakpoints on failure with {bad}");
+            }
+        }
+    }
+    let written: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(written.iter().all(|name| ["walker.bscript", "walk.bscene", ".user"].contains(&name.as_str())), "{written:?}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}

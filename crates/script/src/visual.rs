@@ -2196,6 +2196,10 @@ struct Compiler<'g> {
     /// Where each property's name is placed, once per name, so a module that runs many objects can
     /// keep each property's value as last read.
     property_keys: std::collections::BTreeMap<String, (u32, u32)>,
+    /// The module gets trace points ([`compile_traced`]).
+    trace: bool,
+    /// Where each input's name a trace point names is placed, once per name.
+    trace_keys: std::collections::BTreeMap<String, (u32, u32)>,
 }
 
 /// Compiles a visual script into a WebAssembly module.
@@ -2368,8 +2372,28 @@ pub fn compile(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
     wat::parse_str(&text).map_err(|e| vec![Problem::graph(format!("internal compiler error: {e}"))])
 }
 
+/// Compiles a visual script with trace points: before each action runs, and as each input reads a
+/// value through its link, the module tells the host (`debug_node`, `debug_number`, `debug_whole`,
+/// `debug_text`), but only while the host has set the module's exported global `bayleaf_debug` to
+/// 1. The editor's play mode loads scripts this way; exported games and the player never do, so
+/// there they cost nothing, and in the editor a script nobody watches pays one test of that global
+/// per trace point.
+pub fn compile_traced(graph: &Graph) -> Result<Vec<u8>, Vec<Problem>> {
+    let text = to_wat_traced(graph)?;
+    wat::parse_str(&text).map_err(|e| vec![Problem::graph(format!("internal compiler error: {e}"))])
+}
+
 /// The WebAssembly text of a visual script.
 pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
+    to_wat_with(graph, false)
+}
+
+/// The WebAssembly text of a visual script with trace points ([`compile_traced`]).
+pub fn to_wat_traced(graph: &Graph) -> Result<String, Vec<Problem>> {
+    to_wat_with(graph, true)
+}
+
+fn to_wat_with(graph: &Graph, trace: bool) -> Result<String, Vec<Problem>> {
     graph.check(&CATALOG).map_err(|e| vec![Problem::graph(e.to_string())])?;
     let mismatched = typed::mismatched(graph);
     if !mismatched.is_empty() {
@@ -2388,6 +2412,8 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
         globals: Vec::new(),
         text_vars: std::collections::BTreeMap::new(),
         property_keys: std::collections::BTreeMap::new(),
+        trace,
+        trace_keys: std::collections::BTreeMap::new(),
     };
     declare_storage(&mut c);
     let mut problems = Vec::new();
@@ -2551,6 +2577,9 @@ pub fn to_wat(graph: &Graph) -> Result<String, Vec<Problem>> {
     out.push_str(&entry_points(graph, layout.as_ref(), heap, &fresh, [&init, &start, &update, &message]));
     out.push_str(&functions);
     let mut out = without_unused_fields(out);
+    if c.trace {
+        out = with_trace_points(&out);
+    }
     // Running many objects, this object's transform, the time and the properties come from the
     // frame and the caches during an update of all.
     if layout.is_some() {
@@ -2695,6 +2724,36 @@ impl Compiler<'_> {
             text = format!("(call $join {text} (call $num_text {part}))");
         }
         Ok(format!("(call $join {text} {close})"))
+    }
+
+    /// A value an input reads through its link, telling the host as it passes (a trace point).
+    /// Lists, maps and components pass untold.
+    fn traced(&mut self, node: u32, pin: &str, value: Val) -> Val {
+        let (at, len) = match self.trace_keys.get(pin) {
+            Some(key) => *key,
+            None => {
+                let key = self.text(pin.as_bytes());
+                self.trace_keys.insert(pin.to_owned(), key);
+                key
+            }
+        };
+        let tell = |call: &str, extra: &str, expr: &str| format!("(call {call} (i32.const {node}) (i32.const {at}) (i32.const {len}){extra} {expr})");
+        match value {
+            Val::F(e) => Val::F(tell("$dbg_f", " (i32.const -1)", &e)),
+            Val::V(parts) => {
+                let mut k = 0;
+                Val::V(parts.map(|e| {
+                    let told = tell("$dbg_f", &format!(" (i32.const {k})"), &e);
+                    k += 1;
+                    told
+                }))
+            }
+            Val::I(e) => Val::I(tell("$dbg_i", " (i32.const 0)", &e)),
+            Val::B(e) => Val::B(tell("$dbg_i", " (i32.const 1)", &e)),
+            Val::O(e) => Val::O(tell("$dbg_i", " (i32.const 2)", &e)),
+            Val::T(e) => Val::T(tell("$dbg_t", "", &e)),
+            other @ (Val::C(_) | Val::L(_) | Val::M(_)) => other,
+        }
     }
 
     /// Places bytes followed by `room` free bytes.
@@ -3161,6 +3220,9 @@ impl Compiler<'_> {
         let (n, def) = graph.node_def(&CATALOG, next).map_err(|e| Problem::on(next, e.to_string()))?;
         let indent = "    ".repeat(depth + 1);
         let mut code = String::new();
+        if self.trace {
+            let _ = writeln!(code, "{indent}(call $dbg_node (i32.const {next}) (i32.const {node}))");
+        }
         let vec3 = |c: &mut Self, name: &str| c.input(next, name).and_then(|v| as_vec(next, v));
         match n.kind.as_str() {
             "log" => {
@@ -3631,7 +3693,8 @@ impl Compiler<'_> {
         let (_, def) = graph.node_def(&CATALOG, node).map_err(|e| Problem::on(node, e.to_string()))?;
         let pin_def = def.input(pin).ok_or_else(|| Problem::on(node, format!("{} has no input {pin}", def.label)))?;
         if let Some(link) = graph.link_into(node, pin) {
-            return self.output(link.from.node, &link.from.pin);
+            let value = self.output(link.from.node, &link.from.pin)?;
+            return Ok(if self.trace { self.traced(node, pin, value) } else { value });
         }
         if pin_def.ty == PinType::Int {
             let stored = graph.value(node, pin).and_then(serde_json::Value::as_i64).and_then(|n| i32::try_from(n).ok());
@@ -4325,7 +4388,7 @@ fn compile_functions(c: &mut Compiler<'_>, problems: &mut Vec<Problem>) -> Strin
         }
         c.scope = Some(function.name.clone());
         let body = match starts.first() {
-            Some(start) => c.chain(*start, "then", 1),
+            Some(start) => c.chain(*start, "then", 1).map(|body| trace_start(c, *start, body)),
             None => Ok(String::new()),
         };
         c.scope = None;
@@ -4439,7 +4502,7 @@ fn event_chain(c: &mut Compiler<'_>, graph: &Graph, event: &bayleaf_graph::Node)
             return Err(Problem::on(event.id, "choose the event: a script's, from the list"));
         }
         "eventStart" | "componentEventStart" => {}
-        _ => return c.chain(event.id, "then", 1),
+        _ => return c.chain(event.id, "then", 1).map(|chain| trace_start(c, event.id, chain)),
     }
     c.scope = Some(event_scope(event.id));
     let chained = c.chain(event.id, "then", 1);
@@ -4450,7 +4513,48 @@ fn event_chain(c: &mut Compiler<'_>, graph: &Graph, event: &bayleaf_graph::Node)
         let map = i32::from(param.shape == Shape::Map);
         let _ = writeln!(kept, "        (drop (call $event_keep (i32.const {k}) (i32.const {map}) (i32.const {at}) (i32.const {len})))");
     }
-    chained.map(|chain| if chain.is_empty() { chain } else { kept + &chain })
+    chained.map(|chain| if chain.is_empty() { chain } else { trace_start(c, event.id, kept + &chain) })
+}
+
+/// The code of an event or function that begins at `node`, with a trace point for that node first
+/// when the module has them (and there is code at all).
+fn trace_start(c: &Compiler<'_>, node: u32, code: String) -> String {
+    if !c.trace || code.is_empty() {
+        return code;
+    }
+    format!("        (call $dbg_node (i32.const {node}) (i32.const -1))\n{code}")
+}
+
+/// The host functions trace points call, imported first.
+const TRACE_IMPORTS: &str = r#"  (import "bayleaf" "debug_node" (func $debug_node (param i32 i32)))
+  (import "bayleaf" "debug_number" (func $debug_number (param i32 i32 i32 i32 f32)))
+  (import "bayleaf" "debug_whole" (func $debug_whole (param i32 i32 i32 i32 i32)))
+  (import "bayleaf" "debug_text" (func $debug_text (param i32 i32 i32 i64)))
+"#;
+
+/// The trace points: each tells the host only while it has set `bayleaf_debug`, and an input's
+/// passes its value on. A value's kind for `debug_whole`: 0 a whole number, 1 true or false, 2 an
+/// object's handle; a number's part for `debug_number`: -1 one number, 0 to 2 a vector's.
+const TRACE_POINTS: &str = r#"  (global $dbg_on (export "bayleaf_debug") (mut i32) (i32.const 0))
+  (func $dbg_node (param $n i32) (param $from i32)
+    (if (global.get $dbg_on) (then (call $debug_node (local.get $n) (local.get $from)))))
+  (func $dbg_f (param $n i32) (param $a i32) (param $l i32) (param $p i32) (param $v f32) (result f32)
+    (if (global.get $dbg_on) (then (call $debug_number (local.get $n) (local.get $a) (local.get $l) (local.get $p) (local.get $v))))
+    (local.get $v))
+  (func $dbg_i (param $n i32) (param $a i32) (param $l i32) (param $k i32) (param $v i32) (result i32)
+    (if (global.get $dbg_on) (then (call $debug_whole (local.get $n) (local.get $a) (local.get $l) (local.get $k) (local.get $v))))
+    (local.get $v))
+  (func $dbg_t (param $n i32) (param $a i32) (param $l i32) (param $v i64) (result i64)
+    (if (global.get $dbg_on) (then (call $debug_text (local.get $n) (local.get $a) (local.get $l) (local.get $v))))
+    (local.get $v))
+"#;
+
+/// A module with the trace points' imports and functions (before a module that runs many objects
+/// wraps its imports, so the host has the object selected when one tells it).
+fn with_trace_points(module: &str) -> String {
+    let head = "(module\n";
+    let body = module.strip_prefix(head).unwrap_or(module);
+    format!("{head}{TRACE_IMPORTS}{body}{TRACE_POINTS}")
 }
 
 /// The values an On Event or Trigger Event node keeps (`params`, each `name:type`, a list's

@@ -197,6 +197,19 @@ does not list the game's scenes (the game then takes them all; listed ones are n
 project file). Both read from an index kept in the session, which reads again only the
 files whose size or time changed, and both need the project folder inside the read roots.
 
+Visual scripts are debugged through commands too (`docs/graphs.md`, Debugging visual scripts).
+`script.debug.watch` (`{file, object?}`; `{file: null}` stops) follows a `.bscript` of the project
+on an object (in play mode, the first running it unless named). `script.debug.state` gives what that
+object's script did: `{watching, objects, traced, paused, breakpoints, stopped, path, ran, links,
+values}`, with each node that ran and each flow link that carried flow (`ago`: seconds of play
+since), the step's nodes in order, and each linked input's last value with its type.
+`script.debug.breakpoint.set` (`{file, node, on}`) keeps a breakpoint for this user in the project's
+`.user/breakpoints.json` (refused when that file is outside the write roots, and the file must be
+inside the read roots to be read); play then stops after the step in which the node ran, on any
+object: `play.step` returns early, and `stopped` says the node, the object and its place in the
+step. `script.debug.step` moves to the next node the script ran, then plays on in steps of 1/60 s to
+the next one (up to 10 s), and `script.debug.continue` plays on. None of them records an undo step.
+
 Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
 `graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, or `{object}`
 for an object of the scene) lists what the graph in use can make that uses it, the likeliest first:

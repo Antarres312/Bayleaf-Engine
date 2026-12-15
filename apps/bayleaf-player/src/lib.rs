@@ -350,6 +350,8 @@ pub fn run_game(natives: Vec<(PathBuf, bayleaf_engine::NativeScript)>, embedded:
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     session.set_sound(true);
+    // A game, not a script being made: visual scripts load without trace points.
+    session.set_script_tracing(false);
     if args.profile.is_some() {
         let _ = registry.execute(&mut session, "profile.start", &json!({}));
     }

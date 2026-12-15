@@ -327,6 +327,31 @@ impl ScriptHost {
     }
 
     /// Whether to time each script's update (for the profiler, while it records).
+    /// Whether visual scripts loaded from now get trace points (see `visual::compile_traced`).
+    pub fn set_debugging(&mut self, on: bool) {
+        each!(&mut self.0, host => host.set_debugging(on))
+    }
+
+    /// Watches these module files and no others: their trace points tell what they do.
+    pub fn set_debug(&mut self, watches: Vec<(PathBuf, crate::DebugWatch)>) {
+        each!(&mut self.0, host => host.set_debug(watches))
+    }
+
+    /// What the watched files' scripts did since this was last asked.
+    pub fn take_debug(&mut self) -> Vec<crate::DebugEvent> {
+        each!(&mut self.0, host => host.take_debug())
+    }
+
+    /// The objects whose scripts load the module file `path` and still run, in load order.
+    pub fn objects_running(&self, path: &Path) -> Vec<StableId> {
+        each!(&self.0, host => host.objects_running(path))
+    }
+
+    /// Whether the module file `path` was loaded with trace points.
+    pub fn traced(&self, path: &Path) -> bool {
+        each!(&self.0, host => host.traced(path))
+    }
+
     pub fn set_timing(&mut self, on: bool) {
         each!(&mut self.0, host => host.set_timing(on))
     }

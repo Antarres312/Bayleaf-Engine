@@ -517,6 +517,11 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
 | `graph.node.fileChoices` | `{path}` (a file of the project) or `{object}`: what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
 | `graph.node.fromFile` | `{path}` or `{object}`, `{position, choice?}`: makes that choice's nodes, naming the file or object; returns `{node, nodes, label}` | yes |
+| `script.debug.watch` | `{file, object?}`: follows the visual script `file` (a `.bscript` of the project) on the object, in play mode by default the first object running it; `{file: null}` stops | no |
+| `script.debug.breakpoint.set` | `{file, node, on}`: a breakpoint on a node that runs, kept for this user, not in the script; returns `{file, breakpoints}` | no |
+| `script.debug.continue` | none: plays on from where play stopped (F5) | no |
+| `script.debug.step` | none: Step to Next Node (F11) | no |
+| `script.debug.state` | none: what is watched, where play stopped, the step's path, the nodes that ran and links that carried flow (`ago` in seconds) and each linked input's last value | no |
 
 Graph edits share the undo history with scene edits. Opening or closing a graph drops that graph's
 steps. Automation file access to graphs is confined like any other file (`docs/automation.md`).
@@ -541,6 +546,9 @@ steps. Automation file access to graphs is confined like any other file (`docs/a
 | Pan and zoom | Hold the right (or middle) button and drag, also over a node; the mouse wheel | Ctrl + Plus, Minus; Ctrl + 0 or Fit All shows every node |
 | Select nodes in a box | Drag the left button over the background (Ctrl or Shift adds) | |
 | Add a node for a file | Drag it from the Project panel onto the canvas (an object from the hierarchy too) | Its menu in the Project panel (Shift+F10), Add to Graph… |
+| Set or clear a breakpoint (a visual script saved to a file) | Right-click a node that runs, Toggle Breakpoint | Tab to its title, F9 |
+| Watch a visual script run | Watch Object, in the bar under the toolbar while the game plays | Tab to Watch Object |
+| Go on from where play stopped | Continue, Step to Next Node in that bar | F5, F11 (anywhere in the editor) |
 | Save the graph | Save in the toolbar | Ctrl+S while the graph is in use (a node, the canvas or the script panel has the keyboard, or the graph panel was clicked last); a graph never saved asks where |
 
 **Files dropped on a graph.** A file dragged from the Project panel onto the canvas makes the node
@@ -569,6 +577,31 @@ the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.
 A material, a model or a tile set makes no node of a visual script yet: Set Component sets only
 number, vector, colour and true/false fields, so the editor says so and does nothing. Behaviour trees
 take no files.
+
+**Debugging visual scripts.** While the game plays, a visual script's graph has a bar under its
+toolbar. **Watch Object** chooses the object whose script the graph follows (the first object
+running it unless chosen: a script can sit on many). The nodes that script just ran light up and
+fade, and the flow links it just took pulse; a linked pin's tooltip, and its name for screen
+readers, tell the value it read last on that object (numbers, vectors, whole numbers, true or false,
+objects by name, text; lists, maps and components are not shown). A **breakpoint** (F9 on a node's
+title, or Toggle Breakpoint in its menu: a red dot on the node) stops play after the step in which
+its node ran, on any object, which is then the one followed. A script cannot halt halfway through a
+call, so the step finishes: the scene shows the world after the step, and the graph shows how far
+the step's flow had got: the path to the node, the node marked **Stopped here** with the keyboard on
+it, and the values as they were there; the bar says where play stopped, and screen readers hear it.
+**Step to Next Node** (F11) moves to the next node of that step, then plays on in steps of 1/60 s
+to the next node the script runs (up to 10 s); **Continue** (F5) plays on. Breakpoints are each
+user's own: they are kept by file in the project's `.user/breakpoints.json` (new projects keep
+`.user/` out of version control; folders starting with a dot are not exported), never in the
+`.bscript`, so they need a saved script. Watching and breakpoints change nothing the game reads and
+record no undo step.
+
+How it works: play mode compiles visual scripts with trace points (`visual::compile_traced`). Before
+each action runs, and as each linked input reads its value, the script tells the host, but only
+while the host has set the module's exported global `bayleaf_debug`, which it does for the files
+watched or with breakpoints. An unwatched script pays one test of that global per trace point.
+Exported games keep their scripts compiled without trace points, and the player (desktop and web)
+compiles them without, so there they cost nothing.
 
 A visual script has a panel left of its canvas. **Variables** lists the script's variables: rename
 one (its nodes follow), set where it **Starts at**, place a node that reads it (**Get**) or sets it

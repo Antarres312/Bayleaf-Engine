@@ -401,6 +401,10 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if let Some(values) = &saved_on_disk {
         host.with_state(|state| state.saved = values.clone());
     }
+    // Visual scripts with trace points, told what is watched as they load (breakpoints in their
+    // starts too).
+    host.set_debugging(!session.plain_scripts);
+    host.set_debug(crate::script_debug::watches(session));
     host.load_scene(&mut session.scene, &dir, 0.0, &input);
     let (scripts, running) = (host.len(), host.running());
     #[cfg(feature = "audio")]
@@ -461,6 +465,7 @@ fn start(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         follow_heading: None,
         sheet_index: None,
     });
+    crate::script_debug::play_started(session);
     #[cfg(feature = "audio")]
     if let Some(why) = sound_open.1 {
         session.say(Level::Info, why);
@@ -938,6 +943,7 @@ fn stop(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     parse::<NoParams>(params)?;
     keep_saved(session);
     let play = session.play.take().ok_or_else(|| CommandError::Said(crate::msg!("play mode is not running")))?;
+    crate::script_debug::play_stopped(session);
     // The editor shows each file itself again.
     crate::language_files::forget(session);
     // Fingers down now are no one's in the next play.
@@ -966,6 +972,10 @@ fn step_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     }
     for _ in 0..p.steps {
         step(session, p.seconds);
+        // A breakpoint that ran stops the steps there.
+        if session.is_paused() && crate::script_debug::stopped(session) {
+            break;
+        }
     }
     Ok(json!({ "time": session.play_time() }))
 }
@@ -1138,6 +1148,7 @@ pub(crate) fn step(session: &mut Session, dt: f32) {
     if let Some(play) = session.play.as_mut() {
         play.host.set_timing(recording);
     }
+    crate::script_debug::step_begins(session);
     step_parts(session, dt);
     // Each script's time, and the whole step, for the profiler.
     let timings = session.play.as_mut().map(|p| p.host.take_timings()).unwrap_or_default();
@@ -1283,6 +1294,10 @@ fn step_parts(session: &mut Session, dt: f32) {
             }
         }
         drain(session);
+        // A breakpoint that ran stops play after its step: the rest of the time waits.
+        if crate::script_debug::after_step(session) {
+            break;
+        }
     }
 }
 

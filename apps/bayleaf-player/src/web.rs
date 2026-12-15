@@ -92,6 +92,7 @@ async fn begin() -> Result<(), String> {
     let mut session = Session::default();
     // Sound starts quiet: the browser lets it play after the first click or key (`wake_sound`).
     session.set_sound(true);
+    session.set_script_tracing(false);
     let game = PathBuf::from(GAME_ROOT);
     let name = bayleaf_engine::project_cmds::project_file_in(&game)
         .and_then(|f| bayleaf_core::files::read_to_string(f).ok())
