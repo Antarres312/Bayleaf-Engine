@@ -95,6 +95,12 @@ pub struct Scene {
     off: std::collections::BTreeSet<StableId>,
     /// What a cutscene's post-processing tracks set over the picture's; never saved.
     post_keys: post::PostKeys,
+    /// Counts the times the Reflection Volumes were asked to draw the scene around them again (the
+    /// scene edited, or `render.reflections.capture`). Starts, like `structure`, at a number no other
+    /// scene starts at, so a scene opened or put back by undo is drawn again too; never saved.
+    reflection_captures: u64,
+    /// The same, for each volume asked on its own.
+    reflection_captures_of: std::collections::BTreeMap<StableId, u64>,
 }
 
 /// The camera a cutscene shows: `camera`, or while a blend runs, the view `blend` (0 to 1) of
@@ -128,6 +134,8 @@ impl Default for Scene {
             live_camera: None,
             off: std::collections::BTreeSet::new(),
             post_keys: post::PostKeys::default(),
+            reflection_captures: first_structure(),
+            reflection_captures_of: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -153,6 +161,21 @@ impl Scene {
     /// while the scene is open, never saved.
     pub fn set_post_keys(&mut self, keys: post::PostKeys) {
         self.post_keys = keys;
+    }
+
+    /// Which drawing of the scene the Reflection Volume on `id` should show, if its update is Once:
+    /// when this changes, it draws the scene around it again. Never saved.
+    pub fn reflection_captures(&self, id: StableId) -> (u64, u64) {
+        (self.reflection_captures, self.reflection_captures_of.get(&id).copied().unwrap_or(0))
+    }
+
+    /// Asks the Reflection Volume on `id`, or (`None`) every one, to draw the scene around it again
+    /// at the next frame drawn.
+    pub fn capture_reflections(&mut self, id: Option<StableId>) {
+        match id {
+            Some(id) => *self.reflection_captures_of.entry(id).or_insert(0) += 1,
+            None => self.reflection_captures += 1,
+        }
     }
 
     /// Turns object `id` off (it and everything under it are not drawn) or on again. Kept while

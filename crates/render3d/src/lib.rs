@@ -12,7 +12,8 @@ use bayleaf_core::math::{Mat4, Vec3};
 use bayleaf_render::material::CompiledMaterial;
 use bayleaf_render::path::{
     DEPTH_FORMAT, DrawPath, Drawn, Globals, HDR_FORMAT, INSTANCE_ATTRIBUTES, InstanceRaw, Layouts, LightRaw, MAX_SHADOW_LAYERS, MAX_SHADOW_LIGHTS, Placed,
-    SHADOW_FORMAT, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler, texture_key, with_common,
+    SHADOW_FORMAT, SURFACE_FORMATS, Shared, Stage, VERTEX_ATTRIBUTES, Vertex, indices, mesh_key, shadow_compare_in_shader, shadow_map, shadow_sampler,
+    texture_key, with_common,
 };
 use bayleaf_render::{DrawItem, Frame, LightKind, MAX_LIGHTS, Sky};
 
@@ -34,6 +35,10 @@ struct Path3d {
     outlines: HashMap<u64, wgpu::RenderPipeline>,
     /// Additive pipelines by material key (0 the built-in surface).
     additive: HashMap<u64, wgpu::RenderPipeline>,
+    /// Each material's shader by key (0 the built-in surface), for the pipelines made later.
+    shaders: HashMap<u64, wgpu::ShaderModule>,
+    /// Screen reflections' surface pipelines by material key, made the first time a frame needs them.
+    surfaces: HashMap<u64, wgpu::RenderPipeline>,
     /// Why the last refused material shader was refused.
     material_error: Option<String>,
     /// Materials whose shader the GPU has not yet said it takes or refuses (a browser answers a
@@ -112,12 +117,15 @@ impl Path3d {
         });
         let sky = sky_pipeline(device, layout, &sky_shader, samples);
         let additive = HashMap::from([(0, additive_mesh_pipeline(device, layout, &mesh_shader, samples))]);
+        let shaders = HashMap::from([(0, mesh_shader)]);
         Self {
             samples,
             layout: layout.clone(),
             pipelines,
             outlines: HashMap::new(),
             additive,
+            shaders,
+            surfaces: HashMap::new(),
             material_error: None,
             checks: Vec::new(),
             sky,
@@ -159,6 +167,7 @@ impl Path3d {
             self.outlines.insert(material.key, outline);
         }
         self.additive.insert(material.key, additive);
+        self.shaders.insert(material.key, shader);
         self.pipelines.insert(material.key, Some(pipelines));
         // Never waits for the answer: a browser gives it only after this frame, and waiting here
         // would stop the page.
@@ -184,7 +193,29 @@ impl Path3d {
             self.pipelines.insert(key, None);
             self.outlines.remove(&key);
             self.additive.remove(&key);
+            self.shaders.remove(&key);
+            self.surfaces.remove(&key);
             self.material_error = Some(why);
+        }
+    }
+
+    /// Makes the surface pipelines of the frame's materials that have none yet (screen reflections).
+    fn prepare_surfaces(&mut self, device: &wgpu::Device) {
+        for (key, shader) in &self.shaders {
+            if !self.surfaces.contains_key(key) {
+                // A refusal is the material's, answered as its shader's is (`settle_checks`).
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                self.surfaces.insert(*key, surface_pipeline(device, &self.layout, shader));
+                self.checks.push((*key, Box::pin(scope.pop())));
+            }
+        }
+    }
+
+    /// A material's surface pipeline: the built-in surface's for one whose shader was refused.
+    fn surface(&self, key: u64) -> Option<&wgpu::RenderPipeline> {
+        match self.pipelines.get(&key) {
+            Some(Some(_)) => self.surfaces.get(&key),
+            _ => self.surfaces.get(&0),
         }
     }
 
@@ -246,6 +277,15 @@ impl DrawPath for Path3d {
             self.prepare_material(device, material);
         }
         self.settle_checks();
+        if frame.post.reflections > 0.0 {
+            self.prepare_surfaces(device);
+        }
+    }
+
+    fn draw_surfaces(&self, pass: &mut wgpu::RenderPass<'_>, shared: &Shared<'_>, items: &[&DrawItem], first: u32) {
+        let items = &items[..self.seen.load(Ordering::Relaxed).min(items.len())];
+        let mut drawn: Drawn = (0, 0);
+        self.draw_runs(pass, shared, items, first, &mut drawn, |path, key| path.surface(key));
     }
 
     fn hide(&mut self, hidden: &[bool]) {
@@ -614,6 +654,50 @@ fn mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &
 /// Items that add their light (particles of fire and sparks): no depth written, colour added.
 fn additive_mesh_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> wgpu::RenderPipeline {
     mesh_pipeline_build(device, layout, shader, Kind { transparent: true, outline: false, additive: true }, samples)
+}
+
+/// What screen reflections read of a material's shapes (`fs_surface`): their normals, roughness and
+/// reflections, into the surface buffers, single-sampled.
+fn surface_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bayleaf surfaces"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<InstanceRaw>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INSTANCE_ATTRIBUTES,
+                }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_surface"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &SURFACE_FORMATS.map(target),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A material's outline: its back faces only (front faces culled), grown by `vs_outline`.

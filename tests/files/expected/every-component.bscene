@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 77,
+  "version": 80,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -196,6 +196,17 @@
           "intensity": 8.0,
           "range": 8.0,
           "shadows": true
+        },
+        "reflectionVolume": {
+          "blendDistance": 0.5,
+          "intensity": 1.25,
+          "resolution": 64,
+          "size": [
+            8.0,
+            4.0,
+            6.0
+          ],
+          "update": "everyFrame"
         },
         "shadowCaster2d": {
           "opacity": 1.0

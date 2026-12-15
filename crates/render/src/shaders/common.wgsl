@@ -6,6 +6,7 @@ const MAX_LIGHTS_2D: u32 = 32u;
 const MAX_SHADOW_EDGES_2D: u32 = 128u;
 const MAX_SHADOW_OPACITY_2D: u32 = 32u;
 const MAX_BAKED_AREAS: u32 = 4u;
+const MAX_REFLECTION_VOLUMES: u32 = 8u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
 // table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
@@ -107,6 +108,17 @@ struct Globals {
     // x: how the shapes are drawn: 0 lit, 1 unlit, 2 wireframe, 3 lit with wireframe, 4 normals,
     // 5 lighting only.
     view_mode: vec4<f32>,
+    // Reflection Volumes, smallest first, for each: from the frame's space to its box, 0 to 1
+    // along each side.
+    reflection_box: array<mat4x4<f32>, MAX_REFLECTION_VOLUMES>,
+    // For each: xyz: where it drew the scene from; w: its layer of `reflection_maps`.
+    reflection_at: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
+    // For each: xyz: its box's sides' lengths in the world; w: how far inside them it fades out.
+    reflection_size: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
+    // For each: x: how bright its reflection is.
+    reflection_look: array<vec4<f32>, MAX_REFLECTION_VOLUMES>,
+    // x: how many volumes there are; y: the maps' smallest copy's level.
+    reflections: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -243,6 +255,61 @@ fn bl_baked(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     return vec4<f32>(sum / weights, most);
+}
+
+// What each Reflection Volume saw around it, a layer each, as an octahedral map (see
+// bl_octahedral): its smaller copies blurred more and more, for rougher surfaces.
+@group(0) @binding(11) var reflection_maps: texture_2d_array<f32>;
+@group(0) @binding(12) var reflection_sampler: sampler;
+
+// Where direction `d` (unit length) lies on an octahedral map, 0 to 1 each way: the upper half of
+// the directions folded into the diamond in the middle, the lower half into the corners (as in
+// Engelhardt and Dachsbacher 2008, "Octahedron Environment Maps", here with +Y as the pole).
+fn bl_octahedral(d: vec3<f32>) -> vec2<f32> {
+    let a = d / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-6);
+    var p = a.xz;
+    if (a.y < 0.0) {
+        p = (vec2<f32>(1.0) - abs(a.zx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), a.xz >= vec2<f32>(0.0));
+    }
+    return p * 0.5 + vec2<f32>(0.5);
+}
+
+// What the Reflection Volumes show a point `pos` looking along `dir` (unit length), as rough as
+// `roughness`, and how much they cover it (w, 0 outside every box). Each looks where the ray from
+// the point meets its box's walls (box projection, as in Bjorke 2004, "Image-Based Lighting", GPU
+// Gems ch. 19), so a reflection lands where the thing it shows stands; it fades out over its
+// blend distance inside the box's sides. The smaller volume of two that overlap is in front.
+fn bl_reflected(pos: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let count = min(u32(globals.reflections.x), MAX_REFLECTION_VOLUMES);
+    var sum = vec3<f32>(0.0);
+    var left = 1.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let local = (globals.reflection_box[i] * vec4<f32>(pos, 1.0)).xyz;
+        let size = globals.reflection_size[i];
+        // How far inside the nearest side the point is, in world units (less than 0 outside).
+        let edge = min(local, vec3<f32>(1.0) - local) * size.xyz;
+        let inside = min(edge.x, min(edge.y, edge.z));
+        if (inside <= 0.0) {
+            continue;
+        }
+        var weight = 1.0;
+        if (size.w > 0.0) {
+            weight = smoothstep(0.0, 1.0, inside / size.w);
+        }
+        let d = (globals.reflection_box[i] * vec4<f32>(dir, 0.0)).xyz;
+        let safe = select(d, vec3<f32>(1e-6), abs(d) < vec3<f32>(1e-6));
+        let leave = max((vec3<f32>(1.0) - local) / safe, -local / safe);
+        let t = max(min(leave.x, min(leave.y, leave.z)), 0.0);
+        let look = pos + dir * t - globals.reflection_at[i].xyz;
+        let uv = bl_octahedral(look / max(length(look), 1e-6));
+        let seen = textureSampleLevel(reflection_maps, reflection_sampler, uv, i32(globals.reflection_at[i].w), roughness * globals.reflections.y).rgb;
+        sum = sum + seen * globals.reflection_look[i].x * weight * left;
+        left = left * (1.0 - weight);
+        if (left <= 0.001) {
+            break;
+        }
+    }
+    return vec4<f32>(sum, 1.0 - left);
 }
 
 fn bl_joint(index: u32) -> mat4x4<f32> {

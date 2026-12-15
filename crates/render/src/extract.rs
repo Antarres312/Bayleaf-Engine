@@ -246,6 +246,8 @@ pub const MAX_SHADOW_EDGES_2D: usize = 128;
 /// Most Baked Light Areas a frame lights with: those nearest the camera. Where their boxes meet or
 /// overlap, their light is blended.
 pub const MAX_BAKED_AREAS: usize = 4;
+/// Most Reflection Volumes a frame reflects with: those nearest the camera.
+pub const MAX_REFLECTION_VOLUMES: usize = 8;
 
 /// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
 /// (then a camera with pixels per unit shows its `size` as if it had none).
@@ -754,6 +756,86 @@ pub struct BakedLightItem {
     pub baked: Arc<bayleaf_scene::baked::BakedLight>,
 }
 
+/// A Reflection Volume: where its box is, where it draws the scene around it from, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReflectionVolumeItem {
+    /// The object the volume is on; its own shapes are left out of its pictures.
+    pub object: StableId,
+    /// From the frame's space to the box, 0 to 1 along each side.
+    pub to_box: Mat4,
+    /// Where the scene is drawn from (the box's centre), in the frame's space.
+    pub capture: Vec3,
+    /// The box's sides' lengths in the world, along its own axes.
+    pub extent: Vec3,
+    /// How far inside its sides, in world units, its reflection fades out.
+    pub blend_distance: f32,
+    pub intensity: f32,
+    /// Pixels along each side of its six pictures.
+    pub resolution: u32,
+    /// Drawn again every frame; else only when [`Self::version`] changes.
+    pub every_frame: bool,
+    /// Changes whenever the pictures must be drawn again: the volume moved or changed, the scene
+    /// was edited or opened, or `render.reflections.capture` asked.
+    pub version: u64,
+}
+
+impl ReflectionVolumeItem {
+    /// How much room its box takes, for putting the smaller of overlapping volumes in front.
+    pub fn room(&self) -> f32 {
+        self.extent.x * self.extent.y * self.extent.z
+    }
+
+    /// How far `eye` (in the frame's space) is from its box: 0 inside it.
+    fn away(&self, eye: Vec3) -> f32 {
+        let to_frame = self.to_box.inverse();
+        let inside = self.to_box.transform_point3(eye).clamp(Vec3::ZERO, Vec3::ONE);
+        let distance = to_frame.transform_point3(inside).distance(eye);
+        if distance.is_finite() { distance } else { f32::MAX }
+    }
+}
+
+/// The Reflection Volume on `id`, placed by `world` (in the world) and `frame_world` (in the
+/// frame's space).
+fn reflection_volume_of(scene: &Scene, id: StableId, world: DMat4, frame_world: Mat4) -> Option<ReflectionVolumeItem> {
+    use std::hash::{Hash, Hasher};
+    let volume = scene.get::<bayleaf_scene::components::ReflectionVolume>(id)?;
+    let to_frame = crate::bake::box_to(frame_world, volume.size);
+    if to_frame.determinant().abs() <= f32::EPSILON {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for v in world.to_cols_array() {
+        v.to_bits().hash(&mut hasher);
+    }
+    for v in volume.size.iter().chain([&volume.blend_distance, &volume.intensity]) {
+        v.to_bits().hash(&mut hasher);
+    }
+    (volume.resolution, volume.update == bayleaf_scene::components::ReflectionUpdate::EveryFrame).hash(&mut hasher);
+    scene.reflection_captures(id).hash(&mut hasher);
+    Some(ReflectionVolumeItem {
+        object: id,
+        to_box: to_frame.inverse(),
+        capture: to_frame.transform_point3(Vec3::splat(0.5)),
+        extent: Vec3::new(to_frame.x_axis.truncate().length(), to_frame.y_axis.truncate().length(), to_frame.z_axis.truncate().length()),
+        blend_distance: volume.blend_distance,
+        intensity: volume.intensity,
+        resolution: volume
+            .resolution
+            .clamp(*bayleaf_scene::components::REFLECTION_RESOLUTIONS.start(), *bayleaf_scene::components::REFLECTION_RESOLUTIONS.end()),
+        every_frame: volume.update == bayleaf_scene::components::ReflectionUpdate::EveryFrame,
+        version: hasher.finish(),
+    })
+}
+
+/// The [`MAX_REFLECTION_VOLUMES`] of `volumes` nearest `eye` (the camera inside counts as
+/// nearest), smallest first: where they overlap, the smaller is in front.
+pub(crate) fn nearest_reflections(mut volumes: Vec<ReflectionVolumeItem>, eye: Vec3) -> Vec<ReflectionVolumeItem> {
+    volumes.sort_by(|a, b| a.away(eye).total_cmp(&b.away(eye)));
+    volumes.truncate(MAX_REFLECTION_VOLUMES);
+    volumes.sort_by(|a, b| a.room().total_cmp(&b.room()));
+    volumes
+}
+
 /// Ambient light and background for a scene without an environment.
 const DEFAULT_AMBIENT: Vec3 = Vec3::new(0.22, 0.24, 0.28);
 const DEFAULT_CLEAR: Vec4 = Vec4::new(0.035, 0.04, 0.05, 1.0);
@@ -792,6 +874,9 @@ pub struct Frame {
     /// sky's even light: the areas nearest the camera first (the camera inside counts as
     /// nearest), up to [`MAX_BAKED_AREAS`].
     pub baked_lights: Vec<BakedLightItem>,
+    /// Reflection Volumes: the nearest the camera, up to [`MAX_REFLECTION_VOLUMES`], smallest
+    /// first. Shiny surfaces inside their boxes reflect the scene they drew around them.
+    pub reflection_volumes: Vec<ReflectionVolumeItem>,
     /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
     pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
     /// Objects whose shapes never move, with their places in the world: the renderer draws them
@@ -867,11 +952,20 @@ pub struct EffectsAllowed {
     pub depth_fog: bool,
     pub occlusion: bool,
     pub antialiasing: bool,
+    pub reflections: bool,
 }
 
 impl EffectsAllowed {
-    pub const ALL: EffectsAllowed =
-        EffectsAllowed { tone_mapping: true, bloom: true, color: true, vignette: true, depth_fog: true, occlusion: true, antialiasing: true };
+    pub const ALL: EffectsAllowed = EffectsAllowed {
+        tone_mapping: true,
+        bloom: true,
+        color: true,
+        vignette: true,
+        depth_fog: true,
+        occlusion: true,
+        antialiasing: true,
+        reflections: true,
+    };
 }
 
 /// Where the vertices of object `id`'s `model` go: as `assets` says the object is posed, else as
@@ -1020,6 +1114,11 @@ pub fn post_settings(post: &bayleaf_scene::post::PostProcessing, allowed: &Effec
     if post.occlusion.enabled && allowed.occlusion {
         s.occlusion = post.occlusion.strength;
         s.occlusion_radius = post.occlusion.radius;
+    }
+    if post.reflections.enabled && allowed.reflections {
+        s.reflections = post.reflections.intensity;
+        s.reflection_distance = post.reflections.max_distance;
+        s.reflection_steps = post.reflections.steps;
     }
     s.antialiasing = if allowed.antialiasing { post.antialiasing } else { bayleaf_scene::post::Antialiasing::Off };
     s
@@ -1307,6 +1406,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
     let mut baked_lights = Vec::new();
+    let mut reflection_volumes = Vec::new();
     // Decals are laid once every shape is known, by where the shapes are in the world.
     let mut decals = Vec::new();
     let mut mesh_worlds = std::collections::HashMap::new();
@@ -1320,6 +1420,9 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         // Baked Light Areas with their light baked light what is inside them.
         if let Some(baked) = baked_light_of(scene, id, world, assets) {
             baked_lights.push(baked);
+        }
+        if let Some(volume) = reflection_volume_of(scene, id, scene_world, world) {
+            reflection_volumes.push(volume);
         }
         if environment.is_none() {
             environment = scene.get::<Environment>(id).cloned();
@@ -1551,6 +1654,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         sky,
         sky_image,
         baked_lights,
+        reflection_volumes: nearest_reflections(reflection_volumes, camera.position),
         particle_systems: Vec::new(),
         still,
         hide_covered: true,
@@ -1637,6 +1741,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         sky,
         sky_image: None,
         baked_lights: Vec::new(),
+        reflection_volumes: Vec::new(),
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
         hide_covered: true,

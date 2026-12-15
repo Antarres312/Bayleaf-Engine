@@ -1,7 +1,7 @@
 //! Post-processing assets (`.bpost`): what the camera does to the drawn picture. A scene names one in
 //! its settings (`SceneSettings::post_processing`) and a camera may name its own; each effect is on
-//! or off with its settings, applied in a fixed order: occlusion, depth fog, bloom, exposure and
-//! tone mapping, colour, antialiasing, vignette.
+//! or off with its settings, applied in a fixed order: screen reflections, occlusion, depth fog,
+//! bloom, exposure and tone mapping, colour, antialiasing, vignette.
 
 use std::path::Path;
 
@@ -15,8 +15,9 @@ pub const EXTENSION: &str = "bpost";
 pub const FORMAT: &str = "bayleaf.post";
 /// Current post-processing file version.
 /// Version 2 adds the colour lookup image (`color.lookup`, `color.lookupStrength`); version 3 makes
-/// `antialiasing` a choice (`off`, `fast`, `fine`; true and false still read as fast and off).
-pub const VERSION: u32 = 3;
+/// `antialiasing` a choice (`off`, `fast`, `fine`; true and false still read as fast and off);
+/// version 4 adds screen reflections (`reflections`).
+pub const VERSION: u32 = 4;
 
 /// Every effect, each on or off with its settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -34,6 +35,8 @@ pub struct PostProcessing {
     pub depth_fog: DepthFog,
     #[serde(default)]
     pub occlusion: Occlusion,
+    #[serde(default)]
+    pub reflections: ScreenReflections,
     /// How the finished picture's jagged edges are smoothed, after the scene's own multisampling.
     #[serde(default)]
     pub antialiasing: Antialiasing,
@@ -193,6 +196,30 @@ impl Default for Occlusion {
     }
 }
 
+/// Smooth surfaces reflect what the picture shows: the reflected ray is followed across the
+/// picture's depth until it meets a surface. Where it leaves the picture or meets nothing, the
+/// surface keeps the reflection it had (a Reflection Volume's, or the sky's).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenReflections {
+    pub enabled: bool,
+    /// How much of what the ray meets replaces the reflection, 0 to 1.
+    pub intensity: f32,
+    /// How far a ray goes, in world units, 0.1 to 1000.
+    pub max_distance: f32,
+    /// Steps along each ray, 4 to 128: more finds thinner things and costs more.
+    pub steps: u32,
+}
+
+impl Default for ScreenReflections {
+    fn default() -> Self {
+        Self { enabled: false, intensity: 1.0, max_distance: 20.0, steps: 32 }
+    }
+}
+
+/// Fewest and most steps along a screen reflection's ray.
+pub const REFLECTION_STEPS: std::ops::RangeInclusive<u32> = 4..=128;
+
 /// Values a cutscene's post-processing tracks set over the picture's own post-processing at a
 /// moment, each as an asset would hold it; `None` leaves the picture's. Kept while the scene is
 /// open, never saved ([`crate::Scene::post_keys`]).
@@ -246,7 +273,13 @@ impl PostProcessing {
             return Err("depthFog.end must be past depthFog.start".to_owned());
         }
         within("occlusion.strength", self.occlusion.strength, 0.0, 1.0)?;
-        within("occlusion.radius", self.occlusion.radius, 0.01, 10.0)
+        within("occlusion.radius", self.occlusion.radius, 0.01, 10.0)?;
+        within("reflections.intensity", self.reflections.intensity, 0.0, 1.0)?;
+        within("reflections.maxDistance", self.reflections.max_distance, 0.1, 1000.0)?;
+        if !REFLECTION_STEPS.contains(&self.reflections.steps) {
+            return Err(format!("reflections.steps must be between {} and {}", REFLECTION_STEPS.start(), REFLECTION_STEPS.end()));
+        }
+        Ok(())
     }
 
     pub fn to_text(&self) -> String {

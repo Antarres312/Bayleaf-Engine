@@ -2512,6 +2512,79 @@ impl SceneComponent for Decal {
     }
 }
 
+/// When a Reflection Volume draws the scene around it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReflectionUpdate {
+    /// When the scene opens, when it is edited (not while it plays), when the volume changes, and
+    /// when `render.reflections.capture` asks.
+    #[default]
+    Once,
+    /// Every frame: moving things show in the reflections, at the cost of drawing the scene six
+    /// times more each frame.
+    EveryFrame,
+}
+
+impl ReflectionUpdate {
+    pub const NAMES: &'static [&'static str] = &["once", "everyFrame"];
+}
+
+/// A box in the world whose shiny surfaces reflect the shapes around them, not only the sky: from
+/// the box's centre the scene is drawn into six pictures, one each way, and surfaces inside the box
+/// reflect them, each reflection put where the box's walls say the thing it shows stands. Rougher
+/// surfaces reflect blurred copies. Within Blend Distance of the box's sides the reflection fades
+/// into what is outside it; where volumes overlap, the smaller one's reflection is in front.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReflectionVolume {
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How far inside the box's sides, in world units, its reflection fades out; 0 for a sharp edge.
+    pub blend_distance: f32,
+    /// How bright the reflection is, 0 to 4; 1 as drawn.
+    pub intensity: f32,
+    /// Pixels along each side of the six pictures, 16 to 1024: more is sharper and takes more memory.
+    pub resolution: u32,
+    /// When the pictures are drawn again.
+    pub update: ReflectionUpdate,
+}
+
+impl Default for ReflectionVolume {
+    fn default() -> Self {
+        Self { size: [10.0, 5.0, 10.0], blend_distance: 1.0, intensity: 1.0, resolution: 128, update: ReflectionUpdate::Once }
+    }
+}
+
+/// Fewest and most pixels along each side of a Reflection Volume's pictures.
+pub const REFLECTION_RESOLUTIONS: std::ops::RangeInclusive<u32> = 16..=1024;
+
+impl SceneComponent for ReflectionVolume {
+    const NAME: &'static str = "reflectionVolume";
+    const LABEL: &'static str = "Reflection Volume";
+    const MENU: &'static str = "Rendering/Reflection Volume";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e5) {
+            return Err("size values must be more than 0 and at most 100000".to_owned());
+        }
+        if !(self.blend_distance.is_finite() && (0.0..=1.0e5).contains(&self.blend_distance)) {
+            return Err("blend distance must be between 0 and 100000".to_owned());
+        }
+        if !(self.intensity.is_finite() && (0.0..=4.0).contains(&self.intensity)) {
+            return Err("intensity must be between 0 and 4".to_owned());
+        }
+        if !REFLECTION_RESOLUTIONS.contains(&self.resolution) {
+            return Err(format!("resolution must be between {} and {}", REFLECTION_RESOLUTIONS.start(), REFLECTION_RESOLUTIONS.end()));
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "update" { ReflectionUpdate::NAMES } else { &[] }
+    }
+}
+
 /// The file extensions an Audio Source's clip may have.
 pub const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "flac", "mp3", "aif", "aiff", "opus", "m4a", "aac"];
 
