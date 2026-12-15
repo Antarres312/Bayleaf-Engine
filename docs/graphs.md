@@ -545,7 +545,8 @@ one (its nodes follow), set where it **Starts at**, place a node that reads it (
 (**Set**), remove it, or **Add Variable** of a type. **Properties** lists the script's properties: rename
 one (its nodes follow), set its **Default**, place a node that reads it (**Get**) or sets it while
 the game plays (**Set**), remove it, or **Add Property** of a type, and under **How the Inspector
-shows it** give it a label, a hint, a group, read-only, a range or slider (numbers), choices (whole
+shows it** give it a label, a hint, a group, read-only, a range or slider (numbers) and whether a
+typed value may go past them (**Overridable**: graph version 14, `inspector.overridable`), choices (whole
 numbers and text, typed or, for one value, **Choices from** an enum of the project: graph version 10,
 `inspector.choicesFrom`) and a property it shows only for (graph version 6, `properties[].inspector`;
 `graph.property.set` takes them as `inspector` and refuses what a script's layout may not say); **Functions** lists the

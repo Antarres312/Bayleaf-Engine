@@ -25,11 +25,12 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// for variables, properties and function and event values; version 12 made a visual script's
 /// Interface Text and Set Interface Text nodes Interface Value and Set Interface Value of text
 /// (`type`); version 13 added settings that hold points of a plane (animation states' Mix on a
-/// Plane, `mixPlane`, and its `points`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
+/// Plane, `mixPlane`, and its `points`); version 14 let a ranged property take typed values past
+/// its range (`inspector.overridable`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
 /// Set Interface Value).
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -500,7 +501,8 @@ pub struct Property {
 }
 
 /// How a visual script's property shows in the Inspector, as a Rust script's layout says it (see
-/// `docs/script-abi.md`): its label and hint, a group it goes in, a range and slider, read-only, a
+/// `docs/script-abi.md`): its label and hint, a group it goes in, a range and slider (overridable:
+/// a typed value may go past them), read-only, a
 /// list of choices (or an enum file to take them from), and a condition on another property.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -516,6 +518,9 @@ pub struct PropertyOptions {
     pub range: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slider: bool,
+    /// Dragging and the slider keep to `range`, but a value typed in may go past it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overridable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
