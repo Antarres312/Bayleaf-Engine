@@ -2548,6 +2548,19 @@ fn each_drawing_mode_shows_what_it_names() {
     let both = draw(DrawMode::LitWireframe);
     assert_eq!(both.pixel(x, y), lit.pixel(x, y), "away from the edges, as lit");
     assert_ne!(both.pixels, lit.pixels, "with lines over it");
+    // Unlit keeps the material's shading under the even light: a smooth metal shows the sky it
+    // reflects, not the flat colour, and the scene's lights still change nothing.
+    scene.set_component(cube, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.9, 0.1, 0.1, 1], "metallic": 1, "roughness": 0.05})).unwrap();
+    let mut metal = extract(&scene, camera, OPTIONS);
+    // A blue sky, which the face toward the camera reflects at its horizon.
+    let blue = Vec3::new(0.1, 0.3, 0.9);
+    metal.sky = Some(bayleaf_render::Sky { zenith: blue, horizon: blue, ground: blue });
+    metal.draw_as(DrawMode::Unlit);
+    let metal_lit = gpu.render(&metal, 64, 64).unwrap().pixel(x, y).unwrap();
+    metal.lights.clear();
+    assert_eq!(gpu.render(&metal, 64, 64).unwrap().pixel(x, y), Some(metal_lit), "unlit metal, light changes nothing");
+    // A red metal tints what it reflects: the blue sky through red is dark, the matte red bright.
+    assert!(metal_lit[0] + 60 < unlit[0], "the metal reflects the sky, unlike the matte red: {metal_lit:?} against {unlit:?}");
 }
 
 /// A sprite's material turns it toward or away from 2D lights by its Normal, as a sprite's own

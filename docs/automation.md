@@ -87,7 +87,11 @@ pixel as a whole number of the picture's pixels and stands on whole pixels, as i
 `mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
 `wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the
 lit ones leave post-processing out, as the palette's do. `view` draws through a Scene view camera
-the scene keeps by name in place of a camera object.
+the scene keeps by name in place of a camera object. `width` and `height` are the game's screen, as
+the Game view's Size menu sets it in the editor: the camera's view and the interfaces over the
+screen lay out at that size (an interface point a pixel), so a picture at `{"width": 390, "height":
+844}` shows what the menu's upright phone shows. The menu itself has no command; it is how the
+editor shows the game, kept with its layout.
 
 Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
 so the boxes around their shapes (children included) share the lowest side (`min`), middle
@@ -196,6 +200,17 @@ name that nothing names, leaving out scripts and game text tables, and scenes wh
 does not list the game's scenes (the game then takes them all; listed ones are named by the
 project file). Both read from an index kept in the session, which reads again only the
 files whose size or time changed, and both need the project folder inside the read roots.
+
+Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
+`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, or `{object}`
+for an object of the scene) lists what the graph in use can make that uses it, the likeliest first:
+`{choices: [{index, label, kinds, note}]}`, where `note` says when a node does not name the file
+itself (Play Keyframe Animation plays the object's own). `graph.node.fromFile` (the same, with
+`position` and `choice`, the first when left out) makes that choice's nodes, already naming the file
+or object and linked to each other, as one undo step, and returns `{node, nodes, label}`. Both read
+the file (a script's properties and events, a data file's shape, an Input Map's actions, a model's
+clips) inside the read roots, and refuse a path outside the project folder and a file no node of
+the graph uses yet, saying why.
 
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.

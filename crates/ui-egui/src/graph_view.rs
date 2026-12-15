@@ -9,7 +9,8 @@
 //! between nodes, pins and fields; arrows move the focused node; Delete removes the selected nodes; Enter on a pin
 //! starts a link and Enter on a second pin completes it (Escape cancels). Comment boxes sit behind
 //! the nodes: their title moves them with the nodes inside (arrows), Ctrl + arrows resize, Enter
-//! edits the text. A material graph shows a preview of the material on a sphere.
+//! edits the text. A material graph shows a preview of the material on a sphere. A file dropped
+//! from the Project panel (or an object from the hierarchy) makes the node that uses it (`drop`).
 
 use std::collections::HashMap;
 
@@ -21,6 +22,8 @@ use serde_json::{Value, json};
 use crate::Editor;
 use crate::drag_wrap::WrapDrag;
 use crate::theme::{self, Tokens};
+
+mod drop;
 
 /// Node width, title height and row height, in canvas units.
 const NODE_WIDTH: f32 = 220.0;
@@ -104,6 +107,10 @@ pub(crate) struct GraphView {
     pub(crate) active: bool,
     /// Where the graph panel is, when it was shown this frame.
     pub(crate) panel_rect: Option<Rect>,
+    /// The nodes a file or object dropped on the canvas can make, when several fit.
+    drop_menu: Option<drop::DropMenu>,
+    /// A file of the project chosen in the Project panel's Add to Graph, offered once the canvas shows.
+    pending_drop: Option<String>,
 }
 
 /// Nodes being dragged: where the pointer was on the canvas when the drag began, and each moving
@@ -144,6 +151,15 @@ fn file_setting_takes(setting: &str, path: &str) -> bool {
         "image" => bayleaf_render::assets::IMAGE_EXTENSIONS.contains(&extension),
         _ => false,
     }
+}
+
+/// The text inputs that name a file, by node kind and pin, with the file setting (one of
+/// [`FILE_SETTINGS`]) whose kind of file they take: a file of that kind dropped on one fills it.
+const FILE_PINS: [(&str, &str, &str); 3] = [("spawn", "file", "prefab"), ("playSoundAt", "file", "sound"), ("setSpriteImage", "file", "image")];
+
+/// The file setting whose kind of file the input `pin` of a `kind` node takes, when it names a file.
+fn file_pin(kind: &str, pin: &str) -> Option<&'static str> {
+    FILE_PINS.iter().find(|(k, p, _)| *k == kind && *p == pin).map(|(.., setting)| *setting)
 }
 
 /// The node kinds that read or set a component's fields, named in their `component` setting.
@@ -317,15 +333,7 @@ impl SearchChoices {
             // A script that cannot be read (not built yet, or broken) is left out, so nodes keep its
             // last known properties.
             if let Ok(properties) = editor.script_info.properties(&dir.join(&module)) {
-                // Fields as `name:type`; text and object properties are not read or set as numbers, nor
-                // lists and maps.
-                let single = properties.into_iter().filter(|p| p.shape == bayleaf_engine::scene::components::PropertyShape::Single);
-                let fields = single.filter_map(|p| match p.ty.code() {
-                    "number" => Some(p.name),
-                    "text" | "object" => None,
-                    code => Some(format!("{}:{code}", p.name)),
-                });
-                scripts.push((name, fields.collect()));
+                scripts.push((name, bayleaf_engine::graph_drop::component_fields(&properties)));
             }
         }
         let scene = editor.session.scene();
@@ -366,6 +374,8 @@ impl Default for GraphView {
             data_files: FileCache::default(),
             preview: None,
             search: SearchChoices::default(),
+            drop_menu: None,
+            pending_drop: None,
         }
     }
 }
@@ -608,8 +618,18 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
     if catalog.domain == bayleaf_render::material::CATALOG.domain && view.show_preview {
         material_preview(editor, ui, &doc.graph, gpu, &mut view, canvas_rect);
     }
+    drop::offer_pending(editor, &mut view, canvas_rect);
     add_menu(editor, ui.ctx(), &doc.graph, catalog, &mut view);
+    drop::menu(editor, ui.ctx(), &mut view);
     editor.graph_view = view;
+}
+
+/// Offers the nodes the graph in use makes of `path`, a file of the project chosen in the Project
+/// panel, in a menu at the middle of its canvas (Add to Graph): the keyboard's way to drop a file.
+pub(crate) fn offer_file(editor: &mut Editor, path: String) {
+    let Some(id) = editor.session.graph().map(|g| g.id) else { return };
+    editor.graph_view.pending_drop = Some(path);
+    editor.show_panel(crate::dock::Panel::Graph(id));
 }
 
 /// The open material on a sphere, in the canvas's top-right corner. It follows unsaved changes.
@@ -997,6 +1017,8 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
             }
         }
     }
+    // A file or object dropped on the canvas makes the node that uses it.
+    drop::canvas(editor, ui, (graph, catalog), (&canvas_response, area, to_scene), view);
     if canvas_response.clicked() {
         view.selected.clear();
         view.picked = None;
@@ -1808,6 +1830,13 @@ fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef,
             let mut text = value_or(node, pin.name, json!(default)).as_str().unwrap_or(default).to_owned();
             let response = text_field(ui, rect, &mut text).on_hover_text(&hint);
             labelled(ui, &response, &name);
+            // A file pin takes a file of its kind dragged from the Project panel: its path.
+            if let Some(setting) = file_pin(&node.kind, pin.name)
+                && let Some(path) = crate::value_editor::file_drop(ui, &response, |path| file_setting_takes(setting, path))
+            {
+                requests.run("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": path }));
+                return;
+            }
             commit(&response, requests, || ("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": text })), key);
         }
         // An unlinked object input means the node's own choice (named in its settings, or this object).
