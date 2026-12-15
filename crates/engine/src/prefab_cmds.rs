@@ -123,7 +123,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Variant Changes",
             menu: "",
             shortcut: "",
-            params: "{path?}: what a variant changes on its base: the open prefab's (as edited, unsaved changes too) or the file's at path. Returns {base, bases, changes: {values, removedComponents, removedObjects, moved, added}}, bases being its base, that one's base and so on",
+            params: "{path?}: what a variant changes on its base: the open prefab's (as edited, unsaved changes too) or the file's at path. Returns {base, bases, changes: {values, removedComponents, removedObjects, moved, added, order}}, bases being its base, that one's base and so on",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,

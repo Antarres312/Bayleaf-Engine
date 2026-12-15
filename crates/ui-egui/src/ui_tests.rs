@@ -8601,3 +8601,45 @@ fn delete_and_duplicate_act_on_every_file_selected_and_say_how_many() {
     assert_eq!(harness.state().status, "Moved 2 items to the Recycle Bin.");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_variants_changed_field_is_marked_in_its_own_row_and_applied_to_the_base_by_keyboard() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-variant-row-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("project.new", &json!({ "path": dir }), None).unwrap();
+    let light = json!({ "color": [1, 1, 1], "intensity": 1, "range": 10 });
+    let lamp = editor.dispatch("scene.object.create", &json!({ "name": "Lamp", "components": { "pointLight": light } }), None).unwrap()["id"].clone();
+    editor.dispatch("scene.prefab.create", &json!({ "id": lamp, "path": "lamp.bprefab" }), None).unwrap();
+    editor.dispatch("prefab.variant.create", &json!({ "base": "lamp.bprefab", "path": "lamp Variant.bprefab" }), None).unwrap();
+    editor.dispatch("prefab.open", &json!({ "path": dir.join("lamp Variant.bprefab") }), None).unwrap();
+    let root = editor.session.scene().children(None)[0];
+    let brighter = json!({ "color": [1, 1, 1], "intensity": 3, "range": 10 });
+    editor.dispatch("scene.component.set", &json!({ "id": root, "component": "pointLight", "value": brighter }), None).unwrap();
+    harness.run_steps(2);
+    let editor = harness.state_mut();
+    editor.select_only(Some(root));
+    editor.show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+
+    // The row of the changed field says so in words, the others do not.
+    assert!(harness.query_by_label("Intensity, changed from the base").is_some(), "the Intensity row is marked");
+    assert!(harness.query_by_label("Range, changed from the base").is_none(), "an unchanged field's row is not");
+    assert!(
+        harness.query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "Intensity, changed from the base").next().is_some(),
+        "the field itself is named with its mark"
+    );
+
+    // Its own Apply button, reached by keyboard, writes it to the base.
+    harness.get_by_label("Apply Intensity to Base of Point Light").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let base: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("lamp.bprefab")).unwrap()).unwrap();
+    assert!(base.to_string().contains("\"intensity\":3.0"), "the base's file has the variant's intensity: {base}");
+    assert!(harness.query_by_label("Intensity, changed from the base").is_none(), "the same as the base now, the row is no longer marked");
+    harness.check_accessibility();
+    harness.state_mut().dispatch("prefab.close", &json!({ "discard": true }), None);
+    std::fs::remove_dir_all(&dir).ok();
+}

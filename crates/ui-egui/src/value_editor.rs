@@ -31,27 +31,87 @@ impl Outcome {
 const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
 const AXIS_LABEL_WIDTH: f32 = 14.0;
 
+/// What the rows of [`edit_fields`] carry besides their values.
+#[derive(Default)]
+pub(crate) struct RowExtras<'a, 'b> {
+    /// While a keyframe animation records: each field it can key gets a button that adds its
+    /// track, and the field whose button was pressed is put here.
+    pub keyed: Option<&'a mut Option<String>>,
+    /// A Transform's: the `scale` field gets a toggle that keeps its proportions.
+    pub link_scale: Option<&'a mut bool>,
+    /// In a variant: the fields that differ from the base, marked in their own rows.
+    pub marks: Option<&'a mut FieldMarks<'b>>,
+}
+
+/// The fields of a component that differ from a variant's base. Each one's row is marked (a bar
+/// and a bold label, and "changed from the base" in its name), with Revert and Apply to Base
+/// under it.
+pub(crate) struct FieldMarks<'b> {
+    /// The changed fields, by key.
+    pub fields: &'b [String],
+    /// The card's title: the buttons are named with it, as two cards may both have a changed Color.
+    pub component: &'b str,
+    /// The marked fields that had a row of their own.
+    pub shown: Vec<String>,
+    /// A field's button pressed: the field, and whether it was Apply to Base (else Revert).
+    pub asked: Option<(String, bool)>,
+}
+
+impl<'b> FieldMarks<'b> {
+    pub(crate) fn new(fields: &'b [String], component: &'b str) -> Self {
+        Self { fields, component, shown: Vec::new(), asked: None }
+    }
+
+    fn marked(&self, key: &str) -> bool {
+        self.fields.iter().any(|f| f == key)
+    }
+}
+
+/// Revert and Apply to Base for one changed field of a variant's component, each named with the
+/// field and the card. Returns the field's button pressed: whether it was Apply to Base.
+pub(crate) fn variant_field_buttons(ui: &mut egui::Ui, field: &str, component: &str) -> Option<bool> {
+    let mut asked = None;
+    let label = tl(&title_case(field)).to_owned();
+    ui.horizontal_wrapped(|ui| {
+        let revert = crate::i18n::tf("Revert {field}", &[("field", &label)]);
+        let response = ui.button(&revert).on_hover_text(tl("Give it the base's value again"));
+        let name = crate::i18n::tf("{action} of {component}", &[("action", &revert), ("component", component)]);
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+        if response.clicked() {
+            asked = Some(false);
+        }
+        let apply = crate::i18n::tf("Apply {field} to Base", &[("field", &label)]);
+        let response = ui.button(&apply).on_hover_text(tl("Write this value to the base's file, so its other variants and copies get it"));
+        let name = crate::i18n::tf("{action} of {component}", &[("action", &apply), ("component", component)]);
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+        if response.clicked() {
+            asked = Some(true);
+        }
+    });
+    asked
+}
+
 /// Edits the fields of a component: one row per field, label column on the left.
-/// Text fields with a fixed set of allowed values (`options`) get a choice list. With `keyed`,
-/// each field a keyframe animation can key gets a button that adds its track (while recording),
-/// and the field whose button was pressed is put there. With `link_scale` (a Transform), the
-/// `scale` field gets a toggle that keeps its proportions.
+/// Text fields with a fixed set of allowed values (`options`) get a choice list. `extras` adds
+/// key buttons, Scale's proportions toggle and a variant's marks (see [`RowExtras`]).
 pub(crate) fn edit_fields<'n>(
     ui: &mut egui::Ui,
     value: &mut Value,
     salt: &str,
     options: &dyn Fn(&str) -> &'static [&'static str],
     named: &dyn Fn(&str) -> Option<&'n [String]>,
-    mut keyed: Option<&mut Option<String>>,
-    mut link_scale: Option<&mut bool>,
+    extras: RowExtras<'_, '_>,
 ) -> Outcome {
+    let RowExtras { mut keyed, mut link_scale, mut marks } = extras;
     let t = theme::tokens(ui);
     let mut outcome = Outcome::default();
     ui.push_id(salt, |ui| match value {
         Value::Object(fields) => {
             for (key, field) in fields.iter_mut() {
                 let title = title_case(key);
-                outcome.merge(row(ui, t, &title, |ui, label, width| {
+                let marked = marks.as_deref().is_some_and(|m| m.marked(key));
+                let mark = marked.then(|| crate::i18n::tf("{field}, changed from the base", &[("field", tl(&title))]));
+                outcome.merge(marked_row(ui, t, &title, mark.as_deref(), |ui, label, width| {
                     let mut width = width;
                     let start = ui.cursor().min;
                     if let Some(keyed) = keyed.as_deref_mut().filter(|_| crate::timeline_view::keyable(field)) {
@@ -91,6 +151,18 @@ pub(crate) fn edit_fields<'n>(
                         _ => edit(ui, field, key.as_str(), label, width),
                     }
                 }));
+                if let Some(marks) = marks.as_deref_mut().filter(|_| marked) {
+                    marks.shown.push(key.clone());
+                    // Under the value, where the row's own controls start.
+                    let indent = if ui.available_width() < LABEL_WIDTH + GAP + MIN_BESIDE { 0.0 } else { LABEL_WIDTH + GAP };
+                    let asked = ui.horizontal(|ui| {
+                        ui.add_space(indent);
+                        ui.vertical(|ui| variant_field_buttons(ui, key, marks.component)).inner
+                    });
+                    if let Some(apply) = asked.inner {
+                        marks.asked = Some((key.clone(), apply));
+                    }
+                }
             }
         }
         other => {
@@ -209,16 +281,50 @@ const MIN_BESIDE: f32 = 150.0;
 /// narrow panel the label takes a line of its own and the value the full width under it, so
 /// nothing runs past the panel's edge.
 pub(crate) fn row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
-    let text = egui::RichText::new(crate::i18n::tl(label)).color(t.text_muted);
+    marked_row(ui, t, label, None, body)
+}
+
+/// Width of the bar that marks a row.
+const MARK_WIDTH: f32 = 3.0;
+
+/// [`row`], marked when `mark` says how (a variant's field that differs from the base): a bar
+/// before its label, the label bold in the text colour, and the value's control named by `mark`
+/// (which starts with the label) in place of the label alone.
+fn marked_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, mark: Option<&str>, body: impl FnOnce(&mut egui::Ui, egui::Id, f32) -> R) -> R {
+    let text = match mark {
+        Some(_) => egui::RichText::new(crate::i18n::tl(label)).strong().color(t.text),
+        None => egui::RichText::new(crate::i18n::tl(label)).color(t.text_muted),
+    };
+    // The bar takes its room from the label column, so the values still line up.
+    let bar = |ui: &mut egui::Ui| {
+        if mark.is_some() {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(MARK_WIDTH, ROW_HEIGHT), egui::Sense::hover());
+            let rect = egui::Rect::from_center_size(rect.center(), egui::vec2(MARK_WIDTH, ROW_HEIGHT - 8.0));
+            ui.painter().rect_filled(rect, theme::RADIUS, t.accent);
+        }
+    };
+    // What names the value's control: the mark, laid over the label, or the label itself.
+    let name = |ui: &egui::Ui, label: &egui::Response| match mark {
+        Some(mark) => {
+            let named = ui.interact(label.rect, label.id.with("mark"), egui::Sense::hover());
+            named.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, mark));
+            named.id
+        }
+        None => label.id,
+    };
     if ui.available_width() < LABEL_WIDTH + GAP + MIN_BESIDE {
         return ui
             .vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let label = ui.add(egui::Label::new(text).truncate());
+                let label = ui.horizontal(|ui| {
+                    bar(ui);
+                    ui.add(egui::Label::new(text).truncate())
+                });
+                let named = name(ui, &label.inner);
                 ui.horizontal(|ui| {
                     ui.set_min_height(ROW_HEIGHT);
                     let width = (ui.available_width() - 1.0).max(16.0);
-                    body(ui, label.id, width)
+                    body(ui, named, width)
                 })
                 .inner
             })
@@ -226,9 +332,12 @@ pub(crate) fn row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, body: impl FnOn
     }
     ui.horizontal(|ui| {
         ui.set_min_height(ROW_HEIGHT);
-        let label = ui.add_sized([LABEL_WIDTH, ROW_HEIGHT], egui::Label::new(text).truncate());
+        bar(ui);
+        let room = if mark.is_some() { LABEL_WIDTH - MARK_WIDTH - ui.spacing().item_spacing.x } else { LABEL_WIDTH };
+        let label = ui.add_sized([room, ROW_HEIGHT], egui::Label::new(text).truncate());
+        let named = name(ui, &label);
         let width = (ui.available_width() - 1.0).max(16.0);
-        body(ui, label.id, width)
+        body(ui, named, width)
     })
     .inner
 }

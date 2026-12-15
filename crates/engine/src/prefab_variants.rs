@@ -9,9 +9,12 @@
 //! another prefab within the base are matched by their place in that copy, as that copy's file
 //! decides what they are: a variant changes their values but not which objects there are.
 //!
-//! The order of the base's objects among their siblings follows the base; objects the variant
-//! adds come after the base's children of the same parent. A change that no longer fits the base
-//! (its object or component went) is left out, as a placed copy's changes are.
+//! The order of the base's objects among their siblings follows the base, and objects the variant
+//! adds come after the base's children of the same parent, unless the variant orders a parent's
+//! children its own way (scene format 74): then the children it names keep its order among the
+//! places they take, and a child the base adds later keeps the base's place among them. A change
+//! that no longer fits the base (its object or component went) is left out, as a placed copy's
+//! changes are.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -42,6 +45,9 @@ pub struct VariantChanges {
     /// The variant's own objects, parents before their children; each has a parent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<ObjectDoc>,
+    /// Parents whose children the variant orders its own way (scene format 74).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<ChildOrder>,
 }
 
 impl VariantChanges {
@@ -51,7 +57,8 @@ impl VariantChanges {
 
     /// Too many changes for one file.
     pub fn check(&self) -> Result<(), String> {
-        let counts = [self.values.len(), self.removed_components.len(), self.removed_objects.len(), self.moved.len(), self.added.len()];
+        let ordered: usize = self.order.iter().map(|o| o.children.len()).sum();
+        let counts = [self.values.len(), self.removed_components.len(), self.removed_objects.len(), self.moved.len(), self.added.len(), ordered];
         if counts.iter().any(|n| *n > MAX_CHANGES) {
             return Err(format!("a variant keeps at most {MAX_CHANGES} changes of each kind"));
         }
@@ -92,6 +99,14 @@ pub struct Moved {
     pub parent: StableId,
 }
 
+/// The order a variant gives the children of `parent`: the base's and its own, first to last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChildOrder {
+    pub parent: StableId,
+    pub children: Vec<StableId>,
+}
+
 /// How a variant's object differs from its base, for the editor.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ObjectChanges {
@@ -99,6 +114,8 @@ pub struct ObjectChanges {
     pub added: bool,
     /// Its parent differs from the base's.
     pub moved: bool,
+    /// Its place among its siblings differs from the one the base gives it.
+    pub reordered: bool,
     /// Its components that differ, by name.
     pub components: BTreeMap<String, ComponentChange>,
 }
@@ -170,7 +187,40 @@ pub fn resolve(base: &[ObjectDoc], changes: &VariantChanges) -> Vec<ObjectDoc> {
             objects.push(added.clone());
         }
     }
-    hierarchy_order(objects)
+    hierarchy_order(ordered(objects, &changes.order))
+}
+
+/// `objects` with the children of each parent `order` names in its order: those it names take
+/// the places they had among their siblings, in its order; the others (such as children the base
+/// added since) keep theirs. Siblings are in the order of `objects`, as [`hierarchy_order`] takes them.
+fn ordered(objects: Vec<ObjectDoc>, order: &[ChildOrder]) -> Vec<ObjectDoc> {
+    if order.is_empty() {
+        return objects;
+    }
+    // Which object goes at each place.
+    let mut from: Vec<usize> = (0..objects.len()).collect();
+    for wanted in order {
+        let rank: HashMap<StableId, usize> = wanted.children.iter().enumerate().rev().map(|(i, id)| (*id, i)).collect();
+        let places: Vec<usize> = (0..objects.len()).filter(|&i| objects[i].parent == Some(wanted.parent) && rank.contains_key(&objects[i].id)).collect();
+        let mut by_rank = places.clone();
+        by_rank.sort_by_key(|&i| rank.get(&objects[i].id).copied().unwrap_or(usize::MAX));
+        for (place, object) in places.into_iter().zip(by_rank) {
+            from[place] = object;
+        }
+    }
+    let mut slots: Vec<Option<ObjectDoc>> = objects.into_iter().map(Some).collect();
+    from.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect()
+}
+
+/// The children of each parent in `objects` (hierarchy order), in their order.
+fn children_of(objects: &[ObjectDoc]) -> HashMap<StableId, Vec<StableId>> {
+    let mut children: HashMap<StableId, Vec<StableId>> = HashMap::new();
+    for object in objects {
+        if let Some(parent) = object.parent {
+            children.entry(parent).or_default().push(object.id);
+        }
+    }
+    children
 }
 
 /// Whether `id` is `ancestor` or below it.
@@ -348,7 +398,29 @@ pub fn diff(current: &[ObjectDoc], base: &[ObjectDoc]) -> VariantChanges {
             }
         }
     }
+    changes.order = orders(&current, base, &changes);
     changes
+}
+
+/// The parents of `current` whose children are in another order than `base` with `changes` (but
+/// no order of their own) gives them. The order inside a copy of another prefab is its file's.
+fn orders(current: &[ObjectDoc], base: &[ObjectDoc], changes: &VariantChanges) -> Vec<ChildOrder> {
+    let default = children_of(&resolve(base, changes));
+    let copied = inside_copies(current);
+    let copies: HashSet<StableId> = current.iter().skip(1).filter(|o| o.components.contains_key("prefab")).map(|o| o.id).collect();
+    let ours = children_of(current);
+    let mut found = Vec::new();
+    // In hierarchy order, so the file reads the same each time.
+    for object in current {
+        let Some(children) = ours.get(&object.id) else { continue };
+        if copied.contains(&object.id) || copies.contains(&object.id) {
+            continue;
+        }
+        if default.get(&object.id).is_some_and(|theirs| theirs != children) {
+            found.push(ChildOrder { parent: object.id, children: children.clone() });
+        }
+    }
+    found
 }
 
 /// The change from `theirs` to `ours` of one component: its changed fields, or the whole value
@@ -374,7 +446,8 @@ pub fn object_changes(current: &[ObjectDoc], base: &[ObjectDoc], id: StableId) -
     let Some(theirs) = base.iter().find(|o| o.id == id) else {
         return (!inside_copies(&matched).contains(&id)).then(|| ObjectChanges { added: true, ..ObjectChanges::default() });
     };
-    let mut changes = ObjectChanges { moved: ours.parent != theirs.parent && ours.parent.is_some(), ..ObjectChanges::default() };
+    let mut changes =
+        ObjectChanges { moved: ours.parent != theirs.parent && ours.parent.is_some(), reordered: reordered(current, base, id), ..ObjectChanges::default() };
     for (name, value) in &theirs.components {
         match ours.components.get(name) {
             None => {
@@ -392,6 +465,21 @@ pub fn object_changes(current: &[ObjectDoc], base: &[ObjectDoc], id: StableId) -
         changes.components.insert(name.clone(), ComponentChange::Added);
     }
     (changes != ObjectChanges::default()).then_some(changes)
+}
+
+/// Whether object `id` (by its id in `base`) has another place among its siblings in `current`
+/// than `base` gives it (both as for [`diff`]).
+fn reordered(current: &[ObjectDoc], base: &[ObjectDoc], id: StableId) -> bool {
+    let changes = diff(current, base);
+    if changes.order.is_empty() {
+        return false;
+    }
+    let unordered = VariantChanges { order: Vec::new(), ..changes.clone() };
+    let resolved = resolve(base, &unordered);
+    let Some(parent) = resolved.iter().find(|o| o.id == id).and_then(|o| o.parent) else { return false };
+    let Some(order) = changes.order.iter().find(|o| o.parent == parent) else { return false };
+    let theirs = children_of(&resolved).get(&parent).and_then(|c| c.iter().position(|c| *c == id));
+    order.children.iter().position(|c| *c == id) != theirs
 }
 
 /// The id in `base` of object `id` of `current` (as for [`diff`]): itself, or for an object inside
@@ -485,5 +573,48 @@ mod tests {
         assert_eq!(changes.values[0].object, id(4), "the strap by its id in the base");
         let shown = object_changes(&ours, &theirs, id(40)).unwrap();
         assert!(!shown.added && shown.components.contains_key("name"));
+    }
+
+    fn names_under(objects: &[ObjectDoc], parent: u128) -> Vec<String> {
+        objects.iter().filter(|o| o.parent == Some(id(parent))).map(|o| o.components["name"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_variant_orders_the_bases_children_its_own_way_and_keeps_that_order() {
+        // The shield first, the sword after it, and the variant's own gem between them.
+        let mut variant = base();
+        variant.push(object(9, Some(1), json!({"name": "Gem"})));
+        let shield = variant.remove(2);
+        variant.insert(1, shield);
+        let gem = variant.pop().unwrap();
+        variant.insert(2, gem);
+        let variant = hierarchy_order(variant);
+        assert_eq!(names_under(&variant, 1), ["Shield", "Gem", "Sword"]);
+        let changes = diff(&variant, &base());
+        assert_eq!(changes.order.len(), 1, "one parent's children are in an order of the variant's own: {changes:?}");
+        assert_eq!(resolve(&base(), &changes), variant);
+        assert!(object_changes(&variant, &base(), id(3)).unwrap().reordered, "the shield is marked as moved among its siblings");
+        assert!(!object_changes(&variant, &base(), id(4)).is_some_and(|c| c.reordered), "the strap's place is the base's");
+        // As the base has them, no order is kept.
+        assert!(diff(&base(), &base()).order.is_empty());
+    }
+
+    #[test]
+    fn a_variants_order_follows_the_base_when_it_adds_and_removes_children() {
+        let mut variant = base();
+        let shield = variant.remove(2);
+        variant.insert(1, shield);
+        let changes = diff(&hierarchy_order(variant), &base());
+        // The base adds a helmet after the shield and loses the sword.
+        let mut changed_base: Vec<ObjectDoc> = base().into_iter().filter(|o| o.id != id(2)).collect();
+        changed_base.push(object(5, Some(1), json!({"name": "Helmet"})));
+        changed_base.insert(0, object(6, Some(1), json!({"name": "Hat"})));
+        let changed_base = hierarchy_order(changed_base);
+        let resolved = resolve(&changed_base, &changes);
+        assert_eq!(names_under(&resolved, 1), ["Hat", "Shield", "Helmet"], "the base's new children keep their places, the gone sword leaves none");
+        let mut both = base();
+        both.push(object(5, Some(1), json!({"name": "Helmet"})));
+        let resolved = resolve(&hierarchy_order(both), &changes);
+        assert_eq!(names_under(&resolved, 1), ["Shield", "Sword", "Helmet"], "the variant's order among the children it named");
     }
 }
