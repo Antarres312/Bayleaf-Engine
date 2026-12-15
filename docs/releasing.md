@@ -37,6 +37,25 @@ released as a patch version the same way, and then merged into `develop`.
 
 ## History
 
+- `v0.5.0`: worlds and the games in them: Terrain (sculpted and painted height maps drawn in chunks with
+  distance levels, holes, layer normal maps and heights from a picture) and
+  Scatter (painted or spread trees, grass and rocks, instanced, with wind, far cards and collision);
+  Splines (curves edited in the Scene view with handle modes and roll, Follow Spline, Spread Along
+  Spline, models bent along a curve, snapping to the ground); navigation (areas baked from colliders and
+  Tile Maps, paths across joined areas, agents that avoid each other and are moved by physics, links for
+  jumps and doors, moving obstacles, side-view 2D areas with jumps between ledges); behaviour trees and
+  their Move To; game text in many languages (`.btext` tables) and content packs the game loads and lets
+  go; 2D: one-way 2D colliders, sprites cut in nine, Shadow Caster 2D, sprite images packed into sheets
+  at export, materials on sprites, and Tile Maps with layers, isometric and hexagonal grids, tiles joined
+  by their neighbours and animated tiles; rendering: decals, baked light areas, a lighting asset's sky,
+  many small lights in clusters, levels of detail, culling, image streaming and particles on the GPU;
+  models placed as objects with their lights, cameras, custom properties and morph targets; basic
+  shapes are model files in each project's `shapes` folder; the editor: a Modules window, eight themes
+  (two of high contrast), export progress with a finish notice that opens the game's folder, folder
+  colours and corner badges, rectangle selection, the Bounds tool, a Create menu for behaviour trees and
+  animation states, the Editor Guide (F1), and number fields that step by keyboard. Formats: scene 60,
+  project 21, import settings 3, tile set 4, keyframe animation 2, height map 2,
+  navigation 3, game text 1; older files still open.
 - `v0.4.0`: 2D games: sprites drawn by layer and order, a 2D camera in whole pixels with sharp images,
   Tile Maps painted in the Scene view from tile sets cut from images, Light 2D (point, spot and global),
   Sprite Animation clips from sprite sheets, and 2D physics on its own Rapier 2D build with Rigid Body 2D,
