@@ -253,6 +253,7 @@ Finding nothing does not mean a name is free.
 | Local Position, Object Position, Object Rotation, Object Scale (material graph nodes) | 2026-12-15 | Pass: plain descriptions of what each gives; generic terms used across graphics tools | Material graph node list |
 | Overridable (a ranged value a typed number may go past) | 2026-12-15 | Pass: a plain English word for what it allows; no product feature by that name | Inspector options of visual script properties and data shape fields, `overridable` in layouts |
 | Range bar (a ranged number field's fill to where its value sits) | 2026-12-15 | Pass: a plain description; used only in docs and code, the field itself has no title | `docs/script-abi.md`, `theme::range_bar` |
+| Script Drawings (view palette overlay and Game view toggle), Scripts that draw, On Draw, On Draw Selected, Draw Line, Draw Ray, Draw Arrow, Draw Wire Box, Draw Wire Sphere, Draw Wire Circle, Draw Point, Draw Text (visual script nodes), List Script Drawings (`scene.drawings`), `Script::draw`, `draw_selected`, the SDK's `draw` module | 2026-12-16 | Pass: plain words for a script drawing shapes ("draw", "line", "ray", "arrow", "wire", "point" are ordinary geometry and graphics words owned by no one); other engines' names for their script debug-drawing features and callbacks were not used. No new online search was run in this change | Scene view view palette (Shift+D), Game view toolbar, visual script palette, Rust SDK |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

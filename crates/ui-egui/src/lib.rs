@@ -58,6 +58,7 @@ mod saves_section;
 mod scene_settings;
 mod scene_tools;
 mod scene_view;
+mod script_drawings;
 mod script_info;
 mod script_panel;
 mod slice_tool;
@@ -132,6 +133,8 @@ pub struct Editor {
     title: String,
     scene_view: scene_view::SceneView,
     game_view: game_view::GameView,
+    /// What scripts drew for the frame, which the Scene and Game views paint.
+    script_drawings: script_drawings::Cache,
     /// Game interfaces drawn over the Game view.
     game_interfaces: game_interface::GameInterfaces,
     /// Interfaces standing in the world, as the Game view and the Scene view draw them.
@@ -258,6 +261,7 @@ impl Default for Editor {
             title: String::new(),
             scene_view: scene_view::SceneView::new(),
             game_view: game_view::GameView::default(),
+            script_drawings: script_drawings::Cache::default(),
             game_interfaces: game_interface::GameInterfaces::default(),
             world_game: world_interface::WorldInterfaces::default(),
             world_scene: world_interface::WorldInterfaces::default(),

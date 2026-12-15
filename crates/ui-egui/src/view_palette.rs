@@ -1,11 +1,11 @@
 //! The Scene view's view palette: how the view draws the scene (a drawing mode: Lit, Unlit,
 //! Wireframe, Lit with Wireframe, Normals or Lighting Only) and what it draws over it (the
-//! overlays: Grid, Colliders, Skeletons, Effects, Icons, Camera Lines and, with the navigation
-//! module, Navigation). Like the tool palette it sits on any edge of the view and is dragged there
+//! overlays: Grid, Colliders, Skeletons, Effects, Icons, Camera Lines, Script Drawings and, with
+//! the navigation module, Navigation). Like the tool palette it sits on any edge of the view and is dragged there
 //! by its grip; the toolbar's View Palette button shows or hides it, and the layout remembers it.
 //!
-//! Keys, while the view has focus: 1 to 6 choose the drawing modes; Shift with G, C, J, E, I, L and
-//! N turn the overlays on and off. Each change is said to screen readers.
+//! Keys, while the view has focus: 1 to 6 choose the drawing modes; Shift with G, C, J, E, I, L, D
+//! and N turn the overlays on and off. Each change is said to screen readers.
 
 use bayleaf_render::DrawMode;
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
@@ -34,11 +34,13 @@ pub(crate) struct Overlays {
     pub view_lines: bool,
     /// Draws the ground the Navigation Areas baked, and where each agent is going while the game plays.
     pub navigation: bool,
+    /// Draws what scripts draw (`crate::script_drawings`).
+    pub scripts: bool,
 }
 
 impl Default for Overlays {
     fn default() -> Self {
-        Self { grid: true, colliders: false, skeletons: false, effects: true, icons: true, view_lines: true, navigation: false }
+        Self { grid: true, colliders: false, skeletons: false, effects: true, icons: true, view_lines: true, navigation: false, scripts: true }
     }
 }
 
@@ -51,12 +53,21 @@ pub(crate) enum Overlay {
     Effects,
     Icons,
     ViewLines,
+    Scripts,
     Navigation,
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 7] =
-        [Overlay::Grid, Overlay::Colliders, Overlay::Skeletons, Overlay::Effects, Overlay::Icons, Overlay::ViewLines, Overlay::Navigation];
+    pub const ALL: [Overlay; 8] = [
+        Overlay::Grid,
+        Overlay::Colliders,
+        Overlay::Skeletons,
+        Overlay::Effects,
+        Overlay::Icons,
+        Overlay::ViewLines,
+        Overlay::Scripts,
+        Overlay::Navigation,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -66,6 +77,7 @@ impl Overlay {
             Overlay::Effects => "Effects",
             Overlay::Icons => "Icons",
             Overlay::ViewLines => "Camera Lines",
+            Overlay::Scripts => "Script Drawings",
             Overlay::Navigation => "Navigation",
         }
     }
@@ -78,6 +90,7 @@ impl Overlay {
             Overlay::Effects => "Show the scene's post-processing (its settings name the asset); off, the plain picture",
             Overlay::Icons => "Draw the light and camera icons",
             Overlay::ViewLines => "Draw the lines that show what each camera sees",
+            Overlay::Scripts => "Draw the lines, shapes and labels scripts draw, also outside play",
             Overlay::Navigation => "Draw the ground the Navigation Areas baked, and the way each agent is going while the game plays",
         }
     }
@@ -91,6 +104,7 @@ impl Overlay {
             Overlay::Effects => egui::Key::E,
             Overlay::Icons => egui::Key::I,
             Overlay::ViewLines => egui::Key::L,
+            Overlay::Scripts => egui::Key::D,
             Overlay::Navigation => egui::Key::N,
         }
     }
@@ -103,6 +117,7 @@ impl Overlay {
             Overlay::Effects => overlays.effects,
             Overlay::Icons => overlays.icons,
             Overlay::ViewLines => overlays.view_lines,
+            Overlay::Scripts => overlays.scripts,
             Overlay::Navigation => overlays.navigation,
         }
     }
@@ -115,6 +130,7 @@ impl Overlay {
             Overlay::Effects => &mut overlays.effects,
             Overlay::Icons => &mut overlays.icons,
             Overlay::ViewLines => &mut overlays.view_lines,
+            Overlay::Scripts => &mut overlays.scripts,
             Overlay::Navigation => &mut overlays.navigation,
         };
         *field = !*field;
@@ -443,6 +459,13 @@ fn draw_overlay_icon(painter: &egui::Painter, overlay: Overlay, r: Rect, stroke:
             painter.line_segment([eye, bottom], stroke);
             painter.line_segment([top, bottom], stroke);
             painter.line_segment([pos2(c.x, c.y - h * 0.5), pos2(c.x, c.y + h * 0.5)], Stroke::new(1.0, stroke.color));
+        }
+        Overlay::Scripts => {
+            // A pencil drawing a line.
+            painter.line_segment([r.left_bottom(), pos2(c.x, r.bottom())], stroke);
+            let (tip, end) = (pos2(c.x - w * 0.2, c.y + h * 0.6), r.right_top());
+            painter.line_segment([tip, end], Stroke::new(stroke.width * 2.0, stroke.color));
+            painter.circle_filled(tip, 1.5, stroke.color);
         }
         Overlay::Navigation => {
             let path = vec![r.left_bottom(), pos2(c.x - w * 0.3, c.y), pos2(c.x + w * 0.3, c.y + h * 0.4), r.right_top()];

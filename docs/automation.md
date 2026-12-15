@@ -93,6 +93,20 @@ screen lay out at that size (an interface point a pixel), so a picture at `{"wid
 844}` shows what the menu's upright phone shows. The menu itself has no command; it is how the
 editor shows the game, kept with its layout.
 
+What scripts draw (`docs/script-abi.md`, Drawing) is not in `scene.render`'s picture, as it is not
+in the game's; `scene.drawings` (`{id?, selected?}`) gives it as numbers, as the Scene view draws it
+now: `{drawings: [{object, name, script, kind, ..., color}]}`, each shape with its object's id and
+name, the script's name, its `kind` and that kind's points and sizes in world space (`line` {from,
+to}, `ray` {from, direction}, `arrow` {from, to}, `wireBox` {center, size}, `wireSphere` {center,
+radius}, `wireCircle` {center, normal, radius}, `point` {at, size}, `text` {at, text}) and its colour
+(red, green, blue, opacity, 0 to 1). It runs the drawing events, as the Scene view does each frame:
+outside play the scripts with drawing events run them without starting (the headless server too,
+so an agent sees them without the editor), and while playing it gives what the last step drew as
+well. `id` keeps one object's shapes; `selected` lists the objects that count as selected, whose
+On Draw Selected events run too. Scripts whose modules are outside the read roots are left out. It
+changes nothing, records no undo step and is refused, with a reason, where drawings are off (a
+game). A script past the limit, and a script that stops, are said in `engine.console` once.
+
 Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
 so the boxes around their shapes (children included) share the lowest side (`min`), middle
 (`center`) or highest side (`max`) of the box around them all, and `scene.object.spread {ids,
