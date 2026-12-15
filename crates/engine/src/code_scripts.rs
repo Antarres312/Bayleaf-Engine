@@ -143,7 +143,8 @@ pub fn leave_workspace(manifest: &Path, removed: &Path) -> Result<(), String> {
     std::fs::write(manifest, doc.to_string()).map_err(|e| format!("cannot write {}: {e}", manifest.display()))
 }
 
-/// Moves the workspace member at `old` to `new` in `manifest`, keeping the rest of the file.
+/// Moves the workspace member at `old` to `new` in `manifest`, and the members inside `old` when it
+/// is a folder holding scripts, keeping the rest of the file.
 pub fn move_workspace_member(manifest: &Path, old: &Path, new: &Path) -> Result<(), String> {
     let root = manifest.parent().ok_or("the workspace manifest has no folder")?;
     let relative = |path: &Path| path.strip_prefix(root).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
@@ -151,8 +152,22 @@ pub fn move_workspace_member(manifest: &Path, old: &Path, new: &Path) -> Result<
     let text = std::fs::read_to_string(manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
     let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else { return Ok(()) };
     let Some(members) = doc.get_mut("workspace").and_then(|w| w.get_mut("members")).and_then(toml_edit::Item::as_array_mut) else { return Ok(()) };
-    let Some(index) = members.iter().position(|m| m.as_str() == Some(old.as_str())) else { return Ok(()) };
-    members.replace(index, new.as_str());
+    // The member itself, or members inside a folder that moved.
+    let moved: Vec<(usize, String)> = members
+        .iter()
+        .enumerate()
+        .filter_map(|(index, m)| {
+            let member = m.as_str()?;
+            let rest = member.strip_prefix(old.as_str()).filter(|rest| rest.is_empty() || rest.starts_with('/'))?;
+            Some((index, format!("{new}{rest}")))
+        })
+        .collect();
+    if moved.is_empty() {
+        return Ok(());
+    }
+    for (index, member) in moved {
+        members.replace(index, member.as_str());
+    }
     std::fs::write(manifest, doc.to_string()).map_err(|e| format!("cannot write {}: {e}", manifest.display()))
 }
 

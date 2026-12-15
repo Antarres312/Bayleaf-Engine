@@ -549,7 +549,7 @@ fn element_fields(
             }
         }
         if !draft.kind.holds_children() {
-            done |= text_row(ui, t, "Bind", &mut draft.bind, "game:score, player:health or text:menu.start");
+            done |= text_row(ui, t, "Bind", &mut draft.bind, "game:score, player:health, text:menu.start or text:coins#coins");
         }
         if draft.kind != Kind::TextField {
             // Typed, or one of the events the project's scripts declare.

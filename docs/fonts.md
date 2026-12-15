@@ -37,7 +37,7 @@ Fonts are read with `skrifa`, which egui's text already brings into the build (M
 
 Project Settings' game text holds the fonts (the Game Text panel's Fonts section, or
 `text.font.set`): the **Game Font**, which the game's text draws in, and a font for each language
-that needs its own (`settings.text.font` and `settings.text.fonts`, project format 23). While the
+that needs its own (`settings.text.font` and `settings.text.fonts`, project format 24). While the
 game plays in a language, a language's own font takes the game font's place; with neither, text
 draws in the built-in face.
 

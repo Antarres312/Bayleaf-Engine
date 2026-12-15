@@ -180,7 +180,8 @@ pub struct Element {
     pub max: f64,
     /// Shows a game state value instead of `value` or `text`, with no script: `game:score`, or
     /// `player:health` for the first player; or `text:<key>`, a game text in the player's language
-    /// instead of `text`.
+    /// instead of `text`, and `text:<key>#<value name>` a counted text whose form the game value's
+    /// number picks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bind: String,
     /// Its own style, applied last: property name to value.
@@ -405,7 +406,7 @@ fn check_element(element: &Element) -> Result<(), String> {
         return Err(format!("{what}: value, min and max are finite numbers, min at most max"));
     }
     if !element.bind.is_empty() && bind_target(&element.bind).is_none() {
-        return Err(format!("{what}: bind is game:<name>, player:<name>, text:<key> or {LANGUAGE_MENU}, not {:?}", element.bind));
+        return Err(format!("{what}: bind is game:<name>, player:<name>, text:<key>, text:<key>#<value name> or {LANGUAGE_MENU}, not {:?}", element.bind));
     }
     if element.bind == LANGUAGE_MENU && !element.kind.holds_children() {
         return Err(format!("{what}: the language menu ({LANGUAGE_MENU}) is a panel, row, column or list, which holds its buttons"));
@@ -521,7 +522,8 @@ pub enum BindScope {
     Game,
     Player,
     /// A key of the game's text tables (`text:menu.start`): the element shows that text in the
-    /// player's language.
+    /// player's language; a counted text with the game value that counts it
+    /// (`text:apples#apples`) shows the form the language uses for that many.
     Text,
     /// The game's language menu (`language:menu`), on an element that holds others: while the game
     /// plays it holds a button for each of the project's languages, named in that language, and
@@ -538,20 +540,41 @@ pub const LANGUAGE_MESSAGE: &str = "language:";
 
 /// Longest game text key, in bytes, as text tables allow.
 const MAX_TEXT_KEY: usize = 128;
+/// Longest game value name, in bytes.
+const MAX_VALUE_NAME: usize = 64;
+/// What parts a counted text's key from the game value that counts it: `text:apples#apples`.
+pub const COUNT_MARK: char = '#';
 
-/// A `bind` text read: its scope and the value's name (or the text's key).
+/// A `bind` text read: its scope and the value's name (or the text's key, with the value that
+/// counts it for a counted text: see [`text_bind`]).
 pub fn bind_target(bind: &str) -> Option<(BindScope, &str)> {
     if bind == LANGUAGE_MENU {
         return Some((BindScope::LanguageMenu, "menu"));
     }
     let (scope, name) = bind.split_once(':')?;
-    let (scope, longest) = match scope {
-        "game" => (BindScope::Game, 64),
-        "player" => (BindScope::Player, 64),
-        "text" => (BindScope::Text, MAX_TEXT_KEY),
+    let fits = |name: &str, longest: usize| !name.is_empty() && name.len() <= longest && !name.chars().any(char::is_control);
+    let scope = match scope {
+        "game" => BindScope::Game,
+        "player" => BindScope::Player,
+        "text" => BindScope::Text,
         _ => return None,
     };
-    (!name.is_empty() && name.len() <= longest && !name.chars().any(char::is_control)).then_some((scope, name))
+    let fine = if scope == BindScope::Text {
+        let (key, count) = text_bind(name);
+        fits(key, MAX_TEXT_KEY) && count.is_none_or(|value| fits(value, MAX_VALUE_NAME) && !value.contains(COUNT_MARK))
+    } else {
+        fits(name, MAX_VALUE_NAME)
+    };
+    fine.then_some((scope, name))
+}
+
+/// What a `text:` bind names after its colon: the game text's key, and for a counted text
+/// (`apples#apples`) the game value whose number picks the text's form and fills its `{count}`.
+pub fn text_bind(name: &str) -> (&str, Option<&str>) {
+    match name.split_once(COUNT_MARK) {
+        Some((key, value)) => (key, Some(value)),
+        None => (name, None),
+    }
 }
 
 #[cfg(test)]

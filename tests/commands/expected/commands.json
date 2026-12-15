@@ -969,6 +969,46 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "text.file.list",
+    "label": "List Files per Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the project's pictures and sounds with stand-ins per language: {files: [{file, standIns: {language: path}, notThere: [language] (stand-ins whose file is not there), reads? (while playing: the file read now, in the language the game plays in)}], languages, defaultLanguage}. A language without a stand-in reads the default language's, else the file itself",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; files per language are its settings"
+  },
+  {
+    "id": "text.file.add",
+    "label": "Add File per Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{file}: lists a picture or sound of the project (relative to the project folder) to give stand-ins per language; refuses one listed",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; files per language are its settings"
+  },
+  {
+    "id": "text.file.set",
+    "label": "Set File per Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{file, language, standIn}: while the game plays in language (one of the project's), file is read as standIn, a picture for a picture and a sound for a sound, both inside the project; an empty standIn takes that language's away. Lists file when it is new. Returns {there} (whether standIn is there)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; files per language are its settings"
+  },
+  {
+    "id": "text.file.remove",
+    "label": "Remove File per Language",
+    "menu": "",
+    "shortcut": "",
+    "params": "{file}: takes every stand-in of file away",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; files per language are its settings"
+  },
+  {
     "id": "enum.get",
     "label": "Read Enum",
     "menu": "",
@@ -1373,7 +1413,7 @@
     "label": "Project Settings",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, font?: the font file game text draws in, fonts?: {code: font file}: a font for each language that needs its own}: the languages of the game's text tables and its fonts), or the defaults and project: false outside a project",
+    "params": "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, files?: {file: {language: stand-in}}, font?: the font file game text draws in, fonts?: {code: font file}}: the languages of the game's text tables, the pictures and sounds read in place of others per language (see text.file.list), and the game's font and each language's own (see text.font.set)), or the defaults and project: false outside a project",
     "prompt": "none",
     "enabled": true
   },
@@ -1658,7 +1698,7 @@
     "label": "Delete Asset",
     "menu": "",
     "shortcut": "",
-    "params": "{path, permanent?}: moves a file or folder of the project (relative to the project folder or absolute) to the Recycle Bin; permanent: true deletes it for good, for where there is no Recycle Bin. Never the project folder itself. A Rust script leaves the project's workspace with it",
+    "params": "{path | paths, permanent?}: moves a file or folder of the project (relative to the project folder or absolute) to the Recycle Bin, or with paths several at once (checked first: when one cannot go, none goes; one inside another listed goes with it); permanent: true deletes for good, for where there is no Recycle Bin. Never the project folder itself. A Rust script leaves the project's workspace with it. Returns {path, recycled}, or with paths {paths, recycled}",
     "prompt": "none",
     "enabled": true
   },
@@ -1668,6 +1708,24 @@
     "menu": "",
     "shortcut": "",
     "params": "{path, name}: renames a file or folder of the project (relative to the project folder or absolute); a file keeps its extension when the name leaves it out; a Rust script's folder renames its crate, its built module and its workspace entry too. Never over another file. Returns {path}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.move",
+    "label": "Move Assets",
+    "menu": "",
+    "shortcut": "",
+    "params": "{paths, folder}: moves files and folders of the project (each relative to the project folder or absolute) into the folder, keeping their names, in one call. All are checked first: when one cannot move (it is the project folder or the project file, holds the folder, is already in it, or a file of its name is there) none moves. A Rust script's folder takes its built module and its workspace entry along; a folder's colour and badge, a file's import settings, and the open scene and graph follow. Files that name a moved file are not changed. Records no undo step, as asset.rename does not. Returns {paths}: where each went, in order",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "asset.duplicate",
+    "label": "Duplicate Assets",
+    "menu": "",
+    "shortcut": "",
+    "params": "{paths}: copies files and folders of the project (each relative to the project folder or absolute) beside themselves, a folder with everything in it, under the first free name of `name 2`, `name 3`, … (a file keeps its extension; its import settings are copied too). Never the project folder, the project file or a Rust script's folder. All are checked first: when one cannot be copied none is. Returns {paths}: the copies, in order",
     "prompt": "none",
     "enabled": true
   },
@@ -2537,7 +2595,7 @@
     "label": "Read Behaviour Tree",
     "menu": "",
     "shortcut": "",
-    "params": "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}} (an object value is its id, or null), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+    "params": "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}, types: {name: type}} (an object value is its id, or null; a text or file value is text, a file by its path, empty for none; a list is an array of its items; a type is as graph variables name theirs, a list's \"list:<type>\"), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "behaviour trees run in play mode"
@@ -2547,7 +2605,7 @@
     "label": "Set Tree Value",
     "menu": "",
     "shortcut": "",
-    "params": "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, or an object's id or null), as its type holds it",
+    "params": "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, text, a file's path (empty or null for none), or an object's id or null; for a list, an array of its items), as its type holds it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "behaviour trees run in play mode"

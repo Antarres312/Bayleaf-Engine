@@ -669,6 +669,63 @@ impl Object {
         abi::tree_set_object(self.0, name, object.map_or(0, |o| o.0))
     }
 
+    /// The text value `name` of the object's behaviour tree (a file value gives its path, empty
+    /// for none); `None` when it has no such value.
+    pub fn tree_text(self, name: &str) -> Option<String> {
+        abi::tree_text(self.0, name)
+    }
+
+    /// Sets the text (or file) value `name` of the object's behaviour tree, after this step. A file
+    /// value takes only a path of its kind of file, or empty for none.
+    pub fn set_tree_text(self, name: &str, text: &str) -> bool {
+        abi::tree_set_text(self.0, name, text)
+    }
+
+    /// The items of the list value `name` of the object's behaviour tree, as the last step left
+    /// them; `None` when it has no such list.
+    pub fn tree_list(self, name: &str) -> Option<Vec<TreeItem>> {
+        let items = abi::tree_list(self.0, name)?;
+        Some(
+            items
+                .into_iter()
+                .map(|item| match item {
+                    abi::TreeSlot::Number(v) => TreeItem::Number(v),
+                    abi::TreeSlot::Whole(v) => TreeItem::Whole(v),
+                    abi::TreeSlot::Flag(v) => TreeItem::Flag(v),
+                    abi::TreeSlot::Vector(v) => TreeItem::Vector(v),
+                    abi::TreeSlot::Text(t) => TreeItem::Text(t),
+                    abi::TreeSlot::Object(h) => TreeItem::Object(Some(h).filter(|h| *h != 0).map(Object)),
+                })
+                .collect(),
+        )
+    }
+
+    /// Adds `value` at the end of the list value `name` of the object's behaviour tree, after this
+    /// step (as the list's type holds it; a value of another kind is an error in the console).
+    pub fn tree_list_add(self, name: &str, value: EventValue<'_>) -> bool {
+        tree_list_put(self, name, 0, 0, value)
+    }
+
+    /// Inserts `value` at `index` (from 0) of the list value `name`, after this step.
+    pub fn tree_list_insert(self, name: &str, index: usize, value: EventValue<'_>) -> bool {
+        tree_list_put(self, name, 1, index, value)
+    }
+
+    /// Puts `value` in place of the item at `index` of the list value `name`, after this step.
+    pub fn tree_list_set(self, name: &str, index: usize, value: EventValue<'_>) -> bool {
+        tree_list_put(self, name, 2, index, value)
+    }
+
+    /// Takes the item at `index` out of the list value `name`, after this step.
+    pub fn tree_list_remove(self, name: &str, index: usize) -> bool {
+        abi::tree_list_remove(self.0, name, i32::try_from(index).unwrap_or(i32::MAX))
+    }
+
+    /// Takes every item out of the list value `name`, after this step.
+    pub fn tree_list_clear(self, name: &str) -> bool {
+        abi::tree_list_clear(self.0, name)
+    }
+
     /// Finishes the Run Function task the object's behaviour tree waits on (one whose Finishes is
     /// When the Script Says), as succeeded or failed, after this step.
     pub fn finish_tree_task(self, succeeded: bool) -> bool {
@@ -1027,6 +1084,24 @@ fn event_slots<'a>(values: &[EventValue<'a>]) -> Vec<abi::EventSlot<'a>> {
             EventValue::Object(o) => abi::EventSlot::Object(o.map_or(0, |o| o.0)),
         })
         .collect()
+}
+
+/// Asks to change a tree's list value with `tree_list_put`.
+fn tree_list_put(object: Object, name: &str, op: i32, index: usize, value: EventValue<'_>) -> bool {
+    let slot = event_slots(&[value]).pop();
+    slot.is_some_and(|slot| abi::tree_list_put(object.0, name, op, i32::try_from(index).unwrap_or(i32::MAX), &slot))
+}
+
+/// An item of a behaviour tree's list value, as [`Object::tree_list`] reads it: a number list's
+/// items are numbers, a text or file list's text, and so on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeItem {
+    Number(f32),
+    Whole(i32),
+    Flag(bool),
+    Vector([f32; 3]),
+    Text(String),
+    Object(Option<Object>),
 }
 
 /// A value an event brings: what a visual script's Trigger Event sends and On Event gives.

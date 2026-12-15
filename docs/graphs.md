@@ -193,9 +193,9 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   scripts to run a function: a visual script's function of that name, or a Rust script's answer to the
   message `call:` and the name. A visual script's function takes its inputs from the tree values of
   the same names (as the tree holds them when it calls; one the tree lacks is zero or none) and keeps
-  what it gives back in the tree values named as its outputs; a function with an input or output of a
-  kind a tree cannot hold (text, files, lists, maps) does not answer. A Rust script reads and sets the
-  tree's values itself. What a script sets or finishes while the tree calls it counts at once, so the
+  what it gives back in the tree values named as its outputs (text and files too); a function with a
+  list or map input or output does not answer. A Rust script reads and sets the tree's values itself,
+  lists included. What a script sets or finishes while the tree calls it counts at once, so the
   nodes after Run Function see it in the same tick. With Finishes At Once it succeeds then; with When
   the Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
   agent `behaviour.finish`.
@@ -210,20 +210,36 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   sound from an object as far as its Audio Source's range, else 20). Both give Found, the object and
   where; Keep Seen In (Keep Heard In) and Keep Place In keep them in tree values.
 - *Values*: **Tree Value**, **This Object**, **Find Object** (the nearest by tag, name or component),
-  **Position Of**, **Distance**, **Compare**, **And**, **Or**, **Not** feed the inputs above.
+  **Position Of**, **Distance**, **Compare**, **Compare Text** (Same, Not Same, Contains, Starts With,
+  Ends With; Case: Matters or Ignored), **And**, **Or**, **Not** feed the inputs above.
+- *Lists* work on a list tree value they name, their Value and items of the list's type: **Add to
+  List** adds Value at the end; **Remove from List** takes out the item at Index; **Remove Value from
+  List** takes out the first item equal to Value; **Clear List** takes out every item. These are
+  tasks: the two Removes fail when there is nothing to take out, and Add to List when the list is
+  full (1,024 items). **List Item** gives the item at Index and Found; **List Length** its number of
+  items; **List Contains** whether Value is in it and at which Index (-1: not). Numbers and vectors
+  count as equal when they differ by less than a millionth of their size.
 
 **Tree values** are the graph's variables, kept per object: a number, whole number, true/false,
-vector or object each (no text, files, lists or maps). The tree's panel (left of the canvas) adds,
-renames and removes them and places their nodes; renaming one renames it on its nodes and in the
-Keep settings. Scripts read them (`tree_number`, `tree_vector`, `tree_object`; Rust: `Object::tree_number`…)
-and set them (`tree_set_*`; Rust: `Object::set_tree_number`…) as of the last step (`docs/script-abi.md`).
+vector, object, text (up to 1024 bytes) or file (a prefab, sound, material or data file of the
+project by its path, or none) each, or a list of one of those (no maps). The tree's panel (left of
+the canvas) adds, renames and removes them, changes their type and kind (one value or a list) with
+the button by the name, edits where they start (a list's items, a file chosen from the project's
+files of its kind) and places their nodes (a list's from Place Node); renaming one renames it on its
+nodes and in the Keep settings. A value's nodes follow its type. Scripts read them (`tree_number`,
+`tree_vector`, `tree_object`, `tree_text`, `tree_list_len`, `tree_list_get`; Rust:
+`Object::tree_number`, `Object::tree_text`, `Object::tree_list`…) and set them (`tree_set_*`,
+`tree_list_put`, `tree_list_remove`, `tree_list_clear`; Rust: `Object::set_tree_number`,
+`Object::tree_list_add`…) as of the last step (`docs/script-abi.md`). A list changes in place: the
+tree copies it only when another value shares it, and scripts get a new copy only after it changed.
 
 **Watching it run.** While playing, the tree's panel shows the objects running the open file, the
 chosen one's values now, and the canvas marks each node it reached: Running (a thick outline), or
 what it gave the last time it ran (Succeeded, Failed), in words under the node and in its name for
 screen readers. The Inspector's Behaviour Tree card shows the selected object's own values while it
-plays. Agents read the same with `behaviour.get {id?}` and change it with
-`behaviour.value.set {id, name, value}` and `behaviour.finish {id, succeeded}` (play mode only).
+plays. Agents read the same with `behaviour.get {id?}` (with each value's type) and change it with
+`behaviour.value.set {id, name, value}` (text or a file's path as a string, a list as an array of
+its items) and `behaviour.finish {id, succeeded}` (play mode only).
 A tree that does not compile says why in the console when play starts, and its problems show on its
 nodes in the Graph panel. `cargo test -p bayleaf-behaviour` builds a tree with every node kind and
 runs it.

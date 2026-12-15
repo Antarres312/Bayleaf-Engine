@@ -482,6 +482,65 @@ mod natives {
     pub mod panicky {
         bayleaf_script_sdk::script!(super::Panicky);
     }
+
+    /// Reads its object's tree: the text `label` and the list `stops`, and asks to change them.
+    #[derive(Default)]
+    pub struct TreeLists;
+
+    impl Script for TreeLists {
+        fn update(&mut self, _dt: f32) {
+            let Some(me) = bayleaf_script_sdk::Object::this() else { return };
+            let label = me.tree_text("label").unwrap_or_else(|| "none".to_owned());
+            let stops = me.tree_list("stops").map(|items| format!("{items:?}")).unwrap_or_else(|| "none".to_owned());
+            log(&format!("{label} {stops} {}", me.tree_text("missing").is_none()));
+            me.set_tree_text("label", "Night Guard");
+            me.tree_list_add("stops", bayleaf_script_sdk::EventValue::Text("gate"));
+            me.tree_list_insert("stops", 0, bayleaf_script_sdk::EventValue::Whole(3));
+            me.tree_list_set("stops", 1, bayleaf_script_sdk::EventValue::Flag(true));
+            me.tree_list_remove("stops", 2);
+            me.tree_list_clear("stops");
+        }
+    }
+
+    pub mod tree_lists {
+        bayleaf_script_sdk::script!(super::TreeLists);
+    }
+}
+
+/// A native script reads a tree's text and list values through the SDK, and its changes reach the
+/// tree as requests, each with what it asked.
+#[test]
+fn a_native_script_reads_and_changes_a_trees_text_and_lists() {
+    use crate::{BehaviourRequest, EventArg, TreeListChange, TreeValue};
+    let mut host = super::test_host();
+    host.set_natives(vec![(std::path::PathBuf::from("scripts/tree_lists.wasm"), natives::tree_lists::bayleaf_native())]);
+    let mut scene = Scene::new();
+    let guard = scene.create_object(None, "Guard").unwrap();
+    scene.set(guard, Scripts(vec![ScriptRef { module: "game/scripts/tree_lists.wasm".into(), properties: Default::default() }])).unwrap();
+    load_native(&mut host, &mut scene, guard, "game/scripts/tree_lists.wasm").unwrap();
+    let stops: Arc<[EventArg]> = Arc::from([EventArg::Text("door".to_owned()), EventArg::Object(Some(guard)), EventArg::Vector([1.0, 2.0, 3.0])]);
+    let values = vec![("label".to_owned(), TreeValue::Text("Guard".into())), ("stops".to_owned(), TreeValue::List(stops))];
+    host.set_behaviour(crate::BehaviourView { objects: [(guard, values)].into_iter().collect() });
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].starts_with("Guard [Text(\"door\"), Object(Some("), "the text and the list's items: {}", logs[0]);
+    assert!(logs[0].ends_with("Vector([1.0, 2.0, 3.0])] true"), "an object item reads as its handle; a value it lacks is none: {}", logs[0]);
+    let asked: Vec<BehaviourRequest> =
+        host.take_requests().into_iter().filter_map(|r| if let crate::Request::Behaviour { request, .. } = r { Some(request) } else { None }).collect();
+    let list = |change| BehaviourRequest::List { name: "stops".to_owned(), change };
+    assert_eq!(
+        asked,
+        [
+            BehaviourRequest::Set { name: "label".to_owned(), value: TreeValue::Text("Night Guard".into()) },
+            list(TreeListChange::Add(EventArg::Text("gate".to_owned()))),
+            list(TreeListChange::Insert(0, EventArg::Whole(3))),
+            list(TreeListChange::Replace(1, EventArg::Flag(true))),
+            list(TreeListChange::Remove(2)),
+            list(TreeListChange::Clear),
+        ]
+    );
 }
 
 /// Loads the module at `path` (bytes unused when a native script stands for it) on `object`.

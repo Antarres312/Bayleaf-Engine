@@ -520,3 +520,21 @@ fn choosing_a_font_writes_version_5_and_older_files_still_read() {
     layout.root.children.push(text);
     assert_eq!(Layout::from_text(&layout.to_text()).unwrap().version, 5);
 }
+
+/// A counted text's bind names its key and the game value that counts it; a bind with either part
+/// empty, too long or with a second mark is refused when the layout is checked.
+#[test]
+fn a_counted_text_bind_names_its_key_and_the_value_that_counts_it() {
+    assert_eq!(bind_target("text:apples#apples"), Some((BindScope::Text, "apples#apples")));
+    assert_eq!(text_bind("apples#picked"), ("apples", Some("picked")));
+    assert_eq!(text_bind("menu.start"), ("menu.start", None), "a text without a count");
+    let long = "v".repeat(65);
+    for bad in ["text:apples#", "text:#apples", "text:apples#a#b", "text:apples#\u{7}", &format!("text:apples#{long}")] {
+        let mut layout = Layout::starter();
+        layout.root.children[0].bind = bad.to_owned();
+        assert!(layout.validate().unwrap_err().contains("bind"), "{bad:?} is refused");
+    }
+    let mut layout = Layout::starter();
+    layout.root.children[0].bind = "text:apples#apples".to_owned();
+    assert!(layout.validate().is_ok());
+}

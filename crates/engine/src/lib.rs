@@ -26,6 +26,7 @@ mod graph_cmds;
 pub mod import;
 pub mod input_cmds;
 pub mod interface;
+pub mod language_files;
 pub mod layers;
 mod lighting_cmds;
 mod limbs;
@@ -955,6 +956,7 @@ impl CommandRegistry {
         commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
         commands.extend(game_text::commands());
+        commands.extend(language_files::commands());
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());
         commands.extend(graph_cmds::commands());

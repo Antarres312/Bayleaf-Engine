@@ -6562,10 +6562,8 @@ fn files_picked_together_that_are_then_deleted_are_left_out_when_the_rest_are_ta
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
         harness.run();
     }
-    // c has the keyboard: Delete asks, and Enter confirms.
-    harness.key_press(egui::Key::Delete);
-    harness.run_steps(2);
-    harness.key_press(egui::Key::Enter);
+    // c is deleted on its own (Delete in the panel now takes every file selected), as by an agent.
+    harness.state_mut().dispatch("asset.delete", &json!({ "path": "art/c.png", "permanent": true }), None);
     harness.run_steps(3);
     assert!(!dir.join("art/c.png").exists(), "c is deleted");
 
@@ -8266,6 +8264,165 @@ fn the_game_text_panel_picks_the_games_font_and_a_languages_own_through_the_comm
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The Game Text panel's pictures and sounds per language: a picture is added and given a Polish
+/// stand-in by choosing among the project's pictures, a stand-in that is not there says so in
+/// words, and Remove takes the stand-ins away.
+#[test]
+fn the_game_text_panel_gives_a_picture_a_stand_in_per_language() {
+    let mut harness = harness();
+    let (dir, _) = game_text(&mut harness, "game-text-files", &["pl"], &[("menu.start", "en", "Start")]);
+    let png = |width| bayleaf_render::assets::encode_png(width, 1, &vec![90; width as usize * 4]).unwrap();
+    std::fs::write(dir.join("sign.png"), png(2)).unwrap();
+    std::fs::write(dir.join("sign-pl.png"), png(1)).unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    let files = |harness: &Harness<'static, Editor>| bayleaf_engine::project_cmds::settings_of(&harness.state().session).text.files;
+
+    harness.get_by_label("Add File: a picture or sound of the project").click();
+    harness.run_steps(2);
+    harness.get_by_label("Search the project").type_text("sign.png");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(files(&harness).contains_key("sign.png"), "{}", harness.state().status);
+
+    harness.get_by_label("sign.png in pl").click();
+    harness.run_steps(2);
+    harness.get_by_label("Search the project").type_text("sign-pl");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(files(&harness)["sign.png"].get("pl").map(String::as_str), Some("sign-pl.png"), "{}", harness.state().status);
+
+    harness.state_mut().dispatch("text.file.set", &json!({ "file": "sign.png", "language": "en", "standIn": "gone.png" }), None);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("sign.png in en, not there").is_some(), "a stand-in that is not there says so");
+    harness.check_accessibility();
+
+    harness.get_by_label("Remove the stand-ins of sign.png").click();
+    harness.run_steps(3);
+    assert!(files(&harness).is_empty(), "{}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A tree value turns into a list from its type button; its start gets items, Place Node puts a
+/// list node naming it, and while playing the panel and the Inspector show its items.
+#[test]
+fn a_tree_value_becomes_a_list_with_its_own_nodes_and_shows_its_items_while_playing() {
+    let base = std::env::temp_dir().join(format!("bayleaf-ui-tree-lists-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    let mut harness = graph_harness("behaviour");
+    harness.get_by_label("Add Value").click();
+    harness.run();
+    harness.get_by_label("Text").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables.first().map(|v| (v.name.as_str(), v.ty)), Some(("text", bayleaf_engine::graph::VariableType::Text)));
+    harness.get_by_label("Type of text: Text").click();
+    harness.run();
+    // The type menu's List (the graph's palette names a node List too), drawn last as a popup.
+    harness.query_all_by_label("List").last().unwrap().click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(graph(&harness).variables[0].shape, bayleaf_engine::graph::Shape::List, "the type button makes it a list");
+    harness.get_by_label("Add an item to text").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables[0].start, json!([""]), "the start takes an item");
+    harness.get_by_label("Place a node for text").click();
+    harness.run();
+    harness.get_by_label("Add to List").click();
+    harness.run();
+    let add = graph(&harness).nodes.iter().find(|n| n.kind == "listAdd").cloned();
+    assert_eq!(
+        add.map(|n| (n.values["name"].clone(), n.values["item"].clone())),
+        Some((json!("text"), json!(["list:text"]))),
+        "Place Node puts a list node of it"
+    );
+    harness.check_accessibility();
+
+    // Under the Root, the starting Selector and a long Wait, so the tree runs and keeps its values.
+    let find = |kind: &str| graph(&harness).nodes.iter().find(|n| n.kind == kind).map(|n| n.id).unwrap();
+    let (root, selector) = (find("root"), find("selector"));
+    let editor = harness.state_mut();
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": root, "pin": "child" }, "to": { "node": selector, "pin": "parent" } }), None);
+    let wait = editor.dispatch("graph.node.add", &json!({ "kind": "wait", "position": [260, 200] }), None).unwrap()["node"].clone();
+    editor.dispatch("graph.node.set", &json!({ "node": wait, "name": "seconds", "value": 100.0 }), None);
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": selector, "pin": "children" }, "to": { "node": wait, "pin": "parent" } }), None);
+    editor.dispatch("graph.variable.set", &json!({ "name": "text", "start": ["door", "gate"] }), None);
+    editor.dispatch("graph.save", &json!({ "path": base.join("guard.bbehaviour") }), None);
+    editor.dispatch("scene.object.create", &json!({ "name": "Guard", "components": { "behaviourTree": { "tree": "guard.bbehaviour", "rate": 10 } } }), None);
+    editor.dispatch("scene.saveAs", &json!({ "path": base.join("guard.bscene") }), None);
+    harness.state_mut().dispatch("play.start", &serde_json::Value::Null, None);
+    harness.state_mut().dispatch("play.step", &serde_json::Value::Null, None);
+    harness.run_steps(1);
+    let open = harness.state().session.graph().map_or(0, |g| g.id);
+    harness.state_mut().show_panel(crate::Panel::Graph(open));
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("door; gate").next().is_some(), "the panel shows the list's items as text, not as numbers");
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("door; gate").next().is_some(), "and so does the Inspector");
+    harness.check_accessibility();
+    harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
+    harness.run();
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A project whose folder `art` holds the folder `dest` and the images a to d, shown in the
+/// Project panel in that order.
+fn multi_select_project(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-multi-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art/dest")).unwrap();
+    for file in ["a", "b", "c", "d"] {
+        std::fs::write(dir.join(format!("art/{file}.png")), b"").unwrap();
+    }
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().project.rescan_soon();
+    harness.state_mut().show_panel(crate::Panel::Project);
+    harness.run_steps(2);
+    (harness, dir)
+}
+
+/// Which of the images a to d are selected, as the accessibility tree says.
+fn selected_images(harness: &Harness<'static, Editor>) -> Vec<&'static str> {
+    use egui_kittest::kittest::NodeT;
+    ["a", "b", "c", "d"].into_iter().filter(|f| harness.get_by_label(&format!("{f}, Image")).accesskit_node().is_selected() == Some(true)).collect()
+}
+
+#[test]
+fn shift_click_selects_a_range_as_shown_and_ctrl_click_adds_or_takes_out_in_both_views() {
+    let (mut harness, dir) = multi_select_project("clicks");
+    for list in [false, true] {
+        if list {
+            harness.get_by_label("List").click();
+            harness.run();
+        }
+        harness.get_by_label("a, Image").click();
+        harness.run();
+        assert_eq!(selected_images(&harness), ["a"]);
+        harness.get_by_label("c, Image").click_modifiers(egui::Modifiers::SHIFT);
+        harness.run();
+        assert_eq!(selected_images(&harness), ["a", "b", "c"], "Shift selects from the anchor to it, in the order shown");
+        assert!(harness.query_all_by_label("3 items selected").next().is_some(), "the panel says how many");
+        assert!(harness.query_by_label_contains("Image: 3").is_some(), "the Inspector sums them up instead of one file's card");
+        harness.get_by_label("b, Image").click_modifiers(egui::Modifiers::COMMAND);
+        harness.run();
+        assert_eq!(selected_images(&harness), ["a", "c"], "Ctrl takes a selected one out");
+        harness.get_by_label("d, Image").click_modifiers(egui::Modifiers::COMMAND);
+        harness.run();
+        assert_eq!(selected_images(&harness), ["a", "c", "d"], "and adds one that is not");
+        harness.get_by_label("b, Image").click();
+        harness.run();
+        assert_eq!(selected_images(&harness), ["b"], "a plain click selects only it");
+    }
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_font_file_is_a_font_in_the_project_panel_and_its_import_settings_change_by_keyboard() {
     let (mut harness, dir) = project_harness("font-file");
@@ -8285,5 +8442,162 @@ fn a_font_file_is_a_font_in_the_project_panel_and_its_import_settings_change_by_
     assert!(settings.ranges.contains(&bayleaf_render::assets::font::CharRange::Cyrillic), "{}", harness.state().status);
     assert!(settings.ranges.contains(&bayleaf_render::assets::font::CharRange::Latin), "the others stay");
     harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_drag_on_the_space_between_the_files_draws_a_rectangle_that_selects_what_it_touches() {
+    let (mut harness, dir) = multi_select_project("band");
+    let space = harness.get_by_label("Folder contents").rect();
+    let from = space.max - egui::vec2(8.0, 8.0);
+    let to = harness.get_by_label("b, Image").rect().center();
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::Crosshair, "the pointer says a rectangle is drawn");
+    let area = egui::Rect::from_two_pos(from, to);
+    let touched: Vec<&str> = ["a", "b", "c", "d"].into_iter().filter(|f| harness.get_by_label(&format!("{f}, Image")).rect().intersects(area)).collect();
+    assert!(touched.contains(&"b") && !touched.contains(&"a"));
+    assert_eq!(selected_images(&harness), touched, "what the rectangle touches is selected as it grows");
+    harness.drop_at(to);
+    harness.run();
+    assert_eq!(selected_images(&harness), touched, "and stays selected when the button is let go");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn dragging_one_of_several_selected_files_onto_a_folder_moves_them_all_in_one_command() {
+    let (mut harness, dir) = multi_select_project("drag");
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    harness.get_by_label("b, Image").click_modifiers(egui::Modifiers::COMMAND);
+    harness.run();
+    let from = harness.get_by_label("b, Image").rect().center();
+    let empty = harness.get_by_label("Folder contents").rect().max - egui::vec2(8.0, 8.0);
+    let to = harness.get_by_label("dest, Folder").rect().center();
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(from + (empty - from) * (step as f32 / 4.0));
+        harness.run();
+    }
+    assert!(harness.query_by_label("2 items").is_some(), "the badge by the pointer says how many are dragged");
+    assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::Grabbing, "over no target the pointer grabs");
+    for step in 1..=4 {
+        harness.hover_at(empty + (to - empty) * (step as f32 / 4.0));
+        harness.run();
+    }
+    assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::Move, "over a folder that takes them it says Move");
+    harness.check_accessibility();
+    harness.drop_at(to);
+    harness.run_steps(3);
+    for file in ["a", "b"] {
+        assert!(dir.join(format!("art/dest/{file}.png")).is_file() && !dir.join(format!("art/{file}.png")).exists(), "{file} moved");
+    }
+    assert!(dir.join("art/c.png").is_file(), "the one not selected stayed");
+    assert_eq!(harness.state().status, "Moved 2 items to dest", "one move for both");
+    assert!(harness.query_by_label("2 items").is_none(), "the badge is gone after the drop");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn dragging_several_files_onto_a_field_that_takes_one_is_refused_with_a_reason() {
+    let (mut harness, dir) = multi_select_project("refused");
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    harness.get_by_label("b, Image").click_modifiers(egui::Modifiers::COMMAND);
+    harness.run();
+    let from = harness.get_by_label("b, Image").rect().center();
+    let to = harness.get_by_label("a, Image").rect().center();
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(from + (to - from) * (step as f32 / 4.0));
+        harness.run();
+    }
+    // Over the files' own folder in the tree: they are already in it.
+    // The row in the folder tree, below the path at the top that also names it.
+    let art = harness.query_all_by_label("art").map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    for step in 1..=4 {
+        harness.hover_at(to + (art - to) * (step as f32 / 4.0));
+        harness.run();
+    }
+    assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed, "a folder that does not take them says so");
+    assert_eq!(harness.state().status, "Already in this folder", "and the status bar why");
+    harness.drop_at(art);
+    harness.run_steps(2);
+    assert!(dir.join("art/a.png").is_file() && dir.join("art/b.png").is_file(), "nothing moved");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_keyboard_moves_between_files_extends_with_shift_toggles_with_space_and_selects_all() {
+    let (mut harness, dir) = multi_select_project("keys");
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(harness.get_by_label("b, Image").is_focused(), "an arrow moves the keyboard to the next file");
+    assert_eq!(selected_images(&harness), ["a"], "and leaves the selection");
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    harness.run();
+    assert!(harness.get_by_label("c, Image").is_focused());
+    assert_eq!(selected_images(&harness), ["a", "b", "c"], "Shift and an arrow select from the anchor");
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(selected_images(&harness), ["a", "b"], "Space takes the one with the keyboard out");
+    assert!(harness.query_all_by_label("2 items selected").next().is_some(), "the count is read out as it changes");
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    assert!(harness.get_by_label("a, Image").is_focused(), "the arrows go back too");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    assert_eq!(selected_images(&harness), ["a", "b", "c", "d"], "Ctrl+A selects every file shown");
+    assert!(harness.query_all_by_label("5 items selected").next().is_some(), "the folder too");
+    harness.check_accessibility();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(selected_images(&harness).is_empty() && harness.state().project.selected.is_none(), "Escape selects none");
+    assert!(harness.get_by_label("a, Image").is_focused(), "and leaves the keyboard where it was");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn delete_and_duplicate_act_on_every_file_selected_and_say_how_many() {
+    use egui_kittest::kittest::NodeT;
+    let (mut harness, dir) = multi_select_project("menu");
+    harness.state_mut().project.delete_permanently = true;
+    harness.get_by_label("a, Image").click();
+    harness.run();
+    harness.get_by_label("b, Image").click_modifiers(egui::Modifiers::SHIFT);
+    harness.run();
+    harness.get_by_label("b, Image").click_secondary();
+    harness.run();
+    let rename = harness.query_all_by_label_contains("Rename").next().unwrap();
+    assert!(rename.accesskit_node().is_disabled(), "what works on one item is off while two are selected");
+    harness.query_all_by_label_contains("Duplicate 2 Items").next().unwrap().click();
+    harness.run_steps(3);
+    assert!(dir.join("art/a 2.png").is_file() && dir.join("art/b 2.png").is_file(), "both copied in one go");
+    assert_eq!(harness.state().status, "Made 2 copies");
+    assert_eq!(harness.state().project.selection_count(), 2, "the copies are selected");
+
+    harness.get_by_label("a 2, Image").click_secondary();
+    harness.run();
+    harness.get_by_label("Delete 2 Items…").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Move 2 items to the Recycle Bin?").is_some(), "the question says how many");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(!dir.join("art/a 2.png").exists() && !dir.join("art/b 2.png").exists() && dir.join("art/a.png").is_file());
+    assert_eq!(harness.state().status, "Moved 2 items to the Recycle Bin.");
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -96,6 +96,9 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
                 VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
                 VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
                 VariableType::Object => format!(" (call $tree_object {key})"),
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                    format!(" (call $tree_text_of {key})")
+                }
                 VariableType::Vector | VariableType::Color => {
                     let (out, _) = c.reserve(&[], 12);
                     format!(
@@ -130,6 +133,9 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
                 VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
                 VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
                 VariableType::Object => format!("(call $tree_set_object {key} {})", get(0)),
+                VariableType::Text | VariableType::Prefab | VariableType::Sound | VariableType::Material | VariableType::Data => {
+                    format!("(call $tree_set_text {key} (call $tp {0}) (call $tl {0}))", get(0))
+                }
                 VariableType::Vector | VariableType::Color => format!("(call $tree_set_vector {key} {} {} {})", get(0), get(1), get(2)),
                 _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", get(0)),
             };
@@ -151,15 +157,10 @@ fn tree_key(c: &mut Compiler<'_>, name: &str) -> String {
 }
 
 /// Whether a script function answers a behaviour tree's Run Function: one whose inputs and outputs
-/// are each a value a tree holds (a number, whole number, true/false, vector, colour or object).
+/// are each one value a tree holds (a number, whole number, true/false, vector, colour, object,
+/// text or file).
 fn answers_call(function: &bayleaf_graph::Function) -> bool {
-    function.inputs.iter().chain(&function.outputs).all(|p| {
-        p.shape.is_single()
-            && matches!(
-                p.ty,
-                VariableType::Number | VariableType::WholeNumber | VariableType::TrueFalse | VariableType::Vector | VariableType::Color | VariableType::Object
-            )
-    })
+    function.inputs.iter().chain(&function.outputs).all(|p| p.shape.is_single())
 }
 
 fn takes_messages(kind: &str) -> bool {
@@ -4637,6 +4638,8 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "tree_set_number" (func $tree_set_number (param i32 i32 i32 f64) (result i32)))
   (import "bayleaf" "tree_set_vector" (func $tree_set_vector (param i32 i32 i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "tree_set_object" (func $tree_set_object (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_text" (func $tree_text (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_set_text" (func $tree_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))
@@ -5238,6 +5241,14 @@ const PRELUDE: &str = r#"(module
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $animation_state (local.get $h) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
+  ;; The text value named by p, l of the behaviour tree of the object with handle h (empty when it
+  ;; has none), copied into the script's memory.
+  (func $tree_text_of (param $h i32) (param $p i32) (param $l i32) (result i64) (local $n i32) (local $at i32)
+    (local.set $n (call $tree_text (local.get $h) (local.get $p) (local.get $l) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (local.set $n (i32.const 0))))
+    (local.set $at (call $alloc (local.get $n)))
+    (drop (call $tree_text (local.get $h) (local.get $p) (local.get $l) (local.get $at) (local.get $n)))
+    (call $mk (local.get $at) (local.get $n)))
   ;; Part i (0 x, 1 y, 2 z) of where the joint named by p, n of the object with handle h is.
   (func $joint_part (param $h i32) (param $p i32) (param $n i32) (param $i i32) (result f32)
     (drop (call $joint_transform (local.get $h) (local.get $p) (local.get $n) (i32.const 0)))

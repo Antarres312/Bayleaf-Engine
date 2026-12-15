@@ -66,6 +66,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     } else if editor.inspected_file.is_some() {
         crate::file_inspector::show(editor, ui);
         return;
+    } else if !editor.scene_selected && editor.project.selection_count() > 1 {
+        // Several files selected in the Project panel: how many, not one file's card.
+        crate::project::selection_summary(editor, ui);
+        return;
     }
     let t = theme::tokens(ui);
     let Some(id) = editor.selected else {
@@ -504,8 +508,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(asset) = egui::DragAndDrop::payload::<project::DraggedAsset>(ui.ctx())
         && asset.is_script()
         && ui.ctx().pointer_interact_pos().is_some_and(|p| area.contains(p))
+        && !project::refuse_many(ui.ctx(), &asset)
     {
         ui.painter().rect_stroke(area, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+        // The object is given the script: a link to the file, not a copy.
+        project::drop_feedback(ui.ctx(), egui::CursorIcon::Alias, None);
         if ui.input(|i| i.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(ui.ctx());
             pending = Some(Pending::AddScript(asset.relative.clone()));
@@ -1861,7 +1868,8 @@ fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(Strin
     editor.session.scene().get::<bayleaf_engine::scene::components::BehaviourTree>(id).filter(|t| !t.tree.is_empty())?;
     let report = editor.session.behaviour_report(id);
     let values = report.as_ref().and_then(|r| r["values"].as_object());
-    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value))).collect())
+    let type_of = |name: &str| report.as_ref().and_then(|r| r["types"][name].as_str());
+    Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value, type_of(name)))).collect())
 }
 
 /// The Behaviour Tree card's rows at play: the tree's values now, read only.
@@ -1876,7 +1884,7 @@ fn tree_value_rows(ui: &mut egui::Ui, t: &theme::Tokens, values: &[(String, Stri
     egui::Grid::new("tree values in the inspector").num_columns(2).striped(true).show(ui, |ui| {
         for (name, value) in values {
             ui.label(egui::RichText::new(name).color(t.text_muted));
-            ui.label(egui::RichText::new(value).color(t.text));
+            ui.add(egui::Label::new(egui::RichText::new(value).color(t.text)).wrap());
             ui.end_row();
         }
     });

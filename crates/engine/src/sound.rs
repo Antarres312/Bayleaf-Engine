@@ -160,7 +160,9 @@ mod imp {
     /// straight from the file when its import settings say to stream it.
     fn clip(session: &mut Session, relative: &str) -> Result<bayleaf_audio::Sound, String> {
         let path = session.allowed(&session.script_dir().join(relative), crate::confine::Access::Read).map_err(|e| e.to_string())?;
-        let stream = bayleaf_render::assets::import::ImportSettings::read_for(&path)?.and_then(|s| s.sound).is_some_and(|s| s.stream);
+        // A sound with a stand-in in the game's language plays as the stand-in's settings say.
+        let settings = bayleaf_render::assets::import::ImportSettings::read_for(&bayleaf_core::files::stand_in(&path))?;
+        let stream = settings.and_then(|s| s.sound).is_some_and(|s| s.stream);
         audio(session)?.sound(&path, stream)
     }
 

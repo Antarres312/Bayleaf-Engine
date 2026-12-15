@@ -32,10 +32,12 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// `Quad.glb`), which meshes name as their models; version 21 the Project panel's folder colours
 /// and badges (`folders`, see `crate::folder_styles`); version 22 the sound groups, their volumes,
 /// effects and ducking (`settings.sound`, see `crate::sound_groups`; older projects have Master
-/// with Music, Effects and Voices in it); version 23 the game's fonts: the one its text draws in
-/// and one for each language that needs its own (`settings.text.font`, `settings.text.fonts`).
+/// with Music, Effects and Voices in it); version 23 the pictures and sounds read in place of others
+/// per language (`settings.text.files`, see `crate::language_files`); version 24 the game's fonts:
+/// the one its text draws in and one for each language that needs its own (`settings.text.font`,
+/// `settings.text.fonts`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 23;
+pub(crate) const PROJECT_VERSION: u32 = 24;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -112,11 +114,21 @@ pub struct TextSettings {
     /// the language's name in a language menu.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fonts: std::collections::BTreeMap<String, String>,
+    /// Pictures and sounds read in place of others in some languages (`crate::language_files`): by
+    /// file, its stand-in per language, paths relative to the project folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub files: crate::language_files::LanguageFiles,
 }
 
 impl Default for TextSettings {
     fn default() -> Self {
-        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned(), font: String::new(), fonts: Default::default() }
+        Self {
+            languages: vec!["en".to_owned()],
+            default_language: "en".to_owned(),
+            font: String::new(),
+            fonts: Default::default(),
+            files: crate::language_files::LanguageFiles::new(),
+        }
     }
 }
 
@@ -136,7 +148,7 @@ impl TextSettings {
             }
             check_font(&format!("fonts.{language}"), font)?;
         }
-        Ok(())
+        crate::language_files::check(&self.files).map_err(|e| format!("files: {e}"))
     }
 
     /// The font game text draws in while the game plays in `language`: the language's own, else
@@ -624,7 +636,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, font?: the font file game text draws in, fonts?: {code: font file}: a font for each language that needs its own}: the languages of the game's text tables and its fonts), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, files?: {file: {language: stand-in}}, font?: the font file game text draws in, fonts?: {code: font file}}: the languages of the game's text tables, the pictures and sounds read in place of others per language (see text.file.list), and the game's font and each language's own (see text.font.set)), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,

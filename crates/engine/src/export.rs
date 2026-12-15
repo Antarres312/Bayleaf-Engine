@@ -719,7 +719,8 @@ fn packed_files(
     // Sprites' images into sheets, so the game draws many sprites from one image.
     steps.at(Step::Sheets, 0, 0, "");
     steps.go_on()?;
-    crate::sheets::pack_sprite_images(&mut packed);
+    // Pictures with stand-ins per language stay as they are, read by their own path.
+    crate::sheets::pack_sprite_images(&mut packed, &crate::language_files::with_stand_ins(project));
     // Each font's atlas beside it, so the game draws its text without baking it first.
     crate::font_cmds::pack_atlases(project, &mut packed)?;
     Ok(packed)
@@ -1413,6 +1414,7 @@ pub fn check(session: &Session, platform: Platform, mode: ScriptMode, player: Op
         findings.push(Finding { severity, message: finding.message, file: finding.scene });
     }
     findings.extend(crate::game_text::export_findings(session));
+    findings.extend(crate::language_files::export_findings(session));
     findings.extend(crate::font_cmds::export_findings(session));
     if mode == ScriptMode::Native && !scripts.iter().any(|s| s.runs == ScriptMode::Native) {
         let message =

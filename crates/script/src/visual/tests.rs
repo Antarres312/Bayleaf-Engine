@@ -2786,16 +2786,27 @@ fn a_plain_message_such_as_an_interface_click_runs_on_event_with_its_values_at_z
 #[test]
 fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it_gives_back() {
     let mut b = Builder::new();
-    // dig() logs; say(t) takes text, which a tree does not hold, so no tree calls it; aim(x, spot)
-    // gives back y = 2x and back = spot.
+    // dig() logs; say(t) gives back echo = t + "!"; count(items) takes a list, which a tree's call
+    // does not pass, so no tree calls it; aim(x, spot) gives back y = 2x and back = spot.
     declare(&mut b, "dig", &[], &[]);
     let dig = function_node(&mut b, "functionStart", "dig");
     let log = b.node("log", json!({ "message": "digging" }));
     b.link(dig, "then", log, "run");
-    declare(&mut b, "say", &[("t", VariableType::Text)], &[]);
+    declare(&mut b, "say", &[("t", VariableType::Text)], &[("echo", VariableType::Text)]);
     let say = function_node(&mut b, "functionStart", "say");
     let said = b.node("log", json!({ "message": "saying" }));
     b.link(say, "then", said, "run");
+    let join = b.node("joinText", json!({ "b": "!" }));
+    b.link(say, "t", join, "a");
+    let echo = function_node(&mut b, "functionReturn", "say");
+    b.link(said, "then", echo, "run");
+    b.link(join, "result", echo, "echo");
+    b.0.add_function("count").unwrap();
+    let items = bayleaf_graph::Param { shape: bayleaf_graph::Shape::List, ..bayleaf_graph::Param::new("items".to_owned(), VariableType::Number) };
+    b.0.set_function(&CATALOG, "count", None, Some(vec![items]), Some(Vec::new()), &FUNCTION_KINDS).unwrap();
+    let count = function_node(&mut b, "functionStart", "count");
+    let counting = b.node("log", json!({ "message": "counting" }));
+    b.link(count, "then", counting, "run");
     declare(&mut b, "aim", &[("x", VariableType::Number), ("spot", VariableType::Vector)], &[("y", VariableType::Number), ("back", VariableType::Vector)]);
     let aim = function_node(&mut b, "functionStart", "aim");
     let twice = b.node("multiply", json!({ "b": 2.0 }));
@@ -2805,23 +2816,28 @@ fn a_behaviour_tree_calls_a_function_with_its_values_as_inputs_and_keeps_what_it
     b.link(twice, "result", give, "y");
     b.link(aim, "spot", give, "back");
     let (mut scene, id, mut host) = run(&b.bytes(), &[]);
-    let values = vec![("x".to_owned(), crate::TreeValue::Number(4.0)), ("spot".to_owned(), crate::TreeValue::Vector([1.0, 2.0, 3.0]))];
+    let values = vec![
+        ("x".to_owned(), crate::TreeValue::Number(4.0)),
+        ("spot".to_owned(), crate::TreeValue::Vector([1.0, 2.0, 3.0])),
+        ("t".to_owned(), crate::TreeValue::Text("hi".into())),
+    ];
     host.set_behaviour(crate::BehaviourView { objects: [(id, values)].into_iter().collect() });
     let input = Arc::new(Input::default());
-    for message in ["call:dig", "call:say", "dig", "call:aim"] {
+    for message in ["call:dig", "call:count", "dig", "call:say", "call:aim"] {
         host.send(&mut scene, id, message, 0.0, 0.0, &input);
     }
     let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
-    assert_eq!(logs, ["digging"], "call:dig runs its function; a function taking text answers no call");
+    assert_eq!(logs, ["digging", "saying"], "call:dig and call:say run their functions; a function taking a list answers no call");
     let set: Vec<crate::BehaviourRequest> =
         host.take_requests().into_iter().filter_map(|r| if let crate::Request::Behaviour { request, .. } = r { Some(request) } else { None }).collect();
     assert_eq!(
         set,
         [
+            crate::BehaviourRequest::Set { name: "echo".to_owned(), value: crate::TreeValue::Text("hi!".into()) },
             crate::BehaviourRequest::Set { name: "y".to_owned(), value: crate::TreeValue::Number(8.0) },
             crate::BehaviourRequest::Set { name: "back".to_owned(), value: crate::TreeValue::Vector([1.0, 2.0, 3.0]) },
         ],
-        "aim read the tree's x and spot, and what it gave back goes to the tree"
+        "say read the tree's text and aim its x and spot, and what they gave back goes to the tree"
     );
 }
 

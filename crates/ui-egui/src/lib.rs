@@ -392,6 +392,7 @@ impl Editor {
             self.graph_view.active = self.graph_view.panel_rect.is_some_and(|panel| panel.contains(pressed));
         }
         file_drop::finish(self, ui.ctx());
+        project::finish_drag(self, ui.ctx());
         self.apply_raise();
         self.update_title(ui.ctx());
         if let Some(text) = self.copy_out.take() {
@@ -1295,6 +1296,9 @@ impl Editor {
                     && s.modifiers == egui::Modifiers::ALT
                     && matches!(s.logical_key, egui::Key::ArrowLeft | egui::Key::ArrowRight))
             })
+            // A file in the Project panel takes Ctrl+A to select every file shown and Ctrl+D to
+            // copy the selected files, not to select or copy objects.
+            .filter(|(_, s)| !(self.project.focused && s.modifiers == egui::Modifiers::COMMAND && matches!(s.logical_key, egui::Key::A | egui::Key::D)))
             .collect();
         for (id, shortcut) in shortcuts {
             if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {

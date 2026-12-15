@@ -41,7 +41,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Delete Asset",
             menu: "",
             shortcut: "",
-            params: "{path, permanent?}: moves a file or folder of the project (relative to the project folder or absolute) to the Recycle Bin; permanent: true deletes it for good, for where there is no Recycle Bin. Never the project folder itself. A Rust script leaves the project's workspace with it",
+            params: "{path | paths, permanent?}: moves a file or folder of the project (relative to the project folder or absolute) to the Recycle Bin, or with paths several at once (checked first: when one cannot go, none goes; one inside another listed goes with it); permanent: true deletes for good, for where there is no Recycle Bin. Never the project folder itself. A Rust script leaves the project's workspace with it. Returns {path, recycled}, or with paths {paths, recycled}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -58,7 +58,286 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: asset_rename,
         },
+        CommandSpec {
+            id: "asset.move",
+            label: "Move Assets",
+            menu: "",
+            shortcut: "",
+            params: "{paths, folder}: moves files and folders of the project (each relative to the project folder or absolute) into the folder, keeping their names, in one call. All are checked first: when one cannot move (it is the project folder or the project file, holds the folder, is already in it, or a file of its name is there) none moves. A Rust script's folder takes its built module and its workspace entry along; a folder's colour and badge, a file's import settings, and the open scene and graph follow. Files that name a moved file are not changed. Records no undo step, as asset.rename does not. Returns {paths}: where each went, in order",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: asset_move,
+        },
+        CommandSpec {
+            id: "asset.duplicate",
+            label: "Duplicate Assets",
+            menu: "",
+            shortcut: "",
+            params: "{paths}: copies files and folders of the project (each relative to the project folder or absolute) beside themselves, a folder with everything in it, under the first free name of `name 2`, `name 3`, … (a file keeps its extension; its import settings are copied too). Never the project folder, the project file or a Rust script's folder. All are checked first: when one cannot be copied none is. Returns {paths}: the copies, in order",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: always,
+            run: asset_duplicate,
+        },
     ]
+}
+
+/// Most files and folders one `asset.move`, `asset.duplicate` or `asset.delete` takes.
+const MAX_MANY: usize = 10_000;
+/// Most files one folder copied by `asset.duplicate` may hold.
+const MAX_COPIED: usize = 20_000;
+
+/// The folder files may move and be copied in: the project folder, else the open scene's folder.
+fn files_root(session: &Session) -> Result<PathBuf, CommandError> {
+    session
+        .project_dir()
+        .map(Path::to_path_buf)
+        .or_else(|| session.scene_path.as_deref().and_then(Path::parent).map(Path::to_path_buf))
+        .ok_or_else(|| CommandError::BadParams("open a project or save the scene first: files move and copy only inside its folder".to_owned()))
+}
+
+/// The path with links and `..` resolved where it exists, so paths compare as the system sees them.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Checks one of the paths a command moves or copies: it exists inside `root`, is not `root` or a
+/// folder holding it, and is not the project file. Returns it as a full path, inside the write roots.
+fn checked_source(session: &Session, root: &Path, path: &Path) -> Result<PathBuf, CommandError> {
+    let full = session.allowed(&session.script_dir().join(path), Access::Write)?;
+    if !full.exists() {
+        return Err(CommandError::BadParams(format!("{} does not exist", full.display())));
+    }
+    let (inside, top) = (canonical(&full), canonical(root));
+    if !inside.starts_with(&top) {
+        return Err(CommandError::BadParams(format!("{} is outside the project folder", full.display())));
+    }
+    if top.starts_with(&inside) {
+        return Err(CommandError::BadParams("the project folder itself, or a folder holding it, stays where it is".to_owned()));
+    }
+    let project_file = full.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::project_cmds::PROJECT_EXTENSION));
+    if project_file && inside.parent() == Some(top.as_path()) {
+        return Err(CommandError::BadParams("the project file stays in the project folder".to_owned()));
+    }
+    Ok(full)
+}
+
+/// The paths of a list that are not inside another path of it (those go along with it), in order,
+/// each once.
+fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let canon: Vec<PathBuf> = paths.iter().map(|p| canonical(p)).collect();
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for (i, path) in paths.into_iter().enumerate() {
+        let inside_other = canon.iter().enumerate().any(|(j, other)| j != i && canon[i] != *other && canon[i].starts_with(other));
+        let repeated = canon[..i].contains(&canon[i]);
+        if !inside_other && !repeated {
+            kept.push(path);
+        }
+    }
+    kept
+}
+
+/// The open scene and graph follow a file or folder moved or renamed from `from` to `to`.
+fn follow_moved(session: &mut Session, from: &Path, to: &Path) {
+    let follow = |open: &Path| open.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
+    if let Some(scene) = session.scene_path.clone().and_then(|s| follow(&s)) {
+        session.set_scene_path(Some(scene));
+    }
+    if let Some(doc) = session.graph.as_mut()
+        && let Some(moved) = doc.path.as_deref().and_then(follow)
+    {
+        doc.path = Some(moved);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveParams {
+    paths: Vec<PathBuf>,
+    folder: PathBuf,
+}
+
+/// One planned move: the file or folder, where it goes, and a Rust script's built module beside it.
+struct Planned {
+    from: PathBuf,
+    to: PathBuf,
+    module: Option<(PathBuf, PathBuf)>,
+}
+
+fn asset_move(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: MoveParams = parse(params)?;
+    if p.paths.is_empty() || p.paths.len() > MAX_MANY {
+        return Err(CommandError::BadParams(format!("name 1 to {MAX_MANY} files or folders to move")));
+    }
+    let root = files_root(session)?;
+    let folder = session.allowed(&session.script_dir().join(&p.folder), Access::Write)?;
+    if !folder.is_dir() {
+        return Err(CommandError::BadParams(format!("{} is not a folder", folder.display())));
+    }
+    let into = canonical(&folder);
+    if !into.starts_with(canonical(&root)) {
+        return Err(CommandError::BadParams(format!("{} is outside the project folder", folder.display())));
+    }
+    // Every move is checked before any is made.
+    let mut sources = Vec::new();
+    for path in &p.paths {
+        sources.push(checked_source(session, &root, path)?);
+    }
+    let workspace = session.project_dir().map(|d| d.join(crate::code_scripts::WORKSPACE_MANIFEST)).filter(|m| m.is_file());
+    let mut plan: Vec<Planned> = Vec::new();
+    for from in outermost(sources) {
+        let shown = from.display();
+        if into.starts_with(canonical(&from)) {
+            return Err(CommandError::BadParams(format!("{shown} cannot go into itself or a folder inside it")));
+        }
+        if from.parent().map(canonical).as_deref() == Some(into.as_path()) {
+            return Err(CommandError::BadParams(format!("{shown} is already in {}", folder.display())));
+        }
+        let name = from.file_name().ok_or_else(|| CommandError::BadParams(format!("{shown} has no name")))?;
+        let to = session.allowed(&folder.join(name), Access::Write)?;
+        if to.exists() || plan.iter().any(|m| m.to == to) {
+            return Err(CommandError::Said(crate::msg!("{to} already exists; nothing was moved", to = to.display())));
+        }
+        // A Rust script's built module goes along with its folder.
+        let module = from.join("Cargo.toml").is_file().then(|| from.with_extension("wasm")).filter(|m| m.is_file());
+        let module = match module {
+            Some(module) => {
+                let moved = session.allowed(&to.with_extension("wasm"), Access::Write)?;
+                if moved.exists() {
+                    return Err(CommandError::Said(crate::msg!("{to} already exists; nothing was moved", to = moved.display())));
+                }
+                Some((module, moved))
+            }
+            None => None,
+        };
+        if from.is_file() {
+            session.allowed(&bayleaf_render::assets::import::settings_path(&to), Access::Write)?;
+        }
+        if let Some(manifest) = workspace.as_deref()
+            && from.is_dir()
+        {
+            session.allowed(manifest, Access::Write)?;
+        }
+        plan.push(Planned { from, to, module });
+    }
+    let mut moved = Vec::new();
+    for step in plan {
+        move_one(session, &step, workspace.as_deref()).map_err(|e| {
+            let what = crate::msg!("cannot move {from}: {e}; {n} moved before it", from = step.from.display(), e = e, n = moved.len());
+            CommandError::Said(what)
+        })?;
+        moved.push(step.to);
+    }
+    Ok(json!({ "paths": moved }))
+}
+
+/// Moves one checked file or folder, with what goes along with it.
+fn move_one(session: &mut Session, step: &Planned, workspace: Option<&Path>) -> Result<(), String> {
+    let styled = crate::folder_styles::before_change(session, &step.from);
+    let was_file = step.from.is_file();
+    std::fs::rename(&step.from, &step.to).map_err(|e| e.to_string())?;
+    if let Some((module, moved)) = &step.module {
+        std::fs::rename(module, moved).map_err(|e| format!("its module did not follow: {e}"))?;
+    }
+    if was_file {
+        let settings = bayleaf_render::assets::import::settings_path(&step.from);
+        if settings.is_file() {
+            std::fs::rename(&settings, bayleaf_render::assets::import::settings_path(&step.to))
+                .map_err(|e| format!("its import settings did not follow: {e}"))?;
+        }
+    } else if let Some(manifest) = workspace {
+        crate::code_scripts::move_workspace_member(manifest, &step.from, &step.to)?;
+    }
+    if let Some(from) = styled {
+        crate::folder_styles::carry(session, &from, &step.to);
+    }
+    follow_moved(session, &step.from, &step.to);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuplicateParams {
+    paths: Vec<PathBuf>,
+}
+
+/// The first free name beside `path` for its copy: `Crate 2.bprefab`, `Crate 3.bprefab`, …; a
+/// name that already ends in a number counts on from it.
+fn copy_name(path: &Path, taken: &[PathBuf]) -> Option<PathBuf> {
+    let folder = path.parent()?;
+    let is_file = path.is_file();
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if is_file && dot > 0 => (name[..dot].to_owned(), name[dot..].to_owned()),
+        _ => (name.clone(), String::new()),
+    };
+    let (base, from) = match stem.rsplit_once(' ') {
+        Some((base, n)) if !base.trim().is_empty() && n.parse::<u32>().is_ok_and(|n| n < 100_000) => (base.to_owned(), n.parse::<u32>().unwrap_or(1) + 1),
+        _ => (stem, 2),
+    };
+    (from..from + 10_000).map(|n| folder.join(format!("{base} {n}{extension}"))).find(|p| !p.exists() && !taken.contains(p))
+}
+
+/// Copies a folder and everything in it (links are left out); at most `left` files more.
+fn copy_folder(from: &Path, to: &Path, left: &mut usize) -> Result<(), String> {
+    std::fs::create_dir(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
+    let entries = std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &target, left)?;
+        } else if kind.is_file() {
+            *left = left.checked_sub(1).ok_or_else(|| format!("{} holds more than {MAX_COPIED} files", from.display()))?;
+            std::fs::copy(entry.path(), &target).map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn asset_duplicate(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: DuplicateParams = parse(params)?;
+    if p.paths.is_empty() || p.paths.len() > MAX_MANY {
+        return Err(CommandError::BadParams(format!("name 1 to {MAX_MANY} files or folders to copy")));
+    }
+    let root = files_root(session)?;
+    let mut sources = Vec::new();
+    for path in &p.paths {
+        sources.push(checked_source(session, &root, path)?);
+    }
+    let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for from in outermost(sources) {
+        if from.join("Cargo.toml").is_file() {
+            return Err(CommandError::BadParams(format!("{} is a Rust script: make a new script instead of copying its crate", from.display())));
+        }
+        let taken: Vec<PathBuf> = plan.iter().map(|(_, to)| to.clone()).collect();
+        let to = copy_name(&from, &taken).ok_or_else(|| CommandError::BadParams(format!("no free name for a copy of {}", from.display())))?;
+        let to = session.allowed(&to, Access::Write)?;
+        if from.is_file() {
+            session.allowed(&bayleaf_render::assets::import::settings_path(&to), Access::Write)?;
+        }
+        plan.push((from, to));
+    }
+    let mut made = Vec::new();
+    let mut left = MAX_COPIED;
+    for (from, to) in plan {
+        let copied = if from.is_dir() {
+            copy_folder(&from, &to, &mut left)
+        } else {
+            std::fs::copy(&from, &to).map(|_| ()).map_err(|e| e.to_string()).and_then(|()| {
+                let settings = bayleaf_render::assets::import::settings_path(&from);
+                if settings.is_file() {
+                    std::fs::copy(&settings, bayleaf_render::assets::import::settings_path(&to)).map(|_| ()).map_err(|e| e.to_string())
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        copied.map_err(|e| CommandError::Said(crate::msg!("cannot copy {from}: {e}; {n} copied before it", from = from.display(), e = e, n = made.len())))?;
+        made.push(to);
+    }
+    Ok(json!({ "paths": made }))
 }
 
 #[derive(Deserialize)]
@@ -128,22 +407,17 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
         crate::folder_styles::carry(session, &from, &renamed);
     }
     // The open scene and graph follow their files.
-    let follow = |open: &Path| open.strip_prefix(&path).ok().map(|rest| if rest.as_os_str().is_empty() { renamed.clone() } else { renamed.join(rest) });
-    if let Some(scene) = session.scene_path.clone().and_then(|s| follow(&s)) {
-        session.set_scene_path(Some(scene));
-    }
-    if let Some(doc) = session.graph.as_mut()
-        && let Some(moved) = doc.path.as_deref().and_then(follow)
-    {
-        doc.path = Some(moved);
-    }
+    follow_moved(session, &path, &renamed);
     Ok(json!({ "path": renamed }))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeleteParams {
-    path: PathBuf,
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    paths: Option<Vec<PathBuf>>,
     #[serde(default)]
     permanent: bool,
 }
@@ -231,39 +505,77 @@ fn asset_list(session: &mut Session, params: &Value) -> Result<Value, CommandErr
 
 fn asset_delete(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: DeleteParams = parse(params)?;
-    let path = session.allowed(&session.script_dir().join(&p.path), Access::Write)?;
+    let paths = match (p.path, p.paths) {
+        (Some(path), None) => {
+            let path = checked_delete(session, &path)?;
+            delete_one(session, &path, p.permanent)?;
+            return Ok(json!({ "path": path, "recycled": !p.permanent }));
+        }
+        (None, Some(paths)) if !paths.is_empty() && paths.len() <= MAX_MANY => paths,
+        (None, Some(_)) => return Err(CommandError::BadParams(format!("name 1 to {MAX_MANY} files or folders to delete"))),
+        (Some(_), Some(_)) | (None, None) => return Err(CommandError::BadParams("give path, or paths for several, not both".to_owned())),
+    };
+    // Every path is checked before any is deleted.
+    let mut checked = Vec::new();
+    for path in &paths {
+        checked.push(checked_delete(session, path)?);
+    }
+    let mut deleted = Vec::new();
+    for path in outermost(checked) {
+        delete_one(session, &path, p.permanent).map_err(|e| match e {
+            CommandError::Said(said) => CommandError::Said(crate::msg!("{said}; {n} deleted before it", said = said, n = deleted.len())),
+            other => other,
+        })?;
+        deleted.push(path);
+    }
+    Ok(json!({ "paths": deleted, "recycled": !p.permanent }))
+}
+
+/// Checks a path `asset.delete` was given: it exists, inside the write roots, and is not the
+/// project folder or a folder holding it; also the workspace manifest a script leaves is writable.
+/// Returns it as a full path.
+fn checked_delete(session: &Session, path: &Path) -> Result<PathBuf, CommandError> {
+    let path = session.allowed(&session.script_dir().join(path), Access::Write)?;
     if !path.exists() {
         return Err(CommandError::BadParams(format!("{} does not exist", path.display())));
     }
-    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     if let Some(project) = session.project_dir()
         && canonical(project).starts_with(canonical(&path))
     {
         return Err(CommandError::BadParams("the project folder itself, or a folder holding it, is never deleted".to_owned()));
     }
+    if let Some(manifest) = session.project_dir().map(|p| p.join(crate::code_scripts::WORKSPACE_MANIFEST)).filter(|m| m.is_file()) {
+        session.allowed(&manifest, Access::Write)?;
+    }
+    Ok(path)
+}
+
+/// Deletes one checked file or folder, with its import settings, its folder style and its scripts'
+/// workspace entries.
+fn delete_one(session: &mut Session, path: &Path, permanent: bool) -> Result<(), CommandError> {
     // A deleted folder's colour and badge go with it.
-    let styled = crate::folder_styles::before_change(session, &path);
+    let styled = crate::folder_styles::before_change(session, path);
     // Scripts in the deleted path leave the workspace first, so the others still build.
     let workspace = session.project_dir().map(|p| p.join(crate::code_scripts::WORKSPACE_MANIFEST)).filter(|m| m.is_file());
     if let Some(manifest) = &workspace {
         session.allowed(manifest, Access::Write)?;
-        crate::code_scripts::leave_workspace(manifest, &path).map_err(CommandError::Failed)?;
+        crate::code_scripts::leave_workspace(manifest, path).map_err(CommandError::Failed)?;
     }
-    let removed = if p.permanent {
-        if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.map_err(|e| e.to_string())
+    let removed = if permanent {
+        if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }.map_err(|e| e.to_string())
     } else {
-        to_bin(&path).map_err(|e| format!("{e}; with no Recycle Bin, delete with permanent: true"))
+        to_bin(path).map_err(|e| format!("{e}; with no Recycle Bin, delete with permanent: true"))
     };
     removed.map_err(|e| CommandError::Said(crate::msg!("cannot delete {path}: {e}", path = path.display(), e = e)))?;
     if let Some(folder) = styled {
         crate::folder_styles::forget(session, &folder);
     }
     // Its import settings go with it.
-    let settings = bayleaf_render::assets::import::settings_path(&path);
+    let settings = bayleaf_render::assets::import::settings_path(path);
     if settings.is_file() && session.allowed(&settings, Access::Write).is_ok() {
-        let _ = if p.permanent { std::fs::remove_file(&settings).map_err(|e| e.to_string()) } else { to_bin(&settings) };
+        let _ = if permanent { std::fs::remove_file(&settings).map_err(|e| e.to_string()) } else { to_bin(&settings) };
     }
-    Ok(json!({ "path": path, "recycled": !p.permanent }))
+    Ok(())
 }
 
 /// Moves a file or folder to the system's Recycle Bin (or Trash).
