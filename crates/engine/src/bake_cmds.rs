@@ -70,7 +70,7 @@ struct PlannedArea {
 impl BakeJob {
     /// The steps the whole bake takes, which its [`BakeProgress`] counts up to.
     pub fn steps(&self) -> usize {
-        self.areas.iter().map(|a| a.settings.steps()).sum()
+        self.areas.iter().map(|a| a.settings.steps() + bayleaf_render::bake::light_map_texels(&a.frame, a.to_frame, a.settings)).sum()
     }
 
     /// How many areas it bakes.
@@ -155,7 +155,7 @@ pub fn prepare(session: &Session, params: &Value) -> Result<BakeJob, CommandErro
         let camera = bayleaf_render::CameraView::framing(centre, radius, 1.0);
         let frame = scene_frame(session, camera);
         let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(world), area.size);
-        let settings = bayleaf_render::bake::BakeSettings { counts, bounces: area.bounces, rays: area.rays };
+        let settings = bayleaf_render::bake::BakeSettings { counts, bounces: area.bounces, rays: area.rays, light_map_detail: area.light_map_detail };
         areas.push(PlannedArea { id, area, relative, path, frame: Arc::new(frame), to_frame, settings });
     }
     Ok(BakeJob { areas })
@@ -207,9 +207,11 @@ fn beside_scene(session: &Session, taken: &[String]) -> Result<String, CommandEr
     named.ok_or_else(|| CommandError::Failed("no free name for the baked light".to_owned()))
 }
 
-/// The scene as `camera` sees it with its files, for baking: every shape, light and the sky.
+/// The scene as `camera` sees it with its files, for baking: every shape, light and the sky, each
+/// shape with its own mesh (not one an earlier bake's light map laid out).
 fn scene_frame(session: &Session, camera: bayleaf_render::CameraView) -> bayleaf_render::Frame {
     let mut materials = session.material_library();
+    materials.set_no_light_maps();
     let mut cache = bayleaf_render::assets::AssetCache::new();
     let allow = |path: &Path| session.allowed(path, Access::Read).map_err(|e| e.to_string());
     let mut assets =

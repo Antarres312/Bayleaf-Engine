@@ -12,22 +12,33 @@
 //!
 //! A bake can run on a thread of its own: [`bake_watched`] counts the points it has worked out in a
 //! [`BakeProgress`] and stops when asked to.
+//!
+//! With a light map ([`BakeSettings::light_map_detail`]), the still shapes inside the box are laid
+//! flat into one ([`crate::light_map`]) and the light their surfaces get is worked out a texel at a
+//! time, from rays over the half of the sphere each texel faces (the grid's light where they meet
+//! shapes stands for the bounces), so the sky's shadows on large surfaces are as sharp as the map's
+//! texels. Texels inside shapes, and the free texels around each chart, take their neighbours'.
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use bayleaf_core::math::{Mat4, Vec3};
-use bayleaf_scene::baked::{BakedLight, PER_POINT};
+use bayleaf_core::StableId;
+use bayleaf_core::math::{Mat3, Mat4, Vec2, Vec3};
+use bayleaf_scene::baked::{BakedLight, LightMap, LightMapped, MAX_LIGHT_MAP, PER_POINT};
 
+use crate::assets::MeshData;
 use crate::extract::{Frame, LightKind};
 
-/// How a box is baked: points along each side, bounces and rays from each point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a box is baked: points along each side, bounces and rays from each point, and texels of a
+/// light map a world unit (0 for none).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BakeSettings {
     pub counts: [u32; 3],
     pub bounces: u32,
     pub rays: u32,
+    pub light_map_detail: f32,
 }
 
 impl BakeSettings {
@@ -96,7 +107,7 @@ fn bake_counting(frame: &Frame, to_frame: Mat4, settings: BakeSettings, progress
     let mut light: Vec<f32> = Vec::new();
     for _ in 0..settings.bounces.max(1) {
         let before = Grid { counts, light: &light, from_frame: to_frame.inverse() };
-        let results = in_parallel(&points, |p| {
+        let results = in_parallel(&points, |p: &Vec3| {
             if progress.stopped() {
                 return ([0.0; PER_POINT], false);
             }
@@ -108,7 +119,201 @@ fn bake_counting(frame: &Frame, to_frame: Mat4, settings: BakeSettings, progress
         light = results.into_iter().flat_map(|(coefficients, _)| coefficients).collect();
         fill_inside(&mut light, &inside, counts);
     }
-    BakedLight { counts, light }
+    let light_map = MapPlan::new(frame, to_frame, settings.light_map_detail).map(|plan| {
+        let grid = Grid { counts, light: &light, from_frame: to_frame.inverse() };
+        plan.bake(&world, &rays, &grid, progress)
+    });
+    BakedLight { counts, light, light_map }
+}
+
+/// The texels of the light map a bake of `settings` works out (each a step of its progress, after
+/// [`BakeSettings::steps`]): 0 without one.
+pub fn light_map_texels(frame: &Frame, to_frame: Mat4, settings: BakeSettings) -> usize {
+    MapPlan::new(frame, to_frame, settings.light_map_detail).map_or(0, |plan| plan.texels.len())
+}
+
+/// A shape a light map holds: its object, its mesh, where the frame places it, and where its
+/// triangles' corners lie in the map (0 to 1).
+struct MapShape {
+    object: StableId,
+    mesh: Arc<MeshData>,
+    model: Mat4,
+    corners: Vec<[f32; 2]>,
+}
+
+/// A texel a shape's surface covers: where it is in the frame and the way the surface faces.
+struct Texel {
+    at: usize,
+    position: Vec3,
+    normal: Vec3,
+}
+
+/// The light map of a box: its shapes, its size and the texels their surfaces cover.
+struct MapPlan {
+    shapes: Vec<MapShape>,
+    width: u32,
+    height: u32,
+    texels: Vec<Texel>,
+}
+
+impl MapPlan {
+    /// The still, solid and lit shapes of `frame` whose box's middle is inside the box (one for
+    /// each object, as its first item draws it), laid flat into a map of `detail` texels a world
+    /// unit (fewer where it would be too large). `None` without detail or such shapes.
+    fn new(frame: &Frame, to_frame: Mat4, detail: f32) -> Option<Self> {
+        if !(detail.is_finite() && detail > 0.0) {
+            return None;
+        }
+        let to_box = to_frame.inverse();
+        let mut seen = std::collections::HashSet::new();
+        let mut found: Vec<(StableId, Arc<MeshData>, Mat4)> = Vec::new();
+        for item in &frame.items {
+            if !frame.still.contains_key(&item.object) || !crate::light_map::mappable(item) || seen.contains(&item.object) {
+                continue;
+            }
+            let Some((middle, _)) = crate::extract::item_bounds(std::iter::once(item)) else { continue };
+            let cell = to_box.transform_point3(middle);
+            if !(cell.cmpge(Vec3::ZERO).all() && cell.cmple(Vec3::ONE).all()) {
+                continue;
+            }
+            seen.insert(item.object);
+            found.push((item.object, crate::light_map::mesh_of(item), item.model));
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let laid: Vec<crate::light_map::Charts> = found
+            .iter()
+            .map(|(_, mesh, model)| {
+                let turn = Mat3::from_mat4(*model);
+                let placed: Vec<Vec3> = mesh.positions.iter().map(|p| turn * Vec3::from(*p)).collect();
+                crate::light_map::charts(&placed, &mesh.indices)
+            })
+            .collect();
+        let sizes: Vec<Vec2> = laid.iter().flat_map(|c| c.sizes.iter().copied()).collect();
+        let packed = crate::light_map::pack(&sizes, detail, MAX_LIGHT_MAP)?;
+        let mut first = 0;
+        let shapes: Vec<MapShape> = found
+            .into_iter()
+            .zip(&laid)
+            .map(|((object, mesh, model), charts)| {
+                let corners = crate::light_map::corner_uvs(charts, &packed, first);
+                first += charts.sizes.len();
+                MapShape { object, mesh, model, corners }
+            })
+            .collect();
+        let texels = cover(&shapes, packed.width, packed.height);
+        Some(MapPlan { shapes, width: packed.width, height: packed.height, texels })
+    }
+
+    /// Works out the light at each texel, then fills those inside shapes and around the charts
+    /// from their neighbours.
+    fn bake(&self, world: &World<'_>, rays: &[Vec3], grid: &Grid<'_>, progress: &BakeProgress) -> LightMap {
+        let lit = in_parallel(&self.texels, |texel: &Texel| {
+            if progress.stopped() {
+                return (Vec3::ZERO, false);
+            }
+            let reached = world.irradiance(texel.position, texel.normal, rays, grid);
+            progress.done.fetch_add(1, Ordering::Relaxed);
+            reached
+        });
+        let (width, height) = (self.width as usize, self.height as usize);
+        let mut map: Vec<Option<Vec3>> = vec![None; width * height];
+        let mut covered = vec![false; width * height];
+        for (texel, (light, inside)) in self.texels.iter().zip(lit) {
+            covered[texel.at] = true;
+            if !inside {
+                map[texel.at] = Some(light);
+            }
+        }
+        // Each pass fills the texels beside known ones: the free border around the charts in the
+        // first two, then on inwards through covered texels inside shapes.
+        for pass in 0..64 {
+            let known = map.clone();
+            let mut filled = false;
+            for y in 0..height {
+                for x in 0..width {
+                    if known[y * width + x].is_some() || !(pass < 2 || covered[y * width + x]) {
+                        continue;
+                    }
+                    let (mut sum, mut count) = (Vec3::ZERO, 0);
+                    for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                        if nx < 0 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
+                            continue;
+                        }
+                        if let Some(v) = known[ny as usize * width + nx as usize] {
+                            sum += v;
+                            count += 1;
+                        }
+                    }
+                    if count > 0 {
+                        map[y * width + x] = Some(sum / count as f32);
+                        filled = true;
+                    }
+                }
+            }
+            if !filled && pass >= 2 {
+                break;
+            }
+        }
+        let texels = map.iter().flat_map(|v| v.unwrap_or(Vec3::ZERO).to_array()).map(|v| half::f16::from_f32(v.clamp(0.0, 60000.0)).to_bits()).collect();
+        let objects = self
+            .shapes
+            .iter()
+            .map(|shape| LightMapped {
+                object: shape.object,
+                vertices: shape.mesh.positions.len() as u32,
+                corners: shape.corners.iter().flat_map(|uv| uv.map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)).collect(),
+            })
+            .collect();
+        LightMap { width: self.width, height: self.height, texels, objects }
+    }
+}
+
+/// The texels whose middles the shapes' triangles cover (each once, by the first triangle that
+/// covers it), with where each is in the frame and the way the surface faces there.
+fn cover(shapes: &[MapShape], width: u32, height: u32) -> Vec<Texel> {
+    let mut taken = vec![false; width as usize * height as usize];
+    let mut texels = Vec::new();
+    let size = Vec2::new(width as f32, height as f32);
+    for shape in shapes {
+        let normal_turn = Mat3::from_mat4(shape.model).inverse().transpose();
+        let count = shape.mesh.positions.len();
+        for (t, triangle) in shape.mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            if triangle.iter().any(|i| *i as usize >= count) {
+                continue;
+            }
+            let at = triangle.map(|i| shape.model.transform_point3(Vec3::from(shape.mesh.positions[i as usize])));
+            let face = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or(Vec3::Y);
+            let normals = triangle.map(|i| shape.mesh.normals.get(i as usize).map_or(face, |n| (normal_turn * Vec3::from(*n)).normalize_or(face)));
+            let uv = [0, 1, 2].map(|k| shape.corners.get(t * 3 + k).map_or(Vec2::ZERO, |c| Vec2::from(*c) * size));
+            let area = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]);
+            if area.abs() < 1e-12 || !area.is_finite() {
+                continue;
+            }
+            let lo = uv[0].min(uv[1]).min(uv[2]).floor().max(Vec2::ZERO);
+            let hi = uv[0].max(uv[1]).max(uv[2]).ceil().min(size);
+            for y in lo.y as u32..hi.y as u32 {
+                for x in lo.x as u32..hi.x as u32 {
+                    let centre = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    // The corners' weights at the texel's middle.
+                    let w1 = (centre - uv[0]).perp_dot(uv[2] - uv[0]) / area;
+                    let w2 = (uv[1] - uv[0]).perp_dot(centre - uv[0]) / area;
+                    let w0 = 1.0 - w1 - w2;
+                    let index = (y * width + x) as usize;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 || taken[index] {
+                        continue;
+                    }
+                    taken[index] = true;
+                    let position = at[0] * w0 + at[1] * w1 + at[2] * w2;
+                    let normal = (normals[0] * w0 + normals[1] * w1 + normals[2] * w2).normalize_or(face);
+                    texels.push(Texel { at: index, position, normal });
+                }
+            }
+        }
+    }
+    texels
 }
 
 /// The middle of each cell of a grid of `counts`, 0 to 1 along each side; x fastest.
@@ -139,7 +344,7 @@ fn bands(d: Vec3) -> [f32; 4] {
 
 /// Runs `work` for every point, on as many threads as the machine offers. A thread that fails
 /// leaves its points at their default.
-fn in_parallel<T: Send + Default>(points: &[Vec3], work: impl Fn(&Vec3) -> T + Sync) -> Vec<T> {
+fn in_parallel<P: Sync, T: Send + Default>(points: &[P], work: impl Fn(&P) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(points.len().max(1));
     if threads <= 1 {
         return points.iter().map(work).collect();
@@ -520,29 +725,60 @@ impl<'a> World<'a> {
         sum
     }
 
+    /// The light arriving at `p` along `-dir` (from the sky, or given back by the shape a ray
+    /// along `dir` meets), and whether the ray met the back of a shape; `None` for light that is
+    /// not counted (the back of a shape that gives back none and has no glow).
+    fn arriving(&self, p: Vec3, dir: Vec3, before: &Grid<'_>) -> (Option<Vec3>, bool) {
+        match self.hit(p, dir, FAR) {
+            None => (Some(self.sky.towards(dir)), false),
+            Some((t, triangle)) => {
+                let [a, b, c] = self.corners[triangle];
+                let mut n = (b - a).cross(c - a).normalize_or(Vec3::Y);
+                let back = n.dot(dir) > 0.0;
+                if back {
+                    // The back of a one-sided surface: what lies behind it sends nothing.
+                    n = -n;
+                    if self.colour[triangle] == Vec3::ZERO && self.glow[triangle] == Vec3::ZERO {
+                        return (None, true);
+                    }
+                }
+                let at = p + dir * t;
+                (Some(self.colour_at(triangle, at) * (self.direct(at, n) / PI + before.at(at + n * NUDGE, n)) + self.glow[triangle]), back)
+            }
+        }
+    }
+
+    /// The light a matte surface at `p` facing `n` gives back (over π, as the grid's), from the
+    /// rays of `rays` on the side it faces, and whether it lies inside a shape (too many of them
+    /// meet backs of shapes).
+    fn irradiance(&self, p: Vec3, n: Vec3, rays: &[Vec3], before: &Grid<'_>) -> (Vec3, bool) {
+        // Off the surface by a little more far from the frame's start, where floats are coarser.
+        let from = p + n * (NUDGE * 2.0 + p.length() * 1e-5);
+        let (mut sum, mut backs, mut facing) = (Vec3::ZERO, 0, 0);
+        for dir in rays {
+            let cosine = n.dot(*dir);
+            if cosine <= 0.0 {
+                continue;
+            }
+            facing += 1;
+            let (light, back) = self.arriving(from, *dir, before);
+            backs += usize::from(back);
+            sum += light.unwrap_or(Vec3::ZERO) * cosine;
+        }
+        // Each ray stands for an equal share of the sphere: the light reaching the surface is the
+        // sum of what arrives times the cosine, times 4π over the rays; over π, 4 over the rays.
+        (sum * 4.0 / rays.len().max(1) as f32, backs as f32 > INSIDE * facing.max(1) as f32)
+    }
+
     /// The light arriving at `p` from every direction of `rays`, as the coefficients a matte
     /// surface gives back, and whether `p` is inside a shape.
     fn gather(&self, p: Vec3, rays: &[Vec3], before: &Grid<'_>) -> ([f32; PER_POINT], bool) {
         let mut sums = [[0.0f32; 4]; 3];
         let mut backs = 0;
         for dir in rays {
-            let arriving = match self.hit(p, *dir, FAR) {
-                None => self.sky.towards(*dir),
-                Some((t, triangle)) => {
-                    let [a, b, c] = self.corners[triangle];
-                    let mut n = (b - a).cross(c - a).normalize_or(Vec3::Y);
-                    if n.dot(*dir) > 0.0 {
-                        // The back of a one-sided surface: what lies behind it sends nothing.
-                        backs += 1;
-                        n = -n;
-                        if self.colour[triangle] == Vec3::ZERO && self.glow[triangle] == Vec3::ZERO {
-                            continue;
-                        }
-                    }
-                    let at = p + *dir * t;
-                    self.colour_at(triangle, at) * (self.direct(at, n) / PI + before.at(at + n * NUDGE, n)) + self.glow[triangle]
-                }
-            };
+            let (arriving, back) = self.arriving(p, *dir, before);
+            backs += usize::from(back);
+            let Some(arriving) = arriving else { continue };
             let b = bands(*dir);
             for (sum, value) in sums.iter_mut().zip(arriving.to_array()) {
                 for (s, y) in sum.iter_mut().zip(b) {
@@ -599,7 +835,7 @@ mod tests {
         let mut scene = bayleaf_scene::Scene::new();
         let mut open = frame(&scene, Vec3::ONE);
         open.lights.clear();
-        let settings = BakeSettings { counts: [2, 1, 2], bounces: 1, rays: 256 };
+        let settings = BakeSettings { counts: [2, 1, 2], bounces: 1, rays: 256, light_map_detail: 0.0 };
         let box_ = Mat4::from_scale_rotation_translation(Vec3::new(4.0, 1.0, 4.0), Default::default(), Vec3::new(-2.0, 0.5, -2.0));
         let baked = bake(&open, box_, settings);
         let (up, down) = (facing(&baked, Vec3::splat(0.5), Vec3::Y), facing(&baked, Vec3::splat(0.5), Vec3::NEG_Y));
@@ -624,7 +860,7 @@ mod tests {
         let mut lit = frame(&scene, Vec3::ZERO);
         lit.lights = vec![LightItem::directional(Vec3::NEG_X, Vec3::splat(3.0), false)];
         let box_ = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 1.0, 1.0), Default::default(), Vec3::new(0.2, -0.5, -0.5));
-        let one = bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces: 1, rays: 256 });
+        let one = bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces: 1, rays: 256, light_map_detail: 0.0 });
         let near = facing(&one, Vec3::new(0.25, 0.5, 0.5), Vec3::NEG_X);
         assert!(near.x > 0.1 && near.x > near.z * 5.0, "facing the lit red wall, red light: {near}");
         let away = facing(&one, Vec3::new(0.25, 0.5, 0.5), Vec3::X);
@@ -634,7 +870,9 @@ mod tests {
         place(&mut scene, "plane", [1.0; 3], [5.0, -0.6, 0.0], [20.0, 1.0, 20.0]);
         let mut lit = frame(&scene, Vec3::ZERO);
         lit.lights = vec![LightItem::directional(Vec3::NEG_X, Vec3::splat(3.0), false)];
-        let below = |bounces| facing(&bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces, rays: 256 }), Vec3::new(0.75, 0.5, 0.5), Vec3::NEG_Y);
+        let below = |bounces| {
+            facing(&bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces, rays: 256, light_map_detail: 0.0 }), Vec3::new(0.75, 0.5, 0.5), Vec3::NEG_Y)
+        };
         let (once, twice) = (below(1), below(2));
         assert!(twice.x > once.x + 0.01, "a second bounce lights the floor from the wall: once {once}, twice {twice}");
     }
@@ -652,7 +890,7 @@ mod tests {
         }
         // Two points low over the floor, one over each half, looking down at it.
         let box_ = Mat4::from_scale_rotation_translation(Vec3::new(12.0, 0.2, 1.0), Default::default(), Vec3::new(-6.0, 0.1, -0.5));
-        let baked = bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces: 1, rays: 256 });
+        let baked = bake(&lit, box_, BakeSettings { counts: [2, 1, 1], bounces: 1, rays: 256, light_map_detail: 0.0 });
         let (one, other) = (facing(&baked, Vec3::new(0.25, 0.5, 0.5), Vec3::NEG_Y), facing(&baked, Vec3::new(0.75, 0.5, 0.5), Vec3::NEG_Y));
         assert!(one.x > 0.05 || one.z > 0.05, "the floor gives light back: {one}");
         assert!((one.x - one.z) * (other.x - other.z) < 0.0, "one half's colour on one side, the other's on the other: {one} and {other}");
@@ -662,7 +900,7 @@ mod tests {
     fn a_watched_bake_counts_every_point_of_every_bounce_and_stops_when_asked() {
         let scene = bayleaf_scene::Scene::new();
         let open = frame(&scene, Vec3::ONE);
-        let settings = BakeSettings { counts: [3, 2, 2], bounces: 2, rays: 8 };
+        let settings = BakeSettings { counts: [3, 2, 2], bounces: 2, rays: 8, light_map_detail: 0.0 };
         let progress = BakeProgress::default();
         assert!(bake_watched(&open, Mat4::IDENTITY, settings, &progress).is_some());
         assert_eq!(progress.done(), settings.steps(), "every point of every bounce is counted");
@@ -680,9 +918,48 @@ mod tests {
         let mut open = frame(&scene, Vec3::ONE);
         open.lights.clear();
         let box_ = Mat4::from_scale_rotation_translation(Vec3::new(6.0, 1.0, 1.0), Default::default(), Vec3::new(-3.0, -0.5, -0.5));
-        let baked = bake(&open, box_, BakeSettings { counts: [3, 1, 1], bounces: 1, rays: 128 });
+        let baked = bake(&open, box_, BakeSettings { counts: [3, 1, 1], bounces: 1, rays: 128, light_map_detail: 0.0 });
         let middle = Vec3::from_slice(&baked.light[PER_POINT..PER_POINT + 3]);
         let side = Vec3::from_slice(&baked.light[0..3]);
         assert!(middle.x > side.x * 0.5, "the point inside the cube is not black: {middle} beside {side}");
+    }
+
+    #[test]
+    fn a_light_map_shows_a_roofs_shadow_on_the_floor_that_the_points_are_too_far_apart_to_show() {
+        let mut scene = bayleaf_scene::Scene::new();
+        // A still floor, 8 units a side, and a small roof hovering over its middle.
+        let floor = scene.create_object(None, "floor").unwrap();
+        scene.add_component(floor, "mesh").unwrap();
+        scene
+            .set_component(floor, "mesh", serde_json::json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "still": true}))
+            .unwrap();
+        scene.set_component(floor, "transform", serde_json::json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]})).unwrap();
+        place(&mut scene, "cube", [1.0; 3], [0.0, 0.6, 0.0], [2.0, 0.2, 2.0]);
+        let mut open = frame(&scene, Vec3::ONE);
+        open.lights.clear();
+        // Two points across the box each way: the roof falls between them.
+        let box_ = Mat4::from_scale_rotation_translation(Vec3::new(8.0, 2.0, 8.0), Default::default(), Vec3::new(-4.0, -0.5, -4.0));
+        let settings = BakeSettings { counts: [2, 1, 2], bounces: 1, rays: 128, light_map_detail: 4.0 };
+        let progress = BakeProgress::default();
+        let baked = bake_watched(&open, box_, settings, &progress).unwrap();
+        assert_eq!(progress.done(), settings.steps() + light_map_texels(&open, box_, settings), "every texel is counted too");
+        let map = baked.light_map.as_ref().expect("the still floor is light-mapped");
+        let floor_place = map.objects.iter().find(|o| o.object == floor).expect("the floor is in the map");
+        assert_eq!(map.objects.len(), 1, "the roof is not still: only the floor");
+        // The floor's chart, and the light at its middle (under the roof) and near its edge.
+        let uvs = floor_place.corner_uvs();
+        let lo = uvs.iter().fold([f32::MAX; 2], |m, u| [m[0].min(u[0]), m[1].min(u[1])]);
+        let hi = uvs.iter().fold([f32::MIN; 2], |m, u| [m[0].max(u[0]), m[1].max(u[1])]);
+        let texel = |share: f32| {
+            let (x, y) = ((lo[0] + (hi[0] - lo[0]) * share) * map.width as f32, (lo[1] + (hi[1] - lo[1]) * share) * map.height as f32);
+            let at = (y as usize * map.width as usize + x as usize) * 3;
+            half::f16::from_bits(map.texels[at]).to_f32()
+        };
+        let (under, open_floor) = (texel(0.5), texel(0.08));
+        assert!(under < open_floor * 0.6, "under the roof darker than in the open: {under} against {open_floor}");
+        // The points alone, blended between, hardly see the roof where the floor's middle is.
+        let points = |cell: Vec3| facing(&baked, cell, Vec3::Y).x;
+        let (middle, edge) = (points(Vec3::new(0.5, 0.25, 0.5)), points(Vec3::new(0.08, 0.25, 0.08)));
+        assert!((edge - middle).abs() < (open_floor - under) * 0.5, "the map's shadow is sharper: points {middle} and {edge}");
     }
 }

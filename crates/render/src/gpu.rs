@@ -133,6 +133,9 @@ pub struct Globals {
     pub baked_view: [[f32; 4]; MAX_BAKED_AREAS],
     // x, y, z: the size of the baked light's images; w: how many areas there are.
     pub baked_images: [f32; 4],
+    // For each area: x, y: the share of the light maps' layer its light map fills; z: 1 when it
+    // has one.
+    pub baked_maps: [[f32; 4]; MAX_BAKED_AREAS],
     // The edges of Shadow Casters 2D: from x, y to z, w, counter-clockwise round each shape.
     pub shadow_edges2d: [[f32; 4]; MAX_SHADOW_EDGES_2D],
     // How much light each of those edges stops, 0 to 1, four to an entry in their order.
@@ -182,7 +185,11 @@ impl InstanceRaw {
         let (glow, look) = match item.sprite.and_then(|s| s.slices) {
             _ if item.text.is_some() => item.text.map(|t| t.raw()).unwrap_or_default(),
             Some(s) => ([s.left, s.right, s.top, s.bottom], [s.pixels_per_unit, f32::from(u8::from(s.tile)), 0.0, 0.0]),
-            None => (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides]),
+            None => {
+                // A light map's layer rides above the two bits of the sides: 4 for the first.
+                let light_map = look.light_map.map_or(0.0, |layer| 4.0 * f32::from(layer + 1));
+                (look.emissive.extend(look.occlusion).to_array(), [f32::from(look.second_uvs), look.uv_rotation, alpha, sides + light_map])
+            }
         };
         Self {
             model: item.model.to_cols_array_2d(),
@@ -531,6 +538,16 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let joints = joint_texture(device, 1);
@@ -767,6 +784,7 @@ impl Renderer {
             }
             let [w, h, d] = self.baked_textures.size;
             globals.baked_images = [w as f32, h as f32, d as f32, frame.baked_lights.len().min(MAX_BAKED_AREAS) as f32];
+            globals.baked_maps = self.baked_textures.map_shares;
         }
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame, target.size().1);
@@ -926,10 +944,10 @@ impl Renderer {
         self.stream_images(device, queue, &needed);
         let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
         // Merged meshes no item draws any more (their shapes moved, or see-through ones were joined
-        // in another order) are let go.
-        let merged: std::collections::HashSet<u64> =
-            frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| crate::merge::is_merged(*id)).collect();
-        self.meshes.models.retain(|id, _| !crate::merge::is_merged(*id) || merged.contains(id));
+        // in another order) are let go, and so are light-mapped copies no item draws.
+        let made = |id: u64| crate::merge::is_merged(id) || crate::light_map::is_light_mapped(id);
+        let merged: std::collections::HashSet<u64> = frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| made(*id)).collect();
+        self.meshes.models.retain(|id, _| !made(*id) || merged.contains(id));
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
                 if self.textures.contains_key(&image.id) {
@@ -1467,6 +1485,11 @@ struct BakedTextures {
     size: [u32; 3],
     textures: [wgpu::Texture; 3],
     sampler: wgpu::Sampler,
+    /// The areas' light maps, a layer each (at least two layers, so every device takes it as a
+    /// list of images), each from the top left corner.
+    maps: wgpu::Texture,
+    /// For each area, as [`Globals::baked_maps`].
+    map_shares: [[f32; 4]; MAX_BAKED_AREAS],
 }
 
 impl BakedTextures {
@@ -1524,7 +1547,39 @@ impl BakedTextures {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { source, first_layer, size, textures, sampler }
+        let light_maps: Vec<Option<&bayleaf_scene::baked::LightMap>> = source.iter().map(|b| b.light_map.as_ref().filter(|m| m.validate_size())).collect();
+        let (map_width, map_height) = light_maps.iter().flatten().fold((1u32, 1u32), |(w, h), m| (w.max(m.width), h.max(m.height)));
+        let maps = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bayleaf light maps"),
+            size: wgpu::Extent3d { width: map_width, height: map_height, depth_or_array_layers: (source.len() as u32).max(2) },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut map_shares = [[0.0f32; 4]; MAX_BAKED_AREAS];
+        if let Some(queue) = queue {
+            for (layer, map) in light_maps.iter().enumerate().take(MAX_BAKED_AREAS) {
+                let Some(map) = map else { continue };
+                let one = half::f16::ONE.to_bits();
+                let data: Vec<u16> = map.texels.as_chunks::<3>().0.iter().flat_map(|rgb| [rgb[0], rgb[1], rgb[2], one]).collect();
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &maps,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&data),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(map.width * 8), rows_per_image: Some(map.height) },
+                    wgpu::Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 },
+                );
+                map_shares[layer] = [map.width as f32 / map_width as f32, map.height as f32 / map_height as f32, 1.0, 0.0];
+            }
+        }
+        Self { source, first_layer, size, textures, sampler, maps, map_shares }
     }
 }
 
@@ -1601,6 +1656,7 @@ fn globals_group(
     let table = clusters.table.create_view(&wgpu::TextureViewDescriptor::default());
     let sky_view = sky.texture.create_view(&wgpu::TextureViewDescriptor::default());
     let baked_views = baked.textures.each_ref().map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
+    let maps = baked.maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bayleaf globals group"),
         layout,
@@ -1615,6 +1671,7 @@ fn globals_group(
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&baked_views[1]) },
             wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&baked_views[2]) },
             wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&baked.sampler) },
+            wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps) },
         ],
     })
 }

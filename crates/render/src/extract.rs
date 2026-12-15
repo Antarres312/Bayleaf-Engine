@@ -64,6 +64,13 @@ pub trait AssetSource {
     fn baked_light(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
         None
     }
+    /// `mesh` of `object` with its place in `area`'s light map (its shape `index` there) as its
+    /// second texture coordinates (see [`crate::light_map::copy_for`]). A source with a cache
+    /// keeps what it made; this one makes it each time.
+    fn light_mapped(&mut self, mesh: &Arc<MeshData>, object: StableId, area: &Arc<bayleaf_scene::baked::BakedLight>, index: usize) -> Option<Arc<MeshData>> {
+        let shape = area.light_map.as_ref()?.objects.get(index)?;
+        crate::light_map::copy_for(mesh, object, shape).map(Arc::new)
+    }
     /// A tile set (`.btileset`) a Tile Map names.
     fn tile_set(&mut self, _path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         None
@@ -186,6 +193,9 @@ impl AssetSource for FileAssets<'_> {
     }
     fn baked_light(&mut self, path: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
         self.load(path, |s, full| s.materials.baked_light(full))
+    }
+    fn light_mapped(&mut self, mesh: &Arc<MeshData>, object: StableId, area: &Arc<bayleaf_scene::baked::BakedLight>, index: usize) -> Option<Arc<MeshData>> {
+        self.materials.light_mapped(mesh, object, area, index)
     }
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.load(path, |s, full| s.materials.tile_set(full))
@@ -468,11 +478,15 @@ pub struct Look {
     /// How far the wind sways it: its points move about this share of their height above its
     /// origin, back and forth with time (none at time 0); 0 keeps it still. Not for skinned models.
     pub wind: f32,
+    /// Lit from all around by the light map of the frame's baked area of this place in
+    /// [`Frame::baked_lights`], read at its second texture coordinates (see [`crate::light_map`]).
+    pub light_map: Option<u8>,
 }
 
 impl Look {
     /// Nothing added: both sides show, alpha as the colour says.
-    pub const PLAIN: Look = Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0, wind: 0.0 };
+    pub const PLAIN: Look =
+        Look { emissive: Vec3::ZERO, occlusion: 0.0, alpha: None, double_sided: true, second_uvs: 0, uv_rotation: 0.0, wind: 0.0, light_map: None };
 }
 
 /// Where a sprite draws among the others (see the Sprite component), and how its image is cut.
@@ -1095,6 +1109,37 @@ impl Default for ShadowSettings {
 /// Light used when the scene has none, so a new scene is not black.
 const FALLBACK_LIGHT: LightItem = LightItem::directional(Vec3::new(-0.4, -1.0, -0.6), Vec3::new(2.8, 2.8, 2.8), false);
 
+/// Items of still objects that a light map of `areas` holds draw with it: their mesh copied with
+/// their places in the map as its second texture coordinates, and the area's place in their look.
+/// A mesh that changed since the bake (its vertices are not as many) keeps the light of the points.
+fn light_mapped(items: &mut [DrawItem], still: &std::collections::HashMap<StableId, DMat4>, areas: &[BakedLightItem], assets: &mut dyn AssetSource) {
+    let mut by_object: std::collections::HashMap<StableId, (u8, usize, &Arc<bayleaf_scene::baked::BakedLight>)> = std::collections::HashMap::new();
+    for (layer, area) in areas.iter().enumerate() {
+        let Some(map) = &area.baked.light_map else { continue };
+        for (index, shape) in map.objects.iter().enumerate() {
+            by_object.entry(shape.object).or_insert((layer as u8, index, &area.baked));
+        }
+    }
+    if by_object.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if !still.contains_key(&item.object) || !crate::light_map::mappable(item) {
+            continue;
+        }
+        let Some(&(layer, index, area)) = by_object.get(&item.object) else { continue };
+        let mesh = crate::light_map::mesh_of(item);
+        let fits = area.light_map.as_ref().and_then(|m| m.objects.get(index)).is_some_and(|shape| shape.vertices as usize == mesh.positions.len());
+        if !fits {
+            continue;
+        }
+        if let Some(copy) = assets.light_mapped(&mesh, item.object, area, index) {
+            item.mesh = Some(copy);
+            item.look.light_map = Some(layer);
+        }
+    }
+}
+
 /// The [`MAX_BAKED_AREAS`] of `areas` nearest `eye` (in the frame's space), nearest first: by how
 /// far the eye is from each box, 0 inside it.
 pub(crate) fn nearest_baked(mut areas: Vec<BakedLightItem>, eye: Vec3) -> Vec<BakedLightItem> {
@@ -1445,6 +1490,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         Some(SkyImage { image, turn: l.sky_turn.to_radians(), strength: l.sky_strength, ambient: l.ambient })
     });
     let post = frame_post(scene, &options, assets, camera.origin + camera.position.as_dvec3());
+    let baked_lights = nearest_baked(baked_lights, camera.position);
+    light_mapped(&mut items, &still, &baked_lights, assets);
     // Half of what lies fogDistance away is hidden: 1 - exp(-density * distance) = 0.5.
     let fog = match environment {
         Some(env) if env.fog_distance > 0.0 => (Vec3::from(env.horizon_color), std::f32::consts::LN_2 / env.fog_distance),
@@ -1463,7 +1510,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         clear_color,
         sky,
         sky_image,
-        baked_lights: nearest_baked(baked_lights, camera.position),
+        baked_lights,
         particle_systems: Vec::new(),
         still,
         hide_covered: true,
@@ -1497,6 +1544,7 @@ fn apply_model_material(item: &mut DrawItem, own: &bayleaf_assets::ModelMaterial
         second_uvs,
         uv_rotation: own.uv_transform.map_or(0.0, |t| t.rotation),
         wind: 0.0,
+        light_map: None,
     };
 }
 

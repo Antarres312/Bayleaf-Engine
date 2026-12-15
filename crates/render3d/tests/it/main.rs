@@ -1868,7 +1868,7 @@ fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright
     let even = gpu.render(&frame, 64, 64).unwrap();
     // The light baked in a box around the ball.
     let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::IDENTITY), [4.0, 1.4, 4.0]);
-    let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128 };
+    let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128, light_map_detail: 0.0 };
     let baked = Arc::new(bayleaf_render::bake::bake(&frame, to_frame, settings));
     frame.baked_lights = vec![bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked }];
     let roofed = gpu.render(&frame, 64, 64).unwrap();
@@ -2304,7 +2304,7 @@ fn two_baked_areas_side_by_side_each_light_their_half_and_blend_where_they_meet(
                 light.extend([level / 0.282_095, 0.0, 0.0, 0.0]);
             }
         }
-        Arc::new(bayleaf_scene::baked::BakedLight { counts: [2, 2, 2], light })
+        Arc::new(bayleaf_scene::baked::BakedLight { counts: [2, 2, 2], light, light_map: None })
     };
     // As bright as the even light on the left, dark on the right, touching at x = 0.
     let area = |x: f64, level: f32| bayleaf_render::BakedLightItem {
@@ -2320,4 +2320,65 @@ fn two_baked_areas_side_by_side_each_light_their_half_and_blend_where_they_meet(
     };
     let (left, seam, right) = (at(-1.5), at(0.0), at(1.5));
     assert!(left > seam + 30 && seam > right + 30, "bright on the left, dark on the right, between where they meet: {left}, {seam}, {right}");
+}
+
+/// The one baked light file every Baked Light Area reads.
+struct BakedAssets(Arc<bayleaf_scene::baked::BakedLight>);
+
+impl bayleaf_render::AssetSource for BakedAssets {
+    fn material(&mut self, _: &str) -> Option<Arc<bayleaf_render::CompiledMaterial>> {
+        None
+    }
+    fn image(&mut self, _: &str) -> Option<Arc<bayleaf_assets::Image>> {
+        None
+    }
+    fn model(&mut self, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn model_node(&mut self, _: &str, _: &str) -> Option<Arc<bayleaf_assets::MeshData>> {
+        None
+    }
+    fn baked_light(&mut self, _: &str) -> Option<Arc<bayleaf_scene::baked::BakedLight>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+#[test]
+fn a_light_map_draws_a_roofs_shadow_on_a_still_floor_that_the_points_alone_blur_away() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1, "still": true})).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 8]})).unwrap();
+    // A small roof low over the floor's middle, and the sky's even light all around above.
+    let roof = mesh(&mut scene, "cube", [0.0, 0.6, 0.0]);
+    scene.set_component(roof, "transform", json!({"position": [0, 0.6, 0], "rotation": [0, 0, 0], "scale": [2, 0.2, 2]})).unwrap();
+    let env = json!({"skyColor": [1, 1, 1], "horizonColor": [1, 1, 1], "groundColor": [0, 0, 0], "ambient": 2, "showSky": false});
+    object(&mut scene, "environment", env, [0.0; 3], [0.0; 3]);
+    let area = json!({"size": [8, 2, 8], "spacing": 4, "bounces": 1, "rays": 128, "baked": "room.bbake", "lightMapDetail": 8});
+    object(&mut scene, "bakedLightArea", area, [0.0, 0.5, 0.0], [0.0; 3]);
+    // Seen low from the side, under the roof's edge.
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.3, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let mut plain = extract(&scene, camera, OPTIONS);
+    plain.lights.clear();
+    let to_frame = bayleaf_render::bake::box_to(plain.camera.relative(bayleaf_core::math::DMat4::from_translation(DVec3::new(0.0, 0.5, 0.0))), [8.0, 2.0, 8.0]);
+    let settings = bayleaf_render::bake::BakeSettings { counts: [2, 1, 2], bounces: 1, rays: 128, light_map_detail: 8.0 };
+    let baked = Arc::new(bayleaf_render::bake::bake(&plain, to_frame, settings));
+    let mut mapped = extract_with(&scene, camera, OPTIONS, &mut BakedAssets(baked));
+    mapped.lights.clear();
+    assert!(mapped.items.iter().any(|i| i.object == floor && i.look.light_map == Some(0)), "the still floor draws with the area's light map");
+    assert!(mapped.items.iter().all(|i| i.object != roof || i.look.light_map.is_none()), "the roof, not still, does not");
+    let mut points = mapped.clone();
+    for item in &mut points.items {
+        item.look.light_map = None;
+    }
+    let (with_map, without) = (gpu.render(&mapped, 64, 64).unwrap(), gpu.render(&points, 64, 64).unwrap());
+    let at = |image: &bayleaf_render::Image, point: Vec3| {
+        let (x, y) = camera_pixel(&mapped.camera, point, 64);
+        brightness(image.pixel(x, y).unwrap())
+    };
+    let (under, open) = (at(&with_map, Vec3::new(0.0, 0.0, 0.0)), at(&with_map, Vec3::new(0.0, 0.0, 3.0)));
+    assert!(under + 60 < open, "under the roof darker than in the open: {under} against {open}");
+    let blurred = at(&without, Vec3::ZERO);
+    assert!(under + 40 < blurred, "the points alone leave it brighter there: {blurred} against {under}");
 }

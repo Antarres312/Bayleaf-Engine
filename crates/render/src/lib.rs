@@ -14,6 +14,7 @@ mod extract;
 mod gpu;
 mod headless;
 pub mod image_stream;
+pub mod light_map;
 pub mod material;
 pub mod merge;
 pub mod occlusion;

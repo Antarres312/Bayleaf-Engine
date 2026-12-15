@@ -97,6 +97,9 @@ struct Globals {
     baked_view: array<vec4<f32>, MAX_BAKED_AREAS>,
     // x, y, z: the size of the baked light's images; w: how many areas there are.
     baked_images: vec4<f32>,
+    // For each area: x, y: the share of the light maps' layer its light map fills; z: 1 when it
+    // has one.
+    baked_maps: array<vec4<f32>, MAX_BAKED_AREAS>,
     // The edges of Shadow Casters 2D: from xy to zw, counter-clockwise round each shape.
     shadow_edges2d: array<vec4<f32>, MAX_SHADOW_EDGES_2D>,
     // How much light each of those edges stops, 0 to 1, four to an entry in their order.
@@ -186,6 +189,23 @@ fn bl_sky_light(n: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(7) var baked_green: texture_3d<f32>;
 @group(0) @binding(8) var baked_blue: texture_3d<f32>;
 @group(0) @binding(9) var baked_sampler: sampler;
+// The areas' light maps (see bayleaf_render::light_map), a layer each: the light a matte surface
+// gives back (rgb, over pi), as the grids'.
+@group(0) @binding(10) var light_maps: texture_2d_array<f32>;
+
+// The light map's light at `uv` (0 to 1 over the area's own map) for an item whose look's w
+// (`sides`) names a layer above its two bits of sides; w 0 where it has none.
+fn bl_light_map(sides: u32, uv: vec2<f32>) -> vec4<f32> {
+    let layer = sides >> 2u;
+    if (layer == 0u || layer > MAX_BAKED_AREAS) {
+        return vec4<f32>(0.0);
+    }
+    let share = globals.baked_maps[layer - 1u];
+    if (share.z < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(textureSampleLevel(light_maps, baked_sampler, uv * share.xy, i32(layer - 1u), 0.0).rgb, 1.0);
+}
 
 // The baked light a matte surface at `pos` facing `n` gives back (rgb, over pi), and how much it
 // counts (w): 1 inside a box, fading to 0 over half a cell past its sides. Where boxes meet or

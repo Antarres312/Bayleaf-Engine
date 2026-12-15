@@ -818,7 +818,7 @@ fn blended_particles_on_the_gpu_are_sorted_farthest_first_where_they_are_now_unl
 fn a_frame_lights_with_the_baked_areas_nearest_the_camera_the_one_it_is_in_first() {
     use bayleaf_core::math::Mat4;
     use std::sync::Arc;
-    let baked = Arc::new(bayleaf_scene::baked::BakedLight { counts: [1, 1, 1], light: vec![0.0; bayleaf_scene::baked::PER_POINT] });
+    let baked = Arc::new(bayleaf_scene::baked::BakedLight { counts: [1, 1, 1], light: vec![0.0; bayleaf_scene::baked::PER_POINT], light_map: None });
     // Boxes 2 units wide along x, at x = 0, 10, 20, ...; a large one around x = 100 holds the eye.
     let area = |x: f32, size: f32| crate::BakedLightItem {
         to_box: crate::bake::box_to(Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), [size; 3]).inverse(),

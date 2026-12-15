@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 70,
+  "version": 75,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -107,6 +107,7 @@
         "bakedLightArea": {
           "baked": "scenes/cave light.bbake",
           "bounces": 3,
+          "lightMapDetail": 0.0,
           "rays": 64,
           "size": [
             6.0,
