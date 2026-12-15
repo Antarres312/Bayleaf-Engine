@@ -15,6 +15,7 @@
       ]
     },
     {
+      "mended": [],
       "paths": [
         "$out/a/parts/ground 2.bmaterial",
         "$out/a/parts/spin 2.bscript"

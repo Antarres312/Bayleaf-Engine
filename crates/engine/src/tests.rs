@@ -151,6 +151,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"paths": ["x".repeat(10_000)], "permanent": true}),
         json!({"paths": ["bayleaf-no-such-file"]}),
         json!({"path": "bayleaf-no-such-file", "paths": ["bayleaf-no-such-file"], "permanent": "yes"}),
+        json!({"path": "../../outside.png", "folder": "../../outside"}),
+        json!({"folder": "bayleaf-no-such-folder"}),
+        json!({"folder": 5}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

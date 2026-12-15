@@ -1,0 +1,13 @@
+[
+  {"cmd": "project.new", "params": {"path": "$out/u"}},
+  {"cmd": "asset.usages", "params": {"path": "materials/ground.bmaterial"}},
+  {"cmd": "asset.usages", "params": {"path": "scripts"}},
+  {"cmd": "asset.unused", "params": {}},
+  {"cmd": "asset.create", "params": {"kind": "folder", "folder": "", "name": "surfaces"}},
+  {"cmd": "asset.move", "params": {"paths": ["materials/ground.bmaterial"], "folder": "surfaces"}},
+  {"cmd": "asset.rename", "params": {"path": "scripts/spin.bscript", "name": "turn"}},
+  {"cmd": "asset.usages", "params": {"path": "surfaces/ground.bmaterial"}},
+  {"cmd": "asset.usages", "params": {"path": "scripts/turn.bscript"}},
+  {"cmd": "asset.usages", "params": {"path": "materials/ground.bmaterial"}},
+  {"cmd": "asset.uses", "params": {"path": "scenes/main.bscene"}}
+]

@@ -59,7 +59,7 @@ pub const NAMED_EXTENSIONS: &[&str] = &[
 ];
 
 /// The project's own files written as JSON, which name other files anywhere in them.
-const JSON_EXTENSIONS: &[&str] = &[
+pub(crate) const JSON_EXTENSIONS: &[&str] = &[
     "bproject",
     "bscene",
     "bui",
@@ -161,46 +161,105 @@ fn names_a_file(text: &str) -> bool {
     !text.is_empty() && text.len() <= 1024 && NAMED_EXTENSIONS.iter().any(|e| lower.ends_with(&format!(".{e}")))
 }
 
-/// Every text in a JSON file that names a project file by its extension. An object's or element's
-/// `name` is a name, not a file.
-fn json_names(value: &Value, out: &mut Vec<String>) {
+/// One step into a JSON value: an object's key or a list's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Key(String),
+    Index(usize),
+}
+
+/// A text in a JSON value that names a file, and the way to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The steps from the top of the file to the value (to the object holding it, for a key).
+    pub steps: Vec<Step>,
+    pub text: String,
+    /// It is an object's key, not a value.
+    pub key: bool,
+}
+
+/// Every text in a JSON value that `names` says names a file, with the way to it, in order; with
+/// `keys`, objects' keys too (a table by file). An object's or element's `name` is a name, not a
+/// file.
+pub fn json_names_at(value: &Value, steps: &mut Vec<Step>, keys: bool, names: &dyn Fn(&str) -> bool, out: &mut Vec<Found>) {
     match value {
-        Value::String(text) if names_a_file(text) => out.push(text.clone()),
-        Value::Array(items) => items.iter().for_each(|v| json_names(v, out)),
-        Value::Object(map) => map.iter().filter(|(key, _)| key.as_str() != "name").for_each(|(_, v)| json_names(v, out)),
+        Value::String(text) if names(text) => out.push(Found { steps: steps.clone(), text: text.clone(), key: false }),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                steps.push(Step::Index(index));
+                json_names_at(item, steps, keys, names, out);
+                steps.pop();
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                if keys && names(key) {
+                    out.push(Found { steps: steps.clone(), text: key.clone(), key: true });
+                }
+                if key.as_str() == "name" {
+                    continue;
+                }
+                steps.push(Step::Key(key.clone()));
+                json_names_at(item, steps, keys, names, out);
+                steps.pop();
+            }
+        }
         _ => {}
     }
 }
 
-/// The files a glTF model's buffers and images name, beside it (not those built into it).
-fn gltf_names(value: &Value, out: &mut Vec<String>) {
+/// Every text in a JSON file that names a project file by its extension.
+fn json_names(value: &Value, out: &mut Vec<String>) {
+    let mut found = Vec::new();
+    json_names_at(value, &mut Vec::new(), false, &names_a_file, &mut found);
+    out.extend(found.into_iter().map(|f| f.text));
+}
+
+/// The files a glTF model's buffers and images name, beside it (not those built into it), each
+/// with where it is named (`buffers[0].uri`) and the text as written.
+pub fn gltf_names_at(value: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for list in ["buffers", "images"] {
-        for item in value[list].as_array().into_iter().flatten() {
+        for (index, item) in value[list].as_array().into_iter().flatten().enumerate() {
             if let Some(uri) = item["uri"].as_str().filter(|u| !u.is_empty() && !u.starts_with("data:")) {
-                out.push(uri.replace("%20", " "));
+                out.push((format!("{list}[{index}].uri"), uri.to_owned()));
             }
         }
     }
+    out
+}
+
+/// The files a glTF model's buffers and images name, beside it (not those built into it).
+fn gltf_names(value: &Value, out: &mut Vec<String>) {
+    out.extend(gltf_names_at(value).into_iter().map(|(_, uri)| uri.replace("%20", " ")));
 }
 
 /// The files an OBJ model (`mtllib`) or its materials file (`map_…`, `bump`, `disp`, `norm`) names,
-/// beside it. A map's options come before its file, so the file is the line's last word.
-fn obj_names(text: &str, out: &mut Vec<String>) {
-    for line in text.lines() {
+/// beside it, each with its line (counted from 1) and the text as written. A map's options come
+/// before its file, so the file is the line's last word.
+pub fn obj_names_at(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (number, line) in text.lines().enumerate() {
         let mut words = line.split_whitespace();
         let Some(key) = words.next() else { continue };
         let key = key.to_ascii_lowercase();
         if key == "mtllib" {
             let rest: Vec<&str> = words.collect();
             if !rest.is_empty() {
-                out.push(rest.join(" "));
+                out.push((number + 1, rest.join(" ")));
             }
         } else if (key.starts_with("map_") || matches!(key.as_str(), "bump" | "disp" | "norm" | "refl"))
             && let Some(last) = words.next_back()
         {
-            out.push(last.to_owned());
+            out.push((number + 1, last.to_owned()));
         }
     }
+    out
+}
+
+/// The files an OBJ model or its materials file names, beside it.
+fn obj_names(text: &str, out: &mut Vec<String>) {
+    out.extend(obj_names_at(text).into_iter().map(|(_, name)| name));
 }
 
 /// The project files `file` (relative to `project`) names directly, relative to the project and
