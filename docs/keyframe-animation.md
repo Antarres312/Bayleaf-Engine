@@ -23,7 +23,7 @@ editor snaps keys to.
 ```json
 {
   "format": "bayleaf.timeline",
-  "version": 3,
+  "version": 4,
   "prefab": "props/lamp.bprefab",
   "length": 2.0,
   "looping": true,
@@ -83,7 +83,7 @@ and stop it where it is.
 
 ## Cutscenes
 
-A cutscene is a timeline (version 3) made for a whole scene rather than a prefab: it has no `prefab`,
+A cutscene is a timeline (version 3 and on) made for a whole scene rather than a prefab: it has no `prefab`,
 its parts are the scene's own objects by their ids, and it has a `cutscene` with tracks of its own.
 
 - `cuts`: camera cuts, `{time, camera, blend}`. From its moment the game shows what `camera` (a scene
@@ -91,7 +91,14 @@ its parts are the scene's own objects by their ids, and it has a `cutscene` with
   (position, turn, field of view). Before the first cut the scene's own camera shows; the first cut
   has nothing to blend from.
 - `sounds`: named tracks of `{time, sound, volume}`: a sound file played once, heard the same
-  everywhere, as the Cutscene Player object's sound.
+  everywhere, as the Cutscene Player object's sound. A track with `at: {object, range}` (version 4)
+  plays its sounds from that scene object's place in the world, following it as it moves, heard up
+  to `range` world units away (30 when left out), through the listener as other placed sounds are;
+  its sounds do not play while the object is gone.
+- `post` (version 4): post-processing tracks `{value, keys}`, one per `value` of `exposure`,
+  `bloom`, `contrast`, `saturation` and `vignette`, with keys like a property track's. Each keyed
+  value goes over the scene's own and its areas' while the cutscene shows, as far as the project's
+  graphics allow the effect; it is never saved with the scene.
 - `events`: named tracks of `{time, target?, message, value}` or `{time, target?, function, value}`:
   the message sent to the scripts of `target` (every object's when left out), or a visual script's
   function called (the message `call:<function>`).
@@ -99,6 +106,9 @@ its parts are the scene's own objects by their ids, and it has a `cutscene` with
   Its scripts, physics and sounds go on; only drawing stops.
 - A part's `clips`: `{time, clip, fade, looping}` or `{time, state, fade}` keys: the part's Animator
   plays the clip, or goes to the animation state.
+- A part's `lights` (version 4): tracks `{value, keys}` of `color` (three numbers 0 to 1),
+  `intensity` or `range` (a 2D Light's radius; a Directional Light has none), keyed and eased like a
+  property track, on whichever light the object has (Point, Spot, Directional or 2D).
 
 A part's property tracks are those of any timeline, so a cutscene moves objects, turns cameras, and
 changes the `start` of a Follow Spline (a camera on a path: keyed with speed 0 it is placed along the
@@ -130,10 +140,19 @@ Cutscene Playing.
 ### Editing a cutscene
 
 `timeline.new {cutscene: true, length?, path?}` starts one for the open scene. The `timeline.*`
-commands edit its parts' tracks; `cutscene.track.add` (`{kind: sound | event, name}` or `{kind:
-active | clips, part}`), `cutscene.track.remove`, `cutscene.key.set`, `cutscene.key.remove` and
-`cutscene.key.move` its scene tracks, each one undo step. A track is named `{kind: "cuts"}`,
-`{kind: "sound" | "event", index}` or `{kind: "active" | "clips", part}`. The playhead
+commands edit its parts' tracks; `cutscene.track.add` (`{kind: sound | event, name}`, `{kind: post,
+value}`, `{kind: active | clips, part}` or `{kind: light, part, value}`), `cutscene.track.set`
+(`{track, name?, at?, range?}`: a track's name, a sound track's place), `cutscene.track.remove`,
+`cutscene.key.set`, `cutscene.key.remove` and `cutscene.key.move` its scene tracks, each one undo
+step. A track is named `{kind: "cuts"}`, `{kind: "sound" | "event", index}`, `{kind: "post",
+value}`, `{kind: "active" | "clips", part}` or `{kind: "light", part, value}`. The playhead
 (`timeline.seek`) also shows the cut's camera, hides what is off and turns Frame Targets and Follow
 Spline objects, and `scene.render` right after it draws that camera's picture; the editor's playhead
-sends no messages and plays no sounds.
+sends no messages and plays no sounds. It also sets the light and post-processing tracks' values,
+putting the lights back as they were when the pose ends.
+
+In the editor, the Keyframes panel's Add Cutscene Track adds a Post-processing Track of a value, and
+a Light Track for a selected object with a light; a sound key's settings choose where the track is
+Heard From (Everywhere, or an object) and its Range. The Scene view's Cut Camera, shown while a
+cutscene is open, looks through the camera the cutscene cuts to at the playhead, with that camera's
+post-processing, so the shot is seen as the game will show it while it is keyed.
