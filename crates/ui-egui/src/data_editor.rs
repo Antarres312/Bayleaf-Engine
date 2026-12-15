@@ -243,6 +243,7 @@ fn field_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField, files: &[Str
         if !(matches!(chosen.0, PropertyType::Number | PropertyType::WholeNumber) && chosen.1 == PropertyShape::Single) {
             field.range = None;
             field.slider = false;
+            field.overridable = false;
         }
         if !takes_choices(chosen.0, chosen.1) {
             field.choices_from = None;
@@ -336,7 +337,8 @@ fn optional_text(ui: &mut egui::Ui, t: &Tokens, title: &str, value: &mut Option<
     finished
 }
 
-/// Whether a number field has a range, the range, and whether it shows as a slider.
+/// Whether a number field has a range, the range, whether it shows as a slider, and whether a
+/// typed value may go past it (overridable).
 fn range_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField) -> bool {
     let mut ended = false;
     value_editor::row(ui, t, "Range", |ui, label, _| {
@@ -344,6 +346,7 @@ fn range_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField) -> bool {
         if ui.checkbox(&mut on, "").labelled_by(label).changed() {
             field.range = on.then_some([0.0, 1.0]);
             field.slider &= on;
+            field.overridable &= on;
             ended = true;
         }
         if let Some([low, high]) = field.range.as_mut() {
@@ -355,6 +358,13 @@ fn range_rows(ui: &mut egui::Ui, t: &Tokens, field: &mut DataField) -> bool {
     if field.range.is_some() {
         value_editor::row(ui, t, "Slider", |ui, label, _| {
             ended |= ui.checkbox(&mut field.slider, "").labelled_by(label).changed();
+        });
+        value_editor::row(ui, t, "Overridable", |ui, label, _| {
+            ended |= ui
+                .checkbox(&mut field.overridable, "")
+                .labelled_by(label)
+                .on_hover_text(tl("Dragging and the slider keep to the range, but a value typed in may go past it"))
+                .changed();
         });
     }
     ended

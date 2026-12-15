@@ -192,7 +192,14 @@ fn color32(color: Color, opacity: f32) -> egui::Color32 {
 /// Returns whether the pointer comes from a finger now while the Input Map says touch does not
 /// stand in for the mouse (`mouseFromTouch` off): the game then sees no pointer.
 pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces) -> bool {
+    feed_touches_scaled(ui, area, 1.0, session, cache)
+}
+
+/// [`feed_touches`] for a game shown `scale` times its size (points of `area` per game point):
+/// the game hears where fingers are in its own points.
+pub fn feed_touches_scaled(ui: &egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces) -> bool {
     use bayleaf_engine::script::touch::{Phase, TouchEvent};
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let settings = session.touch_settings();
     let (touches, touching) = ui.input(|i| {
         let touches: Vec<(u64, egui::TouchPhase, egui::Pos2)> = i
@@ -205,7 +212,7 @@ pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cach
             .collect();
         (touches, i.any_touches())
     });
-    let at = |pos: egui::Pos2| [pos.x - area.left(), pos.y - area.top()];
+    let at = |pos: egui::Pos2| [(pos.x - area.left()) / scale, (pos.y - area.top()) / scale];
     let mut events = Vec::new();
     for (finger, phase, pos) in &touches {
         let finger = *finger;
@@ -259,7 +266,7 @@ pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cach
         cache.mouse_finger = false;
         events.push(TouchEvent { finger: MOUSE_FINGER, phase: Phase::Cancel, position: [0.0, 0.0] });
     }
-    session.add_touch_events(&events, [area.width(), area.height()]);
+    session.add_touch_events(&events, [area.width() / scale, area.height() / scale]);
     !settings.mouse_from_touch && (touching || !touches.is_empty())
 }
 
@@ -267,7 +274,13 @@ pub fn feed_touches(ui: &egui::Ui, area: egui::Rect, session: &mut Session, cach
 /// answer the player and the session hears about it. Returns whether the pointer is over an
 /// element that takes it, so the game does not also get its clicks.
 pub fn show(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
-    let blocked = show_screen(ui, area, session, cache, interactive);
+    show_scaled(ui, area, 1.0, session, cache, interactive)
+}
+
+/// [`show`] for a game shown `scale` times its size (points of `area` per game point): the
+/// interfaces lay out as on a screen `area / scale` points large, then shrink or grow by `scale`.
+pub fn show_scaled(ui: &mut egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
+    let blocked = show_screen(ui, area, scale, session, cache, interactive);
     if interactive {
         // The on-screen controls as held this frame, and where they are for the next.
         cache.screen_rects = std::mem::take(&mut cache.screen_rects_next);
@@ -283,7 +296,7 @@ pub fn show(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &
     blocked
 }
 
-fn show_screen(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
+fn show_screen(ui: &mut egui::Ui, area: egui::Rect, scale: f32, session: &mut Session, cache: &mut GameInterfaces, interactive: bool) -> bool {
     let scene = session.scene();
     let mut list: Vec<(StableId, Interface)> = scene
         .world_matrices()
@@ -292,13 +305,15 @@ fn show_screen(ui: &mut egui::Ui, area: egui::Rect, session: &mut Session, cache
         .filter(|(_, c)| !c.layout.is_empty() && c.space != "world")
         .collect();
     list.sort_by_key(|(_, c)| c.order);
-    show_list(ui, area, session, cache, interactive, list)
+    show_list(ui, area, scale, session, cache, interactive, list)
 }
 
-/// Draws `list` (interfaces, lowest order first) inside `area`; see [`show`].
+/// Draws `list` (interfaces, lowest order first) inside `area`, `scale` times their size; see
+/// [`show_scaled`].
 pub(crate) fn show_list(
     ui: &mut egui::Ui,
     area: egui::Rect,
+    scale: f32,
     session: &mut Session,
     cache: &mut GameInterfaces,
     interactive: bool,
@@ -358,7 +373,7 @@ pub(crate) fn show_list(
         let placed = {
             let measure =
                 Measure { painter: &painter, images: &cache.images, base: &base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
-            let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], 1.0, &measure);
+            let mut placed = bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], scale, &measure);
             // A language read from right to left reads the interface from the right too.
             if right_to_left {
                 bayleaf_interface::mirror(&mut placed, area.width());

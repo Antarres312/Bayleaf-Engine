@@ -23,6 +23,7 @@ pub mod font_cmds;
 mod frame_target;
 pub mod game_text;
 mod graph_cmds;
+pub mod graph_drop;
 pub mod import;
 pub mod input_cmds;
 pub mod interface;
@@ -970,6 +971,7 @@ impl CommandRegistry {
         commands.extend(enum_cmds::commands());
         commands.extend(profiler::commands());
         commands.extend(graph_cmds::commands());
+        commands.extend(graph_drop::commands());
         commands.extend(project_cmds::commands());
         commands.extend(prefab_cmds::commands());
         commands.extend(code_scripts::commands());

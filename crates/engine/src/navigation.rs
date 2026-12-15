@@ -73,6 +73,22 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: crate::play::playing,
             run: agent_get,
         },
+        CommandSpec {
+            id: "navigation.overlay",
+            label: "Navigation Overlay",
+            menu: "",
+            shortcut: "",
+            params: "{limit?}: what the Scene view's navigation overlay shows, as numbers: {areas: [{origin, cells, edges}] (each \
+                     Navigation Area's baked walkable cells and edges of its ground, counted; while playing, the ground play \
+                     uses), cut: [{origin, cells, points: [[x, y, z]]}] (per area, the cells Navigation Obstacles that cut \
+                     paths leave out where they are now, and the world centres of the first limit of them, 256 by default, \
+                     at most 4096), paths: [[[x, y, z]]] (while playing, the corners each moving agent has left to go), \
+                     truncated: whether any cut cells were left out of points}",
+            prompt: Prompt::None,
+            mutates: Mutates::No,
+            enabled: crate::always,
+            run: overlay_command,
+        },
     ]
 }
 
@@ -216,6 +232,41 @@ fn agent_stop(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let p: IdParams = parse(params)?;
     stop(session, p.id).map_err(CommandError::Failed)?;
     Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayParams {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// The most cut cells `navigation.overlay` lists by their centres.
+const MAX_OVERLAY_POINTS: usize = 4096;
+
+fn overlay_command(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: OverlayParams = parse(params)?;
+    let limit = p.limit.unwrap_or(256);
+    if limit > MAX_OVERLAY_POINTS {
+        return Err(CommandError::BadParams(format!("limit is at most {MAX_OVERLAY_POINTS}")));
+    }
+    let overlay = overlay(session);
+    let areas: Vec<Value> = overlay.areas.iter().map(|a| json!({ "origin": a.origin.to_array(), "cells": a.cells.len(), "edges": a.edges.len() })).collect();
+    let mut left = limit;
+    let mut truncated = false;
+    let cut: Vec<Value> = overlay
+        .cut
+        .iter()
+        .map(|a| {
+            let shown = a.cells.len().min(left);
+            left -= shown;
+            truncated |= shown < a.cells.len();
+            let points: Vec<[f64; 3]> = a.cells[..shown].iter().map(|c| (a.origin + DVec3::from(c[0] + c[2]) * 0.5).to_array()).collect();
+            json!({ "origin": a.origin.to_array(), "cells": a.cells.len(), "points": points })
+        })
+        .collect();
+    let paths: Vec<Vec<[f64; 3]>> = overlay.paths.iter().map(|p| p.iter().map(|c| c.to_array()).collect()).collect();
+    Ok(json!({ "areas": areas, "cut": cut, "paths": paths, "truncated": truncated }))
 }
 
 fn agent_get(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

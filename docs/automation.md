@@ -87,7 +87,11 @@ pixel as a whole number of the picture's pixels and stands on whole pixels, as i
 `mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
 `wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the
 lit ones leave post-processing out, as the palette's do. `view` draws through a Scene view camera
-the scene keeps by name in place of a camera object.
+the scene keeps by name in place of a camera object. `width` and `height` are the game's screen, as
+the Game view's Size menu sets it in the editor: the camera's view and the interfaces over the
+screen lay out at that size (an interface point a pixel), so a picture at `{"width": 390, "height":
+844}` shows what the menu's upright phone shows. The menu itself has no command; it is how the
+editor shows the game, kept with its layout.
 
 Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
 so the boxes around their shapes (children included) share the lowest side (`min`), middle
@@ -196,6 +200,17 @@ name that nothing names, leaving out scripts and game text tables, and scenes wh
 does not list the game's scenes (the game then takes them all; listed ones are named by the
 project file). Both read from an index kept in the session, which reads again only the
 files whose size or time changed, and both need the project folder inside the read roots.
+
+Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
+`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, or `{object}`
+for an object of the scene) lists what the graph in use can make that uses it, the likeliest first:
+`{choices: [{index, label, kinds, note}]}`, where `note` says when a node does not name the file
+itself (Play Keyframe Animation plays the object's own). `graph.node.fromFile` (the same, with
+`position` and `choice`, the first when left out) makes that choice's nodes, already naming the file
+or object and linked to each other, as one undo step, and returns `{node, nodes, label}`. Both read
+the file (a script's properties and events, a data file's shape, an Input Map's actions, a model's
+clips) inside the read roots, and refuse a path outside the project folder and a file no node of
+the graph uses yet, saying why.
 
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.
@@ -329,10 +344,11 @@ Data files (`.bdata`) and their shapes (`.bshape`) hold values scripts share (`d
 Data files). `asset.create` with kind `dataShape` makes a shape with one number field and kind
 `dataFile` a data file with no shape yet, or of the shape `shape` names (a `.bshape` from the
 project folder). `data.shape.get` (`{path}`) reads a shape's fields (each
-`{name, type, default, label?, hint?, range?, slider?, group?, choicesFrom?}`, `type` as scripts declare property
+`{name, type, default, label?, hint?, range?, slider?, overridable?, group?, choicesFrom?}`, `type` as scripts declare property
 types: `number`, `list:whole`, `map:text:number`, `prefab`, `data`…), its `menu` and its
 `description`, and
-`data.shape.set` (`{path, shape}`) writes them. A shape's `menu` (`Enemies/Enemy Type`: up to four
+`data.shape.set` (`{path, shape}`) writes them (a field's `overridable` needs its `range`; shape
+version 4). A shape's `menu` (`Enemies/Enemy Type`: up to four
 names separated by `/`) is where the Project panel's Create menu offers a new data file of it, as
 Add Component lists a script by its menu path; `data.shape.menus` lists the project's shapes that
 name one (`{shapes: [{path, menu, description}]}`); the entry's second line is the shape's
@@ -414,7 +430,10 @@ then says so in its `warnings`.
 `play.message` (`{name, value?, id?}`) sends the scripts of object `id`, or of every object, a message
 while the game plays, as an Inspector button of a script does. A script's description may lay out its
 Inspector card (`inspector`, see `docs/script-abi.md`); `graph.property.set` takes a visual script
-property's `inspector` options, `choicesFrom` among them (graph version 10).
+property's `inspector` options, `choicesFrom` among them (graph version 10) and `overridable`
+(graph version 14: with a `range`, dragging and the slider keep to it but a typed value may go past
+it), and `graph.get` gives them back in each of the graph's `properties`. Commands and play keep a
+value as set, past its range or not; the range is the Inspector's.
 
 `prefab.open` (`{path}`) edits a prefab on its own: the scene (and its undo history) waits
 underneath, and the open scene's commands then act on the prefab's objects, its root at the origin.

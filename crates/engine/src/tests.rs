@@ -587,6 +587,11 @@ fn hostile_graph_params_change_nothing() {
         json!({"from": {"node": start, "pin": "nope"}, "to": {"node": 7, "pin": "run"}}),
         json!({"domain": "unknown"}),
         json!({"path": "../../escape.bscript"}),
+        json!({"path": "C:/Windows/win.ini", "position": [0, 0]}),
+        json!({"path": "x".repeat(10_000), "position": [f64::MAX, f64::NAN], "choice": usize::MAX}),
+        json!({"path": "", "object": "0".repeat(32)}),
+        json!({"object": "0".repeat(32), "position": [0, 0], "choice": 0}),
+        json!({"object": "not-hex"}),
     ];
     let ids: Vec<_> = registry
         .list(&session)
@@ -3077,6 +3082,41 @@ fn a_visual_script_property_takes_inspector_options_the_host_accepts() {
     let refused = registry.execute(&mut session, "graph.property.set", &json!({"name": "speed", "inspector": {"slider": true}}));
     assert!(matches!(refused, Err(CommandError::BadParams(m)) if m.contains("range")));
     assert_eq!(session.graph().unwrap().graph.property("speed").unwrap().inspector, kept);
+}
+
+#[test]
+fn overridable_is_set_and_read_back_by_command_for_script_properties_and_data_fields() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    run(&mut session, "graph.property.add", json!({"name": "health", "type": "number"})).unwrap();
+    let refused = run(&mut session, "graph.property.set", json!({"name": "health", "inspector": {"overridable": true}}));
+    assert!(matches!(refused, Err(CommandError::BadParams(m)) if m.contains("range")), "overridable needs a range");
+    run(&mut session, "graph.property.set", json!({"name": "health", "inspector": {"range": [0, 100], "overridable": true}})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let health = graph["graph"]["properties"].as_array().unwrap().iter().find(|p| p["name"] == "health").unwrap().clone();
+    assert_eq!(health["inspector"]["overridable"], json!(true), "graph.get gives it back: {health}");
+
+    // A data shape's field takes it too, and a data file keeps a value past the range as set.
+    let dir = std::env::temp_dir().join(format!("bayleaf-overridable-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let (shape_path, data_path) = (dir.join("Enemy.bshape"), dir.join("Goblin.bdata"));
+    let field = |extra: Value| {
+        let mut field = json!({"name": "hp", "type": "number", "default": 10.0});
+        field.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"path": shape_path, "shape": {"fields": [field]}})
+    };
+    assert!(run(&mut session, "data.shape.set", field(json!({"overridable": true}))).is_err(), "overridable needs a range");
+    run(&mut session, "data.shape.set", field(json!({"range": [0, 20], "overridable": true}))).unwrap();
+    let shape = run(&mut session, "data.shape.get", json!({"path": shape_path})).unwrap();
+    assert_eq!(shape["shape"]["fields"][0]["overridable"], json!(true), "data.shape.get gives it back: {shape}");
+    run(&mut session, "data.set", json!({"path": data_path, "data": {"shape": shape_path}})).unwrap();
+    run(&mut session, "data.field.set", json!({"path": data_path, "name": "hp", "value": 50.0})).unwrap();
+    let read = run(&mut session, "data.get", json!({"path": data_path})).unwrap();
+    assert_eq!(read["fields"][0]["value"], json!(50.0), "a value past the range is kept, not clamped: {read}");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -6264,28 +6304,33 @@ fn navigation_overlay_shows_what_an_obstacle_cuts_where_it_is() {
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("cut.bscene")})).unwrap();
     registry.execute(&mut session, "navigation.bake", &json!({"id": area})).unwrap();
 
-    let middle = |overlay: &crate::navigation::Overlay| -> Option<DVec3> {
-        let cut = overlay.cut.first()?;
-        let sum: DVec3 = cut.cells.iter().map(|c| cut.origin + DVec3::from(c[0] + c[2]) * 0.5).sum();
-        Some(sum / cut.cells.len() as f64)
+    // What the Scene view draws, read as agents read it: navigation.overlay.
+    let read = |session: &mut Session| registry.execute(session, "navigation.overlay", &json!({"limit": 4096})).unwrap();
+    let middle = |overlay: &serde_json::Value| -> Option<DVec3> {
+        let points = overlay["cut"].get(0)?["points"].as_array()?;
+        let sum: DVec3 = points.iter().map(|p| DVec3::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap())).sum();
+        (!points.is_empty()).then(|| sum / points.len() as f64)
     };
     let overlay = crate::navigation::overlay(&session);
-    let walkable: usize = overlay.areas.iter().map(|a| a.cells.len()).sum();
     let near = |p: DVec3, x: f64| (p.x - x).abs() < 0.5 && p.z.abs() < 0.5;
     let under = overlay.areas.iter().any(|a| a.cells.iter().any(|c| near(a.origin + DVec3::from(c[0] + c[2]) * 0.5, 3.0)));
     assert!(under, "baking leaves the obstacle out, so the ground runs under it");
-    let cut: usize = overlay.cut.iter().map(|a| a.cells.len()).sum();
+    let listed = read(&mut session);
+    let walkable: u64 = listed["areas"].as_array().unwrap().iter().map(|a| a["cells"].as_u64().unwrap()).sum();
+    let cut: u64 = listed["cut"].as_array().unwrap().iter().map(|a| a["cells"].as_u64().unwrap()).sum();
     assert!(cut > 0 && cut < walkable, "it cuts some of the ground, not all: {cut} of {walkable}");
-    assert!(middle(&overlay).is_some_and(|p| near(p, 3.0)), "round where it stands: {:?}", middle(&overlay));
+    assert!(middle(&listed).is_some_and(|p| near(p, 3.0)), "round where it stands: {listed}");
+    let few = registry.execute(&mut session, "navigation.overlay", &json!({"limit": 1})).unwrap();
+    assert!(few["truncated"] == true || cut == 1, "a smaller limit says what it left out: {few}");
 
     let params = json!({"id": block, "component": "transform", "value": placed([-4.0, 0.5, 0.0], [2.0, 1.0, 2.0])});
     registry.execute(&mut session, "scene.component.set", &params).unwrap();
-    let moved = crate::navigation::overlay(&session);
-    assert!(middle(&moved).is_some_and(|p| near(p, -4.0)), "the cut follows it without baking again: {:?}", middle(&moved));
+    let moved = read(&mut session);
+    assert!(middle(&moved).is_some_and(|p| near(p, -4.0)), "the cut follows it without baking again: {moved}");
 
     let params = json!({"id": block, "component": "navigationObstacle", "value": {"shape": "box", "size": [1, 1, 1], "cutPaths": false}});
     registry.execute(&mut session, "scene.component.set", &params).unwrap();
-    assert!(crate::navigation::overlay(&session).cut.is_empty(), "one that only makes agents step aside cuts nothing");
+    assert_eq!(read(&mut session)["cut"], json!([]), "one that only makes agents step aside cuts nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

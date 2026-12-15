@@ -36,7 +36,8 @@ fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
     // The editor's drawing modes (globals.view_mode.x): 1 unlit, 4 normals, 5 lighting only.
     let mode = globals.view_mode.x;
     if (mode > 0.5 && mode < 1.5) {
-        return vec4<f32>(select(color, max(s.emissive, vec3<f32>(0.0)), CUSTOM_LIGHTING), clamp(s.alpha, 0.0, 1.0));
+        // Unlit: the material's colour and glow, without the 2D lights.
+        return vec4<f32>(select(color + max(s.emissive, vec3<f32>(0.0)), max(s.emissive, vec3<f32>(0.0)), CUSTOM_LIGHTING), clamp(s.alpha, 0.0, 1.0));
     }
     if (mode > 3.5 && mode < 4.5) {
         return vec4<f32>(pow(facing * 0.5 + vec3<f32>(0.5), vec3<f32>(2.2)), clamp(s.alpha, 0.0, 1.0));

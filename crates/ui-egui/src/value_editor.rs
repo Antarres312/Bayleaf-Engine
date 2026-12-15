@@ -978,6 +978,7 @@ fn property_field(
     layout: Option<&bayleaf_engine::scene::inspector::PropertyLayout>,
 ) -> Outcome {
     let range = layout.and_then(|l| l.range);
+    let overridable = layout.is_some_and(|l| l.overridable);
     let choices = layout.map_or(&[][..], |l| l.choices.as_slice());
     if !choices.is_empty() && matches!((ty, &*value), (PropertyType::WholeNumber, PropertyValue::Number(_)) | (PropertyType::Text, PropertyValue::Text(_))) {
         if layout.is_some_and(|l| l.flags) {
@@ -990,26 +991,32 @@ fn property_field(
             let response = match range {
                 Some((low, high)) if layout.is_some_and(|l| l.slider) => {
                     ui.spacing_mut().slider_width = (width - 64.0).max(40.0);
-                    ui.add(egui::Slider::new(n, low..=high).max_decimals(3))
+                    ui.add(egui::Slider::new(n, low..=high).max_decimals(3).clamping(slider_clamping(overridable)))
                 }
-                Some((low, high)) => ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(n).speed(0.02).max_decimals(3).range(low..=high)).wrap_drag(),
+                Some(range) => ranged_field(ui, width, n, range, overridable, false),
                 None => ui.add_sized([width, ROW_HEIGHT], egui::DragValue::new(n).speed(0.02).max_decimals(3)).wrap_drag(),
             }
             .labelled_by(label);
             Outcome::from_response(&response)
         }
         (PropertyType::WholeNumber, PropertyValue::Number(n)) => {
-            let mut whole = *n as i32;
-            let (low, high) = range.map_or((i32::MIN, i32::MAX), |(low, high)| (low.ceil() as i32, high.floor() as i32));
             let response = match range {
-                Some(_) if layout.is_some_and(|l| l.slider) => {
+                Some((low, high)) if layout.is_some_and(|l| l.slider) => {
+                    let mut whole = *n as i32;
                     ui.spacing_mut().slider_width = (width - 64.0).max(40.0);
-                    ui.add(egui::Slider::new(&mut whole, low..=high))
+                    let response = ui.add(egui::Slider::new(&mut whole, low.ceil() as i32..=high.floor() as i32).clamping(slider_clamping(overridable)));
+                    *n = f64::from(whole);
+                    response
                 }
-                _ => ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut whole, |d| d.speed(0.1).range(low..=high))).wrap_drag(),
+                Some(range) => ranged_field(ui, width, n, range, overridable, true),
+                None => {
+                    let mut whole = *n as i32;
+                    let response = ui.add_sized([width, ROW_HEIGHT], crate::number::whole(&mut whole, |d| d.speed(0.1))).wrap_drag();
+                    *n = f64::from(whole);
+                    response
+                }
             }
             .labelled_by(label);
-            *n = f64::from(whole);
             Outcome::from_response(&response)
         }
         (PropertyType::TrueFalse, PropertyValue::Flag(b)) => {
@@ -1072,6 +1079,83 @@ fn property_field(
             Outcome::default()
         }
     }
+}
+
+/// How a ranged slider keeps to its range: always, or (overridable) only while dragged, so a value
+/// typed into its number may go past it.
+fn slider_clamping(overridable: bool) -> egui::SliderClamping {
+    if overridable { egui::SliderClamping::Never } else { egui::SliderClamping::Always }
+}
+
+/// Where `value` sits in `low..=high`, from 0 to 1: a value past the range fills the bar or
+/// empties it, and says so (see [`ranged_field`]).
+pub(crate) fn range_share(value: f64, (low, high): (f64, f64)) -> f32 {
+    let share = (value - low) / (high - low);
+    if share.is_finite() { share.clamp(0.0, 1.0) as f32 } else { 0.0 }
+}
+
+/// A number field across `low..=high` (`whole` for a whole number) with a bar in its background
+/// filled to where the value sits in the range. Dragging keeps to the range; a typed value does
+/// too unless the range is `overridable`. A value past its range fills the bar (or leaves it
+/// empty) and says it is past its range on hover and to screen readers.
+fn ranged_field(ui: &mut egui::Ui, width: f32, n: &mut f64, (low, high): (f64, f64), overridable: bool, whole: bool) -> egui::Response {
+    // The bar goes under the field: its place is kept before the field is drawn.
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let response = ui
+        .scope(|ui| {
+            // The field's own fill gives way to the one painted with the bar.
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+                state.weak_bg_fill = egui::Color32::TRANSPARENT;
+                state.bg_fill = egui::Color32::TRANSPARENT;
+            }
+            if whole {
+                let mut value = *n as i32;
+                let (lo, hi) = (low.ceil() as i32, high.floor() as i32);
+                let field = crate::number::whole(&mut value, move |d| if overridable { d.speed(0.1) } else { d.speed(0.1).range(lo..=hi) });
+                let response = ui.add_sized([width, ROW_HEIGHT], field).wrap_drag();
+                *n = f64::from(value);
+                response
+            } else {
+                let field = egui::DragValue::new(n).speed(0.02).max_decimals(3);
+                let field = if overridable { field } else { field.range(low..=high) };
+                ui.add_sized([width, ROW_HEIGHT], field).wrap_drag()
+            }
+        })
+        .inner;
+    // Dragging keeps to the range even where typing may go past it.
+    if overridable && response.dragged() {
+        // A whole number keeps to the whole numbers inside the range, where there are any.
+        let (lo, hi) = if whole && low.ceil() <= high.floor() { (low.ceil(), high.floor()) } else { (low, high) };
+        *n = n.clamp(lo, hi);
+    }
+    let visuals = ui.style().interact(&response);
+    let rect = response.rect;
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * range_share(*n, (low, high)), rect.height()));
+    let radius = visuals.corner_radius;
+    let bar_radius = egui::CornerRadius {
+        nw: radius.nw,
+        sw: radius.sw,
+        ne: if bar.width() >= rect.width() { radius.ne } else { 0 },
+        se: if bar.width() >= rect.width() { radius.se } else { 0 },
+    };
+    let fill = egui::Shape::rect_filled(rect, radius, visuals.weak_bg_fill);
+    let filled = egui::Shape::rect_filled(bar, bar_radius, theme::range_bar(theme::tokens(ui)));
+    ui.painter().set(slot, egui::Shape::Vec(vec![fill, filled]));
+    let (low_text, high_text) = (format_number(low), format_number(high));
+    let past = *n < low || *n > high;
+    let about = if past {
+        crate::i18n::tf("Past its range of {low} to {high}", &[("low", &low_text), ("high", &high_text)])
+    } else {
+        crate::i18n::tf("Range {low} to {high}", &[("low", &low_text), ("high", &high_text)])
+    };
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(about.clone()));
+    response.on_hover_text(about)
+}
+
+/// A number as the range's hover text writes it: whole numbers without a fraction.
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 { format!("{value:.0}") } else { format!("{value}") }
 }
 
 /// A square button with a circular-arrow icon that puts `name` back to its default; greyed out and

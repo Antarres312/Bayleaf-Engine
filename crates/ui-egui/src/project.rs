@@ -87,6 +87,13 @@ pub(crate) fn drop_feedback(ctx: &egui::Context, cursor: egui::CursorIcon, reaso
     ctx.data_mut(|d| d.insert_temp(feedback_id(), DropFeedback { pass, cursor, reason }));
 }
 
+/// Whether a drop target already spoke about the files dragged this frame (a field that takes
+/// them, or refuses them), so one behind it leaves the pointer and the reason to it.
+pub(crate) fn feedback_given(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<DropFeedback>(feedback_id())).is_some_and(|f| f.pass == pass)
+}
+
 /// A drop target that takes one file at a time refuses several: says so, and returns true when
 /// several are dragged over it.
 pub(crate) fn refuse_many(ctx: &egui::Context, asset: &DraggedAsset) -> bool {
@@ -339,6 +346,8 @@ pub(crate) struct ProjectView {
     usages: crate::usages_view::UsageCache,
     /// Shows only the files no other file names (Unused Files).
     show_unused: bool,
+    /// The domain of the graph in use (`script`, `material`…), so a file's menu can offer Add to Graph.
+    graph_domain: Option<String>,
 }
 
 /// A data shape's entry in the Create menu: its menu path in parts, the shape's file (relative to
@@ -814,6 +823,8 @@ enum Action {
     OpenKeyframes(PathBuf),
     OpenGraph(PathBuf),
     AddScript(String),
+    /// Offers the nodes the graph in use makes of this file (relative to the project), in the Graph panel.
+    AddToGraph(String),
     /// Start naming a new asset of this kind, in this folder or else the open one.
     StartNew(AssetKind, Option<PathBuf>),
     /// Start naming a new data file of this shape (its Create menu entry), in this folder or else
@@ -907,6 +918,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let hide_extensions = crate::project_settings::current(editor).editor.hide_extensions;
     let mut view = std::mem::take(&mut editor.project);
     view.hide_extensions = hide_extensions;
+    view.graph_domain = editor.session.graph().map(|g| g.graph.domain.clone());
     crate::packs_view::refresh(editor);
     view.packs = std::mem::take(&mut editor.packs);
     crate::usages_view::refresh(editor);
@@ -1135,6 +1147,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 editor.dispatch("scene.script.add", &json!({ "id": id, "module": module }), None);
             }
         }
+        Some(Action::AddToGraph(path)) => crate::graph_view::offer_file(editor, path),
         None => {}
     }
     delete_dialog(editor, ui.ctx());
@@ -1321,8 +1334,12 @@ fn name_field(ui: &mut egui::Ui, naming: &mut Option<Naming>, width: f32, outcom
             crate::i18n::tf("New name of {name}", &[("name", &(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).to_string())])
         }
     };
-    let field =
-        ui.add_sized([width, LIST_ROW + 2.0], egui::TextEdit::singleline(&mut name.text).margin(egui::vec2(4.0, 1.0)).align(egui::Align2::CENTER_CENTER));
+    // A short name sits in the middle; a longer one starts at the left, so the field scrolls to
+    // keep what is typed in sight (a centred one would run off both ends).
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = ui.fonts_mut(|f| f.layout_no_wrap(name.text.clone(), font, t.text).size().x) > width - 12.0;
+    let align = if wide { egui::Align2::LEFT_CENTER } else { egui::Align2::CENTER_CENTER };
+    let field = ui.add_sized([width, LIST_ROW + 2.0], egui::TextEdit::singleline(&mut name.text).margin(egui::vec2(4.0, 1.0)).align(align));
     ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(label));
     if let Some(error) = &name.error {
         ui.painter().rect_stroke(field.rect, theme::RADIUS, egui::Stroke::new(1.5, t.error), egui::StrokeKind::Outside);
@@ -2108,6 +2125,35 @@ fn paint_picture(painter: &egui::Painter, rect: egui::Rect, kind: Kind, picture:
     }
 }
 
+/// A name too long for one line of a tile, split where a reader would: after a space, a dash, an
+/// underscore or a dot, or where a capital letter or a number starts a word inside it
+/// (`MirrorMaterial` as `Mirror` and `Material`). The first line is the longest such start that
+/// `fits`; with no such place the name is left whole, to be broken where the row ends.
+fn two_line_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_owned();
+    }
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let mut best = None;
+    for pair in chars.windows(2) {
+        let ((_, before), (at, after)) = (pair[0], pair[1]);
+        let after_mark = matches!(before, ' ' | '-' | '_' | '.');
+        let word_starts = (before.is_lowercase() && after.is_uppercase()) || (before.is_alphabetic() && after.is_ascii_digit());
+        if !(after_mark || word_starts) {
+            continue;
+        }
+        let first = name[..at].trim_end();
+        if first.is_empty() || !fits(first) {
+            continue;
+        }
+        best = Some(at);
+    }
+    match best {
+        Some(at) => format!("{}\n{}", name[..at].trim_end(), name[at..].trim_start()),
+        None => name.to_owned(),
+    }
+}
+
 /// A tile's size in the icon view: room for the icon, a little padding, and two lines of name
 /// below. The compact view (Project Settings > Preferences) keeps less room beside the icon, so
 /// more files fit in a row; long names take their second line sooner.
@@ -2150,9 +2196,14 @@ fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_
         let icon = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 6.0 + icon_size / 2.0), egui::vec2(icon_size, icon_size));
         paint_entry(painter, icon, entry.kind, entry.style, picture, t);
         let color = if selected { t.on_accent } else { t.text };
-        let mut job = egui::text::LayoutJob::simple(name.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color, tile_size.x - 6.0);
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let room = tile_size.x - 6.0;
+        let fits = |text: &str| ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color).size().x) <= room;
+        let mut job = egui::text::LayoutJob::simple(two_line_name(name, fits), font, color, room);
         job.wrap.max_rows = 2;
+        // A name with nowhere to break is broken where the row ends; a second line too long ends in "…".
         job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('\u{2026}');
         job.halign = egui::Align::Center;
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(egui::pos2(rect.center().x, icon.bottom() + 4.0), galley, color);
@@ -2354,6 +2405,8 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
                 ui.close();
             }
         }
+        // The graph in use makes the nodes that use a file of the project (as dropping it on its canvas).
+        add_to_graph(ui, view, (entry, module.as_deref().unwrap_or(&relative)), many, outcome);
         if entry.kind != Kind::Folder
             && one(ui, egui::Button::new(tl("Open with System App"))).on_hover_text(tl("Open it with the program your system uses for it")).clicked()
         {
@@ -2432,6 +2485,27 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
         }
         focus_first_entry(ui, by_key);
     });
+}
+
+/// A project file's menu entry Add to Graph… (while a graph is in use): offers the nodes that graph
+/// makes of `file` (the entry's path relative to the project), off with the reason when it uses no
+/// such file or several are selected.
+fn add_to_graph(ui: &mut egui::Ui, view: &ProjectView, (entry, file): (&Entry, &str), many: bool, outcome: &mut Outcome) {
+    let Some(domain) = view.graph_domain.as_deref() else { return };
+    if entry.kind == Kind::Folder || view.project_relative(&entry.path).is_none() {
+        return;
+    }
+    let file = file.to_owned();
+    let takes = bayleaf_engine::graph_drop::takes(domain, &bayleaf_engine::graph_drop::Dropped::File(file.clone()));
+    let why = if many { tl("Works on one item: select only this one").to_owned() } else { takes.clone().err().unwrap_or_default() };
+    let button = ui
+        .add_enabled(!many && takes.is_ok(), egui::Button::new(tl("Add to Graph…")))
+        .on_hover_text(tl("Offer the nodes of the graph in use that use it, as dropping it on the graph does"))
+        .on_disabled_hover_text(why);
+    if button.clicked() {
+        outcome.action = Some(Action::AddToGraph(file));
+        ui.close();
+    }
 }
 
 /// A folder's context menu: create in it and give its files the import defaults (inside the
@@ -3080,8 +3154,21 @@ impl ProjectView {
 
 #[cfg(test)]
 mod tests {
-    use super::{CREATABLE, CREATE_GROUPS, Kind, ProjectView, project_folder, relative_path};
+    use super::{CREATABLE, CREATE_GROUPS, Kind, ProjectView, project_folder, relative_path, two_line_name};
     use std::path::Path;
+
+    #[test]
+    fn long_names_split_at_spaces_marks_and_word_starts() {
+        let up_to = |n: usize| move |text: &str| text.chars().count() <= n;
+        assert_eq!(two_line_name("Short", up_to(10)), "Short", "a name that fits stays on one line");
+        // The latest place that still fits: a space, a mark, or a capital starting a word.
+        assert_eq!(two_line_name("Third Person Mirror", up_to(13)), "Third Person\nMirror");
+        assert_eq!(two_line_name("ground_checker_floor", up_to(15)), "ground_checker_\nfloor");
+        assert_eq!(two_line_name("MirrorMaterialTest", up_to(15)), "MirrorMaterial\nTest");
+        assert_eq!(two_line_name("Level2Boss", up_to(7)), "Level\n2Boss", "a number starts a word too");
+        // Neither a word nor a mark to break at: left whole, for the row to break.
+        assert_eq!(two_line_name("abcdefghijklmnop", up_to(8)), "abcdefghijklmnop");
+    }
 
     #[test]
     fn every_kind_that_can_be_made_is_in_the_create_menu_or_one_of_its_groups() {
