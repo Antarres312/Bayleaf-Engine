@@ -526,6 +526,8 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
             ScriptHost::new()
         })
         .with_natives(session.native_scripts.clone());
+    // What scripts draw is kept for the views, unless this is a game.
+    host.set_drawing(session.script_drawings_on());
     // Before any script loads: a module that runs many objects is split for several threads then.
     let project = crate::project_cmds::settings_of(session);
     let game = project.game;

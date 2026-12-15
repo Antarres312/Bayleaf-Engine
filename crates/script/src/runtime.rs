@@ -387,6 +387,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.take_draw_notices())
     }
 
+    /// The module file of each script loaded, and whether it draws (has a drawing event).
+    pub fn modules_drawing(&self) -> Vec<(PathBuf, bool)> {
+        each!(&self.0, host => host.modules_drawing())
+    }
+
     /// The name of the script at `index` of `object`, as the console says it.
     pub fn script_name(&self, object: StableId, index: usize) -> Option<&str> {
         each!(&self.0, host => host.script_name(object, index))

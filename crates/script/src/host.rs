@@ -1567,6 +1567,11 @@ impl ScriptHost {
         std::mem::take(&mut self.draw_notices)
     }
 
+    /// The module file of each script loaded, and whether it draws (has a drawing event).
+    pub fn modules_drawing(&self) -> Vec<(PathBuf, bool)> {
+        self.instances.iter().map(|i| (i.path.clone(), i.draw.is_some() || i.draw_selected.is_some())).collect()
+    }
+
     /// The name of the script at `index` of `object`, as the console says it.
     pub fn script_name(&self, object: StableId, index: usize) -> Option<&str> {
         self.instances.iter().find(|i| i.object == object && i.index == index).map(|i| i.script_name.as_str())

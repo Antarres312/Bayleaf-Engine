@@ -800,6 +800,15 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "navigation.overlay",
+    "label": "Navigation Overlay",
+    "menu": "",
+    "shortcut": "",
+    "params": "{limit?}: what the Scene view's navigation overlay shows, as numbers: {areas: [{origin, cells, edges}] (each Navigation Area's baked walkable cells and edges of its ground, counted; while playing, the ground play uses), cut: [{origin, cells, points: [[x, y, z]]}] (per area, the cells Navigation Obstacles that cut paths leave out where they are now, and the world centres of the first limit of them, 256 by default, at most 4096), paths: [[[x, y, z]]] (while playing, the corners each moving agent has left to go), truncated: whether any cut cells were left out of points}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "data.shape.get",
     "label": "Read Data Shape",
     "menu": "",
@@ -1425,6 +1434,26 @@
     "params": "{path}: where Add Component lists the visual script (Light/Flicker); empty for under Scripts",
     "prompt": "none",
     "enabled": true
+  },
+  {
+    "id": "graph.node.fileChoices",
+    "label": "Nodes for a File",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path} (a file of the project, relative to its folder) or {object} (an object of the scene): the nodes the graph in use can make that use it, the likeliest first: {choices: [{index, label, kinds, note?}]}; note says when a node does not name the file itself",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a graph first"
+  },
+  {
+    "id": "graph.node.fromFile",
+    "label": "Add Node for a File",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path} or {object}, {position: [x, y], choice?}: makes the nodes of choice (an index from graph.node.fileChoices; the first when left out) already naming the file or object, as one undo step; returns {node, nodes, label}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a graph first"
   },
   {
     "id": "project.new",
@@ -2916,6 +2945,15 @@
     "menu": "",
     "shortcut": "",
     "params": "{id, collider?: \"none\"|\"box\"|\"mesh\"|\"convex\" = \"mesh\"}: turns the object's Spread Along Spline into child objects, one for each copy where it is drawn: a Mesh of its model with a Collider of that shape (the model's triangles unless said), or a linked copy of its prefab. The Spread Along Spline is taken away. At most 2000 objects. One undo step. Returns {ids, count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "scene.drawings",
+    "label": "List Script Drawings",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?, selected?}; returns {drawings: [{object, name, script, kind, ..., color}]}: the shapes scripts draw for a frame now, as the Scene view draws them, in world space (in play, what the last step drew and the drawing events draw; outside play, what the drawing events draw, without starting the scripts). id: only that object's; selected: objects that count as selected, whose On Draw Selected events run too. kind is line {from, to}, ray {from, direction}, arrow {from, to}, wireBox {center, size}, wireSphere {center, radius}, wireCircle {center, normal, radius}, point {at, size} or text {at, text}; color is red, green, blue and opacity from 0 to 1",
     "prompt": "none",
     "enabled": true
   }
