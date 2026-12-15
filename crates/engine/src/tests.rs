@@ -587,6 +587,11 @@ fn hostile_graph_params_change_nothing() {
         json!({"from": {"node": start, "pin": "nope"}, "to": {"node": 7, "pin": "run"}}),
         json!({"domain": "unknown"}),
         json!({"path": "../../escape.bscript"}),
+        json!({"path": "C:/Windows/win.ini", "position": [0, 0]}),
+        json!({"path": "x".repeat(10_000), "position": [f64::MAX, f64::NAN], "choice": usize::MAX}),
+        json!({"path": "", "object": "0".repeat(32)}),
+        json!({"object": "0".repeat(32), "position": [0, 0], "choice": 0}),
+        json!({"object": "not-hex"}),
     ];
     let ids: Vec<_> = registry
         .list(&session)

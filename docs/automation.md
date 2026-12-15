@@ -197,6 +197,17 @@ does not list the game's scenes (the game then takes them all; listed ones are n
 project file). Both read from an index kept in the session, which reads again only the
 files whose size or time changed, and both need the project folder inside the read roots.
 
+Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
+`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, or `{object}`
+for an object of the scene) lists what the graph in use can make that uses it, the likeliest first:
+`{choices: [{index, label, kinds, note}]}`, where `note` says when a node does not name the file
+itself (Play Keyframe Animation plays the object's own). `graph.node.fromFile` (the same, with
+`position` and `choice`, the first when left out) makes that choice's nodes, already naming the file
+or object and linked to each other, as one undo step, and returns `{node, nodes, label}`. Both read
+the file (a script's properties and events, a data file's shape, an Input Map's actions, a model's
+clips) inside the read roots, and refuse a path outside the project folder and a file no node of
+the graph uses yet, saying why.
+
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.
 

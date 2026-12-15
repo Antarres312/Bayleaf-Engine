@@ -515,6 +515,8 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.function.set` | `{name, rename?, inputs?, outputs?}`, inputs and outputs `[{name, type}]`; its nodes follow, and links to pins that went away go | yes |
 | `graph.function.remove` | `{name}`; its nodes stay and say they name no function | yes |
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
+| `graph.node.fileChoices` | `{path}` (a file of the project) or `{object}`: what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
+| `graph.node.fromFile` | `{path}` or `{object}`, `{position, choice?}`: makes that choice's nodes, naming the file or object; returns `{node, nodes, label}` | yes |
 
 Graph edits share the undo history with scene edits. Opening or closing a graph drops that graph's
 steps. Automation file access to graphs is confined like any other file (`docs/automation.md`).
@@ -538,7 +540,35 @@ steps. Automation file access to graphs is confined like any other file (`docs/a
 | Edit or delete a comment | Double-click its title; right-click it | Enter; Delete |
 | Pan and zoom | Hold the right (or middle) button and drag, also over a node; the mouse wheel | Ctrl + Plus, Minus; Ctrl + 0 or Fit All shows every node |
 | Select nodes in a box | Drag the left button over the background (Ctrl or Shift adds) | |
+| Add a node for a file | Drag it from the Project panel onto the canvas (an object from the hierarchy too) | Its menu in the Project panel (Shift+F10), Add to Graph… |
 | Save the graph | Save in the toolbar | Ctrl+S while the graph is in use (a node, the canvas or the script panel has the keyboard, or the graph panel was clicked last); a graph never saved asks where |
+
+**Files dropped on a graph.** A file dragged from the Project panel onto the canvas makes the node
+that uses it, already naming it; where several fit, a menu at the pointer offers them, the likeliest
+first (Tab and Enter choose, Escape closes). Dropped on a node's file field (Scene File, Prefab File,
+Sound File, Image File, Shape, Enum) or file input (Spawn Prefab's, Play Sound At's and Set Sprite
+Image's File), the file fills it instead. The Project panel's Add to Graph… reaches the same menu from
+the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.node.fromFile`):
+
+| Dropped | In a visual script | In a material | In animation states |
+|---|---|---|---|
+| A script (Rust or visual) | Get Component naming it, with its properties as pins; Try Get Component; Set Component; for each of its events, Trigger Component Event and Subscribe to Event (with On Component Event), each fed by a Get Component | | |
+| A prefab | Spawn Prefab | | |
+| A sound | Play Sound At | | |
+| A data file, a data shape | Data File, of the file and its shape, or of the shape | | |
+| An enum | Enum Value, at its first name | | |
+| A scene | Load Scene, Unload Scene | | |
+| An interface layout or part | Add Interface Element adding it | | |
+| Animation states | Set Animation Number, Set Animation Flag or Trigger Animation for each parameter, then Animation State | | |
+| A keyframe animation | Play Keyframe Animation (it plays the object's own: the node names no file) | | |
+| An Input Map | Set Input Map for each map, then Action, On Action Pressed and On Action Released for each action (`Map/Action`) | | |
+| An image | Set Sprite Image | Image | |
+| A model | | | a State playing each of its clips (a Clip linked into it) |
+| An object from the hierarchy | Find Object Named with its name | | |
+
+A material, a model or a tile set makes no node of a visual script yet: Set Component sets only
+number, vector, colour and true/false fields, so the editor says so and does nothing. Behaviour trees
+take no files.
 
 A visual script has a panel left of its canvas. **Variables** lists the script's variables: rename
 one (its nodes follow), set where it **Starts at**, place a node that reads it (**Get**) or sets it

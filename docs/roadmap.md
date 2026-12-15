@@ -932,6 +932,24 @@ What a larger 3D scene needs to stay fast and look finished.
   - *Animation states*: a keyframe animation or a model's clip gives a state that plays it.
   - *Objects from the hierarchy*: Find Object Named with the object's name, or an object property
     set to it.
+
+  (Done: a file dragged from the Project panel (or an object from the hierarchy) onto the Graph
+  panel's canvas makes the node that uses it, already naming it, or offers a menu at the pointer,
+  the likeliest first; the canvas is ringed while it takes what is dragged and says why when it
+  does not. Dropped on a node's file field, or on Spawn Prefab's, Play Sound At's or Set Sprite
+  Image's File input, the file fills it. The Project panel's Add to Graph… opens the same menu by
+  keyboard. `graph.node.fileChoices` lists the choices and `graph.node.fromFile` makes one, its nodes
+  linked, as one undo step (no format change). Scripts give Get, Try Get and Set Component with
+  their properties as pins and, per event, Trigger Component Event and Subscribe to Event (with On
+  Component Event) fed by a Get Component; prefabs, sounds, data files and shapes, enums, scenes,
+  interface layouts, animation states' parameters (and Animation State), Input Maps' maps and
+  actions, keyframe animations and images give their nodes as listed; a material's image gives an
+  Image node; a model gives animation states a State per clip, a Clip linked in. Decisions: a
+  material, a model and a tile set give no visual script node yet, and the editor says so, since
+  Set Component has no file fields; Play Keyframe Animation and Animation State are offered but
+  say they do not name the file, as they act on the object's own; an object property set to a
+  dropped object is left out, as a property's object is chosen per object in the Inspector, not in
+  the graph.)
 - **Scripts that draw in the Scene view.** Today only the editor draws helpers over the scene
   (handles, collider outlines, which way a camera looks); a script cannot show its own, such as a patrol
   route, a sight cone or a trigger's reach. Two new built-in events a script may add, in Rust

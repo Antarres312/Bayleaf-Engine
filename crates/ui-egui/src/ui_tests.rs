@@ -9355,3 +9355,83 @@ fn with_a_gpu_the_view_palette_s_keys_change_the_picture_and_ctrl_and_a_digit_go
     assert!((orbit.pitch.to_degrees() - 80.0).abs() < 1e-3 && (orbit.distance - 9.0).abs() < 1e-4, "{orbit:?}");
     harness.check_accessibility();
 }
+
+/// Drags the Project panel entry `from` to `to` on the screen, in small steps.
+fn drag_entry_to(harness: &mut Harness<'static, Editor>, from: &str, to: egui::Pos2) {
+    let start = harness.get_by_label(from).rect().center();
+    harness.hover_at(start);
+    harness.drag_at(start);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(start + (to - start) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+}
+
+#[test]
+fn files_dropped_on_a_graph_make_the_nodes_that_use_them_and_add_to_graph_reaches_the_same_menu() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-graph-drop-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.saveAs", &json!({ "path": dir.join("level.bscene") }), None);
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Goblin" }), None);
+    let goblin = harness.state().session.scene().children(None)[0];
+    harness.state_mut().dispatch("scene.prefab.create", &json!({ "id": goblin, "path": dir.join("goblin.bprefab") }), None);
+    std::fs::write(dir.join("stone.bmaterial"), material_text(Some([0.5, 0.5, 0.5]))).unwrap();
+    harness.state_mut().dispatch("graph.new", &json!({ "domain": "script" }), None);
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    // Low on the canvas, left of its middle: away from the nodes a new script starts with.
+    let canvas = harness.get_by_label("Graph canvas").rect();
+    let empty = egui::pos2(canvas.left() + canvas.width() * 0.3, canvas.bottom() - 40.0);
+    let made = |harness: &Harness<'static, Editor>, kind: &str| graph(harness).nodes.iter().find(|n| n.kind == kind).map(|n| n.id);
+
+    // One node fits a prefab: it is made at once, naming the prefab, as one undo step.
+    let steps = harness.state().session.history().len();
+    drag_entry_to(&mut harness, "goblin, Prefab", empty);
+    let spawn = made(&harness, "spawn").unwrap_or_else(|| panic!("a Spawn Prefab is made: {}", harness.state().status));
+    assert_eq!(graph(&harness).value(spawn, "prefab").and_then(|v| v.as_str()), Some("goblin.bprefab"));
+    assert_eq!(harness.state().session.history().len(), steps + 1, "one undo step");
+
+    // Two fit a scene: a menu at the pointer offers them, the likeliest first.
+    drag_entry_to(&mut harness, "level, Scene", empty);
+    let load = harness.get_by_label("Load Scene").rect();
+    let unload = harness.get_by_label("Unload Scene").rect();
+    assert!(load.top() < unload.top(), "loading is offered first");
+    assert!(harness.query_by_label_contains("2 nodes use level.bscene").is_some(), "the menu says what it is for");
+    harness.get_by_label("Unload Scene").click();
+    harness.run();
+    let unloading = made(&harness, "unloadScene").expect("the choice is made");
+    assert_eq!(graph(&harness).value(unloading, "scene").and_then(|v| v.as_str()), Some("level.bscene"));
+    assert!(harness.query_by_label("Load Scene").is_none(), "the menu closes");
+
+    // A file no node of the graph uses yet is refused, saying why, and nothing changes.
+    let before = graph(&harness);
+    drag_entry_to(&mut harness, "stone, Material", empty);
+    assert_eq!(graph(&harness), before, "a material makes no node in a visual script");
+    assert!(harness.state().status.contains("Set Component"), "the status bar says why: {}", harness.state().status);
+    // Escape closes the menu without a node.
+    drag_entry_to(&mut harness, "level, Scene", empty);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Load Scene").is_none());
+    assert_eq!(graph(&harness), before);
+
+    // From the keyboard: the file's menu in the Project panel offers the same, and Enter takes the first.
+    harness.get_by_label("level, Scene").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    harness.run();
+    harness.get_by_label("Add to Graph\u{2026}").click();
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Load Scene").is_focused(), "the menu's first choice takes the keyboard");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let loading = made(&harness, "loadScene").unwrap_or_else(|| panic!("Enter makes the first choice: {}", harness.state().status));
+    assert_eq!(graph(&harness).value(loading, "scene").and_then(|v| v.as_str()), Some("level.bscene"));
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}

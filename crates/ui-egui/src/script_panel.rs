@@ -469,18 +469,7 @@ fn place_event(editor: &mut Editor, kind: &str, at: [f32; 2], name: &str, params
 fn place_component_event(editor: &mut Editor, at: [f32; 2], module: &str, script: &str, event: &bayleaf_engine::script::DeclaredEvent, kinds: &[&str]) {
     let path = editor.session.script_dir().join(module);
     // The properties Get Component shows as pins, as the Graph panel keeps them.
-    let fields: Vec<String> = editor
-        .script_info
-        .properties(&path)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| p.shape == bayleaf_engine::scene::components::PropertyShape::Single)
-        .filter_map(|p| match p.ty.code() {
-            "number" => Some(p.name),
-            "text" | "object" => None,
-            code => Some(format!("{}:{code}", p.name)),
-        })
-        .collect();
+    let fields = bayleaf_engine::graph_drop::component_fields(&editor.script_info.properties(&path).unwrap_or_default());
     let Some(get) = editor.dispatch("graph.node.add", &json!({ "kind": "getComponent", "position": [at[0] - 260.0, at[1]] }), None) else { return };
     let get = get["node"].clone();
     editor.dispatch("graph.node.set", &json!({ "node": get, "name": "fields", "value": fields }), None);
