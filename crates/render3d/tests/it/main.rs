@@ -2382,3 +2382,52 @@ fn a_light_map_draws_a_roofs_shadow_on_a_still_floor_that_the_points_alone_blur_
     let blurred = at(&without, Vec3::ZERO);
     assert!(under + 40 < blurred, "the points alone leave it brighter there: {blurred} against {under}");
 }
+
+#[test]
+fn each_drawing_mode_shows_what_it_names() {
+    use bayleaf_render::DrawMode;
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    // A red cube seen face on, lit from the side by a sun.
+    let cube = mesh(&mut scene, "cube", [0.0; 3]);
+    scene.set_component(cube, "mesh", json!({"model": "shapes/Cube.glb", "color": [0.9, 0.1, 0.1, 1], "metallic": 0, "roughness": 0.8})).unwrap();
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-30.0, 40.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let draw = |mode: DrawMode| {
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.draw_as(mode);
+        gpu.render(&frame, 64, 64).unwrap()
+    };
+    let lit = draw(DrawMode::Lit);
+    // A point on the face toward the camera, off its diagonal (where a line of the wireframe runs).
+    let (x, y) = (24, 36);
+    let [r, g, b, _] = lit.pixel(x, y).unwrap();
+    assert!(r > g + 30 && r > b + 30, "lit, the cube is red: {r} {g} {b}");
+
+    let [r, g, b, _] = draw(DrawMode::Lighting).pixel(x, y).unwrap();
+    assert!(r.abs_diff(g) < 6 && g.abs_diff(b) < 6 && r > 20, "the light alone falls on grey: {r} {g} {b}");
+
+    let [r, g, b, _] = draw(DrawMode::Normals).pixel(x, y).unwrap();
+    assert!(b > r + 60 && b > g + 60, "a face toward the camera (+Z) shows blue: {r} {g} {b}");
+
+    // Unlit, the cube shows its own colour, the same in the dark: no light changes it.
+    let unlit = draw(DrawMode::Unlit).pixel(x, y).unwrap();
+    let mut dark = extract(&scene, camera, OPTIONS);
+    dark.lights.clear();
+    dark.ambient = Vec3::ZERO;
+    dark.ambient_ground = Vec3::ZERO;
+    dark.draw_as(DrawMode::Unlit);
+    assert_eq!(gpu.render(&dark, 64, 64).unwrap().pixel(x, y), Some(unlit), "unlit, light changes nothing");
+    assert!(unlit[0] > 200 && unlit[1] < 120, "its own red: {unlit:?}");
+
+    // The bare wireframe: the background inside the face, and lines along its edges and diagonals.
+    let wire = draw(DrawMode::Wireframe);
+    let background = lit.pixel(1, 1).unwrap();
+    assert_eq!(wire.pixel(x, y), Some(background), "no surface is filled");
+    let lines = (0..64 * 64).filter(|i| wire.pixel(i % 64, i / 64) != Some(background)).count();
+    assert!(lines > 50 && lines < 64 * 64 / 3, "the edges show as lines: {lines} pixels");
+    // Lit with wireframe: the lit picture with dark lines over it.
+    let both = draw(DrawMode::LitWireframe);
+    assert_eq!(both.pixel(x, y), lit.pixel(x, y), "away from the edges, as lit");
+    assert_ne!(both.pixels, lit.pixels, "with lines over it");
+}

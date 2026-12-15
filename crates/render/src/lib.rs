@@ -10,6 +10,7 @@
 pub mod bake;
 pub mod clusters;
 pub mod decal;
+mod draw_mode;
 mod extract;
 mod gpu;
 mod headless;
@@ -25,10 +26,12 @@ pub mod sky_light;
 pub mod splat;
 pub mod text;
 mod timing;
+mod wire;
 pub use post::PostSettings;
 mod mesh;
 
 pub use bayleaf_assets as assets;
+pub use draw_mode::DrawMode;
 pub use extract::{
     AssetSource, BakedLightItem, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, Light2dItem, LightItem, LightKind, Look,
     MAX_BAKED_AREAS, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D, NoAssets, Ray, ShadowSettings, Skin, Sky, SkyImage, SpriteOrder, Viewport, WHOLE_IMAGE,

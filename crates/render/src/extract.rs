@@ -815,6 +815,19 @@ pub struct Frame {
     pub highlighted: Vec<StableId>,
     /// Seconds, for animated materials.
     pub time: f32,
+    /// How the shapes are drawn (lit, unlit, as lines…); set with [`Frame::draw_as`].
+    pub mode: crate::DrawMode,
+}
+
+impl Frame {
+    /// Draws the frame in `mode`; a mode that shows plain values (all but the lit ones) leaves
+    /// out post-processing.
+    pub fn draw_as(&mut self, mode: crate::DrawMode) {
+        self.mode = mode;
+        if !mode.shows_effects() {
+            self.post = crate::PostSettings::default();
+        }
+    }
 }
 
 /// Options for [`extract`].
@@ -1549,6 +1562,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         selected: options.selected,
         highlighted: Vec::new(),
         time: options.time,
+        mode: crate::DrawMode::Lit,
     }
 }
 
@@ -1635,6 +1649,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         selected: None,
         highlighted: Vec::new(),
         time,
+        mode: crate::DrawMode::Lit,
     }
 }
 

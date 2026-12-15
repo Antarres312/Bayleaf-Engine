@@ -5,6 +5,8 @@
 // Karis 2013, "Real Shading in Unreal Engine 4" course notes.
 
 const PI: f32 = 3.14159265;
+// The colour of every surface in the lighting-only view.
+const LIGHTING_GREY: f32 = 0.7;
 
 // The shadow map and `shadow_tap`, which reads it (shadow_tap.wgsl, or shadow_tap_gl.wgsl on OpenGL).
 // @shadow_tap
@@ -339,11 +341,26 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         alpha = 1.0;
     }
-    if (CUSTOM_LIGHTING) {
-        // The material's own lighting: its colour as it is, fogged.
-        return vec4<f32>(fogged(max(s.emissive, vec3<f32>(0.0)), in.world_pos), alpha);
+    // The editor's drawing modes (globals.view_mode.x): 1 unlit, 4 normals, 5 lighting only.
+    let mode = globals.view_mode.x;
+    let lighting_only = mode > 4.5;
+    if (mode > 3.5 && !lighting_only) {
+        // Which way the surface faces, as a colour, stored so the picture shows it as it is.
+        return vec4<f32>(pow(normalize(s.normal) * 0.5 + vec3<f32>(0.5), vec3<f32>(2.2)), alpha);
     }
-    if (in.params.w > 0.5) {
+    if (CUSTOM_LIGHTING && !lighting_only) {
+        // The material's own lighting: its colour as it is, fogged (not in the unlit view).
+        let own = max(s.emissive, vec3<f32>(0.0));
+        if (mode > 0.5) {
+            return vec4<f32>(own, alpha);
+        }
+        return vec4<f32>(fogged(own, in.world_pos), alpha);
+    }
+    if (mode > 0.5 && mode < 1.5) {
+        // Unlit: the surface's own colour and images, without light, shadow or fog.
+        return vec4<f32>(max(s.base, vec3<f32>(0.0)), alpha);
+    }
+    if (in.params.w > 0.5 && !lighting_only) {
         // Sprites and unlit models: their colour times their image, without light.
         return vec4<f32>(fogged(s.base, in.world_pos), alpha);
     }
@@ -351,8 +368,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // Shadows test the geometric normal; light uses the shading normal.
     let geometric = n;
     n = normalize(s.normal);
-    let base = max(s.base, vec3<f32>(0.0));
-    let metallic = clamp(s.metallic, 0.0, 1.0);
+    // Lighting only: every surface the same plain light grey, neither metal nor glowing.
+    let base = select(max(s.base, vec3<f32>(0.0)), vec3<f32>(LIGHTING_GREY), lighting_only);
+    let metallic = select(clamp(s.metallic, 0.0, 1.0), 0.0, lighting_only);
     let roughness = clamp(s.roughness, 0.045, 1.0);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let n_dot_v = max(dot(n, v), 1e-4);
@@ -418,6 +436,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         color = color + (diffuse + specular) * light.radiance.rgb * n_dot_l * falloff;
     }
 
+    if (lighting_only) {
+        return vec4<f32>(color, alpha);
+    }
     color = fogged(color + max(s.emissive, vec3<f32>(0.0)), in.world_pos);
     return vec4<f32>(color, alpha);
 }
