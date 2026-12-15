@@ -309,10 +309,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
-                let current: Vec<String> = fields
-                    .iter()
-                    .map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field)).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
-                    .collect();
+                // Each file field's value as stored, put back as it was when another field changes.
+                let taken: Vec<Option<Value>> = fields.iter().map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field))).collect();
+                let current: Vec<String> = taken.iter().map(|v| v.as_ref().and_then(Value::as_str).map(str::to_owned).unwrap_or_default()).collect();
                 // A mesh's morph weights have rows of their own, one for each of its model's morphs.
                 let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
                 let kept = kept_from_editing(name, &mut edited);
@@ -348,9 +347,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                                 }
                             }
                         }
-                        for (field, path) in fields.iter().zip(&current).filter(|(_, p)| !p.is_empty()) {
-                            object.insert(field.field.to_owned(), Value::String(path.clone()));
-                        }
+                        object.extend(fields.iter().zip(&taken).filter_map(|(field, value)| Some((field.field.to_owned(), value.clone()?))));
                     }
                     pending = Some(Pending::Set { component: kind.name, value: edited.clone() });
                 }

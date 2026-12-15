@@ -8027,3 +8027,20 @@ fn an_audio_source_and_a_sound_area_pick_their_group_from_the_projects_groups() 
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn an_audio_source_without_a_clip_still_changes_its_other_fields_in_the_inspector() {
+    let mut harness = harness();
+    let id = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Speaker" }), None).unwrap()["id"].clone();
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "audioSource" }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(id.as_str().unwrap()).unwrap();
+    assert_eq!(harness.state().session.scene().component(id, "audioSource").unwrap()["clip"], "", "a new source has no clip");
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    harness.get_by_label("Looping").click();
+    harness.run_steps(2);
+    let source = harness.state().session.scene().component(id, "audioSource").unwrap();
+    assert_eq!(source["looping"], true, "the change went through ({})", harness.state().status);
+    assert_eq!(source["clip"], "", "the empty clip is kept");
+    harness.check_accessibility();
+}
