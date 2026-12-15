@@ -813,3 +813,22 @@ fn blended_particles_on_the_gpu_are_sorted_farthest_first_where_they_are_now_unl
     let many = system(ParticleRing { slots: vec![GpuParticle::EMPTY; SORT_MOST + 1], started: 0 }, false);
     assert!(!many.sorts() && many.unsorted(), "too many to sort: drawn as they started, and counted");
 }
+
+#[test]
+fn a_frame_lights_with_the_baked_areas_nearest_the_camera_the_one_it_is_in_first() {
+    use bayleaf_core::math::Mat4;
+    use std::sync::Arc;
+    let baked = Arc::new(bayleaf_scene::baked::BakedLight { counts: [1, 1, 1], light: vec![0.0; bayleaf_scene::baked::PER_POINT] });
+    // Boxes 2 units wide along x, at x = 0, 10, 20, ...; a large one around x = 100 holds the eye.
+    let area = |x: f32, size: f32| crate::BakedLightItem {
+        to_box: crate::bake::box_to(Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), [size; 3]).inverse(),
+        baked: baked.clone(),
+    };
+    let areas = vec![area(40.0, 2.0), area(10.0, 2.0), area(100.0, 300.0), area(30.0, 2.0), area(20.0, 2.0), area(0.0, 2.0)];
+    let kept = crate::extract::nearest_baked(areas, Vec3::new(-3.0, 0.0, 0.0));
+    let at = |item: &crate::BakedLightItem| item.to_box.inverse().transform_point3(Vec3::splat(0.5)).x;
+    let places: Vec<f32> = kept.iter().map(at).collect();
+    assert_eq!(kept.len(), crate::MAX_BAKED_AREAS);
+    assert_eq!(places[0], 100.0, "the box the eye is in comes first: {places:?}");
+    assert!(places[1..].windows(2).all(|w| w[0] < w[1]) && !places.contains(&40.0), "then the nearest, the farthest left out: {places:?}");
+}

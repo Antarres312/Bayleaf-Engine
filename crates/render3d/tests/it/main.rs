@@ -1870,7 +1870,7 @@ fn baked_light_darkens_a_ball_under_a_roof_that_the_even_sky_light_leaves_bright
     let to_frame = bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::IDENTITY), [4.0, 1.4, 4.0]);
     let settings = bayleaf_render::bake::BakeSettings { counts: [4, 3, 4], bounces: 1, rays: 128 };
     let baked = Arc::new(bayleaf_render::bake::bake(&frame, to_frame, settings));
-    frame.baked_light = Some(bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked });
+    frame.baked_lights = vec![bayleaf_render::BakedLightItem { to_box: to_frame.inverse(), baked }];
     let roofed = gpu.render(&frame, 64, 64).unwrap();
     let (even, roofed) = (brightness(even.pixel(top.0, top.1).unwrap()), brightness(roofed.pixel(top.0, top.1).unwrap()));
     assert!(even > roofed + 80, "the even light lights the ball's top ({even}); the baked light knows the roof hides the sky ({roofed})");
@@ -2281,4 +2281,43 @@ fn blended_particles_on_the_gpu_draw_the_nearer_over_the_farther_whatever_order_
     let image = gpu.render(&frame, 64, 64).unwrap();
     let middle = image.pixel(32, 32).unwrap().map(u32::from);
     assert!(middle[0] > middle[2] + 80, "the near (red) one is over the far (blue) one: {middle:?}");
+}
+
+#[test]
+fn two_baked_areas_side_by_side_each_light_their_half_and_blend_where_they_meet() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let floor = mesh(&mut scene, "plane", [0.0; 3]);
+    scene.set_component(floor, "mesh", json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 0, "roughness": 1})).unwrap();
+    scene.set_component(floor, "transform", json!({"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [8, 1, 4]})).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 6.0, 0.01), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    frame.lights.clear();
+    frame.sky_image = None;
+    frame.ambient = Vec3::splat(0.6);
+    frame.ambient_ground = Vec3::splat(0.6);
+    // Even light of `level` a matte surface gives back, whichever way it faces.
+    let even = |level: f32| {
+        let mut light = Vec::new();
+        for _ in 0..2 * 2 * 2 {
+            for _ in 0..3 {
+                light.extend([level / 0.282_095, 0.0, 0.0, 0.0]);
+            }
+        }
+        Arc::new(bayleaf_scene::baked::BakedLight { counts: [2, 2, 2], light })
+    };
+    // As bright as the even light on the left, dark on the right, touching at x = 0.
+    let area = |x: f64, level: f32| bayleaf_render::BakedLightItem {
+        to_box: bayleaf_render::bake::box_to(frame.camera.relative(bayleaf_core::math::DMat4::from_translation(DVec3::new(x, 0.0, 0.0))), [3.0, 2.0, 3.0])
+            .inverse(),
+        baked: even(level),
+    };
+    frame.baked_lights = vec![area(-1.5, 0.6), area(1.5, 0.0)];
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    let at = |x: f32| {
+        let (px, py) = camera_pixel(&frame.camera, Vec3::new(x, 0.0, 0.0), 64);
+        brightness(image.pixel(px, py).unwrap())
+    };
+    let (left, seam, right) = (at(-1.5), at(0.0), at(1.5));
+    assert!(left > seam + 30 && seam > right + 30, "bright on the left, dark on the right, between where they meet: {left}, {seam}, {right}");
 }

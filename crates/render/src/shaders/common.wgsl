@@ -5,6 +5,7 @@ const MAX_LIGHTS: u32 = 8u;
 const MAX_LIGHTS_2D: u32 = 32u;
 const MAX_SHADOW_EDGES_2D: u32 = 128u;
 const MAX_SHADOW_OPACITY_2D: u32 = 32u;
+const MAX_BAKED_AREAS: u32 = 4u;
 // The many lights' clusters: tiles across and down the screen, slices of depth, and texels a
 // table holds, then its width and the texels of its start (one a cluster), as in clusters.rs.
 const CLUSTER_TILES_X: u32 = 16u;
@@ -89,10 +90,13 @@ struct Globals {
     sky_view: vec4<f32>,
     // The light it gives a surface facing each way, over pi: nine spherical harmonics (rgb).
     sky_harmonics: array<vec4<f32>, 9>,
-    // Baked light: from the frame's space to its box, 0 to 1 along each side.
-    baked_box: mat4x4<f32>,
-    // x: 1 when there is baked light; y, z, w: its points along each side.
-    baked_view: vec4<f32>,
+    // Baked light, for each Baked Light Area the frame lights with: from the frame's space to its
+    // box, 0 to 1 along each side.
+    baked_box: array<mat4x4<f32>, MAX_BAKED_AREAS>,
+    // For each: x: its first layer in the baked light's images; y, z, w: its points along each side.
+    baked_view: array<vec4<f32>, MAX_BAKED_AREAS>,
+    // x, y, z: the size of the baked light's images; w: how many areas there are.
+    baked_images: vec4<f32>,
     // The edges of Shadow Casters 2D: from xy to zw, counter-clockwise round each shape.
     shadow_edges2d: array<vec4<f32>, MAX_SHADOW_EDGES_2D>,
     // How much light each of those edges stops, 0 to 1, four to an entry in their order.
@@ -176,29 +180,46 @@ fn bl_sky_light(n: vec3<f32>) -> vec3<f32> {
 }
 
 // Baked light (see bayleaf_scene::baked): for red, green and blue, each point's four numbers of
-// the light a matte surface there gives back facing each way, blended between points.
+// the light a matte surface there gives back facing each way, blended between points; the areas'
+// grids one after another along the images' layers.
 @group(0) @binding(6) var baked_red: texture_3d<f32>;
 @group(0) @binding(7) var baked_green: texture_3d<f32>;
 @group(0) @binding(8) var baked_blue: texture_3d<f32>;
 @group(0) @binding(9) var baked_sampler: sampler;
 
 // The baked light a matte surface at `pos` facing `n` gives back (rgb, over pi), and how much it
-// counts (w): 1 inside the box, fading to 0 over the outer half of its edge cells.
+// counts (w): 1 inside a box, fading to 0 over half a cell past its sides. Where boxes meet or
+// overlap, their light is blended by how much each counts there, so two boxes side by side light
+// the seam between them with both, and no even light shows through.
 fn bl_baked(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
-    if (globals.baked_view.x < 0.5) {
-        return vec4<f32>(0.0);
-    }
-    let cell = (globals.baked_box * vec4<f32>(pos, 1.0)).xyz;
-    let edge = min(cell, vec3<f32>(1.0) - cell) * globals.baked_view.yzw * 2.0;
-    let weight = clamp(min(edge.x, min(edge.y, edge.z)), 0.0, 1.0);
-    if (weight <= 0.0) {
-        return vec4<f32>(0.0);
-    }
+    let areas = u32(globals.baked_images.w);
     let b = vec4<f32>(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
-    let r = dot(textureSampleLevel(baked_red, baked_sampler, cell, 0.0), b);
-    let g = dot(textureSampleLevel(baked_green, baked_sampler, cell, 0.0), b);
-    let bl = dot(textureSampleLevel(baked_blue, baked_sampler, cell, 0.0), b);
-    return vec4<f32>(max(vec3<f32>(r, g, bl), vec3<f32>(0.0)), weight);
+    var sum = vec3<f32>(0.0);
+    var weights = 0.0;
+    var most = 0.0;
+    for (var i = 0u; i < areas; i = i + 1u) {
+        let cell = (globals.baked_box[i] * vec4<f32>(pos, 1.0)).xyz;
+        let counts = globals.baked_view[i].yzw;
+        // Cells inside the box along each axis (less than 0 outside it).
+        let edge = min(cell, vec3<f32>(1.0) - cell) * counts;
+        let weight = clamp(min(edge.x, min(edge.y, edge.z)) * 2.0 + 1.0, 0.0, 1.0);
+        if (weight <= 0.0) {
+            continue;
+        }
+        // Within its own grid's points, so blending between texels never reaches another area's.
+        let texel = clamp(cell * counts, vec3<f32>(0.5), counts - vec3<f32>(0.5));
+        let at = (texel + vec3<f32>(0.0, 0.0, globals.baked_view[i].x)) / globals.baked_images.xyz;
+        let r = dot(textureSampleLevel(baked_red, baked_sampler, at, 0.0), b);
+        let g = dot(textureSampleLevel(baked_green, baked_sampler, at, 0.0), b);
+        let bl = dot(textureSampleLevel(baked_blue, baked_sampler, at, 0.0), b);
+        sum = sum + max(vec3<f32>(r, g, bl), vec3<f32>(0.0)) * weight;
+        weights = weights + weight;
+        most = max(most, weight);
+    }
+    if (weights <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / weights, most);
 }
 
 fn bl_joint(index: u32) -> mat4x4<f32> {

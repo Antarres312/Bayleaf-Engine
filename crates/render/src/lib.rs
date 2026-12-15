@@ -30,9 +30,9 @@ mod mesh;
 pub use bayleaf_assets as assets;
 pub use extract::{
     AssetSource, BakedLightItem, CameraView, DrawItem, Effects, EffectsAllowed, FileAssets, Frame, FrameOptions, Light2dItem, LightItem, LightKind, Look,
-    MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D, NoAssets, Ray, ShadowSettings, Skin, Sky, SkyImage, SpriteOrder, Viewport, WHOLE_IMAGE, at_detail,
-    at_detail_fading, bounds, camera_object, detail_fade, extract, extract_with, followed_worlds, game_camera, joint_matrix, material_preview, nearest_hit,
-    object_bounds, object_camera, pick, post_settings, push_parts, scene_camera, skeleton_lines, skin_for,
+    MAX_BAKED_AREAS, MAX_LIGHTS, MAX_LIGHTS_2D, MAX_SHADOW_EDGES_2D, NoAssets, Ray, ShadowSettings, Skin, Sky, SkyImage, SpriteOrder, Viewport, WHOLE_IMAGE,
+    at_detail, at_detail_fading, bounds, camera_object, detail_fade, extract, extract_with, followed_worlds, game_camera, joint_matrix, material_preview,
+    nearest_hit, object_bounds, object_camera, pick, post_settings, push_parts, scene_camera, skeleton_lines, skin_for,
 };
 pub use gpu::{COLOR_FORMAT, DEFAULT_SAMPLES, RenderStats, RenderTarget, Renderer, SAMPLE_COUNTS, supported_samples, usable_samples};
 pub use headless::{HeadlessGpu, Image, native_backends};

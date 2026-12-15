@@ -233,6 +233,9 @@ pub const MAX_LIGHTS: usize = 8;
 pub const MAX_LIGHTS_2D: usize = 32;
 /// Most edges of Shadow Casters 2D a frame's 2D lights are stopped by: those nearest the camera.
 pub const MAX_SHADOW_EDGES_2D: usize = 128;
+/// Most Baked Light Areas a frame lights with: those nearest the camera. Where their boxes meet or
+/// overlap, their light is blended.
+pub const MAX_BAKED_AREAS: usize = 4;
 
 /// The size of the picture a camera fills, in pixels; a height of 0 when only its shape is known
 /// (then a camera with pixels per unit shows its `size` as if it had none).
@@ -770,8 +773,9 @@ pub struct Frame {
     /// An image of the surroundings that lights and is reflected, and is the sky when one is drawn.
     pub sky_image: Option<SkyImage>,
     /// Light baked ahead from all around, which lights what is inside its box in place of the
-    /// sky's even light.
-    pub baked_light: Option<BakedLightItem>,
+    /// sky's even light: the areas nearest the camera first (the camera inside counts as
+    /// nearest), up to [`MAX_BAKED_AREAS`].
+    pub baked_lights: Vec<BakedLightItem>,
     /// Particle systems the GPU moves and draws (see [`crate::particle_system`]).
     pub particle_systems: Vec<crate::particle_system::ParticleSystem>,
     /// Objects whose shapes never move, with their places in the world: the renderer draws them
@@ -1091,6 +1095,20 @@ impl Default for ShadowSettings {
 /// Light used when the scene has none, so a new scene is not black.
 const FALLBACK_LIGHT: LightItem = LightItem::directional(Vec3::new(-0.4, -1.0, -0.6), Vec3::new(2.8, 2.8, 2.8), false);
 
+/// The [`MAX_BAKED_AREAS`] of `areas` nearest `eye` (in the frame's space), nearest first: by how
+/// far the eye is from each box, 0 inside it.
+pub(crate) fn nearest_baked(mut areas: Vec<BakedLightItem>, eye: Vec3) -> Vec<BakedLightItem> {
+    let away = |area: &BakedLightItem| {
+        let to_frame = area.to_box.inverse();
+        let inside = area.to_box.transform_point3(eye).clamp(Vec3::ZERO, Vec3::ONE);
+        let distance = to_frame.transform_point3(inside).distance(eye);
+        if distance.is_finite() { distance } else { f32::MAX }
+    };
+    areas.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    areas.truncate(MAX_BAKED_AREAS);
+    areas
+}
+
 /// The light baked for the Baked Light Area on `id`, placed by `world`, when it has a file that reads.
 fn baked_light_of(scene: &Scene, id: StableId, world: Mat4, assets: &mut dyn AssetSource) -> Option<BakedLightItem> {
     let area = scene.get::<BakedLightArea>(id).filter(|a| !a.baked.is_empty())?;
@@ -1203,7 +1221,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
     let mut environment: Option<Environment> = lighting.as_ref().map(|l| l.environment());
     let mut has_sun = false;
-    let mut baked_light = None;
+    let mut baked_lights = Vec::new();
     // Decals are laid once every shape is known, by where the shapes are in the world.
     let mut decals = Vec::new();
     let mut mesh_worlds = std::collections::HashMap::new();
@@ -1214,9 +1232,9 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         if let Some(decal) = scene.get::<Decal>(id) {
             decals.push(crate::decal::Placed { id, world: scene_world, decal });
         }
-        // The first Baked Light Area with its light baked lights what is inside it.
-        if baked_light.is_none() {
-            baked_light = baked_light_of(scene, id, world, assets);
+        // Baked Light Areas with their light baked light what is inside them.
+        if let Some(baked) = baked_light_of(scene, id, world, assets) {
+            baked_lights.push(baked);
         }
         if environment.is_none() {
             environment = scene.get::<Environment>(id).cloned();
@@ -1445,7 +1463,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         clear_color,
         sky,
         sky_image,
-        baked_light,
+        baked_lights: nearest_baked(baked_lights, camera.position),
         particle_systems: Vec::new(),
         still,
         hide_covered: true,
@@ -1529,7 +1547,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         clear_color,
         sky,
         sky_image: None,
-        baked_light: None,
+        baked_lights: Vec::new(),
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
         hide_covered: true,

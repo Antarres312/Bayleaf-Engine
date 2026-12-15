@@ -218,9 +218,10 @@ they reflect. `skyTurn` turns it around the up axis (degrees, -360 to 360) and `
 A Baked Light Area (`bakedLightArea`: `size` [x, y, z] in the object's units, `spacing` between
 points (0.05 to 1000), `bounces` (1 to 4), `rays` from each point (16 to 1024), and `baked`, the
 `.bbake` file holding its light) lights what is inside its box with light worked out ahead: the
-sky past what hides it and light bounced off shapes, in place of the sky's even light. The first
-area in the scene whose file reads lights the frame; it fades out over the outer half of its edge
-points. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
+sky past what hides it and light bounced off shapes, in place of the sky's even light. Up to four
+areas whose files read light a frame, those nearest the camera (the one it is in first); each
+fades out over half its points' spacing past its sides, and where areas meet or overlap their
+light is blended, so areas side by side light the seam between them with both. `light.bake` (`{id?}`, while not playing) works it out on the CPU from the scene as it
 stands (its shapes, their colours, lights and sky) for the area on object `id`, or for every one,
 and writes each file: the one the area names, else `<scene> light.bbake` beside the saved scene,
 which the area then names as an undo step. It returns `{baked: [{id, path, points, seconds}]}`;
