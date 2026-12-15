@@ -1797,7 +1797,7 @@ fn hit_sphere(ray: Ray, radius: f32) -> Option<f32> {
     [(-b - sq) / a, (-b + sq) / a].into_iter().find(|t| *t >= 0.0)
 }
 
-fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
+pub(crate) fn hit_box(ray: Ray, half: Vec3) -> Option<f32> {
     let mut t_min = 0.0_f32;
     let mut t_max = f32::INFINITY;
     for axis in 0..3 {

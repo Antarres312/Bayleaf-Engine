@@ -24,6 +24,7 @@ pub mod path;
 mod post;
 pub mod sky_light;
 pub mod splat;
+pub mod surface;
 pub mod text;
 mod timing;
 mod wire;
