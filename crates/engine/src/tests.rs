@@ -6269,28 +6269,33 @@ fn navigation_overlay_shows_what_an_obstacle_cuts_where_it_is() {
     registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("cut.bscene")})).unwrap();
     registry.execute(&mut session, "navigation.bake", &json!({"id": area})).unwrap();
 
-    let middle = |overlay: &crate::navigation::Overlay| -> Option<DVec3> {
-        let cut = overlay.cut.first()?;
-        let sum: DVec3 = cut.cells.iter().map(|c| cut.origin + DVec3::from(c[0] + c[2]) * 0.5).sum();
-        Some(sum / cut.cells.len() as f64)
+    // What the Scene view draws, read as agents read it: navigation.overlay.
+    let read = |session: &mut Session| registry.execute(session, "navigation.overlay", &json!({"limit": 4096})).unwrap();
+    let middle = |overlay: &serde_json::Value| -> Option<DVec3> {
+        let points = overlay["cut"].get(0)?["points"].as_array()?;
+        let sum: DVec3 = points.iter().map(|p| DVec3::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap())).sum();
+        (!points.is_empty()).then(|| sum / points.len() as f64)
     };
     let overlay = crate::navigation::overlay(&session);
-    let walkable: usize = overlay.areas.iter().map(|a| a.cells.len()).sum();
     let near = |p: DVec3, x: f64| (p.x - x).abs() < 0.5 && p.z.abs() < 0.5;
     let under = overlay.areas.iter().any(|a| a.cells.iter().any(|c| near(a.origin + DVec3::from(c[0] + c[2]) * 0.5, 3.0)));
     assert!(under, "baking leaves the obstacle out, so the ground runs under it");
-    let cut: usize = overlay.cut.iter().map(|a| a.cells.len()).sum();
+    let listed = read(&mut session);
+    let walkable: u64 = listed["areas"].as_array().unwrap().iter().map(|a| a["cells"].as_u64().unwrap()).sum();
+    let cut: u64 = listed["cut"].as_array().unwrap().iter().map(|a| a["cells"].as_u64().unwrap()).sum();
     assert!(cut > 0 && cut < walkable, "it cuts some of the ground, not all: {cut} of {walkable}");
-    assert!(middle(&overlay).is_some_and(|p| near(p, 3.0)), "round where it stands: {:?}", middle(&overlay));
+    assert!(middle(&listed).is_some_and(|p| near(p, 3.0)), "round where it stands: {listed}");
+    let few = registry.execute(&mut session, "navigation.overlay", &json!({"limit": 1})).unwrap();
+    assert!(few["truncated"] == true || cut == 1, "a smaller limit says what it left out: {few}");
 
     let params = json!({"id": block, "component": "transform", "value": placed([-4.0, 0.5, 0.0], [2.0, 1.0, 2.0])});
     registry.execute(&mut session, "scene.component.set", &params).unwrap();
-    let moved = crate::navigation::overlay(&session);
-    assert!(middle(&moved).is_some_and(|p| near(p, -4.0)), "the cut follows it without baking again: {:?}", middle(&moved));
+    let moved = read(&mut session);
+    assert!(middle(&moved).is_some_and(|p| near(p, -4.0)), "the cut follows it without baking again: {moved}");
 
     let params = json!({"id": block, "component": "navigationObstacle", "value": {"shape": "box", "size": [1, 1, 1], "cutPaths": false}});
     registry.execute(&mut session, "scene.component.set", &params).unwrap();
-    assert!(crate::navigation::overlay(&session).cut.is_empty(), "one that only makes agents step aside cuts nothing");
+    assert_eq!(read(&mut session)["cut"], json!([]), "one that only makes agents step aside cuts nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
