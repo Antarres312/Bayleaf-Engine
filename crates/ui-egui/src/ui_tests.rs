@@ -7647,3 +7647,66 @@ fn with_a_gpu_styled_folders_are_drawn_in_their_colours_with_their_badges() {
     keep_for_review(&picture(&mut harness), "folders-list");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A Saved Object that keeps only some components lists the object's components as check boxes,
+/// each switched from the keyboard.
+#[test]
+fn a_saved_objects_card_chooses_the_components_it_keeps_by_keyboard() {
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Hero", "components": { "savedObject": {} } }), None).unwrap();
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    let hero = harness.state().selected.expect("the new object is selected");
+    let saved = |harness: &Harness<'static, Editor>| harness.state().session.scene().component(hero, "savedObject").unwrap();
+    assert!(harness.query_by_label("Components to Keep").is_none(), "keeping every component, the card lists none");
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "All Components").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(saved(&harness)["allComponents"], false);
+    assert!(harness.query_by_label("Components to Keep").is_some(), "now it lists them");
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Transform").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(saved(&harness)["components"], json!(["transform"]), "the box keeps the Transform");
+    let checked = egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Transform")).toggled();
+    assert_eq!(checked, Some(egui::accesskit::Toggled::True), "and reads as checked");
+}
+
+/// The Game tab's Saves section saves, lists, loads and deletes a slot, each by keyboard, and says
+/// what it did in a live region.
+#[test]
+fn the_saves_section_saves_loads_and_deletes_a_slot_by_keyboard() {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-saves-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir, "start": "empty" }), None).unwrap();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("No saves yet.").is_some(), "the section starts empty");
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Slot").focus();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Slot").type_text("First");
+    harness.run_steps(2);
+    let press = |harness: &mut Harness<'static, Editor>, label: &str| {
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, label).focus();
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+    };
+    press(&mut harness, "Save");
+    let file = dir.join("saves").join("slots").join("First.bsave");
+    assert!(file.is_file(), "Save writes the slot");
+    let live = egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label("Saved First.")).live();
+    assert_eq!(live, egui::accesskit::Live::Polite, "what it did is read out");
+    assert!(harness.query_by_label_contains("First, saved").is_some(), "the slot is listed");
+    press(&mut harness, "Load");
+    assert!(harness.query_by_label("Loaded First.").is_some());
+    press(&mut harness, "Delete");
+    assert!(!file.exists() && harness.query_by_label("Deleted First.").is_some());
+    harness.get_by_label("Stop playing").click();
+    harness.run_steps(2);
+    assert!(!harness.state().session.is_dirty(), "saving and loading never dirty the scene");
+    std::fs::remove_dir_all(&dir).ok();
+}
