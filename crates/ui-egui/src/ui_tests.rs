@@ -9435,3 +9435,136 @@ fn files_dropped_on_a_graph_make_the_nodes_that_use_them_and_add_to_graph_reache
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_game_view_size_menu_letterboxes_a_resolution_says_it_and_keeps_ones_own_sizes() {
+    let mut harness = harness();
+    // Play brings the Game tab to the front; without a GPU the view is placed all the same.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(3);
+    let free = harness.state().game_view.placement.unwrap();
+    assert_eq!(free.rect, free.room, "Free fills the view");
+
+    harness.get_by_label("Size: Free").click();
+    harness.run_steps(2);
+    // By keyboard: the size lies down the menu's list, which scrolls to the focus.
+    harness.get_by_label("Phone, upright (390 × 844)").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    let phone = harness.state().game_view.placement.unwrap();
+    assert_eq!(phone.pixels, (390, 844), "the game is drawn at the phone's size, not the view's");
+    assert!(phone.room.contains_rect(phone.rect) && phone.rect.width() < phone.room.width(), "letterboxed inside the view: {phone:?}");
+    let shape = phone.rect.width() / phone.rect.height();
+    assert!((shape - 390.0 / 844.0).abs() < 0.01, "with the phone's shape: {shape}");
+    assert!(harness.query_by_label_contains("390 × 844 px at").is_some(), "the readout gives the pixels and the scale");
+    let said = harness.get_by_label("Game size: Phone, upright (390 × 844)");
+    assert_eq!(egui_kittest::kittest::NodeT::accesskit_node(&said).live(), egui::accesskit::Live::Polite, "the change is said");
+
+    // A smaller scale shows it smaller; the game keeps its pixels.
+    harness.get_by_label("Scale: Fit").click();
+    harness.run_steps(2);
+    harness.get_by_label("25%").click();
+    harness.run_steps(2);
+    let quarter = harness.state().game_view.placement.unwrap();
+    assert!(quarter.rect.height() < phone.rect.height() && quarter.pixels == phone.pixels, "{quarter:?}");
+
+    // A size of one's own: named, as an aspect ratio, added and chosen.
+    harness.get_by_label("Size: Phone, upright (390 × 844)").click();
+    harness.run_steps(2);
+    let field = egui_kittest::kittest::By::new().predicate(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Name"));
+    harness.query_all(field.clone()).next().unwrap().click();
+    harness.run_steps(2);
+    harness.query_all(field).next().unwrap().type_text("Kiosk");
+    harness.run_steps(2);
+    harness.get_by_label("Aspect ratio").click();
+    harness.run_steps(2);
+    harness.get_by_label("Add Size").click();
+    harness.run_steps(2);
+    let kiosk = harness.state().game_view.placement.unwrap();
+    assert!((kiosk.rect.width() / kiosk.rect.height() - 16.0 / 9.0).abs() < 0.01, "the new size is chosen: {kiosk:?}");
+    assert!(harness.query_by_label("Size: Kiosk (1920:1080)").is_some(), "{:?}", harness.state().game_view.sizes.kept);
+    harness.check_accessibility();
+
+    // Kept with the layout: another editor reads it back.
+    let layout = harness.state().saved_layout().unwrap();
+    let mut other = Editor::default();
+    assert!(other.restore_layout(&layout));
+    assert_eq!(other.game_view.sizes.kept, harness.state().game_view.sizes.kept, "the size and one's own sizes come back");
+
+    // Removed again from the menu.
+    harness.get_by_label("Size: Kiosk (1920:1080)").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove Kiosk (1920:1080)").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().game_view.sizes.kept.own.is_empty(), "the size is gone");
+}
+
+#[test]
+fn an_interface_shown_smaller_lays_out_at_the_game_s_size_and_fingers_reach_it_in_game_points() {
+    let registry = bayleaf_engine::CommandRegistry::with_builtins();
+    let mut session = bayleaf_engine::Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-scaled-interface-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({ "path": dir })).unwrap();
+    // A button half as wide as a phone held upright, by points, not by share.
+    let layout = json!({ "format": "bayleaf.interface", "version": 4, "root": {
+        "kind": "panel", "style": { "width": "100%", "height": "100%" },
+        "children": [{ "kind": "button", "name": "Half", "text": "Half", "style": { "width": "195px", "height": "60px" } }]
+    }});
+    std::fs::write(dir.join("half.bui"), layout.to_string()).unwrap();
+    let components = json!({ "interface": { "layout": "half.bui", "visible": true, "order": 0 } });
+    registry.execute(&mut session, "scene.object.create", &json!({ "name": "Screen", "components": components })).unwrap();
+    registry.execute(&mut session, "play.start", &serde_json::Value::Null).unwrap();
+    let game = [390.0_f32, 844.0];
+    let mut widths = Vec::new();
+    for scale in [1.0_f32, 0.5] {
+        let area = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(game[0] * scale, game[1] * scale));
+        let mut harness = Harness::builder().renderer(lazy_renderer()).with_size(egui::vec2(800.0, 900.0)).build_ui_state(
+            move |ui, game: &mut TouchGame| {
+                crate::game_interface::feed_touches_scaled(ui, area, scale, &mut game.session, &mut game.cache);
+                crate::game_interface::show_scaled(ui, area, scale, &mut game.session, &mut game.cache, true);
+            },
+            TouchGame { session: std::mem::take(&mut session), cache: crate::game_interface::GameInterfaces::default() },
+        );
+        harness.run_steps(2);
+        let button = harness.get_by_label("Half").rect();
+        let share = button.width() / area.width();
+        assert!((share - 0.5).abs() < 0.02, "at {scale} the button is half the game's width: {share}");
+        widths.push(button.width());
+        // A finger on the middle of the picture is on the middle of the game, in the game's points.
+        touch(&mut harness, 3, egui::TouchPhase::Start, area.center());
+        let at = harness.state().session.touches_down().get(&3).copied().unwrap();
+        assert!((at[0] - game[0] / 2.0).abs() < 1.0 && (at[1] - game[1] / 2.0).abs() < 1.0, "at {scale}: {at:?}");
+        touch(&mut harness, 3, egui::TouchPhase::End, area.center());
+        harness.check_accessibility();
+        session = std::mem::take(&mut harness.state_mut().session);
+    }
+    assert!(widths[1] < widths[0], "shown smaller, the interface shrinks with the picture: {widths:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_the_game_view_draws_an_aspect_ratio_inside_its_panel() {
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-game-sizes-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    harness.run_steps(4);
+    let free = harness.get_by_label("Game view, playing").rect();
+    harness.get_by_label("Size: Free").click();
+    harness.run_steps(2);
+    harness.get_by_label("4:3").click();
+    harness.run_steps(3);
+    let view = harness.get_by_label("Game view, playing").rect();
+    assert!(free.expand(1.0).contains_rect(view), "inside the room the view had: {free:?} {view:?}");
+    assert!((view.width() / view.height() - 4.0 / 3.0).abs() < 0.01, "shaped 4:3: {view:?}");
+    let playing = picture(&mut harness);
+    keep_for_review(&playing, "editor-game-4-3");
+    assert!(colours_in(&playing, view) > 12, "the game is drawn in the box");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
