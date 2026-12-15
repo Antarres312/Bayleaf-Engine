@@ -679,6 +679,18 @@ What a larger 3D scene needs to stay fast and look finished.
   properties, angular velocities, and objects of scenes added while playing (they get new ids
   each time, so a slot cannot find them). A browser game keeps its slots in the browser's storage
   with its saved values, and forgets a deleted one there too.)
+- **Game fonts.** A project's own fonts for its interfaces and for words in the world. (Done:
+  `.ttf` and `.otf` files are assets with an "Aa" page and an Inspector card; their import settings
+  (version 4) choose the characters baked ahead, the atlas size and whether it holds a distance
+  field or coverage; our own code bakes a single-channel atlas from the outlines, keeps it with its
+  kerning in `.build/fonts` (a JSON file of our own, `bayleaf.fontAtlas` 1, and a PNG) and draws
+  other characters into growing pages as text needs them; interface styles choose `fontFamily`,
+  `fontWeight` and `italic` (format 5) and the Game view, preview and player draw and measure with
+  them; the Text Label component (scene format 70) draws text in the world from the atlas with
+  `shaders/text.wgsl`, outlined, aligned, wrapped and facing the camera if asked; an export takes
+  each font and its atlas along and warns about fonts whose makers do not let games carry them;
+  `asset.font.list`, `asset.font.rebuild`, `asset.font.covers` ([fonts](fonts.md)). Still to come:
+  right-to-left text and the shaping of joined scripts, and a built-in face for headless renders.)
 - **Game text in many languages.** Text tables for the game's own text, chosen by the player's
   language, read by interfaces and scripts; the editor edits and exports them. (Done: text tables
   (`.btext`, keys with a text per language code) and the project's languages and default language
@@ -696,10 +708,12 @@ What a larger 3D scene needs to stay fast and look finished.
   use; the script import `text_count` with the Rust SDK's `game_text_count`, the node Game Text by
   Count, and `text.lookup`'s `count`. A language menu the game gets without building one: an
   element that holds others bound to `language:menu` holds a button per language, named in that
-  language, that plays in it (the Interface panel's Add > Language Menu). Still to come: fonts
-  chosen per language (scripts such as Chinese, Japanese and Korean need their own faces in
-  exported games, and the language menu names those languages in their own letters), right-to-left
-  text, pictures and sounds per language (a table of each file's stand-in per language, used when
+  language, that plays in it (the Interface panel's Add > Language Menu). Fonts chosen per
+  language: Project Settings' game font and a font for each language that needs its own
+  (`settings.text.font`, `settings.text.fonts`, project format 23, `text.font.set`, the Game Text
+  panel's Fonts), used while the game plays in it, with the language menu naming each language in
+  its own font and the export check warning about a language no font covers ([fonts](fonts.md)).
+  Still to come: right-to-left text, pictures and sounds per language (a table of each file's stand-in per language, used when
   the file is loaded), and counted text in interfaces' binds.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,

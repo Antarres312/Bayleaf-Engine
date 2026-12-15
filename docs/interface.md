@@ -121,6 +121,9 @@ parent's inner size along the same axis) or `auto` (what the content needs). Sha
 | `borderWidth`, `radius` | lengths in `px` |
 | `fontSize` | 4px to 400px |
 | `textAlign` | `start`, `center` or `end` |
+| `fontFamily` | `default` (the game's font, see [fonts](fonts.md)), or a font file of the project, like `fonts/Title.ttf` (layout and style version 5) |
+| `fontWeight` | `normal`, `bold`, or 100 to 900: the file of the family beside it with the nearest weight (version 5) |
+| `italic` | `true` or `false`: the italic file of the family beside it (version 5). A file that uses any of the three is written as version 5 |
 | `visible` | `true` or `false`; a hidden element takes no room |
 | `opacity` | 0 to 1 |
 | `slices` | an image's borders in its own pixels, one, two or four as `padding` (layout and style version 3): the image is cut in nine, its corners drawn that many pixels wide (scaled with the layout) and its edges and middle stretched between them; borders wider than the box shrink alike. A file that uses it is written as version 3 |

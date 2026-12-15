@@ -1417,7 +1417,21 @@ fn file_fields(editor: &mut Editor, id: bayleaf_core::StableId, base: &std::path
     let streamed = scene.get::<StreamedArea>(id).cloned();
     let effects_area = scene.get::<bayleaf_engine::scene::components::EffectsArea>(id).cloned();
     let keyframes = scene.get::<bayleaf_engine::scene::components::KeyframeAnimation>(id).cloned();
+    let label = scene.get::<bayleaf_engine::scene::components::TextLabel>(id).cloned();
     let mut fields = Vec::new();
+    if let Some(label) = label {
+        let missing = !label.font.is_empty() && !base.join(&label.font).is_file();
+        fields.push(FileField {
+            component: "textLabel",
+            field: "font",
+            label: "Font",
+            none: "The game's font",
+            no_files: "No font files (TTF, OTF) in the project folder; the game's font is used",
+            files: editor.project.font_files(),
+            problem: missing.then(|| crate::i18n::tf("{file} is not there", &[("file", &label.font.to_string())])),
+            editable: false,
+        });
+    }
     if let Some(keyframes) = keyframes {
         let missing = !keyframes.animation.is_empty() && !base.join(&keyframes.animation).is_file();
         fields.push(FileField {

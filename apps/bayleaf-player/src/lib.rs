@@ -146,6 +146,7 @@ impl Player {
         let scene = self.session.scene();
         let camera = render::game_camera(scene, render::Viewport::new(width as f32, height as f32));
         let allow = |path: &Path| Ok(path.to_path_buf());
+        bayleaf_ui_egui::game_fonts::give_fallback(ui.ctx(), &mut self.assets);
         let mut assets = render::FileAssets {
             base: self.session.script_dir(),
             materials: &mut self.materials,

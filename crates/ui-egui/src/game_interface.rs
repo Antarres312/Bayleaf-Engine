@@ -49,6 +49,8 @@ pub struct GameInterfaces {
     screen_rects_next: Vec<(String, egui::Rect)>,
     /// The on-screen controls as the player holds them this frame.
     screen_next: BTreeMap<String, bayleaf_engine::script::ScreenControl>,
+    /// The project's fonts, registered with egui.
+    fonts: crate::game_fonts::GameFonts,
 }
 
 /// The finger number the mouse takes when it stands in for one.
@@ -62,6 +64,11 @@ const PAD_LEFT: u32 = 1 << 14;
 const PAD_RIGHT: u32 = 1 << 15;
 
 impl GameInterfaces {
+    /// The project's fonts as egui draws them.
+    pub(crate) fn fonts_mut(&mut self) -> &mut crate::game_fonts::GameFonts {
+        &mut self.fonts
+    }
+
     /// The gamepad this frame: the D-pad moves the focus between the interface's controls, and the
     /// bottom face button presses the one with the focus.
     pub fn set_pad(&mut self, pad: Option<&bayleaf_engine::script::Pad>) {
@@ -139,19 +146,24 @@ impl GameInterfaces {
     }
 }
 
-/// Text sizes from egui's fonts, image sizes from the pictures loaded.
+/// Text sizes from egui's fonts (the project's, see `crate::game_fonts`), image sizes from the
+/// pictures loaded.
 struct Measure<'a> {
     painter: &'a egui::Painter,
     images: &'a HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
     base: &'a Path,
+    fonts: std::cell::RefCell<&'a mut crate::game_fonts::GameFonts>,
+    /// The language the game plays in, which chooses the game's font.
+    language: &'a str,
 }
 
 impl TextMeasure for Measure<'_> {
-    fn text(&self, text: &str, font_size: f32, wrap: Option<f32>) -> [f32; 2] {
+    fn text(&self, text: &str, style: &bayleaf_interface::Style, wrap: Option<f32>) -> [f32; 2] {
         if text.is_empty() {
             return [0.0, 0.0];
         }
-        let galley = self.painter.layout(text.to_owned(), egui::FontId::proportional(font_size), egui::Color32::WHITE, wrap.unwrap_or(f32::INFINITY));
+        let family = self.fonts.borrow_mut().family(self.painter.ctx(), self.base, style, self.language);
+        let galley = self.painter.layout(text.to_owned(), egui::FontId::new(style.font_size, family), egui::Color32::WHITE, wrap.unwrap_or(f32::INFINITY));
         [galley.size().x.ceil(), galley.size().y.ceil()]
     }
 
@@ -284,6 +296,8 @@ pub(crate) fn show_list(
     let base = session.script_dir();
     let game = session.game_state();
     let text = session.game_text();
+    cache.fonts.refresh(session);
+    let language = text.as_ref().map_or_else(|| cache.fonts.default_language(), |t| t.language());
     let mut inputs: Vec<(StableId, String, Input)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let painter = ui.painter_at(area);
@@ -313,6 +327,13 @@ pub(crate) fn show_list(
                 {
                     element.value = f64::from(*offset);
                 }
+                // A language menu's button names its language in the language's own font.
+                if let Some(code) = element.name.strip_prefix(bayleaf_interface::LANGUAGE_MESSAGE)
+                    && element.kind == bayleaf_interface::Kind::Button
+                    && let Some(font) = cache.fonts.own_font(code)
+                {
+                    element.style.entry("fontFamily".to_owned()).or_insert(font);
+                }
                 index += 1;
                 pending.extend(element.children.iter_mut().rev());
             }
@@ -321,7 +342,8 @@ pub(crate) fn show_list(
             root.walk().into_iter().enumerate().map(|(i, e)| (std::ptr::from_ref(e), i)).collect();
         cache.load_images(ui.ctx(), &base, &root);
         let placed = {
-            let measure = Measure { painter: &painter, images: &cache.images, base: &base };
+            let measure =
+                Measure { painter: &painter, images: &cache.images, base: &base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
             bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], 1.0, &measure)
         };
         for (index, item) in placed.iter().enumerate() {
@@ -336,7 +358,7 @@ pub(crate) fn show_list(
             {
                 blocked = true;
             }
-            let drawing = Drawing { painter: &painter, area, object, base: &base, interactive };
+            let drawing = Drawing { painter: &painter, area, object, base: &base, interactive, language: &language };
             draw(ui, &drawing, index, item, cache, &mut inputs);
             let answers = (item.element.kind.is_control() || !item.element.on_click.is_empty()) && item.element.kind != bayleaf_interface::Kind::TextField;
             if interactive && answers && item.clip.w > 0.0 && item.clip.h > 0.0 {
@@ -471,11 +493,12 @@ pub(crate) fn preview(
     ui.painter().rect_stroke(area, 2.0, egui::Stroke::new(1.0, crate::theme::tokens(ui).text_muted), egui::StrokeKind::Outside);
     let root = loaded.root.clone();
     cache.load_images(ui.ctx(), base, &root);
+    let language = cache.fonts.default_language();
     let placed = {
-        let measure = Measure { painter: &painter, images: &cache.images, base };
+        let measure = Measure { painter: &painter, images: &cache.images, base, fonts: std::cell::RefCell::new(&mut cache.fonts), language: &language };
         bayleaf_interface::layout(&root, &loaded.styles, [area.width(), area.height()], fit, &measure)
     };
-    let drawing = Drawing { painter: &painter, area, object: StableId::from_u128(0), base, interactive: false };
+    let drawing = Drawing { painter: &painter, area, object: StableId::from_u128(0), base, interactive: false, language: &language };
     let mut inputs = Vec::new();
     for (index, item) in placed.iter().enumerate() {
         draw(ui, &drawing, index, item, cache, &mut inputs);
@@ -496,6 +519,8 @@ struct Drawing<'a> {
     object: StableId,
     base: &'a Path,
     interactive: bool,
+    /// The language the game plays in, which chooses the game's font.
+    language: &'a str,
 }
 
 /// An image element's picture filling `inner`: cut in nine when its style gives slices, whole
@@ -600,7 +625,7 @@ fn lighter(color: egui::Color32, by: u8, opaque: u8) -> egui::Color32 {
 
 /// Draws one element.
 fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_>, cache: &mut GameInterfaces, inputs: &mut Vec<(StableId, String, Input)>) {
-    let Drawing { painter, area, object, base, interactive } = *drawing;
+    let Drawing { painter, area, object, base, interactive, language } = *drawing;
     let style = &item.style;
     let element = item.element;
     let pad_press = cache.pad_pressed() & PAD_SOUTH != 0;
@@ -641,7 +666,7 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         rect.min + egui::vec2(style.padding[3] + inset, style.padding[0] + inset),
         rect.max - egui::vec2(style.padding[1] + inset, style.padding[2] + inset),
     );
-    let font = egui::FontId::proportional(style.font_size);
+    let font = egui::FontId::new(style.font_size, cache.fonts.family(ui.ctx(), base, style, language));
     let text_at = |galley: &egui::Galley, within: egui::Rect, centred: bool| {
         let x = match style.text_align {
             TextAlign::Start => within.left(),
