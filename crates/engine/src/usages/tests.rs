@@ -358,3 +358,22 @@ fn a_file_naming_a_moved_one_outside_the_write_roots_refuses_the_move_before_any
     assert_eq!(moved["mended"], json!([]));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_file_mended_within_the_same_time_step_at_the_same_size_is_read_again() {
+    let (registry, mut session, dir) = project("same-size");
+    write(&dir, "art/aa.png", "");
+    write(&dir, "materials/rock.bmaterial", r#"{"nodes": [{"id": 1, "kind": "texture", "values": {"image": "art/aa.png"}}]}"#);
+    let material = dir.join("materials/rock.bmaterial");
+    assert_eq!(usages(&registry, &mut session, "art/aa.png").len(), 1);
+    let looked_at = std::fs::metadata(&material).unwrap().modified().unwrap();
+
+    run(&registry, &mut session, "asset.rename", json!({"path": "art/aa.png", "name": "bb.png"}));
+    // As if written within the same step of the file system's clock: the name is as long, so the
+    // size is the same, and the time is put back.
+    std::fs::File::options().write(true).open(&material).unwrap().set_modified(looked_at).unwrap();
+    assert!(read(&dir, "materials/rock.bmaterial").contains("\"art/bb.png\""));
+    assert_eq!(usages(&registry, &mut session, "art/bb.png").len(), 1, "the mended file is read again");
+    assert!(usages(&registry, &mut session, "art/aa.png").is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

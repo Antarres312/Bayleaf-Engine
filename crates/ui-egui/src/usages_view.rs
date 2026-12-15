@@ -47,6 +47,15 @@ impl UsageCache {
         self.looking = None;
     }
 
+    /// Looks again soon, reading again the files a move or rename mended (`done`, its result),
+    /// whatever their size and time say.
+    pub(crate) fn forget_mended(&mut self, done: &serde_json::Value) {
+        self.forget();
+        for file in done["mended"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+            self.index.forget(file);
+        }
+    }
+
     fn take(&mut self, index: UsageIndex) {
         self.unused = bayleaf_engine::usages::unused_in(&index, index.project()).into_iter().collect();
         self.index = index;

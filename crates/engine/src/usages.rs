@@ -373,6 +373,13 @@ impl UsageIndex {
         self.unread
     }
 
+    /// Reads `file` (relative to the project folder) again at the next look, whatever its size and
+    /// time say: a file written again within the file system's time step, at the same size (a
+    /// name changed for one as long), would otherwise look unchanged.
+    pub fn forget(&mut self, file: &str) {
+        self.files.remove(file);
+    }
+
     /// Whether the index holds `file` (relative to the project folder).
     pub fn holds(&self, file: &str) -> bool {
         self.files.contains_key(file)
@@ -655,7 +662,10 @@ pub(crate) fn mend(session: &mut Session, plan: &MendPlan) -> Mended {
         };
         if let Some(new_text) = written {
             match std::fs::write(&path, new_text) {
-                Ok(()) => mended.files.push(after.clone()),
+                Ok(()) => {
+                    session.usages.forget(after);
+                    mended.files.push(after.clone());
+                }
                 Err(e) => mended.left.push(Left { file: after.clone(), named: String::new(), why: format!("it cannot be written: {e}") }),
             }
         }

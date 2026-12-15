@@ -1417,7 +1417,7 @@ impl Editor {
                 if (id.starts_with("asset.") && !matches!(id, "asset.usages" | "asset.unused" | "asset.uses" | "asset.list" | "asset.info"))
                     || matches!(id, "scene.save" | "scene.saveAs" | "graph.save" | "graph.saveAs" | "prefab.save" | "project.settings.set")
                 {
-                    self.usages.forget();
+                    self.usages.forget_mended(&result);
                 }
                 if matches!(id, "scene.object.duplicate")
                     && let Some(copy) = result.get("id").and_then(Value::as_str).and_then(|s| StableId::parse_hex(s).ok())
