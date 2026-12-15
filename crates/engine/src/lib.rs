@@ -62,6 +62,7 @@ pub mod terrain_cmds;
 mod tile_cmds;
 pub mod timeline_cmds;
 mod timeline_play;
+pub mod usages;
 pub mod uses;
 pub mod web_export;
 
@@ -334,6 +335,8 @@ pub struct Session {
     text_settings: font_cmds::TextSettingsCache,
     /// The game's text tables as the editor shows Text Labels' keys outside play mode.
     editor_text: font_cmds::EditorTextCache,
+    /// Which project files name which (`asset.usages`), looked at again by each command that reads it.
+    usages: usages::UsageIndex,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -970,6 +973,7 @@ impl CommandRegistry {
         commands.extend(code_scripts::commands());
         commands.extend(asset_info::commands());
         commands.extend(uses::commands());
+        commands.extend(usages::commands());
         commands.extend(packs::commands());
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());

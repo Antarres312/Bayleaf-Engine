@@ -174,8 +174,28 @@ takes `paths` for several as well as `path` for one. Each checks every path firs
 roots, inside the project, not the project folder or the project file, nothing written over) and does
 nothing when one is refused; a path inside another one listed goes along with it. A moved Rust
 script takes its built module and its workspace entry along; a folder its colour and badge; a file
-its import settings; the open scene and graph follow their files. Files that name a moved file by
-its path are not changed. None of them records an undo step, as `asset.rename` does not.
+its import settings; the open scene and graph follow their files. None of them records an undo
+step, as `asset.rename` does not.
+
+Moving or renaming mends the project's files that name what moved, in the same call: scenes,
+prefabs and their variants, graphs, interfaces, timelines, data files, input maps, tile sets, the
+project file and every other JSON format, each keeping its format, version and layout (only the
+names change), and models naming files beside them (glTF `uri`s, OBJ and MTL lines). The result
+lists them in `mended`. A model can only name files in its own folder or below, so a name that
+would have to leave it is not written and is listed in `notMended` (`{file, named, why}`);
+`notRead` counts files that could not be read. When a file to mend is outside the write roots, the
+call is refused before anything moves. The open scene and graphs follow the new names without
+becoming changed.
+
+`asset.usages` (`{path}`) lists every project file naming a file or folder (a folder: the files in
+it): `{path, usages: [{file, where, kind, named, object?, node?}], truncated}`, where `where` says
+the place in words (`Crate > mesh.material`, `node 4 (texture) > image`, `settings.input`) and
+`object` or `node` gives the object's or node's id. The path need not exist, so names left behind
+by a deleted file are found too. `asset.unused` (`{folder?}`) lists the files of kinds a file may
+name that nothing names, leaving out scripts and game text tables, and scenes when the project
+does not list the game's scenes (the game then takes them all; listed ones are named by the
+project file). Both read from an index kept in the session, which reads again only the
+files whose size or time changed, and both need the project folder inside the read roots.
 
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.

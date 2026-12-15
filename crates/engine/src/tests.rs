@@ -157,6 +157,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "x".repeat(10_000), "target": [f64::MAX, f64::NAN, 0], "yaw": f64::INFINITY, "distance": -1}),
         json!({"name": "\u{0}", "target": [0, 0, 0], "pitch": 1e30, "distance": 1e30, "flat": "yes"}),
         json!({"view": "../../etc", "mode": "xray", "camera": real}),
+        json!({"path": "../../outside.png", "folder": "../../outside"}),
+        json!({"folder": "bayleaf-no-such-folder"}),
+        json!({"folder": 5}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

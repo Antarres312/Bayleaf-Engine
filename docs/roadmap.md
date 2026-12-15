@@ -948,6 +948,11 @@ What a larger 3D scene needs to stay fast and look finished.
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
   data files), and renaming or moving a file mends every reference.
+  (Done: `asset.usages` lists every file naming a file or folder and where (the object, node or
+  setting), from an index read again only for files that changed; `asset.unused` lists what nothing
+  names. `asset.rename` and `asset.move` mend the files naming what moved, in the same call, and
+  refuse before anything moves when one of them is outside the write roots. The file Inspector's
+  Used By section, Find Usages in the Project panel's menu, and its Unused Files filter.)
 - **Placing comfort.** Snapping to the grid, to surfaces and to vertices while moving; aligning and
   spreading selected objects; saved Scene view cameras.
   (Done: the toolbar's Grid Snap makes moves, turns and sizes go in the Snap menu's steps without
