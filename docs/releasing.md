@@ -25,7 +25,8 @@ changes only in a release.
 1. On `develop`, run the checks in `AGENTS.md` (tests, clippy, fmt, `cargo xtask layers`,
    `cargo xtask licences`).
 2. On a `release/X.Y.Z` branch from `develop`, set the new `version` in the root `Cargo.toml`, run
-   `cargo check` so `Cargo.lock` follows, note the release under History below, and commit it as
+   `cargo check` so `Cargo.lock` follows, write the engine's golden files again (`BAYLEAF_BLESS=1 cargo test
+   -p bayleaf-engine parity_tests`: `engine.info` gives the version), note the release under History below, and commit it as
    `Release X.Y.Z`.
 3. Open a pull request of `release/X.Y.Z` into `main`. Once it is merged, merge `main` back into
    `develop`, so `develop` has the release commit too.
