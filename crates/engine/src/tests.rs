@@ -129,6 +129,8 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": real, "joint": "x".repeat(10_000), "weight": f64::INFINITY, "target": 5}),
         json!({"id": real, "joint": "Hand.L", "weight": 2, "target": "x".repeat(10_000)}),
         json!({"id": real, "limp": "yes"}),
+        json!({"id": real, "joint": "x".repeat(10_000), "lower": f64::NAN, "upper": 1e30, "limited": "yes"}),
+        json!({"id": real, "joint": "Spine", "lower": 90, "upper": -90}),
         json!({"base": "../../outside.bprefab", "path": "../../outside.bprefab"}),
         json!({"base": "no-such-base.bprefab", "path": "../../etc/passwd.bprefab"}),
         json!({"path": "../../outside.ttf", "text": 5}),
@@ -5609,11 +5611,11 @@ fn a_script_finishes_the_run_function_that_called_it_from_inside_the_call() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Text, file and list tree values: scripts read them and change them through the tree calls,
+/// Text, file, list and map tree values: scripts read them and change them through the tree calls,
 /// agents set them through `behaviour.value.set`, each only with what fits, and `behaviour.get`
 /// gives them with their types.
 #[test]
-fn text_file_and_list_tree_values_are_read_and_set_by_scripts_and_agents() {
+fn text_file_list_and_map_tree_values_are_read_and_set_by_scripts_and_agents() {
     use bayleaf_graph::{Shape, VariableType};
     let mut b = TreeBuild::new();
     b.graph.add_variable("label", VariableType::Text, Some(json!("guard"))).unwrap();
@@ -5621,12 +5623,16 @@ fn text_file_and_list_tree_values_are_read_and_set_by_scripts_and_agents() {
     b.value("stops", VariableType::Text);
     b.graph.retype_variable("stops", VariableType::Text, Shape::List, VariableType::Text).unwrap();
     b.graph.set_variable("stops", None, Some(json!(["a"])), &[]).unwrap();
+    b.value("grades", VariableType::WholeNumber);
+    b.graph.retype_variable("grades", VariableType::WholeNumber, Shape::Map, VariableType::Text).unwrap();
+    b.graph.set_variable("grades", None, Some(json!({"ann": 1})), &[]).unwrap();
     let root = b.node("root", json!({}));
     let wait = b.node("wait", json!({"seconds": 100.0}));
     b.under(root, "child", &[wait]);
     let dir = behaviour_dir("lists", &b);
-    // Each step it keeps how many items `stops` has and how long `label` is; with one item it
-    // adds "x", and with two it sets `label` to "x".
+    // Each step it keeps how many items `stops` has, how long `label` is and how many keys
+    // `grades` has; with one item it adds "x", and with two it sets `label` to "x"; with one key
+    // it keeps 7 under "x".
     let lister = wat::parse_str(
         r#"(module
             (import "bayleaf" "self_handle" (func $me (result i32)))
@@ -5635,13 +5641,22 @@ fn text_file_and_list_tree_values_are_read_and_set_by_scripts_and_agents() {
             (import "bayleaf" "tree_list_len" (func $len (param i32 i32 i32) (result i32)))
             (import "bayleaf" "tree_list_put" (func $put (param i32 i32 i32 i32 i32 i32) (result i32)))
             (import "bayleaf" "state_set" (func $keep (param i32 i32 i32 i32 f64) (result i32)))
+            (import "bayleaf" "tree_map_count" (func $keys (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_map_put" (func $map_put (param i32 i32 i32 i32 i32 i32) (result i32)))
             (memory (export "memory") 1)
             (data (i32.const 100) "stops") (data (i32.const 110) "label") (data (i32.const 120) "x")
             (data (i32.const 130) "stopCount") (data (i32.const 150) "labelLength")
+            (data (i32.const 170) "grades") (data (i32.const 180) "gradeCount")
             ;; The slot of "x": kind 4 (text), where it is, its length.
             (data (i32.const 200) "\04\00\00\00\78\00\00\00\01\00\00\00\00\00\00\00")
+            ;; The slot of 7: kind 1 (whole number).
+            (data (i32.const 220) "\01\00\00\00\07\00\00\00\00\00\00\00\00\00\00\00")
             (func (export "bayleaf_abi") (result i32) i32.const 1)
-            (func (export "bayleaf_update") (param f32) (local $n i32)
+            (func (export "bayleaf_update") (param f32) (local $n i32) (local $k i32)
+              (local.set $k (call $keys (call $me) (i32.const 170) (i32.const 6)))
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 180) (i32.const 10) (f64.convert_i32_s (local.get $k))))
+              (if (i32.eq (local.get $k) (i32.const 1))
+                (then (drop (call $map_put (call $me) (i32.const 170) (i32.const 6) (i32.const 120) (i32.const 1) (i32.const 220)))))
               (local.set $n (call $len (call $me) (i32.const 100) (i32.const 5)))
               (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 130) (i32.const 9) (f64.convert_i32_s (local.get $n))))
               (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 150) (i32.const 11)
@@ -5666,8 +5681,11 @@ fn text_file_and_list_tree_values_are_read_and_set_by_scripts_and_agents() {
     assert_eq!(got["values"]["label"], json!("x"), "{got}");
     assert_eq!(got["types"]["stops"], json!("list:text"), "{got}");
     assert_eq!(got["types"]["crumb"], json!("prefab"), "{got}");
+    assert_eq!(got["values"]["grades"], json!({"ann": 1, "x": 7}), "the script kept a value under a new key: {got}");
+    assert_eq!(got["types"]["grades"], json!("map:text:whole"), "{got}");
     let game = registry.execute(&mut session, "game.state", &Value::Null).unwrap();
     assert_eq!(game["game"]["stopCount"], json!(2.0), "{game}");
+    assert_eq!(game["game"]["gradeCount"], json!(2.0), "the script read the map it changed: {game}");
     assert_eq!(game["game"]["labelLength"], json!(1.0), "the script read the text it set: {game}");
     let refused: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("cannot change the behaviour tree")).collect();
     assert!(refused.is_empty(), "{refused:?}");
@@ -5686,23 +5704,31 @@ fn text_file_and_list_tree_values_are_read_and_set_by_scripts_and_agents() {
     assert!(set(&mut session, "crumb", json!("props/crate.png")).is_err(), "a prefab value holds a prefab file");
     assert!(set(&mut session, "stops", json!("p")).is_err(), "a list takes an array");
     assert!(set(&mut session, "stops", json!([1])).is_err(), "a list of text holds text");
+    set(&mut session, "grades", json!({"bo": 3.4})).unwrap();
+    assert_eq!(report(&mut session)["values"]["grades"], json!({"bo": 3}), "a map is set whole, each value as its type holds it");
+    assert!(set(&mut session, "grades", json!([3])).is_err(), "a map takes an object");
+    assert!(set(&mut session, "grades", json!({"bo": "high"})).is_err(), "a map of whole numbers holds numbers");
     set(&mut session, "crumb", Value::Null).unwrap();
     assert_eq!(report(&mut session)["values"]["crumb"], json!(""), "null is no file");
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A behaviour tree's values may be text, files and lists, not maps; a list node named a value
-/// keeps the list's item type as the value changes type.
+/// A behaviour tree's values may be text, files, lists and maps by text, not maps by other keys; a
+/// list or map node named a value keeps the value's item type as the value changes type.
 #[test]
-fn tree_value_commands_take_text_files_and_lists_and_their_nodes_follow() {
+fn tree_value_commands_take_text_files_lists_and_maps_and_their_nodes_follow() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();
     let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
     run(&mut session, "graph.new", json!({"domain": "behaviour"})).unwrap();
     run(&mut session, "graph.variable.add", json!({"name": "stops", "type": "text", "shape": "list", "start": ["a"]})).unwrap();
     run(&mut session, "graph.variable.add", json!({"name": "crumb", "type": "prefab"})).unwrap();
-    assert!(run(&mut session, "graph.variable.add", json!({"name": "map", "type": "text", "shape": "map"})).is_err(), "no maps");
+    run(&mut session, "graph.variable.add", json!({"name": "ammo", "type": "wholeNumber", "shape": "map", "start": {"pistol": 6}})).unwrap();
+    let by_number = json!({"name": "byNumber", "type": "text", "shape": "map", "key": "wholeNumber"});
+    assert!(run(&mut session, "graph.variable.add", by_number).is_err(), "a tree's maps have text keys");
+    let map_node = run(&mut session, "graph.node.add", json!({"kind": "mapSet"})).unwrap()["node"].as_u64().unwrap();
+    run(&mut session, "graph.node.set", json!({"node": map_node, "name": "name", "value": "ammo"})).unwrap();
     let node = run(&mut session, "graph.node.add", json!({"kind": "listAdd"})).unwrap()["node"].as_u64().unwrap();
     run(&mut session, "graph.node.set", json!({"node": node, "name": "name", "value": "stops"})).unwrap();
     let item = |session: &mut Session| {
@@ -5716,7 +5742,13 @@ fn tree_value_commands_take_text_files_and_lists_and_their_nodes_follow() {
     let graph = run(&mut session, "graph.get", Value::Null).unwrap();
     let named = graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(node)).unwrap()["values"]["name"].clone();
     assert_eq!(named, json!("spots"), "and a rename");
-    assert!(run(&mut session, "graph.variable.set", json!({"name": "spots", "shape": "map"})).is_err());
+    assert!(run(&mut session, "graph.variable.set", json!({"name": "ammo", "key": "wholeNumber"})).is_err(), "a tree's maps have text keys");
+    run(&mut session, "graph.variable.set", json!({"name": "ammo", "type": "vector"})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let held = graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(map_node)).unwrap()["values"]["item"].clone();
+    assert_eq!(held, json!(["map:text:vector"]), "a map node follows its map's new type");
+    run(&mut session, "graph.variable.set", json!({"name": "spots", "shape": "map"})).unwrap();
+    assert_eq!(item(&mut session), json!(["list:vector"]), "a list node names a list still, which the tree then says it is not");
 }
 
 #[test]
@@ -6480,6 +6512,62 @@ fn players_rebind_actions_which_is_kept_between_plays_and_conflicts_are_told() {
     std::fs::remove_file(&kept).unwrap();
     assert!(registry.execute(&mut again, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:H"]})).is_err());
     assert!(!kept.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn players_rebind_an_object_s_own_input_map_kept_by_its_file() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-own-rebinding-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let asset = json!({"maps": [{"name": "Player", "actions": [{"name": "Jump", "kind": "trigger", "bindings": ["key:K"]}]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "second.binput", "asset": asset})).unwrap();
+    std::fs::write(dir.join("jumper.wasm"), action_reader(&[("Jump", "jump")])).unwrap();
+    let two =
+        create(&registry, &mut session, json!({"name": "Two", "components": {"inputMap": {"asset": "second.binput"}, "scripts": [{"module": "jumper.wasm"}]}}));
+    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
+    let bindings = |registry: &CommandRegistry, session: &mut Session, object: &Value| -> Vec<String> {
+        let all = registry.execute(session, "input.bindings", &json!({"object": object})).unwrap();
+        let jump = all["actions"].as_array().unwrap().iter().find(|a| a["action"] == "Player/Jump").unwrap().clone();
+        jump["bindings"].as_array().unwrap().iter().map(|b| b["binding"].as_str().unwrap().to_owned()).collect()
+    };
+    let two = json!(two);
+    let project = registry.execute(&mut session, "input.bindings", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:K"], "the object's own map, not the project's");
+    let none = registry.execute(&mut session, "input.bindings", &json!({"object": plain})).unwrap_err().to_string();
+    assert!(none.contains("no Input Map of its own"), "{none}");
+
+    // Set outside play, it is kept by the object's Input Map file; the project's stay.
+    registry.execute(&mut session, "input.bindings.set", &json!({"object": two, "action": "Jump", "bindings": ["key:L"]})).unwrap();
+    let kept = dir.join(crate::input_cmds::BINDINGS_FILE);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(file["maps"]["second.binput"]["Player/Jump"], json!(["key:L"]), "{file}");
+    assert_eq!(registry.execute(&mut session, "input.bindings", &Value::Null).unwrap(), project, "the project's bindings are left as they were");
+
+    // Play reads them over the file's; listening takes the next press for the object's own map.
+    let game = |session: &Session| session.game_state().and_then(|s| s.game.get("jump").copied()).unwrap_or(f64::NAN);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["L"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session), 1.0, "the player's binding of the object's own map");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "input.bindings.listen", &json!({"object": two, "action": "Jump"})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["M"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:M"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(file["maps"]["second.binput"]["Player/Jump"], json!(["key:M"]), "kept at the step's end: {file}");
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"object": plain, "action": "Jump"})).is_err());
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+
+    // Reset, the file keeps nothing for the object's map.
+    registry.execute(&mut session, "input.bindings.reset", &json!({"object": two})).unwrap();
+    assert_eq!(bindings(&registry, &mut session, &two), ["key:K"]);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert!(file.get("maps").is_none() && file["version"] == 1, "{file}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

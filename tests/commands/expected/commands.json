@@ -1269,7 +1269,7 @@
     "label": "Add Variable",
     "menu": "",
     "shortcut": "",
-    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector or object",
+    "params": "{name, type: \"number\" | \"wholeNumber\" | \"vector\" | \"trueFalse\" | \"text\" | \"object\" | \"color\" | \"prefab\" | \"sound\" | \"material\" | \"data\", shape?, key?, start?}: declares a variable of a visual script, starting at start (else zero); a file type (prefab, sound, material, data) holds a path in the project of a file of that kind, or \"\" for none, which nodes read as text; shape \"list\" or \"map\" makes it a list (items in order, by index from 0) or a map (values under keys of type key, else text; not a file type) of that type, starting empty or with start ([...] or {...}); in a behaviour tree it declares a tree value, of one number, whole number, true/false, vector, object, text or file, or a list of them, or a map of them by text",
     "prompt": "none",
     "enabled": true
   },
@@ -1960,7 +1960,7 @@
     "label": "Player Bindings",
     "menu": "",
     "shortcut": "",
-    "params": "none; the actions of the project's Input Map with the bindings a player has now (theirs, kept in the project's saves/input.json, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
+    "params": "{object?}; the actions of the project's Input Map (or of the object's own, an Input Map component) with the bindings a player has now (theirs, kept in the project's saves/input.json, an object's by its Input Map file, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
     "prompt": "none",
     "enabled": true
   },
@@ -1969,7 +1969,7 @@
     "label": "Set Player Bindings",
     "menu": "",
     "shortcut": "",
-    "params": "{action: Jump | map/action, bindings: [key:K | pad:South | ...]}: the player's bindings for an action of the project's Input Map, in play mode at once; kept in the project's saves/input.json. Returns {action, bindings, sharedWith}",
+    "params": "{action: Jump | map/action, bindings: [key:K | pad:South | ...], object?}: the player's bindings for an action of the project's Input Map (or of the object's own), in play mode at once; kept in the project's saves/input.json, an object's by its Input Map file, so every object with that file starts with them. Returns {action, bindings, sharedWith}",
     "prompt": "none",
     "enabled": true
   },
@@ -1978,7 +1978,7 @@
     "label": "Reset Player Bindings",
     "menu": "",
     "shortcut": "",
-    "params": "{action?}: gives the action (else every action) the Input Map's bindings again, and keeps that",
+    "params": "{action?, object?}: gives the action (else every action) of the project's Input Map (or of the object's own) the Input Map's bindings again, and keeps that",
     "prompt": "none",
     "enabled": true
   },
@@ -1987,7 +1987,7 @@
     "label": "Listen for a Binding",
     "menu": "",
     "shortcut": "",
-    "params": "{action, slot? = 0} or {cancel: true}: in play mode, the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
+    "params": "{action, slot? = 0, object?} or {cancel: true, object?}: in play mode, for the project's Input Map (or the object's own), the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -2577,7 +2577,16 @@
     "label": "Make Skeleton Bodies",
     "menu": "",
     "shortcut": "",
-    "params": "{id, mass?: kilograms (70), thickness?: each body's width as a share of its bone's length (0.3)}: makes a body for each bone of the object's model, a child object with a Bone Body, a kinematic Rigid Body, a capsule Collider along the bone and a ball Joint to its parent bone's body (turning up to 40 degrees each way), in place of the bodies it had; gives the object Skeleton Bodies. Bones shorter than a tenth of the longest get none. One undo step. Returns {ids, count}",
+    "params": "{id, mass?: kilograms (70), thickness?: each body's width as a share of its bone's length (0.3)}: makes a body for each bone of the object's model, a child object with a Bone Body, a kinematic Rigid Body, a capsule Collider along the bone and a ball Joint to its parent bone's body, in place of the bodies it had; gives the object Skeleton Bodies. Each joint keeps the limits its body had; a new one turns as far each way as its name suggests (spine 20 degrees, neck, head, hands and feet 30, knees and elbows 50, thighs 60, shoulders and arms 80, others 40). Bones shorter than a tenth of the longest get none. One undo step. Returns {ids, count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "skeleton.bodies.limit.set",
+    "label": "Set Skeleton Body Limits",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, joint, lower?: degrees, upper?: degrees, limited?: true/false}: how far the joint of the object's skeleton body for `joint` turns (-180 to 180 degrees, lower at most upper), and whether it stops there. Returns {joint, limited, lower, upper}",
     "prompt": "none",
     "enabled": true
   },
@@ -2605,7 +2614,7 @@
     "label": "Read Behaviour Tree",
     "menu": "",
     "shortcut": "",
-    "params": "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}, types: {name: type}} (an object value is its id, or null; a text or file value is text, a file by its path, empty for none; a list is an array of its items; a type is as graph variables name theirs, a list's \"list:<type>\"), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+    "params": "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}, types: {name: type}} (an object value is its id, or null; a text or file value is text, a file by its path, empty for none; a list is an array of its items; a map is an object of its values by key; a type is as graph variables name theirs, a list's \"list:<type>\", a map's \"map:text:<type>\"), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "behaviour trees run in play mode"
@@ -2615,7 +2624,7 @@
     "label": "Set Tree Value",
     "menu": "",
     "shortcut": "",
-    "params": "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, text, a file's path (empty or null for none), or an object's id or null; for a list, an array of its items), as its type holds it",
+    "params": "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, text, a file's path (empty or null for none), or an object's id or null; for a list, an array of its items; for a map, an object of its values by key), as its type holds it",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "behaviour trees run in play mode"

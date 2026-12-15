@@ -148,6 +148,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut link_scale = editor.personalization.link_scale;
     let preview = preview_of(editor, id, &script_dir);
     let tree_values = tree_values(editor, id);
+    let bone_limits = bone_limits(editor, id);
     // A Sprite Animation's clips, and its sheet's tiles.
     let sprite_animation = editor.session.scene().get::<bayleaf_engine::scene::components::SpriteAnimation>(id).cloned().map(|animation| {
         let sheet = (!animation.sheet.is_empty()).then(|| editor.tiles.get(ui.ctx(), &script_dir, &animation.sheet));
@@ -432,6 +433,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 }
                 if let Some(asked) = rows_below(ui, t, (name, value), tree_values.as_deref(), &saved_choices) {
                     pending = Some(asked);
+                }
+                if *name == "skeletonBodies" {
+                    let (asked, ended) = bone_limit_rows(ui, t, id, &bone_limits);
+                    gesture_ended |= ended;
+                    if let Some(asked) = asked {
+                        pending = Some(asked);
+                    }
                 }
             });
             if chosen.removed {
@@ -1876,6 +1884,81 @@ fn tree_values(editor: &Editor, id: bayleaf_core::StableId) -> Option<Vec<(Strin
     let values = report.as_ref().and_then(|r| r["values"].as_object());
     let type_of = |name: &str| report.as_ref().and_then(|r| r["types"][name].as_str());
     Some(values.into_iter().flatten().map(|(name, value)| (name.clone(), crate::behaviour_panel::shown(editor, value, type_of(name)))).collect())
+}
+
+/// The joint of one of an object's skeleton bodies and how far it turns.
+struct BoneLimit {
+    joint: String,
+    limited: bool,
+    lower: f32,
+    upper: f32,
+}
+
+/// The joints of object `id`'s skeleton bodies (its children with a Bone Body and a Joint), by
+/// joint name.
+fn bone_limits(editor: &Editor, id: bayleaf_core::StableId) -> Vec<BoneLimit> {
+    use bayleaf_engine::scene::components::{BoneBody, Joint, SkeletonBodies};
+    let scene = editor.session.scene();
+    if scene.get::<SkeletonBodies>(id).is_none() {
+        return Vec::new();
+    }
+    let mut limits: Vec<BoneLimit> = scene
+        .children(Some(id))
+        .iter()
+        .filter_map(|c| {
+            let joint = scene.get::<Joint>(*c)?;
+            Some(BoneLimit { joint: scene.get::<BoneBody>(*c)?.joint.clone(), limited: joint.limited, lower: joint.lower, upper: joint.upper })
+        })
+        .collect();
+    limits.sort_by(|a, b| a.joint.cmp(&b.joint));
+    limits
+}
+
+/// The Skeleton Bodies card's rows: how far each body's joint turns, each way, in degrees, changed
+/// through Set Skeleton Body Limits. Returns the change to make, and whether a drag ended.
+fn bone_limit_rows(ui: &mut egui::Ui, t: &theme::Tokens, id: bayleaf_core::StableId, limits: &[BoneLimit]) -> (Option<Pending>, bool) {
+    use crate::drag_wrap::WrapDrag as _;
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tl("Joint Limits")).strong());
+    if limits.is_empty() {
+        let text = tl("No bodies are joined yet: Make Bodies makes them, each joint turning as far as its kind of bone does.");
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.text_muted)).wrap());
+        return (None, false);
+    }
+    let (mut asked, mut ended) = (None, false);
+    egui::Grid::new("skeleton body limits").num_columns(3).striped(true).show(ui, |ui| {
+        ui.label(egui::RichText::new(tl("Joint")).color(t.text_muted));
+        let lower_head = ui.label(egui::RichText::new(tl("Lower")).color(t.text_muted)).id;
+        let upper_head = ui.label(egui::RichText::new(tl("Upper")).color(t.text_muted)).id;
+        ui.end_row();
+        for limit in limits {
+            let colour = if limit.limited { t.text } else { t.text_muted };
+            let label = ui.label(egui::RichText::new(&limit.joint).color(colour)).id;
+            let hint = if limit.limited {
+                crate::i18n::tf("How far the joint of {joint} turns each way, in degrees", &[("joint", &limit.joint)])
+            } else {
+                crate::i18n::tf("The joint of {joint} turns freely: its Joint is not limited", &[("joint", &limit.joint)])
+            };
+            let (mut lower, mut upper) = (limit.lower, limit.upper);
+            let mut field = |ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, head: egui::Id| {
+                let response = ui
+                    .add(egui::DragValue::new(value).range(range).speed(0.5).max_decimals(1).suffix("°"))
+                    .wrap_drag()
+                    .labelled_by(label)
+                    .labelled_by(head)
+                    .on_hover_text(&hint);
+                ended |= response.drag_stopped() || response.lost_focus();
+                response.changed()
+            };
+            let lower_changed = field(ui, &mut lower, -180.0..=limit.upper, lower_head);
+            let upper_changed = field(ui, &mut upper, limit.lower..=180.0, upper_head);
+            if (lower_changed || upper_changed) && lower.is_finite() && upper.is_finite() {
+                asked = Some(Pending::Drag("skeleton.bodies.limit.set", json!({ "id": id, "joint": limit.joint, "lower": lower, "upper": upper })));
+            }
+            ui.end_row();
+        }
+    });
+    (asked, ended)
 }
 
 /// The Behaviour Tree card's rows at play: the tree's values now, read only.

@@ -100,7 +100,15 @@ scripts set each property's options in their panel.
 | `tree_list_put` | `(handle: i32, name_ptr: i32, name_len: i32, op: i32, index: i32, value_ptr: i32) -> i32` | changes the tree's list value so named after the step with the value at `value_ptr` (16 bytes, as `event_send` lists values; not a list or map): `op` `0` adds it at the end, `1` inserts it at `index`, `2` puts it in place of the item at `index`; another `op` faults. The item is kept as the list's type holds it (a number rounds in a whole number list); an item of another kind, an index past the end, a full list (1,024 items) or a value that is not a list is an error in the console. `1` when asked, `0` for a negative index. Rust: `Object::tree_list_add`, `tree_list_insert`, `tree_list_set` |
 | `tree_list_remove` | `(handle: i32, name_ptr: i32, name_len: i32, index: i32) -> i32` | takes the item at `index` out of the tree's list value after the step, the items after it moving back; past the end is an error in the console. `1` when asked, `0` for a negative index. Rust: `Object::tree_list_remove` |
 | `tree_list_clear` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | takes every item out of the tree's list value after the step. Rust: `Object::tree_list_clear` |
-| `tree_finish` | `(handle: i32, succeeded: i32) -> i32` | finishes the Run Function task the object's tree waits on (Finishes: When the Script Says) as succeeded (not `0`) or failed, after the step; nothing when none waits. While the object's own tree calls the script with Run Function, this, the `tree_set_*` and the `tree_list_*` changes count at once: the tree goes on with them in the same tick. Rust: `Object::finish_tree_task` |
+| `tree_map_count` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | how many keys the tree's map value so named holds (a tree's maps have text keys); `-1` when the tree has no such map. Rust: `Object::tree_map` |
+| `tree_map_key` | `(handle: i32, name_ptr: i32, name_len: i32, index: i32, out: i32, cap: i32) -> i32` | writes up to `cap` bytes of the key at `index` (from 0, in the keys' order: by their bytes) at `out`; its whole length, `-1` past the last |
+| `tree_map_get`, `tree_map_text` | `(handle, name_ptr, name_len, index, out: i32) -> i32`, `(…, out, cap: i32) -> i32` | as `tree_list_get` and `tree_list_text`, for the value under the key at `index` |
+| `tree_map_put` | `(handle: i32, name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32, value_ptr: i32) -> i32` | keeps the value at `value_ptr` (16 bytes, as `event_send` lists values; not a list or map) under the key (text, at most 1024 bytes; a longer one faults) in the tree's map value so named after the step, in place of what it held there. The value is kept as the map's type holds it; a value of another kind, a full map (1,024 keys) or a value that is not a map is an error in the console. `1` when asked. Rust: `Object::tree_map_set` |
+| `tree_map_remove` | `(handle: i32, name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32) -> i32` | takes the key and its value out of the tree's map value after the step; a key it does not hold is an error in the console. Rust: `Object::tree_map_remove` |
+| `tree_map_clear` | `(handle: i32, name_ptr: i32, name_len: i32) -> i32` | takes every key out of the tree's map value after the step. Rust: `Object::tree_map_clear` |
+| `tree_load` | `(handle: i32, name_ptr: i32, name_len: i32, into_ptr: i32, into_len: i32, map: i32) -> i32` | for visual scripts: makes the list (`map` `0`) or map (not `0`) this script keeps under the name at `into_ptr` (see `list_put`) a copy of the tree's list or map value so named; how many items or keys it copied, or `-1` (and an empty one) when the tree has no such list or map |
+| `tree_store` | `(handle: i32, name_ptr: i32, name_len: i32, from_ptr: i32, from_len: i32, map: i32) -> i32` | for visual scripts: sets the tree's list or map value so named, after the step, to a copy of the list (`map` `0`) or map this script keeps under the name at `from_ptr`, as `tree_set_*` sets a value; a map with keys that are not text faults. `1` when asked |
+| `tree_finish` | `(handle: i32, succeeded: i32) -> i32` | finishes the Run Function task the object's tree waits on (Finishes: When the Script Says) as succeeded (not `0`) or failed, after the step; nothing when none waits. While the object's own tree calls the script with Run Function, this, the `tree_set_*`, `tree_list_*`, `tree_map_*` and `tree_store` changes count at once: the tree goes on with them in the same tick. Rust: `Object::finish_tree_task` |
 | `ui_set_text` | `(handle: i32, name_ptr: i32, name_len: i32, text_ptr: i32, text_len: i32) -> i32` | sets the text of the element named so (up to 64 bytes) in the object's Interface after the step, up to 4096 bytes; `1` when asked, `0` when this call already asked 64 times; a name no element has changes nothing. Rust: `Object::set_interface_text` |
 | `ui_set_value` | `(handle: i32, name_ptr: i32, name_len: i32, value: f64) -> i32` | sets an element's value after the step: a toggle's state (0 or 1), a slider's number, a progress bar's fill (0 to 1); a value that is not finite is a fault; as `ui_set_text`; Rust: `Object::set_interface_value` |
 | `ui_value` | `(handle: i32, name_ptr: i32, name_len: i32) -> f64` | the value of the element named so in the object's Interface as it shows (a toggle's 0 or 1, a slider's number, a progress bar's fill, a bound game value, a list's scroll); NaN when it has no such element. Rust: `Object::interface_value` |
@@ -304,9 +312,12 @@ trying touch games with a mouse).
 
 ### Rebinding
 
-Players may change the bindings of the project's Input Map from the game's own menu. What they
-choose is kept in the project's `saves/input.json` (an exported game's own folder), read when play
-starts, and overrides the Input Map's; the Input Map's own stay the defaults to go back to. An
+Players may change the bindings of the project's Input Map from the game's own menu, and those of
+an object's own Input Map (its Input Map component): a script on an object with its own map
+rebinds that map, any other the project's, as `action` reads them. What they choose is kept in the
+project's `saves/input.json` (an exported game's own folder; an object's map is kept by its file,
+so every object with that file gets it), read when play starts, and overrides the Input Map's; the
+Input Map's own stay the defaults to go back to. An
 action is named `Jump` (the active map) or `Player/Jump`. While rebinding listens, no action reads
 (they read `0` up to the step after it ends); the next key, mouse button, gamepad button, or stick
 or trigger leaning past half becomes the binding, what was held when it began counts only once it
@@ -315,7 +326,7 @@ told, for the game to show.
 
 | Import | Signature | What it does |
 | --- | --- | --- |
-| `binding_listen` | `(ptr: i32, len: i32, slot: i32) -> i32` | starts listening for the action's binding at `slot` (0 the first; one past the last adds one). `1` when it listens; `0` for an unknown action, a slot further on, or no project Input Map. Rust: `rebind_action` |
+| `binding_listen` | `(ptr: i32, len: i32, slot: i32) -> i32` | starts listening for the action's binding at `slot` (0 the first; one past the last adds one). `1` when it listens; `0` for an unknown action, a slot further on, or no Input Map (the object's own, else the project's). Rust: `rebind_action` |
 | `binding_cancel` | `() -> i32` | stops listening; `1` when it was. Rust: `cancel_rebind` |
 | `binding_listening` | `() -> i32` | `1` while listening. Rust: `rebinding` |
 | `binding_reset` | `(ptr: i32, len: i32) -> i32` | gives the action (an empty name: every action) the Input Map's bindings again, and keeps that; `1` when done, `0` for an unknown action. Rust: `reset_bindings` |
@@ -328,7 +339,7 @@ A name over 129 bytes is a fault for each of them.
 
 | Import | Signature | What it does |
 | --- | --- | --- |
-| `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player and other systems may not). Rust: `pad_can_vibrate()` |
+| `pad_can_vibrate` | `() -> i32` | `1` when a gamepad is connected and can vibrate here (the editor and the native player on Windows; the web player where the browser offers gamepad vibration; other systems may not). Rust: `pad_can_vibrate()` |
 | `pad_vibrate` | `(strong: f32, weak: f32, seconds: f32) -> i32` | asks the gamepad to vibrate after the step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for up to 10 s (each kept in its range); a new vibration replaces the one before, and strengths of 0 stop it. `1` when asked, `-1` when no gamepad can vibrate here (nothing happens), `0` when this call already asked too much. A number that is not finite is a fault. Rust: `vibrate_pad` (`Vibration::Asked`, `NotSupported`, `TooMany`) |
 
 ### Messages

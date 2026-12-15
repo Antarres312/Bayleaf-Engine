@@ -37,10 +37,10 @@ from a readable folder), `save.slot.save` (`{name, label?, picture?}`) and `save
 (`{name, keepScene?}`) save and load the playing game, and `save.slot.delete` (`{name}`) deletes one.
 Saving and deleting need `saves/slots` inside a write root; a slot name that is not 1 to 64 letters,
 digits, spaces, `-`, `_` and `.` (so no `/`, `\` or `..`) is refused before any file is touched.
-Players' own bindings for the project's Input Map live in the project's `saves/input.json`:
+Players' own bindings for the project's Input Map, and for each object's own Input Map file, live in the project's `saves/input.json`:
 `input.bindings` lists each action's bindings now (with readable names, the Input Map's defaults and the
 actions of its map that share a binding), `input.bindings.set` (`{action, bindings}`) and
-`input.bindings.reset` (`{action?}`) change them as a player would (at once while playing) and keep them,
+`input.bindings.reset` (`{action?}`) change them as a player would (at once while playing) and keep them (each also takes `object`, for that object's own Input Map),
 which needs `saves` inside a write root; while playing, `input.bindings.listen` (`{action, slot?}` or
 `{cancel: true}`) waits for the next input pressed, as a game's rebinding menu does. `play.input` takes
 fingers (`touches: [{id, x, y}]`; fingers not listed lift, and the steps tell the gestures), on-screen
@@ -701,7 +701,7 @@ Behaviour trees (`docs/graphs.md`) are `.bbehaviour` graphs edited with the `gra
 Tree component (`behaviourTree`, scene format 50: `{tree, rate}`; rate 0 to 240 times a second, 0
 every step). In play mode `behaviour.get` (`{id?}`) gives what an object's tree does: each node it
 reached by its graph id with its last result and whether it runs now, and its values (without `id`,
-every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value, refused when
+every object running a tree); `behaviour.value.set` (`{id, name, value}`) sets a value (a list as an array, a map as an object of values by key), refused when
 the tree has none of that name or the value does not fit its type, and `behaviour.finish` (`{id,
 succeeded}`) finishes the Run Function task waiting for a script.
 
