@@ -187,15 +187,18 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   other object moves; it turns to face the way it goes. **Look At** turns the object about up to face
   a target or place at Turn Speed degrees a second (0: at once). **Play Animation** plays a clip of the object's model or goes to a state of its
   animation states, with a fade; **Play Sound** plays the object's Audio Source or a Sound File from
-  it, heard by trees within Heard Within; **Set Value** sets a tree value; **Send Event** sends a
-  message (Event, with a number) to an object's scripts, heard within Heard Within when that is above
-  0; **Spawn** places a prefab and keeps the new object in a value; **Run Function** asks the object's
+  it (or the sound a value linked into Sound Value holds), heard by trees within Heard Within; **Set
+  Value** sets a tree value; **Send Event** sends a message (Event, with a number) to an object's
+  scripts, heard within Heard Within when that is above 0; **Spawn** places a prefab (or the one a
+  value linked into Prefab Value holds; it fails when that is empty) and keeps the new object in a
+  value; **Run Function** asks the object's
   scripts to run a function: a visual script's function of that name, or a Rust script's answer to the
   message `call:` and the name. A visual script's function takes its inputs from the tree values of
   the same names (as the tree holds them when it calls; one the tree lacks is zero or none) and keeps
-  what it gives back in the tree values named as its outputs (text and files too); a function with a
-  list or map input or output does not answer. A Rust script reads and sets the tree's values itself,
-  lists included. What a script sets or finishes while the tree calls it counts at once, so the
+  what it gives back in the tree values named as its outputs (text, files, lists and maps too: a list
+  or map is copied into one the script keeps under `tree:` and the input's name, and what it gives
+  back is copied into the tree); a function with a map by keys other than text does not answer. A
+  Rust script reads and sets the tree's values itself, lists and maps included. What a script sets or finishes while the tree calls it counts at once, so the
   nodes after Run Function see it in the same tick. With Finishes At Once it succeeds then; with When
   the Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
   agent `behaviour.finish`.
@@ -219,19 +222,28 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   full (1,024 items). **List Item** gives the item at Index and Found; **List Length** its number of
   items; **List Contains** whether Value is in it and at which Index (-1: not). Numbers and vectors
   count as equal when they differ by less than a millionth of their size.
+- *Maps* work on a map tree value they name, by text Key, their Value of the map's type: **Set Map
+  Value** keeps Value under Key, in place of what it held there; **Remove from Map** takes Key out;
+  **Clear Map** takes every key out. These are tasks: Remove from Map fails when the map has no such
+  key, and Set Map Value when a new key would pass 1,024. **Map Value** gives the value under Key
+  and Found (whether the map holds one); **Map Count** its number of keys; **Map Keys** its keys in
+  order as a list of text, for a list value or the list nodes.
 
 **Tree values** are the graph's variables, kept per object: a number, whole number, true/false,
 vector, object, text (up to 1024 bytes) or file (a prefab, sound, material or data file of the
-project by its path, or none) each, or a list of one of those (no maps). The tree's panel (left of
-the canvas) adds, renames and removes them, changes their type and kind (one value or a list) with
-the button by the name, edits where they start (a list's items, a file chosen from the project's
-files of its kind) and places their nodes (a list's from Place Node); renaming one renames it on its
+project by its path, or none) each, or a list of one of those, or a map of them by text keys (keys
+up to 1024 bytes, at most 1,024 of them). The tree's panel (left of the canvas) adds, renames and
+removes them, changes their type and kind (one value, a list or a map) with the button by the name,
+edits where they start (a list's items, a map's keys and values, a file chosen from the project's
+files of its kind) and places their nodes (a list's or map's from Place Node); renaming one renames it on its
 nodes and in the Keep settings. A value's nodes follow its type. Scripts read them (`tree_number`,
-`tree_vector`, `tree_object`, `tree_text`, `tree_list_len`, `tree_list_get`; Rust:
-`Object::tree_number`, `Object::tree_text`, `Object::tree_list`…) and set them (`tree_set_*`,
-`tree_list_put`, `tree_list_remove`, `tree_list_clear`; Rust: `Object::set_tree_number`,
-`Object::tree_list_add`…) as of the last step (`docs/script-abi.md`). A list changes in place: the
-tree copies it only when another value shares it, and scripts get a new copy only after it changed.
+`tree_vector`, `tree_object`, `tree_text`, `tree_list_len`, `tree_list_get`, `tree_map_count`,
+`tree_map_key`, `tree_map_get`; Rust: `Object::tree_number`, `Object::tree_text`,
+`Object::tree_list`, `Object::tree_map`…) and set them (`tree_set_*`, `tree_list_put`,
+`tree_list_remove`, `tree_list_clear`, `tree_map_put`, `tree_map_remove`, `tree_map_clear`; Rust:
+`Object::set_tree_number`, `Object::tree_list_add`, `Object::tree_map_set`…) as of the last step
+(`docs/script-abi.md`). A list or map changes in place: the tree copies it only when another value
+shares it, and scripts get a new copy only after it changed.
 
 **Watching it run.** While playing, the tree's panel shows the objects running the open file, the
 chosen one's values now, and the canvas marks each node it reached: Running (a thick outline), or

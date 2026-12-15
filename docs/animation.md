@@ -82,6 +82,7 @@ pose, and stopping another layer fades it out.
 | `animation.limb.set` | `{id, joint, weight?, target?}` | changes the limb of the object's Inverse Kinematics that ends at `joint` |
 | `skeleton.bodies.make` | `{id, mass?, thickness?}` | makes the object's Skeleton Bodies (below); one undo step; not in play mode |
 | `skeleton.bodies.limp` | `{id, limp}` | in play mode, turns them limp or back |
+| `skeleton.bodies.limit.set` | `{id, joint, lower?, upper?, limited?}` | how far the body of `joint` turns each way, in degrees (-180 to 180, lower at most upper), or whether its limits hold; one undo step |
 | `animation.stop` | `{id, layer?, fade?}` | |
 | `animation.parameter.set` | `{id, name, value}` | a number or true/false |
 | `animation.trigger` | `{id, name}` | sets a trigger |
@@ -156,8 +157,13 @@ target out of reach straightens the limb toward it.
 makes a child object for each bone of the object's model (bones shorter than a tenth of the longest,
 fingers and toes, get none). Each has a **Bone Body** (`boneBody`, the joint it moves with), a Rigid
 Body, a capsule Collider along the bone (its width a share of its length), and a ball Joint to the
-body of the nearest joint above it with one, turning up to 40 degrees each way from how they were
-made. The mass is shared out by the bodies' sizes. Making them again replaces them.
+body of the nearest joint above it with one. How far each joint turns each way from how they were
+made starts by its kind of bone, read from the bone's name: the spine, chest and pelvis least (20
+degrees), the head and neck, hands and feet 30, elbows and knees 50, legs 60, shoulders and arms 80,
+and 40 for a bone it cannot tell. The mass is shared out by the bodies' sizes. Making them again
+replaces them, and a joint keeps the limits it was given. The card's **Joint Limits** (each joint's
+Lower and Upper, in degrees) or `skeleton.bodies.limit.set` change one joint's; while playing the
+change applies at once.
 
 While the component is not **Limp** the bodies are kinematic and follow the animated pose, pushing
 what they meet. Limp (a script's `set_limp`, the **Set Limp** node or `skeleton.bodies.limp`), they

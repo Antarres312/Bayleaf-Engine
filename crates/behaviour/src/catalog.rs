@@ -45,6 +45,9 @@ pub const VALUE_KINDS: [&str; 2] = ["value", "setValue"];
 /// The node kinds that work on a list tree value by their `name` (and hold its type in `item`).
 pub const LIST_KINDS: [&str; 7] = ["listAdd", "listRemove", "listRemoveValue", "listClear", "listItem", "listLength", "listContains"];
 
+/// The node kinds that work on a map tree value by their `name` (and hold its type in `item`).
+pub const MAP_KINDS: [&str; 6] = ["mapSet", "mapRemove", "mapClear", "mapValue", "mapCount", "mapKeys"];
+
 /// The types a tree value (or each item of a list tree value) may have.
 pub const VALUE_TYPES: [VariableType; 10] = [
     VariableType::Number,
@@ -59,15 +62,21 @@ pub const VALUE_TYPES: [VariableType; 10] = [
     VariableType::Data,
 ];
 
-/// What a tree value may be: one value, or a list.
-pub const VALUE_SHAPES: [Shape; 2] = [Shape::Single, Shape::List];
+/// What a tree value may be: one value, a list, or a map by text.
+pub const VALUE_SHAPES: [Shape; 3] = [Shape::Single, Shape::List, Shape::Map];
 
 /// A list node: it names a list tree value and holds what it holds.
 const fn list_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
     NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: NAME_ITEM, unique: false }
 }
 
+/// A map node: it names a map tree value and holds what it holds.
+const fn map_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
+    NodeDef { kind, label, category: "Maps", description, inputs, outputs, settings: NAME_ITEM, unique: false }
+}
+
 const INDEX: PinDef = PinDef::with("index", "Index", PinType::Int, PinDefault::Int(0));
+const KEY: PinDef = PinDef::with("key", "Key", PinType::Text, PinDefault::Text(""));
 
 /// The node kinds of behaviour trees.
 pub const CATALOG: Catalog = Catalog {
@@ -272,8 +281,8 @@ pub const CATALOG: Catalog = Catalog {
             kind: "playSound",
             label: "Play Sound",
             category: "Tasks",
-            description: "Plays Sound File from the object at Volume, or with no file the object's Audio Source. Hearing nodes within Heard Within hear it (0: none do). Succeeds once it has started.",
-            inputs: &[PARENT, number("volume", "Volume", 1.0)],
+            description: "Plays Sound File from the object at Volume, or with no file the object's Audio Source. A sound value linked into Sound Value plays in place of Sound File. Hearing nodes within Heard Within hear it (0: none do). Succeeds once it has started.",
+            inputs: &[PARENT, number("volume", "Volume", 1.0), PinDef::with("soundValue", "Sound Value", PinType::Text, PinDefault::Implicit("Sound File"))],
             outputs: &[],
             settings: &[setting("sound", "Sound File", SettingKind::Text("")), setting("heard", "Heard Within", SettingKind::Float(20.0))],
             unique: false,
@@ -302,8 +311,12 @@ pub const CATALOG: Catalog = Catalog {
             kind: "spawn",
             label: "Spawn",
             category: "Tasks",
-            description: "Places a copy of Prefab at Position (unlinked: this object's place), keeps the new object in the object value named in Keep In (when one is named), and succeeds. Fails when the prefab cannot be placed.",
-            inputs: &[PARENT, PinDef::with("position", "Position", PinType::Vec3, PinDefault::Implicit("this object's position"))],
+            description: "Places a copy of Prefab at Position (unlinked: this object's place), keeps the new object in the object value named in Keep In (when one is named), and succeeds. A prefab value linked into Prefab Value is placed in place of Prefab. Fails when the prefab cannot be placed.",
+            inputs: &[
+                PARENT,
+                PinDef::with("position", "Position", PinType::Vec3, PinDefault::Implicit("this object's position")),
+                PinDef::with("prefabValue", "Prefab Value", PinType::Text, PinDefault::Implicit("Prefab")),
+            ],
             outputs: &[],
             settings: &[setting("prefab", "Prefab", SettingKind::Text("")), setting("keep", "Keep In", SettingKind::Text(""))],
             unique: false,
@@ -494,6 +507,37 @@ pub const CATALOG: Catalog = Catalog {
             &[number("value", "Value", 0.0)],
             &[pin("result", "Result", PinType::Bool), pin("index", "Index", PinType::Int)],
         ),
+        // Maps.
+        map_node(
+            "mapSet",
+            "Set Map Value",
+            "Keeps Value under Key in the map value named in Name, in place of what it held there, and succeeds. Fails when the map is full (1,024 keys).",
+            &[PARENT, KEY, number("value", "Value", 0.0)],
+            &[],
+        ),
+        map_node(
+            "mapRemove",
+            "Remove from Map",
+            "Takes Key and its value out of the map value named in Name, and succeeds. Fails when the map has no such key.",
+            &[PARENT, KEY],
+            &[],
+        ),
+        map_node("mapClear", "Clear Map", "Takes every key out of the map value named in Name, and succeeds.", PARENT_IN, &[]),
+        map_node(
+            "mapValue",
+            "Map Value",
+            "The value the map value named in Name holds under Key. Found says whether it holds one; when not, the value is empty.",
+            &[KEY],
+            &[pin("value", "Value", PinType::Float), pin("found", "Found", PinType::Bool)],
+        ),
+        map_node("mapCount", "Map Count", "How many keys the map value named in Name holds.", &[], &[pin("count", "Count", PinType::Int)]),
+        map_node(
+            "mapKeys",
+            "Map Keys",
+            "The keys of the map value named in Name, in order, as a list of text: for a list value, or to go through with list nodes.",
+            &[],
+            &[pin("keys", "Keys", PinType::List(VariableType::Text))],
+        ),
     ],
 };
 
@@ -503,13 +547,13 @@ pub fn item_type(node: &Node) -> VariableType {
     item_of(node).0
 }
 
-/// The type and shape a Tree Value, Set Value or list node holds (its `item`: `number`,
-/// `list:text`); one number when it says none.
+/// The type and shape a Tree Value, Set Value, list or map node holds (its `item`: `number`,
+/// `list:text`, `map:text:number`); one number when it says none, or a map by other keys.
 pub fn item_of(node: &Node) -> (VariableType, Shape) {
     node.values
         .get("item")
         .and_then(|v| v.as_array()?.first()?.as_str().and_then(VariableType::from_shaped_code))
-        .filter(|(_, shape, _)| *shape != Shape::Map)
+        .filter(|(_, shape, key)| *shape != Shape::Map || *key == VariableType::Text)
         .map_or((VariableType::Number, Shape::Single), |(ty, shape, _)| (ty, shape))
 }
 
@@ -541,17 +585,17 @@ fn typed_pin(base: &PinDef, ty: VariableType, input: bool) -> PinDef {
 type Variants = Vec<(String, VariableType, Shape, &'static NodeDef)>;
 static VARIANTS: std::sync::Mutex<Variants> = std::sync::Mutex::new(Vec::new());
 
-/// A Tree Value, Set Value or list node's pins take the type it holds: a Value pin of that type,
-/// or a list's for a Tree Value or Set Value of a list; a Tree Value of one object also says
-/// whether it holds one (Found). The catalog's own pins are a number's.
+/// A Tree Value, Set Value, list or map node's pins take the type it holds: a Value pin of that
+/// type, or a list's or map's for a Tree Value or Set Value of a list or map; a Tree Value of one
+/// object also says whether it holds one (Found). The catalog's own pins are a number's.
 fn variant(node: &Node) -> Option<&'static NodeDef> {
     let is_value = VALUE_KINDS.contains(&node.kind.as_str());
-    if !is_value && !LIST_KINDS.contains(&node.kind.as_str()) {
+    if !is_value && !LIST_KINDS.contains(&node.kind.as_str()) && !MAP_KINDS.contains(&node.kind.as_str()) {
         return None;
     }
     let (ty, shape) = item_of(node);
     let ty = ty.stored();
-    // A list node's Value is one item.
+    // A list or map node's Value is one item.
     let shape = if is_value { shape } else { Shape::Single };
     if ty == VariableType::Number && shape == Shape::Single {
         return None;
@@ -565,6 +609,7 @@ fn variant(node: &Node) -> Option<&'static NodeDef> {
         pins.iter()
             .map(|p| match p.name {
                 "value" if shape == Shape::List => PinDef { ty: PinType::List(ty), default: PinDefault::None, ..*p },
+                "value" if shape == Shape::Map => PinDef { ty: PinType::Map(VariableType::Text, ty), default: PinDefault::None, ..*p },
                 "value" => typed_pin(p, ty, input),
                 _ => *p,
             })

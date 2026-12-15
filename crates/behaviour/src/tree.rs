@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bayleaf_graph::{Graph, Node, PinDefault, PinType, Problem, Shape, VariableType};
 use serde_json::Value;
 
-use crate::catalog::{CASES, CATALOG, FIND, LIST_KINDS, STOPS, TESTS, TEXT_TESTS, VALUE_KINDS, VALUE_TYPES, item_of};
+use crate::catalog::{CASES, CATALOG, FIND, LIST_KINDS, MAP_KINDS, STOPS, TESTS, TEXT_TESTS, VALUE_KINDS, VALUE_TYPES, item_of};
 
 /// Most tree values a tree declares.
 pub const MAX_VALUES: usize = 256;
@@ -20,7 +20,7 @@ pub const MAX_RANGE: f32 = 10_000.0;
 
 /// Longest text a text or file tree value holds, in bytes.
 pub const MAX_TEXT: usize = 1024;
-/// Most items a list tree value holds.
+/// Most items a list tree value holds, and most keys a map tree value holds.
 pub const MAX_ITEMS: usize = bayleaf_graph::MAX_ITEMS;
 
 /// A value of the tree: what tree values hold and data pins carry. Text and lists are shared, so
@@ -35,8 +35,10 @@ pub enum Val {
     Object(Option<bayleaf_core::StableId>),
     /// Text, or a file of the project by its path (empty for none).
     Text(Arc<str>),
-    /// Values of one type, in order: never lists themselves.
+    /// Values of one type, in order: never lists or maps themselves.
     List(Arc<Vec<Val>>),
+    /// Values of one type under text keys, in the keys' order: never lists or maps themselves.
+    Map(Arc<BTreeMap<String, Val>>),
 }
 
 impl Val {
@@ -52,9 +54,14 @@ impl Val {
         }
     }
 
-    /// What a tree value of `ty` in `shape` starts at when nothing says: an empty list for a list.
+    /// What a tree value of `ty` in `shape` starts at when nothing says: an empty list or map for
+    /// a list or map.
     pub fn zero_of(ty: VariableType, shape: Shape) -> Val {
-        if shape == Shape::List { Val::List(Arc::new(Vec::new())) } else { Val::zero(ty) }
+        match shape {
+            Shape::List => Val::List(Arc::new(Vec::new())),
+            Shape::Map => Val::Map(Arc::new(BTreeMap::new())),
+            Shape::Single => Val::zero(ty),
+        }
     }
 
     /// A start value from a file, as `ty` (zero where it does not fit).
@@ -69,33 +76,44 @@ impl Val {
         }
     }
 
-    /// A start value from a file, as `ty` in `shape`: a list's items each as [`Val::from_json`] reads them.
+    /// A start value from a file, as `ty` in `shape`: a list's items, or a map's values under
+    /// their keys, each as [`Val::from_json`] reads them.
     pub fn from_json_shaped(ty: VariableType, shape: Shape, value: &Value) -> Val {
-        if shape != Shape::List {
-            return Val::from_json(ty, value);
+        match shape {
+            Shape::Single => Val::from_json(ty, value),
+            Shape::List => {
+                let items = value.as_array().map(|items| items.iter().take(MAX_ITEMS).map(|v| Val::from_json(ty, v)).collect()).unwrap_or_default();
+                Val::List(Arc::new(items))
+            }
+            Shape::Map => {
+                let entries = value.as_object().map(|entries| {
+                    entries.iter().filter(|(k, _)| k.len() <= MAX_TEXT).take(MAX_ITEMS).map(|(k, v)| (k.clone(), Val::from_json(ty, v))).collect()
+                });
+                Val::Map(Arc::new(entries.unwrap_or_default()))
+            }
         }
-        let items = value.as_array().map(|items| items.iter().take(MAX_ITEMS).map(|v| Val::from_json(ty, v)).collect()).unwrap_or_default();
-        Val::List(Arc::new(items))
     }
 
-    /// The value as a number: a whole number widens, true is 1; a vector, object, text or list is 0.
+    /// The value as a number: a whole number widens, true is 1; a vector, object, text, list or
+    /// map is 0.
     pub fn number(&self) -> f64 {
         match self {
             Val::Number(n) => *n,
             Val::Whole(n) => f64::from(*n),
             Val::Bool(b) => f64::from(u8::from(*b)),
-            Val::Vector(_) | Val::Object(_) | Val::Text(_) | Val::List(_) => 0.0,
+            Val::Vector(_) | Val::Object(_) | Val::Text(_) | Val::List(_) | Val::Map(_) => 0.0,
         }
     }
 
-    /// Whether the value is true: true, an object that is there, text or a list that is not
-    /// empty, a number that is not 0.
+    /// Whether the value is true: true, an object that is there, text, a list or a map that is
+    /// not empty, a number that is not 0.
     pub fn truth(&self) -> bool {
         match self {
             Val::Bool(b) => *b,
             Val::Object(o) => o.is_some(),
             Val::Text(t) => !t.is_empty(),
             Val::List(items) => !items.is_empty(),
+            Val::Map(entries) => !entries.is_empty(),
             other => other.number() != 0.0,
         }
     }
@@ -104,7 +122,7 @@ impl Val {
     pub fn vector(&self) -> [f32; 3] {
         match self {
             Val::Vector(v) => *v,
-            Val::Object(_) | Val::Text(_) | Val::List(_) => [0.0; 3],
+            Val::Object(_) | Val::Text(_) | Val::List(_) | Val::Map(_) => [0.0; 3],
             other => [other.number() as f32; 3],
         }
     }
@@ -149,6 +167,7 @@ impl Val {
         let label = ty.label().to_lowercase();
         match (ty.stored(), self) {
             (_, Val::List(_)) => return Err(format!("a list does not go into a {label}")),
+            (_, Val::Map(_)) => return Err(format!("a map does not go into a {label}")),
             (VariableType::Object, Val::Object(_)) | (VariableType::Text, Val::Text(_)) => {}
             (VariableType::Object, _) => return Err("that is not an object".to_owned()),
             (VariableType::Text, _) => return Err(format!("that is not {}", if ty.is_file() { "a file's path" } else { "text" })),
@@ -167,11 +186,13 @@ impl Val {
         Ok(self.as_type(ty))
     }
 
-    /// The value as a value of `ty` in `shape` holds it, or why it cannot: a list's items each as
-    /// [`Val::fit`] puts them.
+    /// The value as a value of `ty` in `shape` holds it, or why it cannot: a list's items, or a
+    /// map's values, each as [`Val::fit`] puts them.
     pub fn fit_shaped(&self, ty: VariableType, shape: Shape) -> Result<Val, String> {
-        if shape != Shape::List {
-            return self.fit(ty);
+        match shape {
+            Shape::Single => return self.fit(ty),
+            Shape::Map => return self.fit_map(ty),
+            Shape::List => {}
         }
         let Val::List(items) = self else { return Err(format!("that is not a {}", ty.list_label().to_lowercase())) };
         if items.len() > MAX_ITEMS {
@@ -185,6 +206,24 @@ impl Val {
         Ok(Val::List(Arc::new(items?)))
     }
 
+    /// The value as a map of `ty` holds it, or why it cannot: at most [`MAX_ITEMS`] keys of at most
+    /// [`MAX_TEXT`] bytes, each value as [`Val::fit`] puts it.
+    fn fit_map(&self, ty: VariableType) -> Result<Val, String> {
+        let Val::Map(entries) = self else { return Err(format!("that is not a {}", ty.map_label(VariableType::Text).to_lowercase())) };
+        if entries.len() > MAX_ITEMS {
+            return Err(format!("a map holds at most {MAX_ITEMS} keys"));
+        }
+        if entries.keys().any(|k| k.len() > MAX_TEXT) {
+            return Err(format!("a key is at most {MAX_TEXT} bytes"));
+        }
+        // A map whose values fit already is shared as it is.
+        if entries.values().all(|v| v.fit(ty).is_ok_and(|fitted| fitted == *v)) {
+            return Ok(self.clone());
+        }
+        let entries: Result<BTreeMap<String, Val>, String> = entries.iter().map(|(k, v)| Ok((k.clone(), v.fit(ty)?))).collect();
+        Ok(Val::Map(Arc::new(entries?)))
+    }
+
     /// Whether two values of one type are the same: numbers within a millionth of their size.
     pub fn same(&self, other: &Val) -> bool {
         match (self, other) {
@@ -195,7 +234,7 @@ impl Val {
     }
 
     /// The value as JSON: a number, true or false, three numbers, an object's id (`null` for
-    /// none), text, or a list of these.
+    /// none), text, or a list of these, or an object of these under its keys for a map.
     pub fn to_json(&self) -> Value {
         match self {
             Val::Number(n) => serde_json::json!(n),
@@ -205,6 +244,7 @@ impl Val {
             Val::Object(o) => o.map_or(Value::Null, |id| Value::from(id.to_string())),
             Val::Text(t) => Value::from(&**t),
             Val::List(items) => Value::Array(items.iter().map(Val::to_json).collect()),
+            Val::Map(entries) => Value::Object(entries.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
         }
     }
 }
@@ -305,6 +345,15 @@ pub enum Data {
         name: String,
         value: Expr,
     },
+    /// Map Value: the value the map value `name` holds under `key`, and whether it holds one.
+    MapValue {
+        name: String,
+        key: Expr,
+    },
+    /// Map Count: how many keys the map value `name` holds.
+    MapCount(String),
+    /// Map Keys: the keys of the map value `name`, in order, as a list of text.
+    MapKeys(String),
     Sight {
         spec: SightSpec,
         keep_object: Option<String>,
@@ -369,6 +418,8 @@ pub enum Kind {
     },
     PlaySound {
         sound: String,
+        /// Sound Value: when linked, the sound file to play in place of `sound`.
+        from: Expr,
         volume: Expr,
         heard: f32,
     },
@@ -384,6 +435,8 @@ pub enum Kind {
     },
     Spawn {
         prefab: String,
+        /// Prefab Value: when linked, the prefab to place in place of `prefab`.
+        from: Expr,
         position: Expr,
         keep: Option<String>,
     },
@@ -408,6 +461,19 @@ pub enum Kind {
     },
     /// Clear List: every item of the list value `name`.
     ListClear(String),
+    /// Set Map Value: `value` under `key` in the map value `name`.
+    MapSet {
+        name: String,
+        key: Expr,
+        value: Expr,
+    },
+    /// Remove from Map: the key `key` and its value out of the map value `name`.
+    MapRemove {
+        name: String,
+        key: Expr,
+    },
+    /// Clear Map: every key of the map value `name`.
+    MapClear(String),
 }
 
 impl Kind {
@@ -427,6 +493,9 @@ impl Kind {
                 | Kind::ListRemove { .. }
                 | Kind::ListRemoveValue { .. }
                 | Kind::ListClear(_)
+                | Kind::MapSet { .. }
+                | Kind::MapRemove { .. }
+                | Kind::MapClear(_)
         )
     }
 }
@@ -442,6 +511,16 @@ pub enum ListChange {
     Replace(usize, Val),
     /// The item at the index out, the items after it moving back.
     Remove(usize),
+    Clear,
+}
+
+/// A change to a map tree value: by a map task, a script or an agent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MapChange {
+    /// The value under the key, in place of what was there.
+    Set(String, Val),
+    /// The key and its value out.
+    Remove(String),
     Clear,
 }
 
@@ -473,7 +552,8 @@ pub struct ValueDecl {
 }
 
 impl ValueDecl {
-    /// Its type as `behaviour.get` and pins name it: `number`, `text`, `list:object`.
+    /// Its type as `behaviour.get` and pins name it: `number`, `text`, `list:object`, a map's with
+    /// its keys' type, `map:text:number`.
     pub fn code(&self) -> String {
         self.ty.shaped_code(self.shape, VariableType::Text)
     }
@@ -540,7 +620,7 @@ pub fn compile(graph: &Graph) -> Result<Tree, Vec<Problem>> {
         if is_tree_node(&node.kind) && !c.placed.contains_key(&node.id) {
             let _ = c.node(node);
         }
-        if VALUE_KINDS.contains(&node.kind.as_str()) || LIST_KINDS.contains(&node.kind.as_str()) {
+        if VALUE_KINDS.contains(&node.kind.as_str()) || LIST_KINDS.contains(&node.kind.as_str()) || MAP_KINDS.contains(&node.kind.as_str()) {
             c.value_node(node);
         }
     }
@@ -561,11 +641,15 @@ impl Compiler<'_> {
             self.problems.push(Problem::graph(format!("a tree declares at most {MAX_VALUES} values")));
         }
         for v in &self.graph.variables {
-            if v.shape == Shape::Map {
-                self.problems.push(Problem::graph(format!("the tree value {} is a map; tree values hold one value or a list", v.name)));
+            if v.shape == Shape::Map && v.key != VariableType::Text {
+                self.problems.push(Problem::graph(format!(
+                    "the tree value {} is a map by {}; a tree's maps have text keys",
+                    v.name,
+                    v.key.label().to_lowercase()
+                )));
             } else if !VALUE_TYPES.contains(&v.ty) {
                 self.problems.push(Problem::graph(format!(
-                    "the tree value {} is {}; tree values are numbers, whole numbers, true/false, vectors, objects, text or files, or lists of them",
+                    "the tree value {} is {}; tree values are numbers, whole numbers, true/false, vectors, objects, text or files, or lists or maps of them",
                     v.name,
                     v.ty.label().to_lowercase()
                 )));
@@ -591,13 +675,15 @@ impl Compiler<'_> {
     }
 
     /// A node that names a tree value: it must be declared, and hold what the node holds (a list
-    /// node, a list).
+    /// node, a list; a map node, a map).
     fn value_node(&mut self, node: &Node) {
         let name = text(node, "name");
         let Some(declared) = self.declared(node.id, &name) else { return };
         let held = item_of(node);
         if LIST_KINDS.contains(&node.kind.as_str()) && declared.1 != Shape::List {
             self.problems.push(Problem::on(node.id, format!("{name} is a {} value, not a list: list nodes work on lists", shaped_label(declared))));
+        } else if MAP_KINDS.contains(&node.kind.as_str()) && declared.1 != Shape::Map {
+            self.problems.push(Problem::on(node.id, format!("{name} is a {} value, not a map: map nodes work on maps", shaped_label(declared))));
         } else if declared != held {
             self.problems.push(Problem::on(
                 node.id,
@@ -679,7 +765,7 @@ impl Compiler<'_> {
             }
             "playSound" => {
                 let heard = self.setting_number(node, "heard").clamp(0.0, MAX_RANGE);
-                Kind::PlaySound { sound: text(node, "sound"), volume: self.input(node, "volume"), heard }
+                Kind::PlaySound { sound: text(node, "sound"), from: self.input(node, "soundValue"), volume: self.input(node, "volume"), heard }
             }
             "setValue" => Kind::SetValue { name: text(node, "name"), value: self.input(node, "value") },
             "sendEvent" => {
@@ -692,8 +778,10 @@ impl Compiler<'_> {
             }
             "spawn" => {
                 let prefab = text(node, "prefab");
-                if !prefab.to_ascii_lowercase().ends_with(".bprefab") {
-                    self.problems.push(Problem::on(id, "choose a prefab (.bprefab) to spawn"));
+                let from = self.input(node, "prefabValue");
+                // A linked Prefab Value says which prefab when it runs.
+                if from == Expr::Unset && !prefab.to_ascii_lowercase().ends_with(".bprefab") {
+                    self.problems.push(Problem::on(id, "choose a prefab (.bprefab) to spawn, or link a prefab value into Prefab Value"));
                 }
                 let keep = Some(text(node, "keep")).filter(|k| !k.is_empty());
                 if let Some(name) = &keep
@@ -701,7 +789,7 @@ impl Compiler<'_> {
                 {
                     self.problems.push(Problem::on(id, format!("Keep In names {name}, which is not an object value")));
                 }
-                Kind::Spawn { prefab, position: self.input(node, "position"), keep }
+                Kind::Spawn { prefab, from, position: self.input(node, "position"), keep }
             }
             "runFunction" => {
                 let function = text(node, "function");
@@ -714,6 +802,9 @@ impl Compiler<'_> {
             "listRemove" => Kind::ListRemove { name: text(node, "name"), index: self.input(node, "index") },
             "listRemoveValue" => Kind::ListRemoveValue { name: text(node, "name"), value: self.input(node, "value") },
             "listClear" => Kind::ListClear(text(node, "name")),
+            "mapSet" => Kind::MapSet { name: text(node, "name"), key: self.input(node, "key"), value: self.input(node, "value") },
+            "mapRemove" => Kind::MapRemove { name: text(node, "name"), key: self.input(node, "key") },
+            "mapClear" => Kind::MapClear(text(node, "name")),
             // A Sequence, or a kind this tree does not know (the model refuses those).
             _ => Kind::Sequence,
         }
@@ -832,6 +923,9 @@ impl Compiler<'_> {
             "listItem" => Data::ListItem { name: text(node, "name"), index: self.input(node, "index") },
             "listLength" => Data::ListLength(text(node, "name")),
             "listContains" => Data::ListContains { name: text(node, "name"), value: self.input(node, "value") },
+            "mapValue" => Data::MapValue { name: text(node, "name"), key: self.input(node, "key") },
+            "mapCount" => Data::MapCount(text(node, "name")),
+            "mapKeys" => Data::MapKeys(text(node, "name")),
             "sight" => {
                 let range = self.range(node);
                 let angle = self.setting_number(node, "angle").clamp(0.0, 360.0);
@@ -905,9 +999,13 @@ fn text(node: &Node, name: &str) -> String {
     }
 }
 
-/// A type and shape as messages name it: `number`, `list of text`.
-fn shaped_label((ty, shape): (VariableType, Shape)) -> String {
-    if shape == Shape::List { ty.list_label().to_lowercase() } else { ty.label().to_lowercase() }
+/// A type and shape as messages name it: `number`, `list of text`, `map from text to number`.
+pub(crate) fn shaped_label((ty, shape): (VariableType, Shape)) -> String {
+    match shape {
+        Shape::List => ty.list_label().to_lowercase(),
+        Shape::Map => ty.map_label(VariableType::Text).to_lowercase(),
+        Shape::Single => ty.label().to_lowercase(),
+    }
 }
 
 /// The tree values by name, as they start.
