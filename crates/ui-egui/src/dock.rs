@@ -134,19 +134,23 @@ struct SavedLayout {
     /// The Game view's Frame Readout; missing in layouts saved before it.
     #[serde(default)]
     readout: crate::frame_readout::Remembered,
+    /// The Scene view's view palette: shown or not, its drawing mode and overlays; missing in
+    /// layouts saved before it.
+    #[serde(default)]
+    scene_view: crate::view_palette::Remembered,
 }
 
 /// Version 2 added the Project and Console panels, version 3 the Graph panel; older saved layouts
 /// fall back to the default.
 const LAYOUT_VERSION: u32 = 3;
 
-pub(crate) fn to_text(dock: &DockState<Panel>, readout: crate::frame_readout::Remembered) -> Option<String> {
-    ron::to_string(&SavedLayout { version: LAYOUT_VERSION, dock: dock.clone(), readout }).ok()
+pub(crate) fn to_text(dock: &DockState<Panel>, readout: crate::frame_readout::Remembered, scene_view: crate::view_palette::Remembered) -> Option<String> {
+    ron::to_string(&SavedLayout { version: LAYOUT_VERSION, dock: dock.clone(), readout, scene_view }).ok()
 }
 
 /// Restores a saved layout. Unknown versions and broken data give `None`; the panel set is
 /// completed so a hidden scene view can never get lost.
-pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, crate::frame_readout::Remembered)> {
+pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, crate::frame_readout::Remembered, crate::view_palette::Remembered)> {
     let saved: SavedLayout = ron::from_str(text).ok()?;
     if saved.version != LAYOUT_VERSION {
         return None;
@@ -157,7 +161,7 @@ pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, crate::frame_re
     if dock.find_tab(&Panel::Scene).is_none() {
         dock.push_to_first_leaf(Panel::Scene);
     }
-    Some((dock, saved.readout))
+    Some((dock, saved.readout, saved.scene_view))
 }
 
 pub(crate) fn is_open(dock: &DockState<Panel>, panel: Panel) -> bool {
@@ -369,7 +373,7 @@ mod tests {
         set_open(&mut dock, Panel::GameText, true);
         let scene = dock.find_tab(&Panel::Scene).map(|path| path.node_path());
         assert_eq!(dock.find_tab(&Panel::GameText).map(|path| path.node_path()), scene, "a tab beside the scene view");
-        let (restored, _) = from_text(&to_text(&dock, Default::default()).unwrap()).unwrap();
+        let (restored, _, _) = from_text(&to_text(&dock, Default::default(), Default::default()).unwrap()).unwrap();
         assert!(is_open(&restored, Panel::GameText), "a layout saved with it open keeps it");
     }
 
@@ -388,9 +392,11 @@ mod tests {
     fn saved_layouts_restore_and_broken_ones_are_ignored() {
         let dock = Layout::WideScene.build();
         let readout = crate::frame_readout::Remembered { shown: true, rows: crate::frame_readout::Rows { gpu: true, ..Default::default() } };
-        let (restored, remembered) = from_text(&to_text(&dock, readout).unwrap()).unwrap();
+        let palette = crate::view_palette::Remembered { shown: false, mode: bayleaf_render::DrawMode::Wireframe, ..Default::default() };
+        let (restored, remembered, scene_view) = from_text(&to_text(&dock, readout, palette).unwrap()).unwrap();
         assert_eq!(restored.iter_all_tabs().count(), dock.iter_all_tabs().count());
         assert_eq!(remembered, readout, "the Frame Readout comes back with the layout");
+        assert_eq!(scene_view, palette, "so does the Scene view's view palette");
         assert!(from_text("{not json").is_none());
         assert!(from_text("(version: 99, dock: ())").is_none());
     }

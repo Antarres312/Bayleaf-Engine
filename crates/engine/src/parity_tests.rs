@@ -285,7 +285,10 @@ fn the_shared_scenes_render_as_the_expected_pictures() {
             let (now, expected) = (bayleaf_render::assets::load_image(&drawn).unwrap(), bayleaf_render::assets::load_image(&expected_dir.join(&name)).unwrap());
             assert_eq!((now.width, now.height), (expected.width, expected.height), "{scene}");
             let (mean, max) = picture_difference(&now.rgba, &expected.rgba);
-            assert!(mean.iter().all(|m| *m <= MEAN_LIMIT) && max.iter().all(|m| *m <= MAX_LIMIT), "{scene} differs from {name}: mean {mean:?}, largest {max:?}");
+            assert!(
+                mean.iter().all(|m| *m <= MEAN_LIMIT) && max.iter().all(|m| *m <= MAX_LIMIT),
+                "{scene} differs from {name}: mean {mean:?}, largest {max:?}"
+            );
         }
     }
     std::fs::remove_dir_all(&out).ok();

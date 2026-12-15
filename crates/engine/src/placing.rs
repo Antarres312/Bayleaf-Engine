@@ -30,7 +30,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::Scene,
             spread,
         ),
-        spec("scene.view.list", "List Saved Views", "none; returns {views: [{name, target, yaw, pitch, distance, flat}]}: the Scene view cameras kept with the scene, in order (the editor's Ctrl+1 to Ctrl+9 go to the first nine)", Mutates::No, view_list),
+        spec(
+            "scene.view.list",
+            "List Saved Views",
+            "none; returns {views: [{name, target, yaw, pitch, distance, flat}]}: the Scene view cameras kept with the scene, in order (the editor's Ctrl+1 to Ctrl+9 go to the first nine)",
+            Mutates::No,
+            view_list,
+        ),
         spec(
             "scene.view.save",
             "Save View",
@@ -115,7 +121,8 @@ fn boxes(session: &Session, ids: &[StableId]) -> Vec<(DVec3, DVec3)> {
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
     let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
-    let mut assets = bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let mut assets =
+        bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
     let origin = scene.world_matrices().first().map_or(DVec3::ZERO, |(_, m)| m.w_axis.truncate());
     let camera = bayleaf_render::CameraView { origin, ..bayleaf_render::CameraView::look_at(Vec3::ONE, Vec3::ZERO, 60.0, 1.0) };
     let options = bayleaf_render::FrameOptions {
@@ -283,7 +290,14 @@ pub fn view_camera(view: &SavedView, aspect: f32) -> bayleaf_render::CameraView 
 
 /// The view the scene keeps under `name`.
 pub(crate) fn saved_view(session: &Session, name: &str) -> Result<SavedView, CommandError> {
-    session.scene.settings().views.iter().find(|v| v.name == name).cloned().ok_or_else(|| CommandError::Said(crate::msg!("the scene keeps no view named {name}", name = name)))
+    session
+        .scene
+        .settings()
+        .views
+        .iter()
+        .find(|v| v.name == name)
+        .cloned()
+        .ok_or_else(|| CommandError::Said(crate::msg!("the scene keeps no view named {name}", name = name)))
 }
 
 #[cfg(test)]
@@ -324,7 +338,10 @@ mod tests {
         assert_eq!(session.scene().to_doc(), before, "one undo step takes it all back");
         registry.execute(&mut session, "scene.object.align", &json!({"ids": [small, wide], "axis": "x", "to": "max"})).unwrap();
         assert!((x_of(&session, small) - 7.0).abs() < 1e-3, "the highest side is the child's (7.5): {}", x_of(&session, small));
-        assert!(registry.execute(&mut session, "scene.object.align", &json!({"ids": [small], "axis": "x", "to": "min"})).is_err(), "one object has nothing to align with");
+        assert!(
+            registry.execute(&mut session, "scene.object.align", &json!({"ids": [small], "axis": "x", "to": "min"})).is_err(),
+            "one object has nothing to align with"
+        );
     }
 
     #[test]
@@ -350,7 +367,8 @@ mod tests {
         registry.execute(&mut session, "scene.view.save", &view).unwrap();
         registry.execute(&mut session, "scene.view.save", &json!({"name": "Side", "target": [0, 0, 0], "distance": 4, "flat": true})).unwrap();
         // Saved again under the same name, it is replaced where it was.
-        let listed = registry.execute(&mut session, "scene.view.save", &json!({"name": "Overview", "target": [1, 2, 3], "yaw": 90, "pitch": 0, "distance": 5})).unwrap();
+        let listed =
+            registry.execute(&mut session, "scene.view.save", &json!({"name": "Overview", "target": [1, 2, 3], "yaw": 90, "pitch": 0, "distance": 5})).unwrap();
         let names: Vec<&str> = listed["views"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Overview", "Side"]);
         assert_eq!(listed["views"][0]["yaw"], 90.0);
@@ -361,12 +379,19 @@ mod tests {
         // Looking along -X at the target from 5 units away.
         let camera = view_camera(&saved_view(&session, "Overview").unwrap(), 1.0);
         assert!((camera.eye() - DVec3::new(6.0, 2.0, 3.0)).length() < 1e-4, "{:?}", camera.eye());
-        for bad in [json!({"name": "", "target": [0, 0, 0], "distance": 1}), json!({"name": "Far", "target": [0, 0, 0], "distance": 1e9}), json!({"name": "Up", "target": [0, 0, 0], "pitch": 120, "distance": 1})] {
+        for bad in [
+            json!({"name": "", "target": [0, 0, 0], "distance": 1}),
+            json!({"name": "Far", "target": [0, 0, 0], "distance": 1e9}),
+            json!({"name": "Up", "target": [0, 0, 0], "pitch": 120, "distance": 1}),
+        ] {
             assert!(registry.execute(&mut session, "scene.view.save", &bad).is_err(), "{bad}");
         }
         registry.execute(&mut session, "scene.view.delete", &json!({"name": "Side"})).unwrap();
         assert!(registry.execute(&mut session, "scene.view.delete", &json!({"name": "Side"})).is_err());
-        assert!(registry.execute(&mut session, "scene.render", &json!({"view": "Nowhere", "width": 8, "height": 8})).is_err(), "a view the scene does not keep");
+        assert!(
+            registry.execute(&mut session, "scene.render", &json!({"view": "Nowhere", "width": 8, "height": 8})).is_err(),
+            "a view the scene does not keep"
+        );
     }
 
     #[test]

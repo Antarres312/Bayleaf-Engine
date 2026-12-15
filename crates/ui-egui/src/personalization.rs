@@ -166,6 +166,8 @@ pub struct Personalization {
     pub compact: bool,
     /// Where the Scene view's tool palette sits, as last dragged there.
     pub palette: PalettePlace,
+    /// Where the Scene view's view palette (drawing modes and overlays) sits; at first on the right.
+    pub view_palette: PalettePlace,
     /// Transform's Scale keeps its proportions in the Inspector: one axis changed changes the others
     /// by the same factor. The Bounds tool sizes objects the same way while it is on.
     pub link_scale: bool,
@@ -187,6 +189,7 @@ impl Default for Personalization {
             stripes: true,
             compact: false,
             palette: PalettePlace::default(),
+            view_palette: PalettePlace { edge: Edge::Right, along: 0.0 },
             link_scale: false,
             snap: SnapSteps::default(),
             right_drag: RightDrag::default(),
@@ -195,7 +198,8 @@ impl Default for Personalization {
     }
 }
 
-/// The steps a drag in the Scene view goes in with Shift held; with Ctrl and Shift, a tenth of them.
+/// The steps a drag in the Scene view goes in with Shift held (or always, with Snap to Grid on, and
+/// then Shift drags freely); with Ctrl, a tenth of them. And how moving snaps to what is in the scene.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SnapSteps {
@@ -205,11 +209,17 @@ pub struct SnapSteps {
     pub angle: f32,
     /// What a size (Scale) goes by.
     pub size: f32,
+    /// Snap to Grid: drags go in the steps without Shift; Shift held drags freely.
+    pub grid: bool,
+    /// Snap to Surfaces: the Move tool's middle dot lays the object on the surface under the pointer.
+    pub surface: bool,
+    /// With Snap to Surfaces: the object also turns so its up follows the surface.
+    pub turn_to_surface: bool,
 }
 
 impl Default for SnapSteps {
     fn default() -> Self {
-        Self { distance: 1.0, angle: 15.0, size: 0.1 }
+        Self { distance: 1.0, angle: 15.0, size: 0.1, grid: false, surface: false, turn_to_surface: false }
     }
 }
 
@@ -218,16 +228,18 @@ pub const SNAP_RANGE: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
 
 impl SnapSteps {
     /// The steps a drag goes in with the keys held now: these with Shift, a tenth of them with Ctrl
-    /// and Shift, none without Shift. Steps out of range (a hand-edited settings file) are put back
-    /// in it.
+    /// and Shift, none without Shift; with Snap to Grid on, these without Shift, a tenth of them with
+    /// Ctrl (and Shift or not), none with Shift alone. Steps out of range (a hand-edited settings
+    /// file) are put back in it.
     pub fn held(self, modifiers: egui::Modifiers) -> Option<Self> {
-        if !modifiers.shift {
+        let on = if self.grid { !modifiers.shift || modifiers.command } else { modifiers.shift };
+        if !on {
             return None;
         }
         let fine = if modifiers.command { 0.1 } else { 1.0 };
         let step = |v: f32, default: f32| if v.is_finite() { v.clamp(*SNAP_RANGE.start(), *SNAP_RANGE.end()) * fine } else { default * fine };
         let defaults = Self::default();
-        Some(Self { distance: step(self.distance, defaults.distance), angle: step(self.angle, defaults.angle), size: step(self.size, defaults.size) })
+        Some(Self { distance: step(self.distance, defaults.distance), angle: step(self.angle, defaults.angle), size: step(self.size, defaults.size), ..self })
     }
 }
 
@@ -525,6 +537,24 @@ mod tests {
         assert_eq!(mine.themes(), (ThemeId::Ember, ThemeId::Linen));
         let light = Personalization { theme: ThemeChoice::Always(ThemeId::Snow), ..mine };
         assert_eq!(light.themes(), (ThemeId::Tide, ThemeId::Snow));
+    }
+
+    #[test]
+    fn snap_to_grid_snaps_without_shift_and_shift_then_drags_freely() {
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let ctrl = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+        let ctrl_shift = egui::Modifiers { shift: true, ..ctrl };
+        let steps = super::SnapSteps::default();
+        assert!(steps.held(none).is_none() && steps.held(shift).is_some(), "off: Shift snaps");
+        let grid = super::SnapSteps { grid: true, ..steps };
+        assert!(grid.held(none).is_some(), "on: snaps without a key");
+        assert!(grid.held(shift).is_none(), "on: Shift drags freely");
+        let fine = grid.held(ctrl).unwrap();
+        assert!(fine.distance < grid.distance && grid.held(ctrl_shift).is_some(), "Ctrl still gives a tenth");
+        // Settings kept before these switches read back with them off.
+        let old = Personalization::from_text(r#"{"snap":{"distance":2}}"#).unwrap();
+        assert!(!old.snap.grid && !old.snap.surface && old.snap.distance == 2.0);
+        assert_eq!(old.view_palette.edge, super::Edge::Right, "the view palette starts on the right");
     }
 
     #[test]

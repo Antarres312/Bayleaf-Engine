@@ -109,7 +109,13 @@ pub fn corners(item: &DrawItem) -> Vec<Vec3> {
     if mesh.positions.len() > MOST_CORNERS {
         let (lo, hi) = item.local_bounds();
         return (0..8)
-            .map(|i| item.model.transform_point3(Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z })))
+            .map(|i| {
+                item.model.transform_point3(Vec3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                ))
+            })
             .collect();
     }
     let mut used: Vec<u32> = mesh.indices[range].to_vec();

@@ -47,6 +47,7 @@ mod new_project_window;
 mod number;
 mod packs_view;
 pub mod personalization;
+mod placing;
 mod plane_panel;
 pub mod pointer_lock;
 mod profiler_view;
@@ -68,6 +69,7 @@ mod thumbnails;
 mod tile_palette;
 mod timeline_view;
 mod value_editor;
+mod view_palette;
 pub mod world_interface;
 
 /// The window's GPU settings: egui's own, also asking for timestamp queries where the adapter has
@@ -685,7 +687,9 @@ impl Editor {
     /// The panel layout as text, for saving between runs.
     pub fn saved_layout(&self) -> Option<String> {
         let readout = frame_readout::Remembered { shown: self.session.profiler().is_watching(), rows: self.game_view.readout.rows };
-        dock::to_text(&self.dock, readout)
+        let view = &self.scene_view;
+        let scene_view = view_palette::Remembered { shown: view.palette_shown, mode: view.mode, overlays: view.overlays };
+        dock::to_text(&self.dock, readout, scene_view)
     }
 
     /// Plays sounds out loud in play mode (the app does; tests stay silent).
@@ -697,8 +701,11 @@ impl Editor {
     /// layout when the data is from another version or broken.
     pub fn restore_layout(&mut self, text: &str) -> bool {
         match dock::from_text(text) {
-            Some((dock, readout)) => {
+            Some((dock, readout, scene_view)) => {
                 self.dock = dock;
+                self.scene_view.palette_shown = scene_view.shown;
+                self.scene_view.mode = scene_view.mode;
+                self.scene_view.overlays = scene_view.overlays;
                 self.game_view.readout.rows = readout.rows;
                 if readout.shown {
                     self.dispatch("profile.readout", &json!({ "show": true }), None);
