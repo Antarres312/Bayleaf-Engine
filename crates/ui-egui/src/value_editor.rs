@@ -307,7 +307,7 @@ fn marked_row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, mark: Option<&str>,
     let name = |ui: &egui::Ui, label: &egui::Response| match mark {
         Some(mark) => {
             let named = ui.interact(label.rect, label.id.with("mark"), egui::Sense::hover());
-            named.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, mark));
+            named.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, mark));
             named.id
         }
         None => label.id,

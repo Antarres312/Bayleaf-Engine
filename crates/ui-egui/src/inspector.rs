@@ -332,10 +332,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let groups: &[String] = &sound_groups;
                 let kind_name = kind.name;
                 let named = move |field: &str| (field == "group" && matches!(kind_name, "audioSource" | "soundArea")).then_some(groups);
-                let changed_fields = match variant_change {
-                    Some(bayleaf_engine::prefab_variants::ComponentChange::Changed(fields)) => fields.as_slice(),
-                    _ => &[],
-                };
+                let changed_fields = changed_fields(variant_change);
                 let title = tl(kind.label);
                 let mut marks = value_editor::FieldMarks::new(changed_fields, title);
                 let extras = value_editor::RowExtras {
@@ -344,15 +341,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     marks: (!changed_fields.is_empty()).then_some(&mut marks),
                 };
                 let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, extras);
-                // Changed fields without a row of their own (a file's, a mesh's morphs) get their buttons here.
-                for field in changed_fields.iter().filter(|f| !marks.shown.contains(f)) {
-                    if let Some(apply) = value_editor::variant_field_buttons(ui, field, title) {
-                        marks.asked = Some((field.clone(), apply));
-                    }
-                }
-                if let Some((field, apply)) = marks.asked.take() {
-                    let command = if apply { "prefab.variant.apply" } else { "prefab.variant.revert" };
-                    pending = Some(Pending::Command(command, json!({ "id": id, "component": kind.name, "field": field })));
+                if let Some(asked) = field_asks(ui, marks, (id, kind.name)) {
+                    pending = Some(asked);
                 }
                 if let (Some(part), Some(field)) = (recorded_part, keyed) {
                     pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
@@ -930,6 +920,27 @@ fn variant_section(
         }
     });
     asked
+}
+
+/// The fields of a component that a variant changes.
+fn changed_fields(change: Option<&bayleaf_engine::prefab_variants::ComponentChange>) -> &[String] {
+    match change {
+        Some(bayleaf_engine::prefab_variants::ComponentChange::Changed(fields)) => fields.as_slice(),
+        _ => &[],
+    }
+}
+
+/// After a variant's component card's rows: Revert and Apply to Base for its changed fields without
+/// a row of their own (a file's, a mesh's morphs), and the command a field's button asks for.
+fn field_asks(ui: &mut egui::Ui, mut marks: value_editor::FieldMarks<'_>, (id, component): (bayleaf_core::StableId, &str)) -> Option<Pending> {
+    for field in marks.fields.iter().filter(|f| !marks.shown.contains(f)) {
+        if let Some(apply) = value_editor::variant_field_buttons(ui, field, marks.component) {
+            marks.asked = Some((field.clone(), apply));
+        }
+    }
+    let (field, apply) = marks.asked?;
+    let command = if apply { "prefab.variant.apply" } else { "prefab.variant.revert" };
+    Some(Pending::Command(command, json!({ "id": id, "component": component, "field": field })))
 }
 
 /// At the top of a component card in a variant: that it differs from the base and which fields do,

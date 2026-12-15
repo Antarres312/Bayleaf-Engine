@@ -498,6 +498,29 @@ pub(crate) fn view_camera(view: &SceneView, editor: &Editor, aspect: f32) -> (Ca
     (view.orbit.view(aspect), None)
 }
 
+/// What the view draws from (and the cutscene camera it looks through, if it does) and how.
+fn frame_options(view: &mut SceneView, editor: &mut Editor, aspect: f32) -> (CameraView, Option<bayleaf_core::StableId>, FrameOptions) {
+    let started = *view.started.get_or_insert_with(std::time::Instant::now);
+    let time = if editor.session.is_playing() { editor.session.play_time() as f32 } else { started.elapsed().as_secs_f32() };
+    let graphics = crate::project_settings::current(editor).graphics;
+    let (seen_from, through) = view_camera(view, editor, aspect);
+    // The scene's post-processing, unless the view's Effects switch is off; through a cutscene's
+    // camera, that camera's.
+    let effects = bayleaf_render::Effects { show: view.show_effects, allowed: graphics.effects.render(), camera: through };
+    // The ground grid lies on the XZ plane, edge on in 2D; through a cutscene's camera the picture
+    // is the game's, without it.
+    let show_grid = view.show_grid && !view.orbit.flat && through.is_none();
+    (seen_from, through, FrameOptions { show_grid, selected: editor.selected, time, shadows: graphics.shadows(), effects })
+}
+
+/// The view's name for screen readers: saying the cutscene camera it looks through.
+fn canvas_name(editor: &Editor, through: Option<bayleaf_core::StableId>) -> String {
+    match through {
+        Some(camera) => crate::i18n::tf("Scene view, through {camera}", &[("camera", editor.session.scene().name(camera).unwrap_or("Camera"))]),
+        None => tl("Scene view").to_owned(),
+    }
+}
+
 /// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too).
 fn snap_menu(ui: &mut egui::Ui, snap: &mut crate::personalization::SnapSteps) {
     let range = crate::personalization::SNAP_RANGE;
@@ -606,32 +629,21 @@ fn drop_pointer(ui: &egui::Ui, response: &egui::Response, over_object: bool) {
 }
 
 fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
-    let graphics = crate::project_settings::current(editor).graphics;
-    let shadows = graphics.shadows();
-    // The scene's post-processing, unless the view's Effects switch is off.
-    let effects = bayleaf_render::Effects { show: view.show_effects, allowed: graphics.effects.render(), camera: None };
     let (picture, (width, height)) = crate::picture_rect(ui);
     let size = picture.size();
     let ppp = ui.ctx().pixels_per_point();
     let aspect = size.x / size.y;
-    // Through a cutscene's camera the picture is the game's: no grid, that camera's post-processing.
-    let (seen_from, through) = view_camera(view, editor, aspect);
-    let show_grid = view.show_grid && !view.orbit.flat && through.is_none();
+    let (seen_from, through, options) = frame_options(view, editor, aspect);
 
     let samples = editor.view_samples();
     let gpu_view = gpu_view(&mut view.gpu, gpu, bayleaf_engine::draw_paths(&editor.session), (width, height), samples);
 
     // Every open material graph shows as it is, before it is saved.
     view.materials.set_lives(editor.session.live_materials());
-    let started = *view.started.get_or_insert_with(std::time::Instant::now);
-    let time = if editor.session.is_playing() { editor.session.play_time() as f32 } else { started.elapsed().as_secs_f32() };
     let base = editor.session.script_dir();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
     crate::game_fonts::give_fallback(ui.ctx(), &mut view.assets);
     let mut assets = bayleaf_render::FileAssets { base, materials: &mut view.materials, cache: &mut view.assets, allow: &allow, warnings: Vec::new() };
-    let effects = bayleaf_render::Effects { camera: through, ..effects };
-    // The ground grid lies on the XZ plane, edge on in 2D.
-    let options = FrameOptions { show_grid, selected: editor.selected, time, shadows, effects };
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
@@ -639,7 +651,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
             let shown = view.show_skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
-            if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, time, &mut posed) {
+            if shown && let Some(lines) = bayleaf_render::skeleton_lines(scene, id, options.time, &mut posed) {
                 skeletons.push((world, lines));
             }
         }
@@ -676,7 +688,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
             gpu_view.preview = Some((target, texture));
         }
         // The selected camera's view, with its own post-processing.
-        let options = FrameOptions { show_grid: false, selected: None, time, shadows, effects: bayleaf_render::Effects { camera: editor.selected, ..effects } };
+        let effects = bayleaf_render::Effects { camera: editor.selected, ..options.effects };
+        let options = FrameOptions { show_grid: false, selected: None, effects, ..options };
         let preview_frame = bayleaf_render::extract_with(editor.session.scene(), camera, options, &mut assets);
         if let Some((target, texture)) = &gpu_view.preview {
             gpu_view.renderer.render(&gpu.device, &gpu.queue, target, &preview_frame);
@@ -693,10 +706,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let t = crate::theme::tokens(ui);
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(3.0, t.accent), egui::StrokeKind::Inside);
     }
-    let name = match through {
-        Some(camera) => crate::i18n::tf("Scene view, through {camera}", &[("camera", editor.session.scene().name(camera).unwrap_or("Camera"))]),
-        None => tl("Scene view").to_owned(),
-    };
+    let name = canvas_name(editor, through);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &name));
     // From the Project panel: a prefab is placed in the scene; a script goes to the object under
     // the pointer, which is outlined while the script is over it.
