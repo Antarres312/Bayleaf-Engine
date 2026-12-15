@@ -16,7 +16,7 @@ use crate::path::{Drawn, Meshes};
 /// The edges of `triangles` (three indices each) as a line list: for each triangle its three
 /// edges, in order, so triangle `t`'s lines are entries `6t` to `6t + 6`.
 pub fn edges(triangles: &[u32]) -> Vec<u32> {
-    triangles.chunks_exact(3).flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect()
+    triangles.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect()
 }
 
 /// The lines of the part `range` of a mesh's triangle indices draws.

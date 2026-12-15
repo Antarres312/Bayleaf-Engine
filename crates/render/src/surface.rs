@@ -57,7 +57,7 @@ pub fn surface_hit(items: &[DrawItem], ray: Ray, skip: &dyn Fn(StableId) -> bool
         }
         let (mesh, range) = geometry(item);
         let corner = |i: u32| mesh.positions.get(i as usize).map(|p| Vec3::from(*p));
-        for t in mesh.indices[range].chunks_exact(3) {
+        for t in mesh.indices[range].as_chunks::<3>().0 {
             let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
             let Some(along) = hit_triangle(local, a, b, c) else { continue };
             if best.is_some_and(|b| along >= b.along) {

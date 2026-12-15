@@ -805,24 +805,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         view.gizmo_drag = Some(gizmo::Drag { handle, objects, start });
     }
     if let Some(drag) = view.gizmo_drag.clone() {
-        if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
-            // Every changed object, under one merge key: the whole drag is one undo step.
-            let key = format!("gizmo {}", editor.gesture);
-            let steps = editor.personalization.snap;
-            let corner_key = ui.input(|i| i.key_down(crate::placing::CORNER_KEY));
-            let snapped = crate::placing::snapped_move(&frame, &projector, &drag, pointer, corner_key, steps, editor.session.scene());
-            let moves = snapped.unwrap_or_else(|| gizmo::drag_to(&projector, &drag, pointer, steps.held(ui.input(|i| i.modifiers))));
-            for (object, moved) in moves {
-                let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
-                if current.as_ref() != Some(&moved) {
-                    editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
-                }
-            }
-        }
-        if !response.dragged() {
-            view.gizmo_drag = None;
-            editor.gesture += 1;
-        }
+        drag_handles(view, editor, ui, &response, (&projector, &frame), &drag);
     }
     if let Some((id, map, world)) = &tiles {
         paint_tiles(view, editor, ui, &response, &projector, (*id, map, *world));
@@ -912,6 +895,36 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // The tool palette, over the view's left edge, and the view palette, at first over its right.
     let tools = crate::scene_tools::palette(ui, view, editor, response.rect);
     crate::view_palette::palette(ui, view, editor, response.rect, tools);
+}
+
+/// A handle drag going on: the dragged objects follow the pointer (snapping as the keys and the
+/// Snap menu say), and it ends when the button is let go.
+fn drag_handles(
+    view: &mut SceneView,
+    editor: &mut Editor,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    (projector, frame): (&gizmo::Projector, &bayleaf_render::Frame),
+    drag: &gizmo::Drag,
+) {
+    if let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) {
+        // Every changed object, under one merge key: the whole drag is one undo step.
+        let key = format!("gizmo {}", editor.gesture);
+        let steps = editor.personalization.snap;
+        let corner_key = ui.input(|i| i.key_down(crate::placing::CORNER_KEY));
+        let snapped = crate::placing::snapped_move(frame, projector, drag, pointer, corner_key, steps, editor.session.scene());
+        let moves = snapped.unwrap_or_else(|| gizmo::drag_to(projector, drag, pointer, steps.held(ui.input(|i| i.modifiers))));
+        for (object, moved) in moves {
+            let current = editor.session.scene().get::<bayleaf_engine::scene::components::Transform>(object).cloned();
+            if current.as_ref() != Some(&moved) {
+                editor.dispatch("scene.component.set", &serde_json::json!({ "id": object, "component": "transform", "value": moved }), Some(&key));
+            }
+        }
+    }
+    if !response.dragged() {
+        view.gizmo_drag = None;
+        editor.gesture += 1;
+    }
 }
 
 /// A left drag draws a selection rectangle (see [`crate::area_select`]); true while it is drawn.
