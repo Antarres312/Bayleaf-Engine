@@ -1,0 +1,22 @@
+{
+  "format": "bayleaf.save",
+  "version": 1,
+  "scene": "scenes/main.bscene",
+  "savedAt": "2026-12-15T10:30:00Z",
+  "playTime": 95.25,
+  "label": "Chapter 2, the harbour",
+  "game": {"coins": 12, "doorsOpen": 1},
+  "players": {"00000000000000000000000000000002": {"lives": 2}},
+  "objects": [
+    {
+      "id": "00000000000000000000000000000002",
+      "components": {"transform": {"position": [4, 0.5, -3], "rotation": [0, 90, 0], "scale": [1, 1, 1]}},
+      "scripts": [{"index": 0, "module": "scripts/hero.wasm", "properties": {"health": 75, "name": "Ada", "tint": [1, 0.5, 0], "armed": true}}],
+      "velocity": [0, -1.5, 2],
+      "carried": [0, 0, 0]
+    },
+    {"id": "0000000000000000000000000000000a", "components": {"transform": {"position": [1, 1, 1], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}
+  ],
+  "spawned": [{"prefab": "prefabs/coin.bprefab", "ids": ["0000000000000000000000000000000a", "0000000000000000000000000000000b"]}],
+  "removed": ["00000000000000000000000000000007"]
+}

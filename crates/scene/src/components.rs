@@ -762,7 +762,14 @@ pub struct Light2d {
     /// Whether Shadow Casters 2D stop a point or spot light's light (version 57).
     #[serde(default)]
     pub shadows: Shadows2d,
+    /// How wide the light itself is, in world units, for soft shadows: they blur as from a disc
+    /// this wide; 0 for a tenth of its radius (version 63).
+    #[serde(default)]
+    pub size: f32,
 }
+
+/// Widest a Light 2D is, in world units.
+pub const MAX_LIGHT_SIZE_2D: f32 = 1000.0;
 
 /// How a point or spot Light 2D's light is stopped by Shadow Casters 2D.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -773,8 +780,8 @@ pub enum Shadows2d {
     None,
     /// Shadows with sharp edges, as from a light that is a point.
     Hard,
-    /// Shadows whose edges blur wider away from the caster, as from a light a tenth of its radius
-    /// across.
+    /// Shadows whose edges blur wider away from the caster, as from a light its Size across (a
+    /// tenth of its radius when it has none).
     Soft,
 }
 
@@ -789,6 +796,7 @@ impl Default for Light2d {
             angle: 60.0,
             softness: 0.3,
             shadows: Shadows2d::None,
+            size: 0.0,
         }
     }
 }
@@ -803,6 +811,9 @@ impl SceneComponent for Light2d {
         unit_range("color", &self.color)?;
         light_amounts(self.intensity, self.radius).map_err(|e| e.replace("range", "radius"))?;
         unit_range("falloff and softness", &[self.falloff, self.softness])?;
+        if !(self.size.is_finite() && (0.0..=MAX_LIGHT_SIZE_2D).contains(&self.size)) {
+            return Err(format!("size must be 0 to {MAX_LIGHT_SIZE_2D} units"));
+        }
         if self.angle.is_finite() && self.angle > 0.0 && self.angle <= 360.0 { Ok(()) } else { Err("angle must be more than 0 and at most 360".to_owned()) }
     }
 
@@ -816,17 +827,32 @@ impl SceneComponent for Light2d {
 }
 
 /// Makes the object's 2D shape stop the light of point and spot 2D lights that cast shadows: its
-/// Collider 2D's shape, else its Sprite's rectangle. Its own sprite stays lit; what lies behind it,
-/// seen from the light, is in shadow.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Collider 2D's shape, else its Sprite's rectangle; on a Tile Map, the outline of its solid
+/// tiles. Its own sprite stays lit; what lies behind it, seen from the light, is in shadow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ShadowCaster2d {}
+pub struct ShadowCaster2d {
+    /// How much of the light it stops, 0 to 1: below 1 some light comes through, as through
+    /// coloured glass or leaves (version 63).
+    #[serde(default = "one")]
+    pub opacity: f32,
+}
+
+impl Default for ShadowCaster2d {
+    fn default() -> Self {
+        Self { opacity: 1.0 }
+    }
+}
 
 impl SceneComponent for ShadowCaster2d {
     const NAME: &'static str = "shadowCaster2d";
     const LABEL: &'static str = "Shadow Caster 2D";
     const MENU: &'static str = "Light/Shadow Caster 2D";
     const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        unit_range("opacity", &[self.opacity])
+    }
 }
 
 /// Tiles of a tile set (`.btileset`, see [`crate::tiles`]) laid on a grid of cells in the object's
@@ -863,6 +889,9 @@ pub enum TileGrid {
     Square,
     /// Diamonds: the square grid turned an eighth of a turn and squashed to the cell's height.
     Isometric,
+    /// Diamonds in rows half a cell apart, each odd row half a cell to the right, so the map
+    /// fills a rectangle (scene format 63).
+    IsometricStaggered,
     /// Hexagons with a corner up, in rows, each odd row half a cell to the right.
     HexPointyTop,
     /// Hexagons with a side up, in columns, each odd column half a cell up.
@@ -1060,7 +1089,7 @@ impl SceneComponent for TileMap {
     }
 
     fn options(field: &str) -> &'static [&'static str] {
-        if field == "grid" { &["square", "isometric", "hexPointyTop", "hexFlatTop"] } else { &[] }
+        if field == "grid" { &["square", "isometric", "isometricStaggered", "hexPointyTop", "hexFlatTop"] } else { &[] }
     }
 }
 
@@ -1627,7 +1656,7 @@ impl SceneComponent for Scripts {
             if script.module.is_empty() || script.module.contains('\0') {
                 return Err("a script needs a module path without NUL characters".to_owned());
             }
-            if script.properties.values().any(|v| !PropertyType::ALL.iter().any(|ty| PropertyShape::all().any(|shape| v.fits_shape(*ty, shape)))) {
+            if !script.properties.values().all(fits_some_property) {
                 return Err(format!(
                     "a script property must be a finite number, true or false, three finite numbers, text up to 1024 bytes, or a list or map of at most {MAX_PROPERTY_ITEMS} of one of them"
                 ));
@@ -1635,6 +1664,11 @@ impl SceneComponent for Scripts {
         }
         Ok(())
     }
+}
+
+/// Whether a script property's value fits some type and shape a script may declare.
+pub fn fits_some_property(value: &PropertyValue) -> bool {
+    PropertyType::ALL.iter().any(|ty| PropertyShape::all().any(|shape| value.fits_shape(*ty, shape)))
 }
 
 fn finite<'a>(what: &str, mut values: impl Iterator<Item = &'a f32>) -> Result<(), String> {
@@ -2468,6 +2502,126 @@ impl SceneComponent for KeyframeAnimation {
         }
         if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
             return Err("speed must be between 0 and 10".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// What a Cutscene Player does at the cutscene's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CutsceneEnd {
+    /// It stops, and the scene's own camera shows again.
+    #[default]
+    Once,
+    /// It starts over.
+    Loop,
+    /// It stays at its last moment, on its last camera, until stopped.
+    Hold,
+}
+
+impl CutsceneEnd {
+    pub const NAMES: &'static [&'static str] = &["once", "loop", "hold"];
+}
+
+/// Plays a cutscene (a `.btimeline` file made for a scene) in play mode: from the start, or when a
+/// script says. Its camera cuts choose the camera the game shows, its tracks move and turn on and
+/// off the scene's objects, play sounds and send messages. The object's scripts hear
+/// `cutsceneStarted` and `cutsceneFinished` (value 1 when it was skipped) (version 65).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CutscenePlayer {
+    /// The `.btimeline` file, relative to the project folder; empty for none.
+    pub cutscene: String,
+    /// Starts when play mode starts, or when the object is spawned; otherwise when a script says.
+    pub play_on_start: bool,
+    /// What happens at its end.
+    pub end: CutsceneEnd,
+    /// 1 as made; 0.5 half as fast.
+    pub speed: f32,
+    /// The player may skip it to its end.
+    pub skippable: bool,
+    /// The input action that skips it, by name (`Skip`, or `Menu/Skip`); empty for none, when only
+    /// scripts and `cutscene.skip` skip it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skip_action: String,
+}
+
+impl Default for CutscenePlayer {
+    fn default() -> Self {
+        Self { cutscene: String::new(), play_on_start: true, end: CutsceneEnd::Once, speed: 1.0, skippable: true, skip_action: String::new() }
+    }
+}
+
+impl SceneComponent for CutscenePlayer {
+    const NAME: &'static str = "cutscenePlayer";
+    const LABEL: &'static str = "Cutscene Player";
+    const MENU: &'static str = "Rendering/Cutscene Player";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.cutscene.len() > 1024 || self.cutscene.contains('\0') {
+            return Err("cutscene is a path of at most 1024 bytes, without NUL".to_owned());
+        }
+        if !(self.cutscene.is_empty() || self.cutscene.ends_with(&format!(".{}", crate::timeline::EXTENSION))) {
+            return Err(format!("cutscene is a .{} file", crate::timeline::EXTENSION));
+        }
+        if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
+            return Err("speed must be between 0 and 10".to_owned());
+        }
+        if self.skip_action.len() > 128 || self.skip_action.chars().any(char::is_control) {
+            return Err("skipAction is an action's name of at most 128 bytes".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "end" { CutsceneEnd::NAMES } else { &[] }
+    }
+}
+
+/// Turns its object (a camera, most often) to keep a target in frame in play mode: it looks along
+/// its −Z axis at the target's place plus `offset`, so that a camera shows that point at `framing`
+/// on the screen, catching up over `damping` seconds. In a cutscene's pose it turns at once
+/// (version 65).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrameTarget {
+    /// The object it keeps in frame, by name (the first with that name); empty for none.
+    pub target: String,
+    /// Added to the target's place, in world units: to look at a head rather than the feet.
+    pub offset: [f32; 3],
+    /// Where on a camera's picture the point shows, from -1 to 1 across and up (0, 0 the middle);
+    /// a third of the way in is `[-0.33, 0.33]`.
+    pub framing: [f32; 2],
+    /// Seconds it takes to catch up most of the way when the target moves; 0 at once.
+    pub damping: f32,
+}
+
+impl Default for FrameTarget {
+    fn default() -> Self {
+        Self { target: String::new(), offset: [0.0; 3], framing: [0.0; 2], damping: 0.3 }
+    }
+}
+
+impl SceneComponent for FrameTarget {
+    const NAME: &'static str = "frameTarget";
+    const LABEL: &'static str = "Frame Target";
+    const MENU: &'static str = "Rendering/Frame Target";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.target.len() > 256 {
+            return Err("target is an object's name of at most 256 bytes".to_owned());
+        }
+        if !self.offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+            return Err("offset must be finite and at most 1000000 from 0".to_owned());
+        }
+        if !self.framing.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)) {
+            return Err("framing must be between -1 and 1".to_owned());
+        }
+        if !(self.damping.is_finite() && (0.0..=10.0).contains(&self.damping)) {
+            return Err("damping must be between 0 and 10 seconds".to_owned());
         }
         Ok(())
     }
@@ -3487,6 +3641,85 @@ impl SceneComponent for BehaviourTree {
         file_field("tree", &self.tree, &["bbehaviour"])?;
         if !(self.rate.is_finite() && (0.0..=MAX_TREE_RATE).contains(&self.rate)) {
             return Err(format!("rate must be from 0 (every step) to {MAX_TREE_RATE} ticks a second"));
+        }
+        Ok(())
+    }
+}
+
+/// Most components and script properties a Saved Object names.
+pub const MAX_SAVED_NAMES: usize = 256;
+
+/// Marks an object whose state save games keep (version 64): its components and its scripts'
+/// properties, all of them or those named, matched by the object's id when a save is loaded. A
+/// copy of a prefab placed while playing (spawned) that carries one is saved and placed again; one
+/// from the scene that was removed while playing stays removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavedObject {
+    /// Every component is kept (but this one and the list of scripts); else only `components`.
+    pub all_components: bool,
+    /// The components kept when not all are, by name (`transform`, `rigidBody`).
+    pub components: Vec<String>,
+    /// Every property of the object's scripts is kept; else only `properties`.
+    pub all_properties: bool,
+    /// The script properties kept when not all are, by name, on whichever script has them.
+    pub properties: Vec<String>,
+    /// A copy of a prefab placed while playing is saved, and placed again when the save is loaded.
+    pub spawned: bool,
+    /// Removed while playing, it is removed again when the save is loaded.
+    pub stays_removed: bool,
+}
+
+impl Default for SavedObject {
+    fn default() -> Self {
+        Self { all_components: true, components: Vec::new(), all_properties: true, properties: Vec::new(), spawned: true, stays_removed: true }
+    }
+}
+
+impl SavedObject {
+    /// Whether a save keeps the component `name`: never this one or the list of scripts (whose
+    /// properties are kept on their own).
+    pub fn keeps_component(&self, name: &str) -> bool {
+        !matches!(name, SavedObject::NAME | Scripts::NAME) && (self.all_components || self.components.iter().any(|c| c == name))
+    }
+
+    /// Whether a save keeps a script property of this name.
+    pub fn keeps_property(&self, name: &str) -> bool {
+        self.all_properties || self.properties.iter().any(|p| p == name)
+    }
+}
+
+/// Whether `name` may name a script property: 1 to 64 bytes, without `:` or control characters.
+pub fn valid_property_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.contains(':') && !name.chars().any(char::is_control)
+}
+
+impl SceneComponent for SavedObject {
+    const NAME: &'static str = "savedObject";
+    const LABEL: &'static str = "Saved Object";
+    const MENU: &'static str = "Gameplay/Saved Object";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.components.len() > MAX_SAVED_NAMES || self.properties.len() > MAX_SAVED_NAMES {
+            return Err(format!("a Saved Object names at most {MAX_SAVED_NAMES} components and {MAX_SAVED_NAMES} properties"));
+        }
+        let registry = crate::registry::ComponentRegistry::builtin();
+        for (i, name) in self.components.iter().enumerate() {
+            if registry.find(name).is_none() || matches!(name.as_str(), SavedObject::NAME | Scripts::NAME) {
+                return Err(format!("{name:?} is not a component a save keeps"));
+            }
+            if self.components[..i].contains(name) {
+                return Err(format!("{name} is listed twice"));
+            }
+        }
+        for (i, name) in self.properties.iter().enumerate() {
+            if !valid_property_name(name) {
+                return Err(format!("{name:?} is not a property name: 1 to 64 bytes without : or control characters"));
+            }
+            if self.properties[..i].contains(name) {
+                return Err(format!("{name} is listed twice"));
+            }
         }
         Ok(())
     }

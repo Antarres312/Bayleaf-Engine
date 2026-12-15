@@ -42,6 +42,44 @@ impl Rect {
     }
 }
 
+/// An image `image` pixels big drawn into `rect` cut in nine: `slices` are its borders in its own
+/// pixels (top, right, bottom, left) and `size` how wide they are drawn. The corners keep that
+/// size and the edges and middle stretch between them. Borders wider than the image, or drawn
+/// wider than `rect`, shrink alike on both sides. Returns each part's box and the part of the image
+/// it shows (0 to 1 across and down), leaving out parts with no room; one part, the whole image,
+/// when there are no slices.
+pub fn nine_slices(rect: Rect, image: [f32; 2], slices: [f32; 4], size: [f32; 4]) -> Vec<(Rect, Rect)> {
+    let whole = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+    let [iw, ih] = image;
+    if !(iw > 0.0 && ih > 0.0) || slices.iter().all(|s| *s <= 0.0) || !slices.iter().chain(&size).all(|s| s.is_finite()) {
+        return vec![(rect, whole)];
+    }
+    // A pair of borders no wider together than `room`.
+    let fit = |a: f32, b: f32, room: f32| {
+        let (a, b) = (a.max(0.0), b.max(0.0));
+        if a + b > room && a + b > 0.0 { (a * room / (a + b), b * room / (a + b)) } else { (a, b) }
+    };
+    let (st, sb) = fit(slices[0], slices[2], ih);
+    let (sl, sr) = fit(slices[3], slices[1], iw);
+    let (dt, db) = fit(size[0], size[2], rect.h.max(0.0));
+    let (dl, dr) = fit(size[3], size[1], rect.w.max(0.0));
+    let xs = [rect.x, rect.x + dl, rect.right() - dr, rect.right()];
+    let ys = [rect.y, rect.y + dt, rect.bottom() - db, rect.bottom()];
+    let us = [0.0, sl / iw, 1.0 - sr / iw, 1.0];
+    let vs = [0.0, st / ih, 1.0 - sb / ih, 1.0];
+    let mut parts = Vec::with_capacity(9);
+    for row in 0..3 {
+        for column in 0..3 {
+            let place = Rect { x: xs[column], y: ys[row], w: xs[column + 1] - xs[column], h: ys[row + 1] - ys[row] };
+            let shows = Rect { x: us[column], y: vs[row], w: us[column + 1] - us[column], h: vs[row + 1] - vs[row] };
+            if place.w > 0.0 && place.h > 0.0 && shows.w > 0.0 && shows.h > 0.0 {
+                parts.push((place, shows));
+            }
+        }
+    }
+    parts
+}
+
 /// How big text and images are, from whoever draws them (the fonts live there).
 pub trait TextMeasure {
     /// Width and height of `text` at `font_size` points, wrapped at `wrap` points when given.
@@ -109,6 +147,9 @@ fn scale_style(style: &mut Style, scale: f32) {
     style.border_width *= scale;
     style.radius *= scale;
     style.font_size *= scale;
+    for s in &mut style.slice_size {
+        *s *= scale;
+    }
 }
 
 /// A length against its parent's size along the same axis; `None` for `auto` (or a share of an

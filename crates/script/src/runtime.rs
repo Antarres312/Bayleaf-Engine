@@ -207,6 +207,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }
 
+    /// The Cutscene Players whose cutscene plays, as scripts see them (`cutscene_playing`).
+    pub fn set_cutscenes(&mut self, playing: impl IntoIterator<Item = StableId>) {
+        each!(&mut self.0, host => host.set_cutscenes(playing))
+    }
+
     /// The interface elements as they show, as scripts read them (`ui_value`, `ui_text`).
     /// The project's data files as scripts read them (`data_*`): set before scripts load.
     pub fn set_data(&mut self, data: std::collections::HashMap<String, crate::DataValues>) {
@@ -231,6 +236,29 @@ impl ScriptHost {
     /// The sound groups' volumes now.
     pub fn sound_volumes(&self) -> crate::SharedVolumes {
         each!(&self.0, host => host.sound_volumes())
+    }
+
+    /// The game's save slots as scripts list them; setting the list in it reaches every script.
+    pub fn save_slots(&self) -> crate::SharedSlots {
+        each!(&self.0, host => host.save_slots())
+    }
+
+    /// The properties holding one value of the running scripts of `object`, by each script's
+    /// place on the object: its module's file name and the values now.
+    pub fn script_properties(&self, object: StableId) -> Vec<(usize, String, std::collections::BTreeMap<String, bayleaf_scene::components::PropertyValue>)> {
+        each!(&self.0, host => host.script_properties(object))
+    }
+
+    /// Sets properties of the running script at `index` on `object` when its module's file is the
+    /// one `module` names; returns how many were set.
+    pub fn set_script_properties(
+        &mut self,
+        object: StableId,
+        index: usize,
+        module: &str,
+        values: &std::collections::BTreeMap<String, bayleaf_scene::components::PropertyValue>,
+    ) -> usize {
+        each!(&mut self.0, host => host.set_script_properties(object, index, module, values))
     }
 
     /// The tile sets of the scene's Tile Maps, by the path each map gives, so rays meet their solid tiles.

@@ -16,7 +16,7 @@ pub const STYLE_EXTENSION: &str = "bstyle";
 pub const MAX_RULES: usize = 1024;
 
 /// Every style property, with a value to start from when one is added.
-pub const PROPERTIES: [(&str, &str); 25] = [
+pub const PROPERTIES: [(&str, &str); 26] = [
     ("direction", "row"),
     ("gap", "8px"),
     ("padding", "8px"),
@@ -42,6 +42,7 @@ pub const PROPERTIES: [(&str, &str); 25] = [
     ("opacity", "1"),
     ("accent", "#5fb3f9"),
     ("pointer", "pass"),
+    ("slices", "8px"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,8 +77,11 @@ impl StyleSheet {
         Ok(sheet)
     }
 
+    /// The file's text; rules that set `slices` make it at least version 3.
     pub fn to_text(&self) -> String {
-        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        let sliced = self.rules.iter().any(|r| r.set.contains_key("slices"));
+        let written = if sliced && self.version < crate::SLICES_VERSION { &Self { version: crate::SLICES_VERSION, ..self.clone() } } else { self };
+        let mut text = serde_json::to_string_pretty(written).unwrap_or_default();
         text.push('\n');
         text
     }
@@ -203,6 +207,11 @@ pub struct Style {
     /// Whether it takes the pointer, so a click on it does not also reach the game; `None` for
     /// the default: controls, elements with On Click and boxes with a background take it.
     pub pointer: Option<bool>,
+    /// An image's borders in its own pixels (top, right, bottom, left), cut off so its corners keep
+    /// their size and its edges and middle stretch: drawn in nine parts. All 0 draws it whole.
+    pub slices: [f32; 4],
+    /// How wide the borders are drawn: the slices' pixels, scaled with the layout.
+    pub slice_size: [f32; 4],
 }
 
 const WHITE: Color = Color([255, 255, 255, 255]);
@@ -237,6 +246,8 @@ impl Style {
             opacity: 1.0,
             accent: ACCENT,
             pointer: None,
+            slices: [0.0; 4],
+            slice_size: [0.0; 4],
         };
         match kind {
             Kind::Row => style.direction = Direction::Row,
@@ -342,6 +353,13 @@ impl Style {
             }
             "accent" => self.accent = color(value)?,
             "pointer" => self.pointer = Some(keyword(value, &[("block", true), ("pass", false)])?),
+            "slices" => {
+                let slices = padding(value)?;
+                if slices.iter().any(|s| *s > 4096.0) {
+                    return Err("slices are at most 4096px".to_owned());
+                }
+                (self.slices, self.slice_size) = (slices, slices);
+            }
             other => return Err(format!("{other:?} is not a style property; see the list in docs/interface.md")),
         }
         Ok(())

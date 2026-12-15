@@ -152,6 +152,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     let mut changed_enum = None;
     let mut make_tiles = None;
     let mut solid_tile = None;
+    let mut one_way_tile = None;
     let mut tile_normal = None;
     let mut tile_rules = None;
     let mut make_sheet = None;
@@ -207,6 +208,26 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                     let mut solid = shown.set.is_solid(file.tile);
                     if ui.checkbox(&mut solid, tl("Solid")).on_hover_text(tl("2D Physics gives this tile a collider wherever it is painted")).changed() {
                         toggle = Some(file.tile);
+                    }
+                    // A solid tile may be solid from one side only, turned by its angle.
+                    let one_way = shown.set.one_way(file.tile).copied();
+                    if shown.set.is_solid(file.tile) {
+                        let mut is_one_way = one_way.is_some();
+                        let hint = tl("Solid from one side only: bodies land on it and pass through it from the others");
+                        if ui.checkbox(&mut is_one_way, tl("One Way")).on_hover_text(hint).changed() {
+                            one_way_tile = Some((file.tile, is_one_way, one_way.map_or(0.0, |o| o.angle)));
+                        }
+                    }
+                    if let Some(o) = one_way {
+                        let mut angle = o.angle;
+                        let label = ui.label(tl("Angle"));
+                        let field = ui
+                            .add(egui::DragValue::new(&mut angle).range(-360.0..=360.0).suffix("°"))
+                            .labelled_by(label.id)
+                            .on_hover_text(tl("Degrees counter-clockwise the solid side is turned from the tile's top"));
+                        if field.changed() {
+                            one_way_tile = Some((file.tile, true, angle));
+                        }
                     }
                 });
                 solid_tile = toggle.map(|tile| (tile, !shown.set.is_solid(tile)));
@@ -495,6 +516,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     if let Some((tile, solid)) = solid_tile {
         editor.dispatch("tileset.solid.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "solid": solid }), None);
+    }
+    if let Some((tile, one_way, angle)) = one_way_tile {
+        editor.dispatch("tileset.oneWay.set", &serde_json::json!({ "path": file.path, "tiles": [tile], "oneWay": one_way, "angle": angle }), None);
     }
     if let Some(normal) = tile_normal {
         editor.dispatch("tileset.normal.set", &serde_json::json!({ "path": file.path, "normal": normal }), None);

@@ -65,6 +65,11 @@ mod raw {
         pub fn sound_stop(handle: i32) -> i32;
         pub fn timeline_play(handle: i32) -> i32;
         pub fn timeline_stop(handle: i32) -> i32;
+        pub fn cutscene_play(handle: i32) -> i32;
+        pub fn cutscene_stop(handle: i32) -> i32;
+        pub fn cutscene_pause(handle: i32, paused: i32) -> i32;
+        pub fn cutscene_seek(handle: i32, seconds: f32) -> i32;
+        pub fn cutscene_playing(handle: i32) -> i32;
         pub fn sound_play_at(path_ptr: *const u8, path_len: usize, x: f32, y: f32, z: f32, volume: f32) -> i32;
         pub fn sound_group_volume(name_ptr: *const u8, name_len: usize) -> f32;
         pub fn sound_group_set_volume(name_ptr: *const u8, name_len: usize, volume: f32) -> i32;
@@ -88,6 +93,7 @@ mod raw {
         pub fn action(name_ptr: *const u8, name_len: usize) -> f32;
         pub fn action_state(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn character_jump(handle: i32, speed: f32) -> i32;
+        pub fn character_drop_through(handle: i32, seconds: f32) -> i32;
         pub fn character_grounded(handle: i32) -> i32;
         pub fn character_velocity(handle: i32, out: *mut f32) -> i32;
         pub fn character_set_velocity(handle: i32, x: f32, y: f32, z: f32) -> i32;
@@ -111,6 +117,10 @@ mod raw {
         pub fn language_get(out: *mut u8, cap: usize) -> i32;
         pub fn language_at(index: i32, out: *mut u8, cap: usize) -> i32;
         pub fn language_set(ptr: *const u8, len: usize) -> i32;
+        pub fn save_slot(name_ptr: *const u8, name_len: usize, label_ptr: *const u8, label_len: usize, flags: i32) -> i32;
+        pub fn load_slot(ptr: *const u8, len: usize) -> i32;
+        pub fn delete_slot(ptr: *const u8, len: usize) -> i32;
+        pub fn list_slots(index: i32, field: i32, out: *mut u8, cap: usize) -> i32;
         pub fn layer_mask(names_ptr: *const u8, names_len: usize) -> i32;
         pub fn pad_axis(index: i32) -> f32;
         pub fn pad_button(index: i32) -> i32;
@@ -654,6 +664,21 @@ mod raw {
     pub unsafe fn timeline_stop(handle: i32) -> i32 {
         plain("timeline_stop", &[I32(handle)])
     }
+    pub unsafe fn cutscene_play(handle: i32) -> i32 {
+        plain("cutscene_play", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_stop(handle: i32) -> i32 {
+        plain("cutscene_stop", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_pause(handle: i32, paused: i32) -> i32 {
+        plain("cutscene_pause", &[I32(handle), I32(paused)])
+    }
+    pub unsafe fn cutscene_seek(handle: i32, seconds: f32) -> i32 {
+        plain("cutscene_seek", &[I32(handle), F32(seconds)])
+    }
+    pub unsafe fn cutscene_playing(handle: i32) -> i32 {
+        plain("cutscene_playing", &[I32(handle)])
+    }
     pub unsafe fn sound_play_at(ptr: *const u8, n: usize, x: f32, y: f32, z: f32, volume: f32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         text_call("sound_play_at", unsafe { bytes(ptr, n) }, &[F32(x), F32(y), F32(z), F32(volume)])
@@ -804,6 +829,9 @@ mod raw {
     }
     pub unsafe fn character_jump(handle: i32, speed: f32) -> i32 {
         plain("character_jump", &[I32(handle), F32(speed)])
+    }
+    pub unsafe fn character_drop_through(handle: i32, seconds: f32) -> i32 {
+        plain("character_drop_through", &[I32(handle), F32(seconds)])
     }
     pub unsafe fn character_grounded(handle: i32) -> i32 {
         plain("character_grounded", &[I32(handle)])
@@ -990,6 +1018,36 @@ mod raw {
             x.call("language_set", &[at, len(code.len())])?.i32()
         })
         .unwrap_or(0)
+    }
+    pub unsafe fn save_slot(name_ptr: *const u8, name_len: usize, label_ptr: *const u8, label_len: usize, flags: i32) -> i32 {
+        // SAFETY: the safe wrappers pass live slices.
+        let (name, label) = unsafe { (bytes(name_ptr, name_len), bytes(label_ptr, label_len)) };
+        run(|x| {
+            let name_at = x.put(name)?;
+            let label_at = x.put(label)?;
+            x.call("save_slot", &[name_at, len(name.len()), label_at, len(label.len()), I32(flags)])?.i32()
+        })
+        .unwrap_or(0)
+    }
+    pub unsafe fn load_slot(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("load_slot", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn delete_slot(ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        text_call("delete_slot", unsafe { bytes(ptr, n) }, &[])
+    }
+    pub unsafe fn list_slots(index: i32, field: i32, out: *mut u8, cap: usize) -> i32 {
+        let (full, data) = run(|x| {
+            let room = x.room(cap)?;
+            let full = x.call("list_slots", &[I32(index), I32(field), room, len(cap)])?.i32()?;
+            let got = if index < 0 { 0 } else { usize::try_from(full).unwrap_or(0).min(cap) };
+            Some((full, x.get(room, got)?))
+        })
+        .unwrap_or((-1, Vec::new()));
+        // SAFETY: callers pass `cap` writable bytes at `out`.
+        unsafe { bytes_out(out, cap, &data) }
+        full
     }
     pub unsafe fn layer_mask(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1645,6 +1703,36 @@ pub(crate) fn timeline_stop(handle: i32) -> bool {
     unsafe { raw::timeline_stop(handle) != 0 }
 }
 
+pub(crate) fn cutscene_play(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_play(handle) != 0 }
+}
+
+pub(crate) fn cutscene_stop(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_stop(handle) != 0 }
+}
+
+pub(crate) fn cutscene_pause(handle: i32, paused: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::cutscene_pause(handle, i32::from(paused)) != 0 }
+}
+
+pub(crate) fn cutscene_seek(handle: i32, seconds: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::cutscene_seek(handle, seconds) != 0 }
+}
+
+pub(crate) fn cutscene_playing(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_playing(handle) != 0 }
+}
+
 pub(crate) fn sound_play_at(path: &str, position: [f32; 3], volume: f32) -> bool {
     crate::batch::sync();
     let [x, y, z] = position;
@@ -1953,6 +2041,48 @@ pub(crate) fn language_set(code: &str) -> bool {
     unsafe { raw::language_set(code.as_ptr(), code.len()) != 0 }
 }
 
+/// Longest slot name and label the host takes; longer ones are a fault there, so they are not sent.
+const MAX_SLOT_NAME: usize = 64;
+const MAX_SLOT_LABEL: usize = 256;
+
+pub(crate) fn save_slot(name: &str, label: &str, picture: bool) -> bool {
+    if name.len() > MAX_SLOT_NAME || label.len() > MAX_SLOT_LABEL {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: both pointers and lengths describe `name` and `label`, which the host only reads.
+    unsafe { raw::save_slot(name.as_ptr(), name.len(), label.as_ptr(), label.len(), i32::from(picture)) != 0 }
+}
+
+/// Loads (`delete` false) or deletes a slot; false for a name no slot listed has.
+pub(crate) fn slot_ask(name: &str, delete: bool) -> bool {
+    if name.len() > MAX_SLOT_NAME {
+        return false;
+    }
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `name`, which the host only reads.
+    let asked = unsafe { if delete { raw::delete_slot(name.as_ptr(), name.len()) } else { raw::load_slot(name.as_ptr(), name.len()) } };
+    asked != 0
+}
+
+/// Each slot's name, label and time, newest first.
+pub(crate) fn save_slots() -> Vec<[String; 3]> {
+    crate::batch::sync();
+    // SAFETY: an index below 0 asks only for the count; no room is given and none is written.
+    let count = unsafe { raw::list_slots(-1, 0, std::ptr::null_mut(), 0) };
+    (0..count.max(0))
+        .filter_map(|index| {
+            let field = |field: i32| {
+                host_text(|out, cap| {
+                    // SAFETY: `out` has `cap` writable bytes.
+                    unsafe { raw::list_slots(index, field, out, cap) }
+                })
+            };
+            Some([field(0)?, field(1)?, field(2)?])
+        })
+        .collect()
+}
+
 /// The name of `layer`, empty for one without a name.
 pub(crate) fn layer_name(layer: u32) -> String {
     crate::batch::sync();
@@ -2027,6 +2157,12 @@ pub(crate) fn character_jump(handle: i32, speed: f32) -> bool {
     crate::batch::sync();
     // SAFETY: plain numbers in and out.
     unsafe { raw::character_jump(handle, speed) != 0 }
+}
+
+pub(crate) fn character_drop_through(handle: i32, seconds: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::character_drop_through(handle, seconds) != 0 }
 }
 
 pub(crate) fn character_grounded(handle: i32) -> bool {

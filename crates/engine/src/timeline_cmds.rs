@@ -6,6 +6,11 @@
 //! kept: it is never an undo step, never dirties the file, and the values it replaced come back
 //! before any other command runs. While recording, edits of a posed part's components and script
 //! properties (`scene.component.set`, `scene.script.setProperty`) become keys at the playhead.
+//!
+//! A cutscene (`timeline.new` with `cutscene`) is made for the open scene: its parts are the
+//! scene's own objects, and its pose also makes the camera of its cut live, shows or hides its
+//! parts, turns Frame Targets and places Follow Spline objects at their Start. Its scene tracks
+//! are edited with the `cutscene.*` commands (`crate::cutscene_cmds`).
 
 use std::path::PathBuf;
 
@@ -40,11 +45,13 @@ pub struct TimelineDoc {
     /// The values the pose on show replaced (object, component, value), put back when it ends;
     /// `None` while nothing is posed.
     rest: Option<Vec<(StableId, String, Value)>>,
+    /// The objects a cutscene's pose hid, shown again when it ends.
+    hidden: Vec<StableId>,
 }
 
 impl TimelineDoc {
     fn new(timeline: Timeline, path: Option<PathBuf>) -> Self {
-        Self { timeline, path, dirty: false, playhead: 0.0, recording: false, rest: None }
+        Self { timeline, path, dirty: false, playhead: 0.0, recording: false, rest: None, hidden: Vec::new() }
     }
 
     /// Whether the prefab shows the timeline's pose at the playhead.
@@ -109,7 +116,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "timeline.new",
             "New Keyframe Animation",
-            "{prefab, length?, path?}: opens a new timeline for the .bprefab file (length in seconds, 2 if left out); with path it is written there at once",
+            "{prefab, length?, path?} or {cutscene: true, length?, path?}: opens a new timeline for the .bprefab file (length in seconds, 2 if left out), or a cutscene for the open scene (10 seconds if left out); with path it is written there at once",
             Mutates::No,
             timeline_new,
         ),
@@ -209,9 +216,9 @@ fn doc_mut(session: &mut Session) -> Result<&mut TimelineDoc, CommandError> {
 // ---------------------------------------------------------------------------------------------
 // The prefab a timeline is made for, and the objects that stand for its parts.
 
-/// Whether the prefab open on its own is `prefab`.
+/// Whether the prefab open on its own is `prefab`; a cutscene's (no prefab) is the open scene.
 fn prefab_is_open(session: &Session, prefab: &str) -> bool {
-    session.prefab_edits.last().is_some_and(|e| e.source == prefab)
+    prefab.is_empty() || session.prefab_edits.last().is_some_and(|e| e.source == prefab)
 }
 
 /// The ids of the prefab's objects in hierarchy order: the scene's own while the prefab is open,
@@ -249,11 +256,20 @@ fn component_of(target: &Target) -> &str {
 
 /// Puts back the values the pose replaced.
 pub(crate) fn end_pose(session: &mut Session) {
-    let Some(rest) = session.timeline.as_mut().and_then(|d| d.rest.take()) else { return };
+    let Some(doc) = session.timeline.as_mut() else { return };
+    let Some(rest) = doc.rest.take() else { return };
+    let hidden = std::mem::take(&mut doc.hidden);
+    let cutscene = doc.timeline.is_cutscene();
     for (object, component, value) in rest {
         if session.scene.contains(object) {
             let _ = session.scene.set_component(object, &component, value);
         }
+    }
+    for object in hidden {
+        session.scene.set_off(object, false);
+    }
+    if cutscene && !session.is_playing() {
+        session.scene.set_live_camera(None);
     }
 }
 
@@ -274,14 +290,48 @@ fn pose(session: &mut Session) -> Result<Vec<String>, CommandError> {
             rest.push((object, component.to_owned(), value));
         }
     }
-    let problems = timeline::apply(&mut session.scene, &binding, &samples);
+    let mut problems = timeline::apply(&mut session.scene, &binding, &samples);
+    let mut hidden = Vec::new();
+    if doc.timeline.is_cutscene() {
+        // What follows and frames moves too: their transforms come back with the rest.
+        let movers: Vec<StableId> = session
+            .scene
+            .world_matrices()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| session.scene.get::<bayleaf_scene::components::FrameTarget>(*id).is_some() || is_follower(&session.scene, *id))
+            .collect();
+        for object in &movers {
+            if !rest.iter().any(|(o, c, _)| o == object && c == "transform")
+                && let Ok(value) = session.scene.component(*object, "transform")
+            {
+                rest.push((*object, "transform".to_owned(), value));
+            }
+        }
+        let timeline = doc.timeline.clone();
+        let playhead = doc.playhead;
+        let (more, shot) = crate::cutscene_play::show(&mut session.scene, &timeline, playhead);
+        problems.extend(more);
+        hidden = binding.objects.values().copied().filter(|o| session.scene.is_off(*o)).collect();
+        session.scene.set_live_camera(shot.map(|s| bayleaf_scene::LiveCamera { camera: s.camera, from: s.from, blend: s.blend }));
+        crate::spline_play::place_at_start(session, &movers);
+        crate::frame_target::aim_all(&mut session.scene, None);
+    }
+    let Some(doc) = session.timeline.as_mut() else { return Err(failed(NO_TIMELINE)) };
     doc.rest = Some(rest);
+    doc.hidden = hidden;
     Ok(problems)
+}
+
+/// Whether `id` follows a spline (only with the splines module built in).
+fn is_follower(scene: &bayleaf_scene::Scene, id: StableId) -> bool {
+    scene.component(id, "followSpline").is_ok()
 }
 
 /// Before any command but the timeline's own (and undo or redo of a timeline step), the pose ends.
 pub(crate) fn before_command(session: &mut Session, id: &str) {
-    if id.starts_with("timeline.") {
+    // A cutscene's own edits keep it, and a render shows the scene as posed (with its camera).
+    if id.starts_with("timeline.") || crate::cutscene_cmds::keeps_pose(id) || id == "scene.render" {
         return;
     }
     let step = match id {
@@ -345,7 +395,10 @@ fn part_for(session: &Session, binding: &Binding, prefab_ids: &[StableId], objec
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewParams {
-    prefab: PathBuf,
+    #[serde(default)]
+    prefab: Option<PathBuf>,
+    #[serde(default)]
+    cutscene: bool,
     #[serde(default)]
     length: Option<f32>,
     #[serde(default)]
@@ -387,15 +440,25 @@ fn replace(session: &mut Session, doc: TimelineDoc) {
 fn timeline_new(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: NewParams = parse(params)?;
     refuse_unsaved(session)?;
-    if p.prefab.extension().is_none_or(|e| e != crate::prefab_cmds::PREFAB_EXTENSION) {
-        return Err(CommandError::BadParams(format!("a timeline is made for a .{} file", crate::prefab_cmds::PREFAB_EXTENSION)));
-    }
-    let length = p.length.unwrap_or(2.0);
-    timeline::check_length(length).map_err(CommandError::BadParams)?;
-    let source = crate::prefab_cmds::link_path(session, &session.script_dir().join(&p.prefab));
-    // The prefab must be there to animate (and readable under automation).
-    prefab_ids(session, &source)?;
-    let timeline = Timeline::new(&source, length);
+    let length = p.length.unwrap_or(if p.cutscene { 10.0 } else { 2.0 });
+    let timeline = match (&p.prefab, p.cutscene) {
+        (None, true) => {
+            timeline::check_length(length).map_err(CommandError::BadParams)?;
+            Timeline::new_cutscene(length)
+        }
+        (Some(_), true) => return Err(CommandError::BadParams("a cutscene is made for the open scene: leave out prefab".to_owned())),
+        (None, false) => return Err(CommandError::BadParams("give the prefab a Keyframe Animation is made for, or cutscene true".to_owned())),
+        (Some(prefab), false) => {
+            if prefab.extension().is_none_or(|e| e != crate::prefab_cmds::PREFAB_EXTENSION) {
+                return Err(CommandError::BadParams(format!("a timeline is made for a .{} file", crate::prefab_cmds::PREFAB_EXTENSION)));
+            }
+            timeline::check_length(length).map_err(CommandError::BadParams)?;
+            let source = crate::prefab_cmds::link_path(session, &session.script_dir().join(prefab));
+            // The prefab must be there to animate (and readable under automation).
+            prefab_ids(session, &source)?;
+            Timeline::new(&source, length)
+        }
+    };
     let path = match &p.path {
         Some(path) => Some(write(session, path, &timeline)?),
         None => None,
@@ -537,6 +600,7 @@ fn timeline_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
             track.keys.retain(|k| k.time <= length + timeline::SAME_TIME);
             dropped += before - track.keys.len();
         }
+        dropped += crate::cutscene_cmds::drop_after(&mut doc.timeline, length);
         doc.playhead = doc.playhead.min(length);
     }
     if let Some(looping) = p.looping {
@@ -562,7 +626,7 @@ fn ensure_part(session: &mut Session, id: StableId) -> Result<&mut Part, Command
         if parts.len() >= timeline::MAX_PARTS {
             return Err(failed(format!("a timeline animates at most {} parts", timeline::MAX_PARTS)));
         }
-        parts.push(Part { id, tracks: Vec::new() });
+        parts.push(Part::new(id));
     }
     doc_mut(session)?.timeline.part_mut(id).ok_or_else(|| failed("the part went missing"))
 }
@@ -597,7 +661,7 @@ struct TrackParams {
 /// Checks a track's target the way a file is checked.
 fn check_target(target: &Target) -> Result<(), CommandError> {
     let mut probe = Timeline::new("probe.bprefab", 1.0);
-    probe.parts.push(Part { id: StableId::from_u128(0), tracks: vec![Track { target: target.clone(), keys: Vec::new() }] });
+    probe.parts.push(Part { tracks: vec![Track { target: target.clone(), keys: Vec::new() }], ..Part::new(StableId::from_u128(0)) });
     probe.validate().map_err(CommandError::BadParams)
 }
 

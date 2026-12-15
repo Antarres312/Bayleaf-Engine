@@ -166,13 +166,15 @@ fn takes_messages(kind: &str) -> bool {
     matches!(kind, "message" | "interfacePressed" | "interfaceChanged" | "eventStart" | "componentEventStart") || contact_message(kind).is_some()
 }
 
-/// The message the physics step sends for a contact event node.
+/// The message the engine sends for an event node that runs on one of its own: the physics step's
+/// contacts, and a save being loaded.
 fn contact_message(kind: &str) -> Option<&'static str> {
     match kind {
         "triggerEntered" => Some("triggerEnter"),
         "triggerLeft" => Some("triggerExit"),
         "collisionStarted" => Some("collision"),
         "collisionEnded" => Some("collisionEnd"),
+        "gameLoaded" => Some(crate::LOADED_MESSAGE),
         _ => None,
     }
 }
@@ -879,6 +881,38 @@ pub const CATALOG: Catalog = Catalog {
             "Stops the Keyframe Animation of the linked object (else this object) where it is, after this step.",
             &[RUN, TARGET],
         ),
+        action(
+            "playCutscene",
+            "Play Cutscene",
+            "Plays the cutscene of the linked object's Cutscene Player (else this object's) from its start, after this step. Its scripts hear cutsceneStarted.",
+            &[RUN, TARGET],
+        ),
+        action(
+            "stopCutscene",
+            "Stop Cutscene",
+            "Stops the cutscene of the linked object's Cutscene Player (else this object's) where it is, after this step; the scene's own camera shows again.",
+            &[RUN, TARGET],
+        ),
+        action(
+            "pauseCutscene",
+            "Pause Cutscene",
+            "Pauses the cutscene of the linked object's Cutscene Player (else this object's) where it is, or with Paused off goes on with it, after this step.",
+            &[RUN, TARGET, PinDef::with("paused", "Paused", Bool, PinDefault::Bool(true))],
+        ),
+        action(
+            "seekCutscene",
+            "Move Cutscene To",
+            "Moves the cutscene of the linked object's Cutscene Player (else this object's) to Seconds from its start, after this step. Going forward sends the messages it passes, in order, and plays none of its sounds.",
+            &[RUN, TARGET, number("seconds", "Seconds", Float, 0.0)],
+        ),
+        node(
+            "cutscenePlaying",
+            "Cutscene Playing",
+            "Actions",
+            "True while the cutscene of the linked object's Cutscene Player (else this object's) plays, as of the last step: not once it was stopped, paused, or reached its end.",
+            &[TARGET],
+            &[pin("playing", "Playing", Bool)],
+        ),
         NodeDef {
             kind: "playSoundAt",
             label: "Play Sound At",
@@ -1004,11 +1038,66 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "saveGame",
+            label: "Save Game",
+            category: "Game",
+            description: "Saves the game to the slot named Slot after this step, with Label to show in a list of saves (and a small picture of the game when With Picture is on): the objects with a Saved Object keep what it says, and the game's and players' values. A slot of that name is saved over. A name that cannot be a slot's (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit) saves nothing.",
+            inputs: &[RUN, text("slot", "Slot", "slot1"), text("label", "Label", ""), PinDef::with("picture", "With Picture", Bool, PinDefault::Bool(false))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
             kind: "setGroupVolume",
             label: "Set Group Volume",
             category: "Game",
             description: "Sets the volume of the sound group named Group, 0 to 1, as a settings menu does: its sounds and the groups in it follow at once, and the game keeps it for its next plays. A group the project does not have changes nothing.",
             inputs: &[RUN, text("group", "Group", "Music"), number("volume", "Volume", Float, 1.0)],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "loadGame",
+            label: "Load Game",
+            category: "Game",
+            description: "Loads the slot named Slot after this step: its scene starts again and its objects take the state the slot kept; then every script runs On Loaded. A slot not listed when the step began loads nothing.",
+            inputs: &[RUN, text("slot", "Slot", "slot1")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "deleteSave",
+            label: "Delete Save",
+            category: "Game",
+            description: "Deletes the slot named Slot after this step. A slot not listed when the step began is left alone.",
+            inputs: &[RUN, text("slot", "Slot", "slot1")],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "saveSlots",
+            label: "Slots",
+            category: "Game",
+            description: "The game's save slots, newest first: how many there are, and the name, label and time (as 2026-12-15T10:30:00Z, UTC) of the one at Index (0 the newest; empty past the last). A slot saved in this step is listed from the next.",
+            inputs: &[number("index", "Index", PinType::Int, 0.0)],
+            outputs: &[
+                pin("count", "Count", PinType::Int),
+                pin("name", "Name", PinType::Text),
+                pin("label", "Label", PinType::Text),
+                pin("savedAt", "Saved At", PinType::Text),
+            ],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "gameLoaded",
+            label: "On Loaded",
+            category: "Events",
+            description: "Runs when a save was loaded, after the objects took the state it kept, in every script.",
+            inputs: &[],
             outputs: &[THEN],
             settings: &[],
             unique: false,
@@ -1219,6 +1308,16 @@ pub const CATALOG: Catalog = Catalog {
             category: "Physics",
             description: "Makes a character on the ground jump with an upward speed (the linked object, else the first one named in Object Name, else this object).",
             inputs: &[RUN, TARGET, number("speed", "Speed", Float, 5.0)],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "dropThrough",
+            label: "Drop Through",
+            category: "Physics",
+            description: "Lets a 2D character (the linked object, else the first one named in Object Name, else this object) drop down through the one-way colliders and tiles it stands on, for some seconds (at most 5).",
+            inputs: &[RUN, TARGET, number("seconds", "Seconds", Float, 0.25)],
             outputs: &[THEN],
             settings: &[OBJECT_NAME],
             unique: false,
@@ -2777,6 +2876,19 @@ impl Compiler<'_> {
     }
 
     /// A Set Layer node: the layer it names, by its bit's place.
+    /// Play, Stop, Pause and Move Cutscene To: a call on the linked object's Cutscene Player, else this one's.
+    fn cutscene(&mut self, next: u32, kind: &str, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let handle = self.target(next, Ok("(call $self_handle)"))?;
+        let call = match kind {
+            "pauseCutscene" => format!("$cutscene_pause {handle} {}", self.input(next, "paused").and_then(|v| as_bool(next, v))?),
+            "seekCutscene" => format!("$cutscene_seek {handle} {}", self.input(next, "seconds").and_then(|v| as_float(next, v))?),
+            "playCutscene" => format!("$cutscene_play {handle}"),
+            _ => format!("$cutscene_stop {handle}"),
+        };
+        let _ = writeln!(code, "{indent}(drop (call {call}))");
+        Ok(())
+    }
+
     fn set_layer(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
         let handle = self.target(next, Ok("(call $self_handle)"))?;
         let name = self.setting_text(next, "layer", "Default");
@@ -2818,6 +2930,19 @@ impl Compiler<'_> {
             "up" => Val::V([part(24), part(28), part(32)]),
             _ => Val::F(part(36)),
         })
+    }
+
+    /// The Slots node's outputs: how many slots there are, and the name, label or time of the one
+    /// at Index.
+    fn slot_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let field = match pin {
+            "count" => return Ok(Val::I("(call $list_slots (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0))".to_owned())),
+            "name" => 0,
+            "label" => 1,
+            _ => 2,
+        };
+        let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+        Ok(Val::T(format!("(call $slot_text {index} (i32.const {field}))")))
     }
 
     fn lighting_value(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
@@ -3001,6 +3126,7 @@ impl Compiler<'_> {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $timeline_{} {handle}))", if n.kind == "playKeyframes" { "play" } else { "stop" });
             }
+            "playCutscene" | "stopCutscene" | "pauseCutscene" | "seekCutscene" => self.cutscene(next, n.kind.as_str(), &indent, &mut code)?,
             "playSoundAt" => {
                 let fits = |path: &str| {
                     let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -3056,6 +3182,17 @@ impl Compiler<'_> {
                 let group = self.input(next, "group").and_then(|v| as_text(next, v))?;
                 let volume = self.input(next, "volume").and_then(|v| as_float(next, v))?;
                 let _ = writeln!(code, "{indent}(call $set_group_volume {group} {volume})");
+            }
+            "saveGame" => {
+                let slot = self.input(next, "slot").and_then(|v| as_text(next, v))?;
+                let label = self.input(next, "label").and_then(|v| as_text(next, v))?;
+                let picture = self.input(next, "picture").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(call $save_game {slot} {label} {picture})");
+            }
+            "loadGame" | "deleteSave" => {
+                let slot = self.input(next, "slot").and_then(|v| as_text(next, v))?;
+                let delete = i32::from(n.kind == "deleteSave");
+                let _ = writeln!(code, "{indent}(call $slot_ask (i32.const {delete}) {slot})");
             }
             "playParticles" | "stopParticles" | "burstParticles" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
@@ -3171,11 +3308,14 @@ impl Compiler<'_> {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $nav_stop {handle}))");
             }
-            "walk" | "jump" => {
+            "walk" | "jump" | "dropThrough" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 if n.kind == "walk" {
                     let [x, y, z] = vec3(self, "velocity")?;
                     let _ = writeln!(code, "{indent}(drop (call $character_walk {handle} {x} {y} {z}))");
+                } else if n.kind == "dropThrough" {
+                    let seconds = self.input(next, "seconds").and_then(|v| as_float(next, v))?;
+                    let _ = writeln!(code, "{indent}(drop (call $character_drop_through {handle} {seconds}))");
                 } else {
                     let speed = self.input(next, "speed").and_then(|v| as_float(next, v))?;
                     let _ = writeln!(code, "{indent}(drop (call $character_jump {handle} {speed}))");
@@ -3631,6 +3771,7 @@ impl Compiler<'_> {
             }
             "nameOf" => Val::T(format!("(call $name {})", self.target(node, Ok("(call $self_handle)"))?)),
             "animationState" | "jointPosition" => self.animation_output(node, n.kind.as_str(), pin)?,
+            "cutscenePlaying" => Val::B(format!("(call $cutscene_playing {})", self.target(node, Ok("(call $self_handle)"))?)),
             "interfaceValue" | "interfaceText" => {
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
                 let (at, len) = self.named(node, "element", "name the element")?;
@@ -3696,6 +3837,7 @@ impl Compiler<'_> {
                 let group = self.input(node, "group").and_then(|v| as_text(node, v))?;
                 Val::F(format!("(call $group_volume {group})"))
             }
+            "saveSlots" => self.slot_value(node, pin)?,
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
@@ -4250,6 +4392,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "sound_stop" (func $sound_stop (param i32) (result i32)))
   (import "bayleaf" "timeline_play" (func $timeline_play (param i32) (result i32)))
   (import "bayleaf" "timeline_stop" (func $timeline_stop (param i32) (result i32)))
+  (import "bayleaf" "cutscene_play" (func $cutscene_play (param i32) (result i32)))
+  (import "bayleaf" "cutscene_stop" (func $cutscene_stop (param i32) (result i32)))
+  (import "bayleaf" "cutscene_pause" (func $cutscene_pause (param i32 i32) (result i32)))
+  (import "bayleaf" "cutscene_seek" (func $cutscene_seek (param i32 f32) (result i32)))
+  (import "bayleaf" "cutscene_playing" (func $cutscene_playing (param i32) (result i32)))
   (import "bayleaf" "sound_play_at" (func $sound_play_at (param i32 i32 f32 f32 f32 f32) (result i32)))
   (import "bayleaf" "scene_unload" (func $scene_unload (param i32 i32) (result i32)))
   (import "bayleaf" "object_ref" (func $object_ref (param i32) (result i32)))
@@ -4290,6 +4437,10 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
   (import "bayleaf" "sound_group_volume" (func $sound_group_volume (param i32 i32) (result f32)))
   (import "bayleaf" "sound_group_set_volume" (func $sound_group_set_volume (param i32 i32 f32) (result i32)))
+  (import "bayleaf" "save_slot" (func $save_slot (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "load_slot" (func $load_slot (param i32 i32) (result i32)))
+  (import "bayleaf" "delete_slot" (func $delete_slot (param i32 i32) (result i32)))
+  (import "bayleaf" "list_slots" (func $list_slots (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
   (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
@@ -4333,6 +4484,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "ui_text" (func $ui_text_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "character_walk" (func $character_walk (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_jump" (func $character_jump (param i32 f32) (result i32)))
+  (import "bayleaf" "character_drop_through" (func $character_drop_through (param i32 f32) (result i32)))
   (import "bayleaf" "character_grounded" (func $character_grounded (param i32) (result i32)))
   (import "bayleaf" "character_velocity" (func $character_velocity (param i32 i32) (result i32)))
   (import "bayleaf" "character_set_velocity" (func $character_set_velocity (param i32 f32 f32 f32) (result i32)))
@@ -4770,6 +4922,26 @@ const PRELUDE: &str = r#"(module
   (func $set_group_volume (param $t i64) (param $v f32)
     (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 128)) (f32.lt (f32.abs (local.get $v)) (f32.const inf)))
       (then (drop (call $sound_group_set_volume (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $v))))))
+  ;; Saves to slot t with label l, with a picture when p; a name or label too long to be one saves
+  ;; nothing.
+  (func $save_game (param $t i64) (param $l i64) (param $p i32)
+    (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 64)) (i32.le_u (call $tl (local.get $l)) (i32.const 256)))
+      (then (drop (call $save_slot (call $tp (local.get $t)) (call $tl (local.get $t)) (call $tp (local.get $l)) (call $tl (local.get $l)) (local.get $p))))))
+  ;; Loads (d 0) or deletes (d 1) slot t; a name too long to be one does nothing.
+  (func $slot_ask (param $d i32) (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 64))
+      (then
+        (if (local.get $d)
+          (then (drop (call $delete_slot (call $tp (local.get $t)) (call $tl (local.get $t)))))
+          (else (drop (call $load_slot (call $tp (local.get $t)) (call $tl (local.get $t)))))))))
+  ;; Field f (0 name, 1 label, 2 time) of the slot at index i, newest first; empty past the last.
+  (func $slot_text (param $i i32) (param $f i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $n (call $list_slots (local.get $i) (local.get $f) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $list_slots (local.get $i) (local.get $f) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))

@@ -454,6 +454,44 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "save.slot.list",
+    "label": "List Save Games",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the project's save slots (saves/slots/<name>.bsave), newest first: {slots: [{name, label, scene, savedAt (RFC 3339, UTC), shown (as people read it), playTime, picture (whether it has one)} or {name, problem} for a file that cannot be read]}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "save.slot.save",
+    "label": "Save Game",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, label?, picture? = false}: saves the playing game to the slot name (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit), over a slot of that name: each object with a Saved Object as it says, the copies of prefabs placed and the objects removed, and the game's and players' values; with picture, a small picture of the game. Play mode only; returns {name, path, savedAt, objects, spawned, removed, picture, pictureProblem?}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "save.slot.load",
+    "label": "Load Game",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, keepScene? = false}: loads the slot: its scene starts again (with keepScene, the playing scene stays), its objects take the state it kept, and every script then gets the message gameLoaded. Play mode only; returns {name, scene, objects, problems: [text]} (objects the slot names that the scene does not have, components that could not be set)",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "save.slot.delete",
+    "label": "Delete Save Game",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: deletes the slot's file; returns {removed} (false when there was none)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "audio.playing",
     "label": "Sounds Playing",
     "menu": "",
@@ -1798,7 +1836,7 @@
     "label": "New Keyframe Animation",
     "menu": "",
     "shortcut": "",
-    "params": "{prefab, length?, path?}: opens a new timeline for the .bprefab file (length in seconds, 2 if left out); with path it is written there at once",
+    "params": "{prefab, length?, path?} or {cutscene: true, length?, path?}: opens a new timeline for the .bprefab file (length in seconds, 2 if left out), or a cutscene for the open scene (10 seconds if left out); with path it is written there at once",
     "prompt": "none",
     "enabled": true
   },
@@ -2002,6 +2040,116 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "cutscene.play",
+    "label": "Play Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: in play mode, plays the cutscene of the object's Cutscene Player from its start",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.stop",
+    "label": "Stop Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: in play mode, stops the object's cutscene where it is; the scene's own camera shows again",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.pause",
+    "label": "Pause Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, paused?}: in play mode, pauses the object's cutscene where it is (paused true, the default) or goes on with it",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.seek",
+    "label": "Move Cutscene To",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, time}: in play mode, moves the object's cutscene to time seconds; going forward sends the messages it passes, in order, and plays no sounds",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.skip",
+    "label": "Skip Cutscene",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id}: in play mode, skips the object's cutscene to its end when its Cutscene Player lets it (Skippable): sends the messages it passes, stops its sounds",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.status",
+    "label": "Cutscene Status",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id?}: in play mode, returns {cutscenes: [{id, cutscene, state, time, length, camera}]}: the object's, or every Cutscene Player's",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "cutscene.track.add",
+    "label": "Add Cutscene Track",
+    "menu": "",
+    "shortcut": "",
+    "params": "{kind, name?, part?}: kind \"sound\" or \"event\" (a track of the cutscene, with name) or \"active\" or \"clips\" (a part's On/Off or clip track, for the scene object part, added too); returns {track}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.track.remove",
+    "label": "Remove Cutscene Track",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track}: with its keys; track is {kind: \"sound\" or \"event\", index} or {kind: \"active\" or \"clips\", part}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.key.set",
+    "label": "Set Cutscene Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, time?, ...}: places a key (at the playhead when time is left out) or changes the one there, keeping what is left out; track {kind: \"cuts\"} takes camera (a scene object) and blend (seconds); \"sound\" sound (a file) and volume (0 to 4); \"event\" message or function (a visual script's), target (a scene object; every object's scripts when left out) and value; \"active\" on; \"clips\" clip or state, fade and looping; returns {time}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.key.remove",
+    "label": "Delete Cutscene Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, time}: the key at that moment",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
+    "id": "cutscene.key.move",
+    "label": "Move Cutscene Key",
+    "menu": "",
+    "shortcut": "",
+    "params": "{track, time, to}: moves the key at time to the moment to; one already there is replaced; returns {time}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open or create a cutscene first (timeline.open, timeline.new with cutscene)"
+  },
+  {
     "id": "tileset.create",
     "label": "Make Tile Set",
     "menu": "",
@@ -2029,6 +2177,15 @@
     "enabled": true
   },
   {
+    "id": "tileset.oneWay.set",
+    "label": "Set One-Way Tiles",
+    "menu": "",
+    "shortcut": "",
+    "params": "{path, tiles: [n], oneWay: bool, angle?: degrees}: makes the tiles solid from one side only (and solid), as a one-way Collider 2D: bodies land on the side angle turns their top to (counter-clockwise; 0 is the top) and pass through from the others, and a Character 2D drops through on asking; oneWay false makes them solid from every side again. Writes the tile set; returns {oneWay, solid}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "tileset.normal.set",
     "label": "Set Tile Set Normal Map",
     "menu": "",
@@ -2042,7 +2199,7 @@
     "label": "Set Joined Group",
     "menu": "",
     "shortcut": "",
-    "params": "{path, name, kind: \"sides\" | \"sidesAndCorners\", first?: n, tiles?: [[pattern, tile]]}: gives the tile set a joined group (or replaces the one of that name), whose tiles a Tile Map picks by which neighbours are of the group: first lays the kind's 16 or 47 patterns out in increasing order on the tiles from first, and tiles sets a pattern's tile (over first's), the pattern's bits being north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128 (a corner counts only between two sides that join). Writes the tile set; returns {group}",
+    "params": "{path, name, kind: \"sides\" | \"sidesAndCorners\" | \"hex\", first?: n, tiles?: [[pattern, tile]], variants?: [{pattern, tile, weight}], joins?: [name]}: gives the tile set a joined group (or replaces the one of that name), whose tiles a Tile Map picks by which neighbours are of the group: first lays the kind's 16, 47 or 64 patterns out in increasing order on the tiles from first, and tiles sets a pattern's tile (over first's), the pattern's bits being north 1, north-east 2, east 4, south-east 8, south 16, south-west 32, west 64, north-west 128 (a corner counts only between two sides that join); a hex group's six bits go counter-clockwise from the first side right of the middle (pointy top: east 1, north-east 2, north-west 4, west 8, south-west 16, south-east 32; flat top: north-east 1, north 2, north-west 4, south-west 8, south 16, south-east 32) and it paints on hexagonal grids. variants are tiles shown now and then in place of a pattern's own, by weight against its 1, picked the same for a cell each time; joins names other groups whose tiles count as this one's around it. Without variants or joins, a group replaced keeps its own. Writes the tile set; returns {group}",
     "prompt": "none",
     "enabled": true
   },
@@ -2078,7 +2235,7 @@
     "label": "Paint Joined Tiles",
     "menu": "",
     "shortcut": "",
-    "params": "{id, group: name | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints the cells with the tile set's joined group (null empties them), then gives each painted cell and each neighbour whose tile is of a group the tile matching which of its neighbours are of that group; on square and isometric grids. Returns {changed}, the cells whose tile changed",
+    "params": "{id, group: name | null, cells?: [[x, y]], from?: [x, y], to?: [x, y], tileLayer?: n}: paints the cells with the tile set's joined group (null empties them), then gives each painted cell and each neighbour whose tile is of a group the tile matching which of its neighbours count as of that group (its own tiles and those of groups it joins), or one of that pattern's variants picked by the cell's place; hex groups on hexagonal grids, the others on square and isometric grids. Returns {changed}, the cells whose tile changed",
     "prompt": "none",
     "enabled": true
   },

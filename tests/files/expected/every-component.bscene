@@ -182,6 +182,7 @@
           "kind": "spot",
           "radius": 6.0,
           "shadows": "soft",
+          "size": 0.0,
           "softness": 0.20000000298023224
         },
         "name": "Lights",
@@ -195,7 +196,9 @@
           "range": 8.0,
           "shadows": true
         },
-        "shadowCaster2d": {},
+        "shadowCaster2d": {
+          "opacity": 1.0
+        },
         "spotLight": {
           "angle": 45.0,
           "color": [
@@ -522,6 +525,14 @@
           ],
           "spline": "Effects"
         },
+        "cutscenePlayer": {
+          "cutscene": "cutscenes/intro.btimeline",
+          "end": "hold",
+          "playOnStart": false,
+          "skipAction": "Skip",
+          "skippable": true,
+          "speed": 1.5
+        },
         "followJoint": {
           "joint": "hand_r"
         },
@@ -531,6 +542,19 @@
           "speed": -3.5,
           "spline": "Effects",
           "start": 2.0
+        },
+        "frameTarget": {
+          "damping": 0.4000000059604645,
+          "framing": [
+            -0.33000001311302185,
+            0.25
+          ],
+          "offset": [
+            0.0,
+            1.600000023841858,
+            0.0
+          ],
+          "target": "Hero"
         },
         "interface": {
           "faceCamera": true,
@@ -691,6 +715,19 @@
             1.0
           ],
           "startSize": 0.20000000298023224
+        },
+        "savedObject": {
+          "allComponents": false,
+          "allProperties": false,
+          "components": [
+            "transform",
+            "rigidBody"
+          ],
+          "properties": [
+            "health"
+          ],
+          "spawned": false,
+          "staysRemoved": true
         },
         "soundArea": {
           "echo": {

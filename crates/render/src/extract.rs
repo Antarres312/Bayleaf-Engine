@@ -531,6 +531,21 @@ fn shadow_edges(scene: &Scene, id: StableId, world: Mat4, edges: &mut Vec<[Vec2;
     edges.extend((0..points.len()).map(|i| [points[i], points[(i + 1) % points.len()]]).filter(|[a, b]| a.distance_squared(*b) > 1e-12));
 }
 
+/// The outline of a Tile Map's solid tiles (see [`bayleaf_scene::tile_grid::solid_outline`]) on the
+/// plane, counter-clockwise round each solid part; none without its tile set.
+fn tile_shadow_edges(map: &TileMap, world: Mat4, assets: &mut dyn AssetSource, edges: &mut Vec<[Vec2; 2]>) {
+    let Some(set) = (!map.tile_set.is_empty()).then(|| assets.tile_set(&map.tile_set)).flatten() else { return };
+    let mirrored = world.x_axis.truncate().truncate().perp_dot(world.y_axis.truncate().truncate()) < 0.0;
+    let at = |[x, y]: [f64; 2]| world.transform_point3(Vec3::new(x as f32, y as f32, 0.0)).truncate();
+    for [a, b] in bayleaf_scene::tile_grid::solid_outline(map, &set) {
+        // A mirrored map turns its outline the other way round.
+        let (a, b) = if mirrored { (at(b), at(a)) } else { (at(a), at(b)) };
+        if a.distance_squared(b) > 1e-12 {
+            edges.push([a, b]);
+        }
+    }
+}
+
 /// A sprite's material, and its images by slot: with a material, the material's images in slots
 /// 0 to 3 and the sprite's own image (the first of `own`) in slot 4, where the sprite material
 /// shader reads it, and no normal map; without, `own`.
@@ -641,6 +656,8 @@ pub struct Light2dItem {
     pub cos_inner: f32,
     /// Whether the frame's 2D shadow edges stop its light.
     pub shadows: bayleaf_scene::components::Shadows2d,
+    /// How wide the light itself is, for soft shadows; 0 for a tenth of its radius.
+    pub size: f32,
 }
 
 /// A sky: colours straight up, at the horizon and below it, in linear RGB.
@@ -695,6 +712,8 @@ pub struct Frame {
     /// each going counter-clockwise round its shape (from, to): those nearest the camera, at most
     /// [`MAX_SHADOW_EDGES_2D`], and none when no 2D light casts shadows.
     pub shadow_edges2d: Vec<[Vec2; 2]>,
+    /// How much light each of `shadow_edges2d` stops, 0 to 1: its caster's opacity.
+    pub shadow_opacity2d: Vec<f32>,
     /// Light from above (the sky) that every shape gets.
     pub ambient: Vec3,
     /// Light from below (the ground).
@@ -1090,7 +1109,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut items = Vec::new();
     let mut lights = Vec::new();
     let (mut ambient2d, mut lights2d): (Option<Vec3>, Vec<Light2dItem>) = (None, Vec::new());
-    let mut edges2d: Vec<[Vec2; 2]> = Vec::new();
+    // Shadow casters' edges, each with how much light it stops.
+    let mut edges2d: Vec<([Vec2; 2], f32)> = Vec::new();
     // The scene's lighting asset (or what the game made of it while it plays), else (in scenes not
     // yet moved to one) its first Environment.
     let lighting = assets.lighting_now().or_else(|| Some(scene.settings().lighting.as_str()).filter(|p| !p.is_empty()).and_then(|path| assets.lighting(path)));
@@ -1101,7 +1121,8 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     let mut decals = Vec::new();
     let mut mesh_worlds = std::collections::HashMap::new();
     let mut still = std::collections::HashMap::new();
-    for (id, scene_world) in followed_worlds(scene, options.time, assets) {
+    // What a cutscene turned off is not drawn.
+    for (id, scene_world) in followed_worlds(scene, options.time, assets).into_iter().filter(|(id, _)| scene.is_shown(*id)) {
         let world = camera.relative(scene_world);
         if let Some(decal) = scene.get::<Decal>(id) {
             decals.push(crate::decal::Placed { id, world: scene_world, decal });
@@ -1259,11 +1280,18 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     cos_outer,
                     cos_inner,
                     shadows: light.shadows,
+                    // As wide in the world as the object's scale makes it.
+                    size: light.size * world.transform_vector3(Vec3::X).truncate().length(),
                 });
             }
         }
-        if scene.get::<ShadowCaster2d>(id).is_some() {
-            shadow_edges(scene, id, world, &mut edges2d);
+        if let Some(caster) = scene.get::<ShadowCaster2d>(id) {
+            let mut edges = Vec::new();
+            match scene.get::<TileMap>(id) {
+                Some(map) => tile_shadow_edges(map, world, assets, &mut edges),
+                None => shadow_edges(scene, id, world, &mut edges),
+            }
+            edges2d.extend(edges.into_iter().map(|edge| (edge, caster.opacity)));
         }
         if let Some(light) = scene.get::<SpotLight>(id) {
             let radiance = Vec3::from(light.color) * light.intensity;
@@ -1295,8 +1323,11 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
     }
     let eye = camera.position.truncate();
     let middle = |e: &[Vec2; 2]| ((e[0] + e[1]) * 0.5 - eye).length_squared();
-    edges2d.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    // A caster that stops no light casts nothing.
+    edges2d.retain(|(_, opacity)| *opacity > 0.0);
+    edges2d.sort_by(|a, b| middle(&a.0).total_cmp(&middle(&b.0)));
     edges2d.truncate(MAX_SHADOW_EDGES_2D);
+    let (edges2d, opacity2d) = edges2d.into_iter().unzip();
     // A scene without lights gets a soft default light, so a new scene is not black.
     if lights.is_empty() {
         lights.push(FALLBACK_LIGHT);
@@ -1323,6 +1354,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         ambient2d,
         lights2d,
         shadow_edges2d: edges2d,
+        shadow_opacity2d: opacity2d,
         ambient,
         ambient_ground,
         clear_color,
@@ -1404,6 +1436,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         ambient2d: None,
         lights2d: Vec::new(),
         shadow_edges2d: Vec::new(),
+        shadow_opacity2d: Vec::new(),
         ambient,
         ambient_ground,
         clear_color,
@@ -1424,14 +1457,44 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
     }
 }
 
-/// The first camera object in hierarchy order, if the scene has one: the one the game shows.
+/// The camera object the game shows: the one a cutscene cut to ([`Scene::live_camera`]), else the
+/// first camera object in hierarchy order, if the scene has one.
 pub fn camera_object(scene: &Scene) -> Option<StableId> {
+    if let Some(live) = scene.live_camera().filter(|live| scene.get::<Camera>(live.camera).is_some()) {
+        return Some(live.camera);
+    }
     scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.get::<Camera>(*id).is_some())
 }
 
-/// The view of the first camera object in hierarchy order, if the scene has one.
+/// The view the game shows: a cutscene's camera (part of the way from the camera before while a
+/// blend runs), else the first camera object's in hierarchy order, if the scene has one.
 pub fn scene_camera(scene: &Scene, viewport: Viewport) -> Option<CameraView> {
+    if let Some(view) = scene.live_camera().and_then(|live| live_view(scene, live, viewport)) {
+        return Some(view);
+    }
     scene.world_matrices().into_iter().find_map(|(id, world)| scene.get::<Camera>(id).map(|camera| CameraView::from_camera(world, camera, viewport)))
+}
+
+/// The view of a cutscene's camera: during a blend, its place, turn and lens part of the way from
+/// the camera before.
+fn live_view(scene: &Scene, live: bayleaf_scene::LiveCamera, viewport: Viewport) -> Option<CameraView> {
+    let to = (scene.world_matrix(live.camera)?, scene.get::<Camera>(live.camera)?);
+    let from = live.from.filter(|_| live.blend < 1.0).and_then(|from| Some((scene.world_matrix(from)?, scene.get::<Camera>(from)?)));
+    let Some((from_world, from_camera)) = from else { return Some(CameraView::from_camera(to.0, to.1, viewport)) };
+    let amount = f64::from(live.blend.clamp(0.0, 1.0));
+    let (scale_a, turn_a, at_a) = from_world.to_scale_rotation_translation();
+    let (scale_b, turn_b, at_b) = to.0.to_scale_rotation_translation();
+    let world =
+        bayleaf_core::math::DMat4::from_scale_rotation_translation(scale_a.lerp(scale_b, amount), turn_a.slerp(turn_b, amount), at_a.lerp(at_b, amount));
+    let mix = |a: f32, b: f32| a + (b - a) * amount as f32;
+    let camera = Camera {
+        fov: mix(from_camera.fov, to.1.fov),
+        size: mix(from_camera.size, to.1.size),
+        near: mix(from_camera.near, to.1.near),
+        far: mix(from_camera.far, to.1.far),
+        ..to.1.clone()
+    };
+    Some(CameraView::from_camera(world, &camera, viewport))
 }
 
 /// What the game shows: the first camera's view, or for a scene without a camera a view of

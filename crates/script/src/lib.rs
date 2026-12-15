@@ -97,6 +97,19 @@ pub enum InterfaceChange {
     Remove,
 }
 
+/// What a script asks of a Cutscene Player (`cutscene_*` host functions), done after the step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CutsceneAction {
+    /// Play its cutscene from the start.
+    Play,
+    /// Stop it where it is; the scene's own camera shows again.
+    Stop,
+    /// Pause it where it is (`true`), or go on (`false`).
+    Pause(bool),
+    /// Move it to this many seconds from its start.
+    Seek(f32),
+}
+
 /// What a script asks of an object's animation (`animation_*` host functions), done after the step
 /// as the `animation.*` commands do it.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +300,8 @@ pub enum Request {
     Walk { by: StableId, object: StableId, velocity: [f32; 3] },
     /// Make a character on the ground jump with an upward speed.
     Jump { by: StableId, object: StableId, speed: f32 },
+    /// Let a 2D character drop through the one-way colliders under it, for some seconds.
+    DropThrough { by: StableId, object: StableId, seconds: f32 },
     /// Set a character's carried velocity (jumps, falls, pushes), or add to it.
     CharacterVelocity { by: StableId, object: StableId, velocity: [f32; 3], add: bool },
     /// Send the object's Navigation Agent to a point (world space) along a path.
@@ -307,6 +322,8 @@ pub enum Request {
     StopSound { by: StableId, object: StableId },
     /// Play the object's Keyframe Animation from its start, or stop it where it is.
     KeyframeAnimation { by: StableId, object: StableId, play: bool },
+    /// Play, stop, pause or move the cutscene of the object's Cutscene Player.
+    Cutscene { by: StableId, object: StableId, action: CutsceneAction },
     /// Play a sound file once (relative to the project folder) from a world position, at a volume.
     PlaySoundAt { by: StableId, path: String, position: [f32; 3], volume: f32 },
     /// Load a scene file (relative to the project folder): in place of the playing one, or added to it.
@@ -321,6 +338,13 @@ pub enum Request {
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },
+    /// Save the game to a slot: the playing scene's kept objects, with the game's label and, when
+    /// `picture`, a small picture of the game.
+    SaveSlot { by: StableId, name: String, label: String, picture: bool },
+    /// Load a slot: its scene again, and the state it kept.
+    LoadSlot { by: StableId, name: String },
+    /// Delete a slot.
+    DeleteSlot { by: StableId, name: String },
 }
 
 /// Finds a path on the baked navigation from one world point to another: its corners, the first
@@ -547,6 +571,49 @@ impl SoundVolumes {
 
 /// The sound groups' volumes, shared by every script of a play session.
 pub type SharedVolumes = Arc<SoundVolumes>;
+
+/// A save slot as scripts list it (`list_slots`): its name, the game's label and when it was saved
+/// (RFC 3339, UTC).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotInfo {
+    pub name: String,
+    pub label: String,
+    pub saved_at: String,
+}
+
+/// The game's save slots as scripts see them, newest first. The engine sets them when play starts
+/// and again after each save or delete, so a slot saved in a step is listed from the next.
+#[derive(Debug, Default)]
+pub struct SaveSlots {
+    list: std::sync::Mutex<Vec<SlotInfo>>,
+}
+
+impl SaveSlots {
+    pub fn set(&self, list: Vec<SlotInfo>) {
+        *self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = list;
+    }
+
+    pub fn list(&self) -> Vec<SlotInfo> {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The slot at `index`, newest first.
+    pub fn get(&self, index: usize) -> Option<SlotInfo> {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(index).cloned()
+    }
+
+    /// Whether there is a slot of this name, in any letter case (as file names on Windows and
+    /// macOS are).
+    pub fn has(&self, name: &str) -> bool {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|slot| slot.name.to_lowercase() == name.to_lowercase())
+    }
+}
+
+/// The game's save slots, shared by every script of a play session.
+pub type SharedSlots = Arc<SaveSlots>;
+
+/// The message every script gets after a save is loaded (value 0).
+pub const LOADED_MESSAGE: &str = "gameLoaded";
 
 /// The state shared by every script of a play session.
 pub type SharedState = Arc<std::sync::Mutex<GameState>>;
@@ -1109,6 +1176,8 @@ struct HostState<L> {
     seeds: HashMap<String, DeclaredProperty>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    /// The Cutscene Players whose cutscene plays, for `cutscene_playing`.
+    cutscenes: Arc<HashSet<StableId>>,
     /// Characters' carried velocities, for `character_velocity`.
     carried: Arc<Velocities>,
     /// Agents' statuses and paths, for `nav_status` and `nav_path`.
@@ -1127,6 +1196,8 @@ struct HostState<L> {
     text: SharedText,
     /// The sound groups' volumes, for `sound_group_*`.
     volumes: SharedVolumes,
+    /// The save slots, for `list_slots`, `load_slot` and `delete_slot`.
+    slots: SharedSlots,
     transform: [f32; 9],
     transform_changed: bool,
     properties: Properties,
@@ -1415,6 +1486,7 @@ impl<L> HostState<L> {
             seeds: HashMap::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            cutscenes: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
             splines: Arc::default(),
@@ -1426,6 +1498,7 @@ impl<L> HostState<L> {
             data: SharedData::default(),
             text: crate::SharedText::default(),
             volumes: crate::SharedVolumes::default(),
+            slots: crate::SharedSlots::default(),
             transform,
             transform_changed: false,
             properties,

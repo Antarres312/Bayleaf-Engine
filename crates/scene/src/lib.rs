@@ -15,6 +15,7 @@ pub mod inspector;
 pub mod lighting;
 pub mod post;
 pub mod registry;
+pub mod save_game;
 pub mod spline;
 pub mod terrain;
 pub mod text;
@@ -87,6 +88,19 @@ pub struct Scene {
     /// ([`Scene::transforms_written_since`]); the first one's place in every write so far.
     transform_log: Vec<StableId>,
     transform_log_start: u64,
+    /// The camera a cutscene cut to, shown in place of the first one; never saved.
+    live_camera: Option<LiveCamera>,
+    /// Objects a cutscene turned off: they and everything under them are not drawn; never saved.
+    off: std::collections::BTreeSet<StableId>,
+}
+
+/// The camera a cutscene shows: `camera`, or while a blend runs, the view `blend` (0 to 1) of
+/// the way from `from` to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveCamera {
+    pub camera: StableId,
+    pub from: Option<StableId>,
+    pub blend: f32,
 }
 
 /// Where the next scene's structure count starts: far apart, so no two scenes' counts meet.
@@ -108,7 +122,52 @@ impl Default for Scene {
             structure: first_structure(),
             transform_log: Vec::new(),
             transform_log_start: 0,
+            live_camera: None,
+            off: std::collections::BTreeSet::new(),
         }
+    }
+}
+
+impl Scene {
+    /// The camera a cutscene shows in place of the scene's first, if one does.
+    pub fn live_camera(&self) -> Option<LiveCamera> {
+        self.live_camera.filter(|live| self.contains(live.camera))
+    }
+
+    /// Shows `camera` in place of the scene's first camera (a cutscene's cut), or (`None`) the
+    /// scene's own again. Kept while the scene is open, never saved.
+    pub fn set_live_camera(&mut self, camera: Option<LiveCamera>) {
+        self.live_camera = camera;
+    }
+
+    /// Turns object `id` off (it and everything under it are not drawn) or on again. Kept while
+    /// the scene is open, never saved. Returns whether it changed.
+    pub fn set_off(&mut self, id: StableId, off: bool) -> bool {
+        let changed = if off { self.contains(id) && self.off.insert(id) } else { self.off.remove(&id) };
+        if changed {
+            self.structure += 1;
+        }
+        changed
+    }
+
+    /// Whether `id` itself was turned off.
+    pub fn is_off(&self, id: StableId) -> bool {
+        self.off.contains(&id)
+    }
+
+    /// Whether `id` is drawn: neither it nor any object above it is turned off.
+    pub fn is_shown(&self, id: StableId) -> bool {
+        if self.off.is_empty() {
+            return true;
+        }
+        let mut at = Some(id);
+        while let Some(object) = at {
+            if self.off.contains(&object) {
+                return false;
+            }
+            at = self.parent(object);
+        }
+        true
     }
 }
 
@@ -469,6 +528,12 @@ impl Scene {
     /// parent go under `parent`, starting at `index` among its children (appended when `None`).
     /// Returns the new ids of those top objects. Components are checked as when loading a file.
     pub fn import(&mut self, objects: &[ObjectDoc], parent: Option<StableId>, index: Option<usize>) -> Result<Vec<StableId>, SceneError> {
+        self.import_as(objects, parent, index, &[])
+    }
+
+    /// [`Scene::import`], the objects taking the ids in `ids` in their order (a save game placing
+    /// again what it kept); an object past the list, or whose id is in the scene, takes a new one.
+    pub fn import_as(&mut self, objects: &[ObjectDoc], parent: Option<StableId>, index: Option<usize>, ids: &[StableId]) -> Result<Vec<StableId>, SceneError> {
         if let Some(parent) = parent
             && !self.contains(parent)
         {
@@ -479,7 +544,7 @@ impl Scene {
         }
         let mut new_ids: HashMap<StableId, StableId> = HashMap::new();
         let mut tops = Vec::new();
-        for object in objects {
+        for (at, object) in objects.iter().enumerate() {
             if new_ids.contains_key(&object.id) {
                 return Err(SceneError::Format(format!("object {} appears twice", object.id)));
             }
@@ -487,7 +552,10 @@ impl Scene {
                 None => parent,
                 Some(old) => Some(*new_ids.get(&old).ok_or_else(|| SceneError::Format(format!("object {} is listed before its parent {old}", object.id)))?),
             };
-            let id = StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?;
+            let id = match ids.get(at).filter(|id| !self.contains(**id)) {
+                Some(id) => *id,
+                None => StableId::random().map_err(|e| SceneError::Internal(e.to_string()))?,
+            };
             let entity = self.insert_object(id, new_parent)?;
             for (name, value) in &object.components {
                 self.write_component(id, name, value.clone())?;

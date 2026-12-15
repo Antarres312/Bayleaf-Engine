@@ -157,7 +157,7 @@ pub const MODULES: &[Module] = &[
         needs: &["render2d"],
         components: &["tileMap"],
         nodes: &[],
-        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tileset.normal.set", "tilemap.paint", "tilemap.cells"],
+        commands: &["tileset.create", "tileset.get", "tileset.solid.set", "tileset.oneWay.set", "tileset.normal.set", "tilemap.paint", "tilemap.cells"],
         // Tiles draw in the 2D drawing path.
         built: cfg!(feature = "render2d"),
     },
@@ -201,8 +201,21 @@ pub const MODULES: &[Module] = &[
         area: Area::TwoD,
         needs: &[],
         components: &["rigidBody2d", "collider2d", "characterBody2d", "joint2d"],
-        // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D.
-        nodes: &["triggerEntered", "triggerLeft", "collisionStarted", "collisionEnded", "addImpulse", "setVelocity", "velocity", "raycast", "walk", "jump"],
+        // Contacts, pushes, velocities, rays, walking and jumping work the same in 2D; dropping
+        // through one-way colliders is 2D's own.
+        nodes: &[
+            "triggerEntered",
+            "triggerLeft",
+            "collisionStarted",
+            "collisionEnded",
+            "addImpulse",
+            "setVelocity",
+            "velocity",
+            "raycast",
+            "walk",
+            "jump",
+            "dropThrough",
+        ],
         commands: &["physics.raycast", "physics.castShape", "physics.overlap"],
         built: cfg!(feature = "physics2d"),
     },

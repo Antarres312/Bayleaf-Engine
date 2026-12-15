@@ -27,6 +27,8 @@ fn hostile_params_are_refused_for_every_command() {
     // A spline, so the spline commands reach their checks of points, handles and numbers.
     let curve = json!({"points": [{"position": [0, 0, 0], "in": [0, 0, 0], "out": [1, 0, 0]}, {"position": [5, 0, 0], "in": [-1, 0, 0], "out": [0, 0, 0]}]});
     let road = create(&registry, &mut session, json!({"name": "Road", "components": {"spline": curve}}));
+    // A cutscene open, so the cutscene edits reach their checks.
+    registry.execute(&mut session, "timeline.new", &json!({"cutscene": true})).unwrap();
     let ids: Vec<_> = registry.list(&session).into_iter().map(|c| c.id).collect();
     for id in &ids {
         for bad in [json!(1), json!("x"), json!([1, 2]), json!(true)] {
@@ -53,6 +55,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"path": "../../outside.btileset", "normal": "../../etc/passwd.png"}),
         json!({"path": "../../outside.btileset", "name": "G", "kind": "sidesAndCorners", "first": u32::MAX, "tiles": [[255, u32::MAX]]}),
         json!({"path": "../../outside.btileset", "tile": u32::MAX, "frames": [{"tile": 0, "seconds": f64::NAN}, {"tile": 1, "seconds": -1}]}),
+        json!({"path": "../../outside.btileset", "tiles": [u32::MAX], "oneWay": "yes", "angle": f64::MAX}),
         json!({"id": real, "group": "../../etc", "cells": [[i32::MIN, i32::MAX]], "tileLayer": usize::MAX}),
         json!({"id": real, "tileLayer": 4_000_000_000_u32, "to": -1, "name": "\u{0}", "visible": "yes", "color": [2, 2, 2, 2], "collides": 1}),
         json!({"id": real, "name": "x".repeat(10_000), "index": usize::MAX}),
@@ -95,6 +98,17 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "x".repeat(10_000), "parent": "../../etc"}),
         json!({"group": "Music", "volume": f64::INFINITY}),
         json!({"group": "\u{0}".repeat(1000), "volume": 0.5}),
+        json!({"name": "../../etc/passwd", "label": 5, "keepScene": "yes", "picture": 1}),
+        json!({"name": "CON", "label": "x".repeat(10_000), "keepScene": true}),
+        json!({"track": {"kind": "cuts"}, "time": f64::MAX, "camera": "0".repeat(32), "blend": 1e30}),
+        json!({"track": {"kind": "cuts"}, "time": 0, "camera": real, "blend": -1}),
+        json!({"track": {"kind": "sound", "index": usize::MAX}, "sound": "../../etc/passwd.wav", "volume": -1}),
+        json!({"kind": "sound", "name": "\u{0}".repeat(100)}),
+        json!({"kind": "clips", "part": real, "name": "x"}),
+        json!({"kind": "teleport"}),
+        json!({"track": {"kind": "event", "index": 0}, "time": 1e30, "to": f64::MIN}),
+        json!({"track": {"kind": "active", "part": "0".repeat(32)}, "time": 0, "on": "yes"}),
+        json!({"id": real, "time": f64::MAX, "paused": "yes"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -4600,6 +4614,81 @@ fn a_tile_set_s_joined_groups_and_animated_tiles_are_set_by_command_and_painting
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), text, "{command} left it as it was");
     }
     std::fs::remove_file(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn one_way_tiles_are_set_by_command_are_solid_and_stop_being_one_way_when_no_longer_solid() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-one-way-tiles-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    let image = bayleaf_render::Image { width: 16, height: 16, pixels: vec![200; 16 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("ledges.png")).unwrap();
+    registry.execute(&mut session, "tileset.create", &json!({"image": "assets/ledges.png", "tileSize": [8, 8]})).unwrap();
+    let path = "assets/ledges.btileset";
+    let set = registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": path, "tiles": [2, 1], "oneWay": true, "angle": 90})).unwrap();
+    assert_eq!(set["oneWay"], json!([{"tile": 1, "angle": 90.0}, {"tile": 2, "angle": 90.0}]));
+    assert_eq!(set["solid"], json!([1, 2]), "one-way tiles are solid");
+    assert!(registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": path, "tiles": [4], "oneWay": true})).is_err(), "no fifth tile");
+    let fewer = registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": path, "tiles": [2], "oneWay": false})).unwrap();
+    assert_eq!((fewer["oneWay"].as_array().map(Vec::len), &fewer["solid"]), (Some(1), &json!([1, 2])), "still solid, from every side");
+    registry.execute(&mut session, "tileset.solid.set", &json!({"path": path, "tiles": [1], "solid": false})).unwrap();
+    let read = registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    assert!(read.get("oneWay").is_none(), "a tile no longer solid is no longer one-way: {read}");
+
+    let elsewhere = std::env::temp_dir().join(format!("bayleaf-elsewhere-one-way-{}.btileset", std::process::id()));
+    bayleaf_scene::tiles::TileSet::cut("assets/ledges.png", 16, 16, [8, 8]).unwrap().save(&elsewhere).unwrap();
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap()));
+    assert!(registry.execute(&mut session, "tileset.oneWay.set", &json!({"path": elsewhere, "tiles": [0], "oneWay": true})).is_err(), "outside the folders");
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), text);
+    std::fs::remove_file(&elsewhere).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn hexagon_groups_paint_on_hexagonal_maps_and_a_group_s_variants_and_joins_are_kept_until_given_or_their_group_goes() {
+    let registry = CommandRegistry::with_builtins();
+    let dir = std::env::temp_dir().join(format!("bayleaf-hex-groups-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut session = Session::default();
+    registry.execute(&mut session, "project.new", &json!({"path": dir, "start": "2d"})).unwrap();
+    // 128 tiles of 2 by 2 pixels.
+    let image = bayleaf_render::Image { width: 32, height: 16, pixels: vec![200; 32 * 16 * 4] };
+    image.write_png(&dir.join("assets").join("hills.png")).unwrap();
+    registry.execute(&mut session, "tileset.create", &json!({"image": "assets/hills.png", "tileSize": [2, 2]})).unwrap();
+    let path = "assets/hills.btileset";
+    let variants = json!([{"pattern": 0, "tile": 100, "weight": 1.5}]);
+    let hills =
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "first": 0, "variants": variants})).unwrap();
+    assert_eq!(hills["group"]["tiles"].as_array().map(Vec::len), Some(64), "the 64 patterns from tile 0");
+    registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Sea", "kind": "hex", "first": 64})).unwrap();
+    registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "first": 0, "joins": ["Sea"]})).unwrap();
+    let again = registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "first": 0})).unwrap();
+    assert_eq!((&again["group"]["variants"], &again["group"]["joins"]), (&variants, &json!(["Sea"])), "kept when not given");
+    assert!(
+        registry.execute(&mut session, "tileset.group.set", &json!({"path": path, "name": "Hills", "kind": "hex", "joins": ["Hills"]})).is_err(),
+        "a group does not join itself"
+    );
+
+    let map = json!({"tileSet": path, "cellSize": [1, 1], "color": [1, 1, 1, 1], "grid": "hexPointyTop"});
+    let ground = create(&registry, &mut session, json!({"name": "Ground", "components": {"tileMap": map}}));
+    registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": ground, "group": "Sea", "cells": [[1, 0]]})).unwrap();
+    registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": ground, "group": "Hills", "cells": [[0, 0]]})).unwrap();
+    let cells = registry.execute(&mut session, "tilemap.cells", &json!({"id": ground})).unwrap()["cells"].clone();
+    assert_eq!(cells, json!([[0, 0, 1], [1, 0, 64]]), "the hill joins the sea east of it (pattern 1), the sea keeps its own edge");
+    let square =
+        create(&registry, &mut session, json!({"name": "Square", "components": {"tileMap": {"tileSet": path, "cellSize": [1, 1], "color": [1, 1, 1, 1]}}}));
+    assert!(
+        registry.execute(&mut session, "tilemap.joined.paint", &json!({"id": square, "group": "Hills", "cells": [[0, 0]]})).is_err(),
+        "not on a square grid"
+    );
+
+    registry.execute(&mut session, "tileset.group.remove", &json!({"path": path, "name": "Sea"})).unwrap();
+    let set = registry.execute(&mut session, "tileset.get", &json!({"path": path})).unwrap()["tileSet"].clone();
+    assert!(set["groups"][0].get("joins").is_none(), "a group removed is no longer joined: {set}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

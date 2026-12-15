@@ -75,26 +75,38 @@ fn crosses(source: vec2<f32>, to: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> bool
     return t > 0.0 && t < 1.0 && u >= 0.0 && u <= 1.0;
 }
 
-// 0 when an edge of a Shadow Caster 2D's outline that faces away from a light at `source` stands
-// between it and `to`, else 1. Edges facing the light let it in, so a caster's own sprite stays
-// lit and what lies behind it is shadowed.
+// How much light shadow edge `i` stops, 0 to 1.
+fn edge_opacity(i: u32) -> f32 {
+    let four = globals.shadow_opacity2d[i / 4u];
+    return four[i % 4u];
+}
+
+// How much of a light at `source` reaches `to`: each edge of a Shadow Caster 2D's outline that
+// faces away from the light and stands between them lets through what its opacity leaves (none
+// for an opaque one). Edges facing the light let it in, so a caster's own sprite stays lit and
+// what lies behind it is shadowed.
 fn reaches(source: vec2<f32>, to: vec2<f32>) -> f32 {
     let count = min(u32(globals.lights2d_count.y), MAX_SHADOW_EDGES_2D);
+    var through = 1.0;
     for (var i = 0u; i < count; i = i + 1u) {
         let e = globals.shadow_edges2d[i];
         let edge = e.zw - e.xy;
         // Outward, for an outline that goes counter-clockwise.
         let outward = vec2<f32>(edge.y, -edge.x);
         if (dot(outward, e.xy - source) > 0.0 && crosses(source, to, e.xy, e.zw)) {
-            return 0.0;
+            through = through * (1.0 - edge_opacity(i));
+            if (through <= 0.0) {
+                return 0.0;
+            }
         }
     }
-    return 1.0;
+    return through;
 }
 
-// How much of a light at `source` with radius `radius` reaches `to`: all or none for hard shadows;
-// for soft ones, the share of four points across a light a tenth of its radius wide, so a
-// shadow's edge blurs wider away from its caster.
+// How much of a light at `source` with radius `radius` reaches `to`: from its middle for hard
+// shadows (mode 1); for soft ones (mode 2 and up), the share that reaches from points across the
+// light, so a shadow's edge blurs wider away from its caster: four across a tenth of its radius,
+// or eight across its own width when it has one (twice the mode past 2).
 fn unshadowed(mode: f32, source: vec2<f32>, to: vec2<f32>, radius: f32) -> f32 {
     if (mode < 0.5 || globals.lights2d_count.y < 0.5) {
         return 1.0;
@@ -102,13 +114,17 @@ fn unshadowed(mode: f32, source: vec2<f32>, to: vec2<f32>, radius: f32) -> f32 {
     if (mode < 1.5) {
         return reaches(source, to);
     }
+    let sized = mode > 2.0;
+    let half = select(radius * 0.05, mode - 2.0, sized);
+    let points = select(4, 8, sized);
     let way = to - source;
-    let across = vec2<f32>(-way.y, way.x) / max(length(way), 1e-6) * radius * 0.05;
+    let across = vec2<f32>(-way.y, way.x) / max(length(way), 1e-6) * half;
+    let last = f32(points - 1);
     var total = 0.0;
-    for (var k = 0; k < 4; k = k + 1) {
-        total = total + reaches(source + across * (f32(k) * 2.0 - 3.0) / 3.0, to);
+    for (var k = 0; k < points; k = k + 1) {
+        total = total + reaches(source + across * (f32(k) * 2.0 - last) / last, to);
     }
-    return total * 0.25;
+    return total / f32(points);
 }
 
 // The light 2D lights give a sprite at `p` (measured from the frame's origin), by its place on the

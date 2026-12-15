@@ -76,6 +76,8 @@ sys-locale = "0.3"
 getrandom = "0.3"
 # Instant and SystemTime that work in a browser too (std's panic there); std's own elsewhere.
 web-time = "1"
+# Calendar dates and times (a save game's time), without the system clock or time zones.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 # Pure-Rust WebAssembly interpreter: runs inside the web build too, with fuel metering.
 wasmi = "2"
 # Compiles scripts to machine code for exported desktop games (the `compiled` feature of bayleaf-script).
