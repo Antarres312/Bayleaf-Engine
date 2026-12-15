@@ -180,8 +180,10 @@ pub fn ground_under(session: &Session, id: bayleaf_core::StableId, at: [f64; 3])
 }
 #[cfg(feature = "terrain")]
 pub(crate) use imp::draw;
+#[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
+pub(crate) use imp::heightfields_among;
 #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d", feature = "navigation")))]
-pub(crate) use imp::{heightfields_among, heightfields_of, scatter_colliders_of};
+pub(crate) use imp::{heightfields_of, scatter_colliders_of};
 
 #[cfg(feature = "terrain")]
 mod imp {
