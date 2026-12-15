@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.shape",
-  "version": 3,
+  "version": 4,
   "fields": [
     {
       "name": "level",

@@ -43,6 +43,7 @@ pub struct Layout {
     hint: &'static str,
     range: Option<(f32, f32)>,
     slider: bool,
+    overridable: bool,
     read_only: bool,
     choices: &'static [&'static str],
     closed: bool,
@@ -60,6 +61,7 @@ impl Layout {
             hint: "",
             range: None,
             slider: false,
+            overridable: false,
             read_only: false,
             choices: &[],
             closed: false,
@@ -134,6 +136,13 @@ impl Layout {
         self
     }
 
+    /// Lets a value typed in go past the range or slider: dragging and the slider still keep to it.
+    /// Give a range or a slider first.
+    pub const fn overridable(mut self) -> Self {
+        self.overridable = true;
+        self
+    }
+
     /// Shown, not changed in the Inspector.
     pub const fn read_only(mut self) -> Self {
         self.read_only = true;
@@ -168,6 +177,9 @@ impl Layout {
                 }
                 if self.slider {
                     fields.push("\"slider\": true".to_owned());
+                }
+                if self.overridable {
+                    fields.push("\"overridable\": true".to_owned());
                 }
                 if self.read_only {
                     fields.push("\"readOnly\": true".to_owned());

@@ -680,7 +680,10 @@ fn a_layout_the_sdk_writes_is_one_the_host_reads() {
     const LAYOUT: &[Layout] = &[
         Layout::foldout(
             "Movement",
-            &[Layout::property("speed").label("Top speed").slider(0.0, 20.0).hint("Units a second"), Layout::property("boost").when("mode", Is::Whole(1))],
+            &[
+                Layout::property("speed").label("Top speed").slider(0.0, 20.0).overridable().hint("Units a second"),
+                Layout::property("boost").when("mode", Is::Whole(1)),
+            ],
         ),
         Layout::property("mode").choices(&["Walk", "Run"]),
         Layout::button("Jump now", "jump"),
@@ -701,6 +704,7 @@ fn a_layout_the_sdk_writes_is_one_the_host_reads() {
     let InspectorItem::Group { closed: true, items, .. } = &described.inspector[0] else { panic!("a foldout first: {:?}", described.inspector) };
     let InspectorItem::Property(speed) = &items[0] else { panic!("{items:?}") };
     assert_eq!((speed.label.as_deref(), speed.range, speed.slider), (Some("Top speed"), Some((0.0, 20.0)), true));
+    assert!(speed.overridable, "typing may go past the slider");
     assert!(matches!(&described.inspector[2], InspectorItem::Button { message, .. } if message == "jump"));
     assert!(matches!(&described.inspector[3], InspectorItem::Note { warning: true, text, .. } if text == "Careful \"here\""));
 }

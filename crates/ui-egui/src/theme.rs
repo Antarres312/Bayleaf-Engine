@@ -867,6 +867,17 @@ pub(crate) fn dense(ui: &mut egui::Ui) {
     }
 }
 
+/// The bar in a ranged number field's background, filled to where the value sits in its range: the
+/// control's fill leaning toward the accent, as far as keeps the field's text at 4.5:1 on it.
+pub(crate) fn range_bar(t: &Tokens) -> Color32 {
+    let mix = |share: f32| {
+        let [a, b] = [t.control.to_array(), t.accent.to_array()];
+        let channel = |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * share).round() as u8;
+        Color32::from_rgb(channel(0), channel(1), channel(2))
+    };
+    [0.45, 0.35, 0.25, 0.15].into_iter().map(mix).find(|c| contrast(t.text, *c) >= 4.6).unwrap_or(t.control)
+}
+
 /// A small flat tag beside a title or in the status bar ("Modified"): a square-cornered fill that
 /// reads as a label, not as a button.
 pub(crate) fn tag(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) -> egui::Response {
@@ -1034,6 +1045,7 @@ pub(crate) mod tests {
             ("text on control", t.text, t.control),
             ("text on hovered control", t.text, t.control_hover),
             ("text on pressed control", t.text, t.control_active),
+            ("text on a range bar", t.text, super::range_bar(t)),
             ("muted on field", t.text_muted, t.field),
             ("muted on panel", t.text_muted, t.panel),
             ("muted on surface", t.text_muted, t.surface),

@@ -3085,6 +3085,41 @@ fn a_visual_script_property_takes_inspector_options_the_host_accepts() {
 }
 
 #[test]
+fn overridable_is_set_and_read_back_by_command_for_script_properties_and_data_fields() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "graph.new", json!({"domain": "script"})).unwrap();
+    run(&mut session, "graph.property.add", json!({"name": "health", "type": "number"})).unwrap();
+    let refused = run(&mut session, "graph.property.set", json!({"name": "health", "inspector": {"overridable": true}}));
+    assert!(matches!(refused, Err(CommandError::BadParams(m)) if m.contains("range")), "overridable needs a range");
+    run(&mut session, "graph.property.set", json!({"name": "health", "inspector": {"range": [0, 100], "overridable": true}})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let health = graph["graph"]["properties"].as_array().unwrap().iter().find(|p| p["name"] == "health").unwrap().clone();
+    assert_eq!(health["inspector"]["overridable"], json!(true), "graph.get gives it back: {health}");
+
+    // A data shape's field takes it too, and a data file keeps a value past the range as set.
+    let dir = std::env::temp_dir().join(format!("bayleaf-overridable-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let (shape_path, data_path) = (dir.join("Enemy.bshape"), dir.join("Goblin.bdata"));
+    let field = |extra: Value| {
+        let mut field = json!({"name": "hp", "type": "number", "default": 10.0});
+        field.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"path": shape_path, "shape": {"fields": [field]}})
+    };
+    assert!(run(&mut session, "data.shape.set", field(json!({"overridable": true}))).is_err(), "overridable needs a range");
+    run(&mut session, "data.shape.set", field(json!({"range": [0, 20], "overridable": true}))).unwrap();
+    let shape = run(&mut session, "data.shape.get", json!({"path": shape_path})).unwrap();
+    assert_eq!(shape["shape"]["fields"][0]["overridable"], json!(true), "data.shape.get gives it back: {shape}");
+    run(&mut session, "data.set", json!({"path": data_path, "data": {"shape": shape_path}})).unwrap();
+    run(&mut session, "data.field.set", json!({"path": data_path, "name": "hp", "value": 50.0})).unwrap();
+    let read = run(&mut session, "data.get", json!({"path": data_path})).unwrap();
+    assert_eq!(read["fields"][0]["value"], json!(50.0), "a value past the range is kept, not clamped: {read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_prefab_opens_on_its_own_and_its_copies_follow_when_it_is_saved() {
     let registry = CommandRegistry::with_builtins();
     let mut session = Session::default();

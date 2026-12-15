@@ -9356,6 +9356,82 @@ fn with_a_gpu_the_view_palette_s_keys_change_the_picture_and_ctrl_and_a_digit_go
     harness.check_accessibility();
 }
 
+#[test]
+fn a_ranged_number_fills_a_bar_to_its_value_and_only_an_overridable_one_keeps_a_typed_value_past_it() {
+    use bayleaf_engine::scene::components::{PropertyShape, PropertyType, PropertyValue};
+    use bayleaf_engine::scene::inspector::PropertyLayout;
+    use egui::accesskit::Role;
+    struct Fields {
+        values: [PropertyValue; 2],
+        layouts: [PropertyLayout; 2],
+    }
+    let layout = |label: &str, overridable| PropertyLayout { label: Some(label.to_owned()), range: Some((0.0, 10.0)), overridable, ..Default::default() };
+    let fields = Fields { values: [PropertyValue::Number(2.0), PropertyValue::Number(2.0)], layouts: [layout("Kept", false), layout("Free", true)] };
+    let mut harness = Harness::builder().with_size(egui::vec2(480.0, 200.0)).build_ui_state(
+        |ui, fields: &mut Fields| {
+            for (i, (value, layout)) in fields.values.iter_mut().zip(&fields.layouts).enumerate() {
+                let row = crate::value_editor::PropertyRow {
+                    name: "speed",
+                    ty: PropertyType::Number,
+                    shape: PropertyShape::Single,
+                    changed: false,
+                    objects: &[],
+                    files: &[],
+                    layout: Some(layout),
+                };
+                crate::value_editor::named_property(ui, &row, value, i);
+            }
+        },
+        fields,
+    );
+    harness.run();
+    // The bars painted in the fields' backgrounds, top first, by their widths.
+    fn walk(shape: &egui::Shape, fill: egui::Color32, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, fill, out)),
+            egui::Shape::Rect(r) if r.fill == fill => out.push(r.rect),
+            _ => {}
+        }
+    }
+    let bars = |harness: &Harness<'_, Fields>| {
+        let fill = crate::theme::range_bar(crate::theme::tokens_for(&harness.ctx));
+        let mut out = Vec::new();
+        harness.output().shapes.iter().for_each(|c| walk(&c.shape, fill, &mut out));
+        out.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        out.iter().map(|r| r.width()).collect::<Vec<f32>>()
+    };
+    let field = |harness: &Harness<'_, Fields>, label: &str| harness.get_by_role_and_label(Role::SpinButton, label).rect();
+    let before = bars(&harness);
+    assert_eq!(before.len(), 2, "each ranged field has its bar: {before:?}");
+    assert!(before[0] > 0.0 && before[0] < field(&harness, "Kept").width() / 2.0, "a low value fills a little: {before:?}");
+
+    harness.state_mut().values[0] = PropertyValue::Number(8.0);
+    harness.run();
+    let after = bars(&harness);
+    assert!(after[0] > before[0] && after[0] < field(&harness, "Kept").width(), "a higher value fills more: {before:?} {after:?}");
+
+    // A value typed past the range stays on the overridable field and is kept to it on the other.
+    for label in ["Kept", "Free"] {
+        harness.get_by_role_and_label(Role::SpinButton, label).focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.get_by_label(label).type_text("25");
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    }
+    let numbers: Vec<f32> = harness.state().values.iter().filter_map(PropertyValue::number).collect();
+    assert_eq!(numbers.len(), 2);
+    assert!((numbers[0] - 10.0).abs() < 1e-6, "a plain range keeps a typed value to its top: {numbers:?}");
+    assert!(numbers[1] > 10.0, "an overridable range takes a typed value past it: {numbers:?}");
+    let full = bars(&harness);
+    assert!(full[1] >= field(&harness, "Free").width() - 0.5, "a value past the range fills the bar: {full:?}");
+    let free = harness.get_by_role_and_label(Role::SpinButton, "Free");
+    let said = egui_kittest::kittest::NodeT::accesskit_node(&free).description().map(|d| d.to_string()).unwrap_or_default();
+    assert!(said.contains("Past its range"), "it says so, not only by the bar: {said:?}");
+    harness.check_accessibility();
+}
+
 /// Drags the Project panel entry `from` to `to` on the screen, in small steps.
 fn drag_entry_to(harness: &mut Harness<'static, Editor>, from: &str, to: egui::Pos2) {
     let start = harness.get_by_label(from).rect().center();
