@@ -762,10 +762,14 @@ What a larger 3D scene needs to stay fast and look finished.
   List, Clear List, List Item, List Length, List Contains) and Compare Text work on them, the panel
   and the Inspector show them by type, agents set them through `behaviour.value.set`, and scripts
   read and change them through `tree_text`, `tree_set_text` and the `tree_list_*` calls (a list
-  changes in place, and is copied for scripts only after it changed). A visual script function's text
-  and file inputs and outputs answer Run Function.
-  Still to come: maps as tree values; lists through a visual script function's inputs and outputs;
-  Spawn and Play Sound taking their prefab or sound from a file value.)
+  changes in place, and is copied for scripts only after it changed). Tree values may also be maps
+  of those types by text keys, with the map nodes (Set Map Value, Remove from Map, Clear Map, Map
+  Value, Map Count, Map Keys), shown by key in the panel and the Inspector, set by agents as an
+  object of values and read and changed by scripts through the `tree_map_*` calls (the SDK's
+  `Object::tree_map` and the others). A visual script function's text, file, list and map inputs
+  and outputs answer Run Function: a list or map is copied into the script's own and back
+  (`tree_load`, `tree_store`). Spawn and Play Sound take their prefab or sound from a file value
+  linked into Prefab Value or Sound Value. Decision: a tree's maps have text keys only.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made
@@ -792,9 +796,12 @@ What a larger 3D scene needs to stay fast and look finished.
   Bodies, made from the model's bones by a command and the Inspector, following the animation
   kinematic and falling limp by script and back. Script functions and visual nodes for limb
   weights, targets and limp; docs/animation.md. Scene format 66, graph format 13.
-  Still to come: bodies under a model's bones keep their own limits per joint (all are 40 degrees
-  now), and a limp model's root object does not follow its bodies, so it gets up where it fell
-  only as far as its animation moves it.)
+  Each body's joint keeps its own limits: Make Bodies starts each by its kind of bone, read from
+  the bone's name (the spine turning least, then the head and neck, hands and feet, knees and
+  elbows, legs, and shoulders and arms most; 40 degrees for a bone it cannot tell), keeps the
+  limits a joint was given through a remake, and the Skeleton Bodies card's Joint Limits and
+  `skeleton.bodies.limit.set` change them. Still to come: a limp model's root object does not
+  follow its bodies, so it gets up where it fell only as far as its animation moves it.)
 - **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
   Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
   another group with an amount, attack and release (Voices lower Music by default); Audio Sources
@@ -817,11 +824,16 @@ What a larger 3D scene needs to stay fast and look finished.
   they choose is kept in `saves/input.json`, overrides the map from the next start, and conflicts
   within a map are told. Gamepads vibrate through gilrs force feedback (strong and weak motors, up
   to 10 s; `pad_vibrate`, Vibrate Gamepad, Gamepad Can Vibrate), and say "not supported here"
-  (`-1`) where they cannot, as on the web. Decisions: listening takes the first input pressed after
+  (`-1`) where they cannot, as on a browser without it. The web player vibrates a gamepad through the browser's
+  own gamepad vibration (its two-motor effect) where the browser offers it, reached from Rust
+  through `web-sys` and `js-sys` (built, not yet tried in a browser). Players also rebind an
+  object's own Input Map (the `binding_*` calls of a script on an object with its own map, and the
+  `input.bindings*` commands with `object`): what they choose is kept per Input Map file in
+  `saves/input.json` (its format 2) and applies to every object with that file from its start.
+  Decisions: listening takes the first input pressed after
   what was held is let go, Esc cancels, and no action reads meanwhile; a conflict is allowed and
   told, not refused; fingers that start on an on-screen control are not the game's. Still to come:
-  rebinding an object's own Input Map, vibration on the web player (the browser's gamepad
-  vibration), and touch gestures over world interfaces.)
+  touch gestures over world interfaces.)
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
   (Done: a variant's `.bprefab` names its base and keeps only its changes (scene format 69): changed
   fields of the base's components, components and objects it removes, base objects it moves and

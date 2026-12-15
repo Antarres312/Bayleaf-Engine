@@ -4,9 +4,10 @@
 //! The project's asset is chosen in Project Settings; an object can carry its own with an Input
 //! Map component.
 //!
-//! Players may change the bindings of the project's Input Map while playing (rebinding, from a
-//! game's menu): their bindings are kept in the project's `saves/input.json`, beside the saved
-//! values, and override the Input Map's from the next start.
+//! Players may change the bindings of the project's Input Map, and of an object's own, while
+//! playing (rebinding, from a game's menu): their bindings are kept in the project's
+//! `saves/input.json`, beside the saved values (an object's by its Input Map file), and override
+//! the Input Map's from the next start.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +18,8 @@ use bayleaf_script::actions::{ActionKind, InputMaps, InputState, RebindAsk};
 use bayleaf_script::touch::TouchSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use bayleaf_core::StableId;
 
 use crate::confine::Access;
 use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, always, parse};
@@ -237,7 +240,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Player Bindings",
             menu: "",
             shortcut: "",
-            params: "none; the actions of the project's Input Map with the bindings a player has now (theirs, kept in the project's saves/input.json, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
+            params: "{object?}; the actions of the project's Input Map (or of the object's own, an Input Map component) with the bindings a player has now (theirs, kept in the project's saves/input.json, an object's by its Input Map file, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -248,7 +251,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Set Player Bindings",
             menu: "",
             shortcut: "",
-            params: "{action: Jump | map/action, bindings: [key:K | pad:South | ...]}: the player's bindings for an action of the project's Input Map, in play mode at once; kept in the project's saves/input.json. Returns {action, bindings, sharedWith}",
+            params: "{action: Jump | map/action, bindings: [key:K | pad:South | ...], object?}: the player's bindings for an action of the project's Input Map (or of the object's own), in play mode at once; kept in the project's saves/input.json, an object's by its Input Map file, so every object with that file starts with them. Returns {action, bindings, sharedWith}",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -259,7 +262,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Reset Player Bindings",
             menu: "",
             shortcut: "",
-            params: "{action?}: gives the action (else every action) the Input Map's bindings again, and keeps that",
+            params: "{action?, object?}: gives the action (else every action) of the project's Input Map (or of the object's own) the Input Map's bindings again, and keeps that",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -270,7 +273,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Listen for a Binding",
             menu: "",
             shortcut: "",
-            params: "{action, slot? = 0} or {cancel: true}: in play mode, the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
+            params: "{action, slot? = 0, object?} or {cancel: true, object?}: in play mode, for the project's Input Map (or the object's own), the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: crate::play::playing,
@@ -399,7 +402,9 @@ fn input_state(session: &mut Session, params: &Value) -> Result<Value, CommandEr
 /// Where the player's bindings are kept between plays, relative to the project folder.
 pub const BINDINGS_FILE: &str = "saves/input.json";
 const BINDINGS_FORMAT: &str = "bayleaf.playerInput";
-const BINDINGS_VERSION: u32 = 1;
+/// Version 2 adds the bindings of objects' own Input Maps (`maps`); a file without them is written
+/// as version 1, which still reads.
+const BINDINGS_VERSION: u32 = 2;
 /// Largest player bindings file read, in bytes.
 const MAX_BINDINGS_FILE: u64 = 256 * 1024;
 
@@ -410,6 +415,40 @@ struct BindingsFile {
     version: u32,
     /// By action (`map/action`), its bindings as written.
     bindings: BTreeMap<String, Vec<String>>,
+    /// Objects' own Input Maps: by the Input Map file their component names, by action.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    maps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+/// The bindings a player chose, by action (`map/action`), as written: the project's Input Map's,
+/// and objects' own by their Input Map file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerBindings {
+    pub project: BTreeMap<String, Vec<String>>,
+    pub maps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+impl PlayerBindings {
+    /// The bindings of the project's Input Map (`None`), or of objects with the Input Map file.
+    pub fn of(&self, asset: Option<&str>) -> Option<&BTreeMap<String, Vec<String>>> {
+        match asset {
+            None => Some(&self.project),
+            Some(asset) => self.maps.get(asset),
+        }
+    }
+
+    /// Keeps these bindings for the project's Input Map (`None`) or the Input Map file.
+    pub fn keep(&mut self, asset: Option<&str>, bindings: BTreeMap<String, Vec<String>>) {
+        match asset {
+            None => self.project = bindings,
+            Some(asset) if bindings.is_empty() => {
+                self.maps.remove(asset);
+            }
+            Some(asset) => {
+                self.maps.insert(asset.to_owned(), bindings);
+            }
+        }
+    }
 }
 
 fn bindings_path(session: &Session) -> Option<PathBuf> {
@@ -418,31 +457,32 @@ fn bindings_path(session: &Session) -> Option<PathBuf> {
 
 /// The bindings the player chose in earlier plays, by action: empty when there is no project or
 /// no choice yet; an error when the file does not read as one or may not be read.
-pub fn read_player_bindings(session: &Session) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let Some(path) = bindings_path(session) else { return Ok(BTreeMap::new()) };
+pub fn read_player_bindings(session: &Session) -> Result<PlayerBindings, String> {
+    let Some(path) = bindings_path(session) else { return Ok(PlayerBindings::default()) };
     let path = session.allowed(&path, Access::Read).map_err(|e| e.to_string())?;
     match bayleaf_core::files::len(&path) {
         Ok(len) if len > MAX_BINDINGS_FILE => return Err(format!("{} is larger than {} KiB", path.display(), MAX_BINDINGS_FILE / 1024)),
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(PlayerBindings::default()),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
     let text = bayleaf_core::files::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file: BindingsFile = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if file.format != BINDINGS_FORMAT || file.version != BINDINGS_VERSION {
-        return Err(format!("{} is not a version {BINDINGS_VERSION} bindings file", path.display()));
+    if file.format != BINDINGS_FORMAT || !(1..=BINDINGS_VERSION).contains(&file.version) {
+        return Err(format!("{} is not a version 1 to {BINDINGS_VERSION} bindings file", path.display()));
     }
-    Ok(file.bindings)
+    Ok(PlayerBindings { project: file.bindings, maps: file.maps })
 }
 
 /// Keeps the player's bindings (those that differ from the Input Map's) for the next plays.
-pub fn write_player_bindings(session: &Session, bindings: &BTreeMap<String, Vec<String>>) -> Result<PathBuf, String> {
+pub fn write_player_bindings(session: &Session, bindings: &PlayerBindings) -> Result<PathBuf, String> {
     let path = bindings_path(session).ok_or("the player's bindings are kept only in a project")?;
     let path = session.allowed(&path, Access::Write).map_err(|e| e.to_string())?;
     if let Some(folder) = path.parent() {
         bayleaf_core::files::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
-    let file = BindingsFile { format: BINDINGS_FORMAT.to_owned(), version: BINDINGS_VERSION, bindings: bindings.clone() };
+    let version = if bindings.maps.is_empty() { 1 } else { BINDINGS_VERSION };
+    let file = BindingsFile { format: BINDINGS_FORMAT.to_owned(), version, bindings: bindings.project.clone(), maps: bindings.maps.clone() };
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
     bayleaf_core::files::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
@@ -465,25 +505,70 @@ pub fn apply_player_bindings(state: &mut InputState, saved: &BTreeMap<String, Ve
     problems
 }
 
-/// The project's Input Map as play starts it, with the player's bindings; outside play, for the
-/// bindings commands. `None` when the project has none.
-fn project_state(session: &Session) -> Result<Option<InputState>, CommandError> {
-    let Some(maps) = crate::play::project_input(session).map_err(CommandError::Failed)? else { return Ok(None) };
+/// The project's Input Map (`object` `None`), or an object's own, as play starts it, with the
+/// player's bindings; outside play, for the bindings commands. Also the Input Map file of an
+/// object's own. `None` when there is no such map.
+fn kept_state(session: &Session, object: Option<StableId>) -> Result<Option<(InputState, Option<String>)>, CommandError> {
+    let (maps, asset) = match object {
+        None => match crate::play::project_input(session).map_err(CommandError::Failed)? {
+            Some(maps) => (maps, None),
+            None => return Ok(None),
+        },
+        Some(id) => {
+            let Some(component) = session.scene.get::<bayleaf_scene::components::InputMap>(id).filter(|c| !c.asset.is_empty()) else { return Ok(None) };
+            (load_maps(session, Path::new(&component.asset)).map_err(CommandError::Failed)?, Some(component.asset.clone()))
+        }
+    };
     let mut state = InputState::new(maps);
     let saved = read_player_bindings(session).map_err(CommandError::Failed)?;
-    apply_player_bindings(&mut state, &saved);
-    Ok(Some(state))
+    if let Some(saved) = saved.of(asset.as_deref()) {
+        apply_player_bindings(&mut state, saved);
+    }
+    Ok(Some((state, asset)))
+}
+
+/// What changed of the player's bindings: of the project's Input Map (`None`) or of objects with
+/// an Input Map file, each with the bindings that differ from the file's.
+pub(crate) type BindingChanges = Vec<(Option<String>, BTreeMap<String, Vec<String>>)>;
+
+/// Keeps the changed bindings, with the other bindings kept as they were.
+fn keep_overrides(session: &Session, changes: BindingChanges) -> Result<PathBuf, String> {
+    // A file that does not read is written again from what changed.
+    let mut kept = read_player_bindings(session).unwrap_or_default();
+    for (asset, overrides) in changes {
+        kept.keep(asset.as_deref(), overrides);
+    }
+    write_player_bindings(session, &kept)
+}
+
+/// The bindings that changed in play since this was last asked: of the project's Input Map and
+/// of objects' own, by their Input Map file.
+fn changed_in_play(session: &Session) -> BindingChanges {
+    let Some(play) = session.play.as_ref() else { return Vec::new() };
+    play.host.with_input(|set| {
+        let bayleaf_script::actions::InputSet { project, objects, assets } = set;
+        let mut changed: BindingChanges = project.as_mut().and_then(|s| s.take_changed().then(|| (None, s.overrides()))).into_iter().collect();
+        let mut ids: Vec<StableId> = objects.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let (Some(state), Some(asset)) = (objects.get_mut(&id), assets.get(&id))
+                && state.take_changed()
+            {
+                changed.push((Some(asset.clone()), state.overrides()));
+            }
+        }
+        changed
+    })
 }
 
 /// Keeps the player's bindings when they changed in play (a rebinding, a reset).
 pub(crate) fn keep_bindings(session: &mut Session) {
-    let Some(play) = session.play.as_ref() else { return };
-    let changed = play.host.with_input(|set| set.project.as_mut().and_then(|s| s.take_changed().then(|| s.overrides())));
-    let Some(overrides) = changed else { return };
-    if session.project_dir().is_none() {
+    let changes = changed_in_play(session);
+    if changes.is_empty() || session.project_dir().is_none() {
         return;
     }
-    if let Err(error) = write_player_bindings(session, &overrides) {
+    crate::play::remember_bindings(session, &changes);
+    if let Err(error) = keep_overrides(session, changes) {
         session.say(crate::Level::Error, crate::msg!("The player's bindings could not be kept for the next play: {error}", error = error));
     }
 }
@@ -524,13 +609,40 @@ fn shared(conflicts: &[(String, String)]) -> Vec<Value> {
 
 const NO_MAP: &str = "the project has no Input Map; choose one in Project Settings";
 
-fn input_bindings(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    parse::<crate::play::NoParams>(params)?;
-    if let Some(play) = session.play.as_ref() {
-        let described = play.host.with_input(|set| set.project.as_ref().map(|s| describe_bindings(s, true)));
-        return described.ok_or_else(|| CommandError::Said(crate::msg!("the project has no Input Map; choose one in Project Settings")));
+/// Why there is no Input Map to rebind: the project has none, or the object has none of its own.
+fn no_map(object: Option<StableId>) -> String {
+    match object {
+        None => NO_MAP.to_owned(),
+        Some(id) => format!("object {id} has no Input Map of its own"),
     }
-    let state = project_state(session)?.ok_or_else(|| CommandError::Said(crate::msg!("the project has no Input Map; choose one in Project Settings")))?;
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingsParams {
+    #[serde(default)]
+    object: Option<StableId>,
+}
+
+fn input_bindings(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: BindingsParams = parse(params)?;
+    describe_target(session, p.object)
+}
+
+/// The bindings of the project's Input Map (`object` `None`) or of the object's own, as
+/// `input.bindings` gives them.
+fn describe_target(session: &Session, object: Option<StableId>) -> Result<Value, CommandError> {
+    let none = || {
+        CommandError::Said(match object {
+            None => crate::msg!("the project has no Input Map; choose one in Project Settings"),
+            Some(id) => crate::msg!("object {id} has no Input Map of its own", id = id),
+        })
+    };
+    if let Some(play) = session.play.as_ref() {
+        let described = play.host.with_input(|set| set.get_mut(object).map(|s| describe_bindings(s, true)));
+        return described.ok_or_else(none);
+    }
+    let (state, _) = kept_state(session, object)?.ok_or_else(none)?;
     Ok(describe_bindings(&state, false))
 }
 
@@ -539,25 +651,29 @@ fn input_bindings(session: &mut Session, params: &Value) -> Result<Value, Comman
 struct BindingsSetParams {
     action: String,
     bindings: Vec<String>,
+    #[serde(default)]
+    object: Option<StableId>,
 }
 
-/// Changes the project's Input Map's bindings as a player would: live in play mode (kept by the
-/// step's end and at once here), else in the kept file.
-fn change_bindings<T>(session: &mut Session, change: impl FnOnce(&mut InputState) -> Result<T, String>) -> Result<T, CommandError> {
+/// Changes the bindings of the project's Input Map (`object` `None`) or of the object's own as a
+/// player would: live in play mode (kept by the step's end and at once here), else in the kept
+/// file.
+fn change_bindings<T>(session: &mut Session, object: Option<StableId>, change: impl FnOnce(&mut InputState) -> Result<T, String>) -> Result<T, CommandError> {
     if let Some(play) = session.play.as_ref() {
-        let result = play.host.with_input(|set| set.project.as_mut().map(change));
-        let result = result.ok_or_else(|| CommandError::BadParams(NO_MAP.to_owned()))?.map_err(CommandError::BadParams)?;
+        let result = play.host.with_input(|set| set.get_mut(object).map(change));
+        let result = result.ok_or_else(|| CommandError::BadParams(no_map(object)))?.map_err(CommandError::BadParams)?;
         // Kept now, so an agent reads the file at once.
-        let overrides = play.host.with_input(|set| set.project.as_mut().map(|s| (s.take_changed(), s.overrides())));
-        if let Some((true, overrides)) = overrides {
-            write_player_bindings(session, &overrides).map_err(CommandError::Failed)?;
+        let changes = changed_in_play(session);
+        if !changes.is_empty() {
+            crate::play::remember_bindings(session, &changes);
+            keep_overrides(session, changes).map_err(CommandError::Failed)?;
         }
         return Ok(result);
     }
-    let mut state = project_state(session)?.ok_or_else(|| CommandError::BadParams(NO_MAP.to_owned()))?;
+    let (mut state, asset) = kept_state(session, object)?.ok_or_else(|| CommandError::BadParams(no_map(object)))?;
     let result = change(&mut state).map_err(CommandError::BadParams)?;
     if state.take_changed() {
-        write_player_bindings(session, &state.overrides()).map_err(CommandError::Failed)?;
+        keep_overrides(session, vec![(asset, state.overrides())]).map_err(CommandError::Failed)?;
     }
     Ok(result)
 }
@@ -568,7 +684,7 @@ fn input_bindings_set(session: &mut Session, params: &Value) -> Result<Value, Co
         return Err(CommandError::BadParams("an action is named map/action, at most 129 bytes".to_owned()));
     }
     let bindings = p.bindings.clone();
-    let (action, conflicts) = change_bindings(session, move |state| state.set_bindings(&p.action, &p.bindings))?;
+    let (action, conflicts) = change_bindings(session, p.object, move |state| state.set_bindings(&p.action, &p.bindings))?;
     Ok(json!({ "action": action, "bindings": bindings, "sharedWith": shared(&conflicts) }))
 }
 
@@ -577,15 +693,17 @@ fn input_bindings_set(session: &mut Session, params: &Value) -> Result<Value, Co
 struct BindingsResetParams {
     #[serde(default)]
     action: Option<String>,
+    #[serde(default)]
+    object: Option<StableId>,
 }
 
 fn input_bindings_reset(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: BindingsResetParams = parse(params)?;
     let action = p.action.clone();
-    change_bindings(session, move |state| {
+    change_bindings(session, p.object, move |state| {
         if state.rebind(&RebindAsk::Reset(action.clone())) { Ok(()) } else { Err(format!("there is no action {}", action.unwrap_or_default())) }
     })?;
-    input_bindings(session, &Value::Null)
+    describe_target(session, p.object)
 }
 
 #[derive(Deserialize)]
@@ -597,6 +715,8 @@ struct ListenParams {
     slot: usize,
     #[serde(default)]
     cancel: bool,
+    #[serde(default)]
+    object: Option<StableId>,
 }
 
 fn input_bindings_listen(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -607,9 +727,9 @@ fn input_bindings_listen(session: &mut Session, params: &Value) -> Result<Value,
         _ => return Err(CommandError::BadParams("give an action to listen for, or cancel: true".to_owned())),
     };
     let play = session.play.as_ref().ok_or_else(|| CommandError::Said(crate::msg!("rebinding listens only in play mode")))?;
-    let done = play.host.with_input(|set| set.project.as_mut().map(|s| (s.rebind(&ask), s.listening().map(str::to_owned))));
+    let done = play.host.with_input(|set| set.get_mut(p.object).map(|s| (s.rebind(&ask), s.listening().map(str::to_owned))));
     match done {
-        None => Err(CommandError::BadParams(NO_MAP.to_owned())),
+        None => Err(CommandError::BadParams(no_map(p.object))),
         Some((false, _)) => Err(CommandError::BadParams(match ask {
             RebindAsk::Cancel => "rebinding was not listening".to_owned(),
             _ => format!("there is no action of that name, or slot {} is past the place after its last binding", p.slot),

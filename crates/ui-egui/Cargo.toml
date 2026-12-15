@@ -46,6 +46,12 @@ serde_json = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rfd = { workspace = true }
 
+# The web player's gamepad vibration: the browser's Gamepad API, through its Rust bindings (src/gamepad.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = ["Window", "Navigator"] }
+
 [build-dependencies]
 # Embeds craft-fonts faces when CRAFT_FONTS_DIR names a craft-fonts checkout.
 craft-fonts-build = { workspace = true }

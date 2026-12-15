@@ -13,11 +13,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use bayleaf_behaviour::{Action, Answer, Face, Find, HearingSpec, Held, ListChange, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
+use bayleaf_behaviour::{Action, Answer, Face, Find, HearingSpec, Held, ListChange, MapChange, Runner, SightSpec, Steer, Tree, Val, World, turn_between};
 use bayleaf_core::StableId;
 use bayleaf_core::math::{DVec3, Vec3};
 use bayleaf_scene::components::{BehaviourTree, CharacterBody, CharacterBody2d, Tags, Transform};
-use bayleaf_script::{BehaviourRequest, EventArg, TreeListChange, TreeValue};
+use bayleaf_script::{BehaviourRequest, EventArg, TreeListChange, TreeMapChange, TreeValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -74,8 +74,8 @@ struct Agent {
     lists: Lists,
 }
 
-/// List tree values as scripts read them: by name, the revision and the items.
-type Lists = HashMap<String, (u64, Arc<[EventArg]>)>;
+/// List and map tree values as scripts read them: by name, the revision and the value.
+type Lists = HashMap<String, (u64, TreeValue)>;
 
 /// The objects running behaviour trees in this play.
 #[derive(Default)]
@@ -663,6 +663,7 @@ impl World for PlayWorld<'_> {
             let answer = match request {
                 BehaviourRequest::Set { name, value } => tree_val(value).map(|value| Answer::Set(name, value)),
                 BehaviourRequest::List { name, change } => list_change(change).map(|change| Answer::List(name, change)),
+                BehaviourRequest::Map { name, change } => map_change(change).map(|change| Answer::Map(name, change)),
                 BehaviourRequest::Finish { succeeded } => Ok(Answer::Finish(succeeded)),
             };
             match answer {
@@ -674,22 +675,26 @@ impl World for PlayWorld<'_> {
     }
 }
 
-/// A tree value as scripts read it. Text is shared; a list's items are copied once per change
-/// (by its `revision`) and kept in `lists`.
+/// A tree value as scripts read it. Text is shared; a list's items or a map's entries are copied
+/// once per change (by its `revision`) and kept in `lists`.
 fn tree_value(lists: &mut Lists, name: &str, value: &Val, revision: u64) -> TreeValue {
     match value {
         Val::Vector(v) => TreeValue::Vector(*v),
         Val::Object(o) => TreeValue::Object(*o),
         Val::Text(text) => TreeValue::Text(Arc::clone(text)),
-        Val::List(items) => {
+        Val::List(_) | Val::Map(_) => {
             if let Some((kept, read)) = lists.get(name)
                 && *kept == revision
             {
-                return TreeValue::List(Arc::clone(read));
+                return read.clone();
             }
-            let read: Arc<[EventArg]> = items.iter().map(event_arg).collect();
-            lists.insert(name.to_owned(), (revision, Arc::clone(&read)));
-            TreeValue::List(read)
+            let read = match value {
+                Val::Map(entries) => TreeValue::Map(entries.iter().map(|(k, v)| (k.clone(), event_arg(v))).collect()),
+                Val::List(items) => TreeValue::List(items.iter().map(event_arg).collect()),
+                _ => TreeValue::List(Arc::from([])),
+            };
+            lists.insert(name.to_owned(), (revision, read.clone()));
+            read
         }
         other => TreeValue::Number(other.number()),
     }
@@ -704,8 +709,8 @@ fn event_arg(value: &Val) -> EventArg {
         Val::Vector(v) => EventArg::Vector(*v),
         Val::Object(o) => EventArg::Object(*o),
         Val::Text(text) => EventArg::Text(text.to_string()),
-        // A list's items are never lists.
-        Val::List(_) => EventArg::List(Vec::new()),
+        // A list's items and a map's values are never lists or maps.
+        Val::List(_) | Val::Map(_) => EventArg::List(Vec::new()),
     }
 }
 
@@ -718,7 +723,7 @@ fn item_val(value: EventArg) -> Result<Val, String> {
         EventArg::Vector(v) => Val::Vector(v),
         EventArg::Object(o) => Val::Object(o),
         EventArg::Text(text) => Val::Text(text.into()),
-        EventArg::List(_) | EventArg::Map(_) => return Err("a list's item is one value, not a list or map".to_owned()),
+        EventArg::List(_) | EventArg::Map(_) => return Err("a list's item or a map's value is one value, not a list or map".to_owned()),
     })
 }
 
@@ -730,6 +735,16 @@ fn tree_val(value: TreeValue) -> Result<Val, String> {
         TreeValue::Object(o) => Val::Object(o),
         TreeValue::Text(text) => Val::Text(text),
         TreeValue::List(items) => Val::List(Arc::new(items.iter().cloned().map(item_val).collect::<Result<_, _>>()?)),
+        TreeValue::Map(entries) => Val::Map(Arc::new(entries.iter().map(|(k, v)| Ok((k.clone(), item_val(v.clone())?))).collect::<Result<_, String>>()?)),
+    })
+}
+
+/// A change a script asked of a map tree value, as the tree does it.
+fn map_change(change: TreeMapChange) -> Result<MapChange, String> {
+    Ok(match change {
+        TreeMapChange::Set(key, value) => MapChange::Set(key, item_val(value)?),
+        TreeMapChange::Remove(key) => MapChange::Remove(key),
+        TreeMapChange::Clear => MapChange::Clear,
     })
 }
 
@@ -760,14 +775,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "behaviour.get",
             "Read Behaviour Tree",
-            "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}, types: {name: type}} (an object value is its id, or null; a text or file value is text, a file by its path, empty for none; a list is an array of its items; a type is as graph variables name theirs, a list's \"list:<type>\"), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
+            "{id?}: in play mode, what the object's behaviour tree does now: {id, name, tree, nodes: [{node, result: \"running\" | \"succeeded\" | \"failed\", running}], values: {name: value}, types: {name: type}} (an object value is its id, or null; a text or file value is text, a file by its path, empty for none; a list is an array of its items; a map is an object of its values by key; a type is as graph variables name theirs, a list's \"list:<type>\", a map's \"map:text:<type>\"), each node by its id in the tree's graph with what it gave the last time it ran; without id, every object running a tree: {trees: [...]}",
             Mutates::No,
             get,
         ),
         spec(
             "behaviour.value.set",
             "Set Tree Value",
-            "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, text, a file's path (empty or null for none), or an object's id or null; for a list, an array of its items), as its type holds it",
+            "{id, name, value}: in play mode, sets a value of the object's behaviour tree (a number, true/false, three numbers, text, a file's path (empty or null for none), or an object's id or null; for a list, an array of its items; for a map, an object of its values by key), as its type holds it",
             Mutates::No,
             value_set,
         ),
@@ -863,6 +878,12 @@ fn value_set(session: &mut Session, params: &Value) -> Result<Value, CommandErro
             };
             Val::List(Arc::new(items.iter().map(|item| agent_value(session, Some(ty), item)).collect::<Result<_, _>>()?))
         }
+        Some((ty, bayleaf_graph::Shape::Map)) => {
+            let Value::Object(entries) = &p.value else {
+                return Err(CommandError::BadParams(format!("{} is a map: give its values by key as an object", p.name)));
+            };
+            Val::Map(Arc::new(entries.iter().map(|(k, v)| Ok((k.clone(), agent_value(session, Some(ty), v)?))).collect::<Result<_, CommandError>>()?))
+        }
         other => agent_value(session, other.map(|(ty, _)| ty), &p.value)?,
     };
     let agent = agent_mut(session, p.id)?;
@@ -929,6 +950,7 @@ fn change(b: &mut Behaviours, object: StableId, request: BehaviourRequest) -> Re
     match request {
         BehaviourRequest::Set { name, value } => agent.runner.set_value(&name, tree_val(value)?),
         BehaviourRequest::List { name, change } => agent.runner.change_list(&name, list_change(change)?),
+        BehaviourRequest::Map { name, change } => agent.runner.change_map(&name, map_change(change)?),
         BehaviourRequest::Finish { succeeded } => {
             agent.runner.finish_task(succeeded);
             Ok(())
