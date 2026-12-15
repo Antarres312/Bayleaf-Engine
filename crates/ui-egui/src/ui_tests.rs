@@ -2053,6 +2053,9 @@ fn the_project_panel_hides_file_extensions_until_the_preference_is_turned_off() 
     harness.run();
     harness.get_by_label("Preferences").click();
     harness.run();
+    // Below the editor's own preferences (themes, accent colours), so brought into view first.
+    harness.get_by_label("Hide file extensions").scroll_to_me();
+    harness.run();
     harness.get_by_label("Hide file extensions").click();
     harness.run_steps(2);
     let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
