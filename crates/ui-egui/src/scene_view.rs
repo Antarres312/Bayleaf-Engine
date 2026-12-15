@@ -140,6 +140,9 @@ pub(crate) struct SceneView {
     pub show_effects: bool,
     /// Draws the ground the Navigation Areas baked, and where each agent is going while the game plays.
     pub show_navigation: bool,
+    /// While a cutscene is open: the view looks through the camera it cuts to at the Keyframes
+    /// panel's playhead (Cut Camera).
+    pub through_cut: bool,
     /// The selected emitter's particles while the game is not playing, paused or not.
     pub(crate) preview: bayleaf_engine::particles::Particles,
     preview_paused: bool,
@@ -415,6 +418,20 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
             ui.checkbox(&mut view.show_navigation, tl("Navigation"))
                 .on_hover_text(tl("Draw the ground the Navigation Areas baked, and the way each agent is going while the game plays"));
         }
+        if cutscene_open(editor) {
+            let through = ui
+                .checkbox(&mut view.through_cut, tl("Cut Camera"))
+                .on_hover_text(tl("Look through the camera the cutscene cuts to at the Keyframes panel's playhead, as the game will show it"));
+            if through.changed() {
+                // The picture changes away from the switch: said to screen readers too.
+                let said = match cut_camera(view, editor) {
+                    Some(camera) => crate::i18n::tf("Looking through {camera}", &[("camera", editor.session.scene().name(camera).unwrap_or("Camera"))]),
+                    None if view.through_cut => tl("No camera cut at the playhead: the view's own camera shows").to_owned(),
+                    None => tl("Looking through the view's own camera").to_owned(),
+                };
+                view.say(said, ui.input(|i| i.time));
+            }
+        }
         snap_menu(ui, snap);
         ui.separator();
         // Shortened with an ellipsis when the view is narrow; hovering shows all of it.
@@ -453,6 +470,32 @@ fn toolbar(view: &mut SceneView, editor: &Editor, ui: &mut egui::Ui, snap: &mut 
         }
     });
     command
+}
+
+/// Whether a cutscene is open in the Keyframes panel.
+fn cutscene_open(editor: &Editor) -> bool {
+    editor.session.timeline().is_some_and(|d| d.timeline.is_cutscene())
+}
+
+/// The camera the open cutscene cuts to at the playhead, when the view looks through it (Cut
+/// Camera on).
+pub(crate) fn cut_camera(view: &SceneView, editor: &Editor) -> Option<bayleaf_core::StableId> {
+    if !view.through_cut || !cutscene_open(editor) {
+        return None;
+    }
+    editor.session.scene().live_camera().map(|live| live.camera)
+}
+
+/// What the view draws from: the cut camera's view (blending from the camera before while a blend
+/// runs) when it looks through one, with that camera, whose own post-processing the picture gets;
+/// else its own.
+pub(crate) fn view_camera(view: &SceneView, editor: &Editor, aspect: f32) -> (CameraView, Option<bayleaf_core::StableId>) {
+    if let Some(camera) = cut_camera(view, editor)
+        && let Some(seen) = bayleaf_render::scene_camera(editor.session.scene(), bayleaf_render::Viewport::shape(aspect))
+    {
+        return (seen, Some(camera));
+    }
+    (view.orbit.view(aspect), None)
 }
 
 /// The Snap menu: the steps a drag goes in with Shift held (a tenth of them with Ctrl too).
@@ -571,6 +614,9 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let size = picture.size();
     let ppp = ui.ctx().pixels_per_point();
     let aspect = size.x / size.y;
+    // Through a cutscene's camera the picture is the game's: no grid, that camera's post-processing.
+    let (seen_from, through) = view_camera(view, editor, aspect);
+    let show_grid = view.show_grid && !view.orbit.flat && through.is_none();
 
     let samples = editor.view_samples();
     let gpu_view = gpu_view(&mut view.gpu, gpu, bayleaf_engine::draw_paths(&editor.session), (width, height), samples);
@@ -583,12 +629,13 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
     crate::game_fonts::give_fallback(ui.ctx(), &mut view.assets);
     let mut assets = bayleaf_render::FileAssets { base, materials: &mut view.materials, cache: &mut view.assets, allow: &allow, warnings: Vec::new() };
+    let effects = bayleaf_render::Effects { camera: through, ..effects };
     // The ground grid lies on the XZ plane, edge on in 2D.
-    let options = FrameOptions { show_grid: view.show_grid && !view.orbit.flat, selected: editor.selected, time, shadows, effects };
+    let options = FrameOptions { show_grid, selected: editor.selected, time, shadows, effects };
     let mut skeletons = Vec::new();
     let mut frame = {
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
-        let frame = bayleaf_render::extract_with(editor.session.scene(), view.orbit.view(aspect), options, &mut posed);
+        let frame = bayleaf_render::extract_with(editor.session.scene(), seen_from, options, &mut posed);
         let scene = editor.session.scene();
         for (id, world) in scene.world_matrices() {
             let shown = view.show_skeletons || editor.selected == Some(id) || editor.also_selected.contains(&id);
@@ -646,7 +693,11 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         let t = crate::theme::tokens(ui);
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(3.0, t.accent), egui::StrokeKind::Inside);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Scene view"));
+    let name = match through {
+        Some(camera) => crate::i18n::tf("Scene view, through {camera}", &[("camera", editor.session.scene().name(camera).unwrap_or("Camera"))]),
+        None => tl("Scene view").to_owned(),
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &name));
     // From the Project panel: a prefab is placed in the scene; a script goes to the object under
     // the pointer, which is outlined while the script is over it.
     let ndc_at = |pos: egui::Pos2| {

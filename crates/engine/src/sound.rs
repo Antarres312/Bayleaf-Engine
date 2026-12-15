@@ -71,7 +71,7 @@ fn stop_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     Ok(json!({ "stopped": stopped }))
 }
 
-pub(crate) use imp::{play_at, play_flat, play_object, set_group_volumes, start_sources, stop_object, update};
+pub(crate) use imp::{play_at, play_flat, play_object, play_placed, set_group_volumes, start_sources, stop_object, stop_sound, update};
 
 #[cfg(feature = "audio")]
 mod imp {
@@ -205,6 +205,23 @@ mod imp {
             .ok_or_else(|| format!("{} sounds already play", bayleaf_audio::MAX_VOICES))
     }
 
+    /// Plays a sound file once from `object`'s place, following it as it moves, heard up to
+    /// `range` away (a cutscene's sound placed in the world). It plays into the Effects group.
+    pub(crate) fn play_placed(session: &mut Session, relative: &str, volume: f32, object: StableId, range: f32) -> Result<u64, String> {
+        let clip = clip(session, relative)?;
+        let at = session.scene.world_matrix(object).map(|m| m.w_axis.truncate()).ok_or("the object it plays at is not in the scene")?;
+        let place = Place { at, range: f64::from(range) };
+        let start = Start { volume, looping: false, place: Some(place), group: EFFECTS_GROUP };
+        audio(session)?
+            .with(|mixer| mixer.play_sound(&clip, relative, Some(object), start))?
+            .ok_or_else(|| format!("{} sounds already play", bayleaf_audio::MAX_VOICES))
+    }
+
+    /// Stops the sound `id`; returns whether it was playing.
+    pub(crate) fn stop_sound(session: &mut Session, id: u64) -> Result<bool, String> {
+        Ok(audio(session)?.with(|mixer| mixer.stop(None, Some(id))) > 0)
+    }
+
     /// Starts the Audio Sources that play on start: the whole scene's (`roots` `None`), or those of
     /// objects under `roots`. Returns what could not play.
     pub(crate) fn start_sources(session: &mut Session, roots: Option<&[StableId]>) -> Vec<crate::Message> {
@@ -294,6 +311,14 @@ mod imp {
     }
 
     pub(crate) fn play_flat(_: &mut Session, _: &str, _: f32, _: StableId) -> Result<u64, String> {
+        Err(NO_SOUND.to_owned())
+    }
+
+    pub(crate) fn play_placed(_: &mut Session, _: &str, _: f32, _: StableId, _: f32) -> Result<u64, String> {
+        Err(NO_SOUND.to_owned())
+    }
+
+    pub(crate) fn stop_sound(_: &mut Session, _: u64) -> Result<bool, String> {
         Err(NO_SOUND.to_owned())
     }
 

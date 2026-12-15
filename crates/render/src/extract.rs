@@ -1022,6 +1022,31 @@ fn frame_post(scene: &Scene, options: &FrameOptions, assets: &mut dyn AssetSourc
             post = post.blend(&over, weight);
         }
     }
+    with_keys(post, scene.post_keys(), &options.effects.allowed)
+}
+
+/// `post` with what a cutscene's post-processing tracks set over it, as far as `allowed` lets.
+fn with_keys(mut post: crate::PostSettings, keys: bayleaf_scene::post::PostKeys, allowed: &EffectsAllowed) -> crate::PostSettings {
+    if let Some(exposure) = keys.exposure.filter(|_| allowed.tone_mapping) {
+        post.exposure = exposure;
+    }
+    if let Some(bloom) = keys.bloom.filter(|_| allowed.bloom) {
+        if post.bloom <= 0.0 {
+            // Bloom that was off glows from the asset's usual threshold.
+            post.bloom_threshold = bayleaf_scene::post::Bloom::default().threshold;
+        }
+        post.bloom = bloom;
+    }
+    if allowed.color {
+        post.contrast = keys.contrast.unwrap_or(post.contrast);
+        post.saturation = keys.saturation.unwrap_or(post.saturation);
+    }
+    if let Some(vignette) = keys.vignette.filter(|_| allowed.vignette) {
+        if post.vignette <= 0.0 {
+            post.vignette_smoothness = bayleaf_scene::post::Vignette::default().smoothness;
+        }
+        post.vignette = vignette;
+    }
     post
 }
 
