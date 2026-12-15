@@ -110,8 +110,10 @@ Items earlier milestones left open, and gaps found while building the sample gam
   (Done but right-to-left: what the engine says to people (command errors, why a command is
   unavailable, console lines, play's problems) is an English template with its values, which the
   editor shows in its language, counts in the language's own forms; agents, the CLI and log files
-  read the English. Left: mirroring the editor for right-to-left languages, which are not offered
-  until then: the docked panels, toolbars, inspector rows and status bar each name a side today.)
+  read the English. Game interfaces mirror for right-to-left languages, which the game's language
+  menu offers ([interface](interface.md)). Left: mirroring the editor for right-to-left languages,
+  which it does not offer until then: the docked panels, toolbars, inspector rows and status bar
+  each name a side today.)
 - **Interface text wrap.** A wrapped title overlapped the text under it on a small sign; check the
   layout of wrapped text inside fixed-size boxes.
   (Done: down a column text keeps the height of its lines, and what a fixed-size box cannot hold
@@ -242,8 +244,9 @@ Items earlier milestones left open, and gaps found while building the sample gam
   (Done as the Frame Readout, as "Stats" names another engine's Game view button: the Readout
   Rows menu beside it chooses the rows, `profile.readout` switches it, and screen readers read it as
   one group with every value. The numbers refresh every half second; while the game does not play,
-  the view draws only that often, so the frame rate then says how often it drew. The player's
-  launch option is still to come.)
+  the view draws only that often, so the frame rate then says how often it drew. The player shows
+  it with every row when started with `--frame-readout`, and the web player when its page's
+  address ends in `?frame-readout`.)
 
 ## M13 Working with Blender
 
@@ -259,8 +262,10 @@ the model loads again when the file is exported over. What is missing:
   model, a character with actions, a level and 2D art, and what each Blender feature becomes. Test
   files exported from Blender (our own work, recorded in `ATTRIBUTION.md`) join `tests/files/`, so
   a change in reading them shows.
-  (Put off by the operator on 2026-12-08: it needs Blender to export and check the files, and
-  Blender is not installed for this work.)
+  (The guide is written, [Bringing art from Blender](blender.md): the exporter settings for every
+  export, a model, a character with actions, a level with its custom properties, and 2D art with
+  pixels per unit from the camera. The test files are put off by the operator on 2026-12-08: they
+  need Blender to export and check them, and Blender is not installed for this work.)
 - **A file's objects stay objects.** Today every node of a file is merged into one mesh. Placing a
   model can instead make one object per node, with its name, its place in the hierarchy and its
   transform, linked to the file like a prefab: exporting again updates them and keeps what was
@@ -320,7 +325,8 @@ the model loads again when the file is exported over. What is missing:
 - **Pixels per unit from the camera.** The guide shows how an orthographic camera's scale and the
   render size give a sprite's pixels per unit, and the sequence import can take it as a setting.
   (Done in the import: `pixelsPerUnit`, or `viewWidth`, the scene units the camera saw across; the
-  sheet keeps it and a placed sprite takes its size from it. The guide is still to come.)
+  sheet keeps it and a placed sprite takes its size from it. The guide's 2D part works it out from
+  the camera's Orthographic Scale and the render's width, [blender](blender.md).)
 - **Open question: a Blender add-on.** One-click export into a project's folder would be a Python
   add-on against Blender's API, which makes the add-on GPL. Whether to write one, and where it
   would live, is the operator's decision (and a craft-contrib question); until then glTF and the
@@ -443,8 +449,8 @@ What a larger 3D scene needs to stay fast and look finished.
   radius, strength and falloff, and dabs at the middle by keyboard. `terrain.get` and
   `terrain.sample` read it back. Decisions: four layers at most, so weights fit in a vertex colour;
   terrain edits are refused in play, like other edits; the map is not part of the `.bscene`, so a
-  scene stays small and diffable. Later: the Inspector picks the map among the project's height maps
-  (`.bterrain`, a Project panel kind of its own). `terrain.import` sets the heights from a PNG (8 or
+  scene stays small and diffable. The Inspector picks the map among the project's height maps
+  (`.bterrain`, a Project panel kind of its own; done in 8d78377, noted here later). `terrain.import` sets the heights from a PNG (8 or
   16 bits a sample, its brightness the height, stretched to the map's samples, one undo step; the
   Terrain card's Height Picture and Import Heights). Holes: Sculpt Terrain's Cut Hole way
   (`cutHole`, the right button `fillHole`) cuts the ground away; a cell with a hole at a corner is
@@ -462,9 +468,9 @@ What a larger 3D scene needs to stay fast and look finished.
   puts each in a Streamed Area of its own; a tile that streams in during play (or comes with an
   added scene) becomes ground for physics like one there from the start. Not done: terrain on the
   GPU's own tessellation, as wgpu follows WebGPU, which has no tessellation stages; the ground's
-  levels of detail stay the chunks the terrain module makes simpler with distance. Still to come:
-  scattered things that collide on a tile streamed in during play (their cylinders are built when
-  physics starts) and a Scene view action for splitting.)
+  levels of detail stay the chunks the terrain module makes simpler with distance. Scattered things
+  that collide on a tile streamed in during play get their cylinders as the tile comes, within the
+  scene's limit of 50,000. Still to come: a Scene view action for splitting.)
 - **Scattering** (part of terrain, usable without it): trees, grass and rocks painted onto surfaces,
   drawn instanced, with distance fading.
   (Done: a Scatter component with up to 16 layers, each a model (a basic shape is one of the
@@ -630,8 +636,10 @@ What a larger 3D scene needs to stay fast and look finished.
   whose tiles count as its own around it (grass running on into water, the water keeping its edge).
   Staggered isometric maps (scene format 63): diamonds in rows half a cell apart, odd rows half a
   cell right, so a map fills a rectangle; painting, joined groups (the isometric neighbours),
-  colliders, shadows and draw order work as on the isometric grid. Still to come: a layer's own
-  draw depth apart from the map's.)
+  colliders, shadows and draw order work as on the isometric grid. A layer's own draw depth apart
+  from the map's (scene format 73): its sprite layer and order (`depth`, set by `tilemap.layer.set`
+  and the Tile Palette's Own Draw Depth, Draw Layer and Draw Order), so treetops draw over the
+  characters while the ground stays under them.)
 - **2D drawing, further.** Shadows from 2D shapes for Light 2D, sprites stretched by nine slices for
   frames and panels, images packed into sheets at export, 2D materials (material graphs on sprites).
   (Done: sprites cut in nine (scene format 57): a Sprite's Slices give the image's borders in pixels
@@ -643,7 +651,9 @@ What a larger 3D scene needs to stay fast and look finished.
   nine too (interface format 3): the `slices` style property gives an image's borders in its own
   pixels (one, two or four, as `padding`), drawn that many interface pixels wide and scaled with
   the layout; borders wider than the box shrink alike, and a file using it is written as version
-  3. Still to come: a Scene view handle for a sprite's borders.
+  3. With the Bounds tool in the 2D view, a cut Sprite's four borders show as dashed lines across
+  it; dragging one moves that border in whole pixels, up to the opposite one, as one undo step
+  (the Sprite card's Slices fields do it by keyboard).
   Shadows from 2D shapes: a Shadow Caster 2D (part of 2D Lights) makes its object's Collider 2D
   shape, else its Sprite's rectangle, stop the light of point and spot Lights 2D whose Shadows are
   Hard or Soft (scene format 57). The outlines' edges go to the sprite shader with the frame (at
@@ -712,8 +722,10 @@ What a larger 3D scene needs to stay fast and look finished.
   them; the Text Label component (scene format 70) draws text in the world from the atlas with
   `shaders/text.wgsl`, outlined, aligned, wrapped and facing the camera if asked; an export takes
   each font and its atlas along and warns about fonts whose makers do not let games carry them;
-  `asset.font.list`, `asset.font.rebuild`, `asset.font.covers` ([fonts](fonts.md)). Still to come:
-  right-to-left text and the shaping of joined scripts, and a built-in face for headless renders.)
+  `asset.font.list`, `asset.font.rebuild`, `asset.font.covers` ([fonts](fonts.md)); Text Labels
+  shape right-to-left and joined scripts (`harfrust`) and put them in display order (`unicode-bidi`),
+  and headless renders draw labels naming no font in a built-in face (Inter from craft-fonts,
+  embedded when built with `CRAFT_FONTS_DIR`; without it the picture says so).)
 - **Game text in many languages.** Text tables for the game's own text, chosen by the player's
   language, read by interfaces and scripts; the editor edits and exports them. (Done: text tables
   (`.btext`, keys with a text per language code) and the project's languages and default language
@@ -746,7 +758,9 @@ What a larger 3D scene needs to stay fast and look finished.
   (`settings.text.font`, `settings.text.fonts`, project format 24, `text.font.set`, the Game Text
   panel's Fonts), used while the game plays in it, with the language menu naming each language in
   its own font and the export check warning about a language no font covers ([fonts](fonts.md)).
-  Still to come: right-to-left text.)
+  Right-to-left text: interfaces mirror while the game plays in such a language, their text and
+  Text Labels' shaped and ordered as it reads; a label's key shows its default-language text in
+  the editor too.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
   run by a component on the object, a few times a second or every step:
@@ -806,8 +820,13 @@ What a larger 3D scene needs to stay fast and look finished.
   camera rides a path. Decisions: played through, each key happens once as the playhead passes it;
   moved forward, a cutscene sends the messages it passes over and plays none of the sounds; moved
   back, nothing. On/Off only stops drawing: scripts, physics and sounds of an object that is off go
-  on. Still to come: a Scene view that looks through the cut camera, sounds placed in the world,
-  and tracks for lights and post-processing as their own kinds.)
+  on. Since timeline format 4: the Scene view's Cut Camera looks through the camera the cutscene
+  cuts to at the Keyframes panel's playhead; a sound track may be heard from an object's place in
+  the world, following it, up to its range (`cutscene.track.set`); and light tracks (a part's
+  light colour, intensity and range, whichever light it has) and post-processing tracks
+  (exposure, bloom, contrast, saturation and vignette, over the scene's own as the project allows)
+  are keyed and eased like property tracks. A cutscene's post-processing is not saved with the
+  scene and ends with the pose or the cutscene.)
 - **Animation, further.** Inverse kinematics (feet on uneven ground, hands on a target), ragdolls
   from a model's skeleton and the Joint component, clips shared by models with the same skeleton,
   mixes by two parameters (walk direction and speed).
@@ -866,12 +885,16 @@ What a larger 3D scene needs to stay fast and look finished.
   `prefab.variant.create`, `.changes`, `.revert` and `.apply`; the Project panel's Create Variant; the
   prefab bar says what an open variant is made from, and the Inspector's Variant card and each
   component card say in words what differs from the base, with Revert and Apply to Base for each
-  changed field and for the whole component, and Put Back for a removed one. Decisions: the base's
-  objects keep the base's order among their siblings, and a variant's own objects come after them;
+  changed field and for the whole component, and Put Back for a removed one. Each changed field's
+  own row is marked, in its name too, with an accent bar and a strong label, and has its Revert and
+  Apply to Base buttons beside it. A variant may order the base's objects its own way among their
+  siblings (scene format 74, `changes.order`): the objects it lists take the places they had in the
+  base, so ones the base adds later keep theirs and ones it removes leave the order. Decisions: a
+  variant's own objects come after the base's;
   objects inside a copy of another prefab are matched by their place in that copy, and a variant
   changes their values but not which objects there are; the base of an open variant cannot be
-  opened on top of it. Still to come: marking changed fields inside the field rows themselves, and
-  reordering the base's objects in a variant.)
+  opened on top of it; an order is put back by moving the objects back, the Variant card saying
+  when an object is in another place than in the base.)
 
 ## M17 Editor and workflow
 
@@ -945,7 +968,11 @@ What a larger 3D scene needs to stay fast and look finished.
   keyboard; a chosen tile applies at once and stays whatever the system says. Auto follows the system
   between a dark and a light theme the person picks. Kept with the personalization; older settings'
   Light and Dark read back as the standard themes. Every theme meets the contrast tests in
-  `crates/ui-egui/src/theme.rs`. Later: an accent colour of one's own, within the same contrast rules.)
+  `crates/ui-egui/src/theme.rs`. An accent colour of one's own: Accent colour under the theme
+  tiles offers the theme's own and ten hues (Green to Amber) as named swatches, radio buttons by
+  keyboard; every theme makes the hue as light or dark as its own accent where it can, else as near
+  as keeps the same contrast rules (text on it 4.5:1, it on panels 3:1), and the contrast tests
+  check every theme with every hue.)
 
 ## M18 Platforms and reach
 

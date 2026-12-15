@@ -183,3 +183,52 @@ fn fonts_are_listed_baked_and_checked_for_export() {
     assert!(!messages.iter().any(|m| m.contains("draws en")), "English is covered: {messages:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_labels_key_shows_its_text_in_the_default_language_outside_play_too() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = project(&registry, &mut session, "label-key");
+    registry.execute(&mut session, "text.language.add", &json!({"language": "pl"})).unwrap();
+    std::fs::create_dir_all(dir.join("text")).unwrap();
+    registry.execute(&mut session, "asset.create", &json!({"kind": "gameText", "folder": "text", "name": "signs"})).unwrap();
+    registry.execute(&mut session, "text.set", &json!({"path": "text/signs.btext", "key": "sign.welcome", "language": "en", "text": "Welcome"})).unwrap();
+    registry.execute(&mut session, "text.set", &json!({"path": "text/signs.btext", "key": "sign.welcome", "language": "pl", "text": "Witaj"})).unwrap();
+    let label = |key: &str, text: &str| bayleaf_scene::components::TextLabel { key: key.to_owned(), text: text.to_owned(), ..Default::default() };
+    let shown = |session: &Session, key: &str, text: &str| crate::font_cmds::label_text(session, bayleaf_core::StableId::random().unwrap(), &label(key, text));
+    assert_eq!(shown(&session, "sign.welcome", "Hello"), "Welcome", "the key's text, not the label's own, in the editor");
+    assert_eq!(shown(&session, "no.such.key", "Hello"), "Hello", "a key no table gives keeps the label's own text");
+    assert_eq!(shown(&session, "no.such.key", ""), "no.such.key", "and with none, the key");
+    registry.execute(&mut session, "text.language.setDefault", &json!({"language": "pl"})).unwrap();
+    assert_eq!(shown(&session, "sign.welcome", ""), "Witaj", "the default language's text");
+    registry.execute(&mut session, "text.set", &json!({"path": "text/signs.btext", "key": "sign.welcome", "language": "pl", "text": "Dzień dobry"})).unwrap();
+    assert_eq!(shown(&session, "sign.welcome", ""), "Dzień dobry", "a changed text shows at once");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_label_naming_no_font_draws_in_the_built_in_face_without_a_window_or_says_why_not() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let id = registry.execute(&mut session, "scene.object.create", &json!({"name": "Sign"})).unwrap()["id"].clone();
+    registry.execute(&mut session, "scene.component.add", &json!({"id": id, "component": "textLabel"})).unwrap();
+    let render = |session: &mut Session, text: &str| {
+        registry
+            .execute(session, "scene.component.set", &json!({"id": id, "component": "textLabel", "value": {"text": text, "size": 1.0, "color": [1, 1, 1, 1]}}))
+            .unwrap();
+        registry.execute(session, "scene.render", &json!({"width": 64, "height": 64}))
+    };
+    let (blank, words) = match (render(&mut session, ""), render(&mut session, "WWW")) {
+        (Ok(blank), Ok(words)) => (blank, words),
+        (Err(e), _) | (_, Err(e)) if std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none() => return eprintln!("no GPU, skipped: {e}"),
+        (Err(e), _) | (_, Err(e)) => panic!("{e}"),
+    };
+    let warnings = words["warnings"].to_string();
+    match crate::font_cmds::BUILTIN_FACE {
+        Some(_) => {
+            assert!(!warnings.contains("draws nothing"), "{warnings}");
+            assert_ne!(blank["png"], words["png"], "the words show in the picture");
+        }
+        None => assert!(warnings.contains("draws nothing") && warnings.contains("CRAFT_FONTS_DIR"), "says why and how: {warnings}"),
+    }
+}

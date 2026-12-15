@@ -47,8 +47,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// Effects in older scenes) and the Sound Area (`soundArea`); version 68 not used; version 69
 /// prefab variants: a prefab file (`.bprefab`, written in this format) may name the `base` it is
 /// made from and keep only its `changes` instead of `objects`; version 70 text in the world: the
-/// Text Label (`textLabel`); version 75 light maps: a Baked Light Area's light map detail
-/// (`bakedLightArea.lightMapDetail`, 0 in older scenes).
+/// Text Label (`textLabel`); versions 71 and 72 not used here; version 73 a tile layer's own draw
+/// depth among sprites (`tileMap.tileLayers[].depth`, `{layer, order}`); version 74 a prefab variant's
+/// own order of a parent's children (`changes.order`); version 75 light maps: a Baked Light Area's
+/// light map detail (`bakedLightArea.lightMapDetail`, 0 in older scenes).
 /// Older files still load.
 pub const VERSION: u32 = 75;
 pub const EXTENSION: &str = "bscene";

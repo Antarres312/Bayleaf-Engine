@@ -74,6 +74,11 @@ trash = { workspace = true }
 [lints]
 workspace = true
 
+[build-dependencies]
+# Embeds the built-in face for Text Labels in headless pictures when CRAFT_FONTS_DIR names a
+# craft-fonts checkout.
+craft-fonts-build = { workspace = true }
+
 [dev-dependencies]
 wat = { workspace = true }
 # Pictures for importing terrain heights.

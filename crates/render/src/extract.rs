@@ -513,7 +513,8 @@ pub struct Skin {
 }
 
 /// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image:
-/// its visible layers first to last, tinted by the map's and the layer's colour, an animated tile
+/// its visible layers first to last (each at its own draw depth among sprites where it has one,
+/// else the map's), tinted by the map's and the layer's colour, an animated tile
 /// showing its frame at `time`. On a square grid a tile fills its cell; on the others it is as wide
 /// as the cell, as tall as the tile set's tiles are for that width, and stands on the bottom of the
 /// cell's box, rows farther up drawn first. Without a tile set that loads, each cell shows the
@@ -553,6 +554,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
     };
     for (index, layer) in map.tile_layers.iter().enumerate().filter(|(_, l)| l.visible) {
         let color = Vec4::from(map.color) * Vec4::from(layer.color);
+        let depth = layer.draw_depth(map);
         for &[x, y, painted] in &layer.cells {
             let tile = tiles.as_ref().map_or(painted as u32, |t| t.shown(painted as u32, time));
             let uv_rect = match (&tiles, &image) {
@@ -569,7 +571,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
             let centre = Vec3::new(cx, cy - h * 0.5 + tall * 0.5, 0.0);
             let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, tall, 1.0));
             let tile_order = [index as i32, bayleaf_scene::tile_grid::draw_rank(map.grid, x, y)];
-            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order, slices: None });
+            let sprite = Some(SpriteOrder { layer: depth.layer, order: depth.order, overlay: false, tile_order, slices: None });
             items.push(DrawItem { model, uv_rect, color, sprite, ..base.clone() });
         }
     }
@@ -1043,6 +1045,31 @@ fn frame_post(scene: &Scene, options: &FrameOptions, assets: &mut dyn AssetSourc
         if let Some(over) = settings_of(&path, assets) {
             post = post.blend(&over, weight);
         }
+    }
+    with_keys(post, scene.post_keys(), &options.effects.allowed)
+}
+
+/// `post` with what a cutscene's post-processing tracks set over it, as far as `allowed` lets.
+fn with_keys(mut post: crate::PostSettings, keys: bayleaf_scene::post::PostKeys, allowed: &EffectsAllowed) -> crate::PostSettings {
+    if let Some(exposure) = keys.exposure.filter(|_| allowed.tone_mapping) {
+        post.exposure = exposure;
+    }
+    if let Some(bloom) = keys.bloom.filter(|_| allowed.bloom) {
+        if post.bloom <= 0.0 {
+            // Bloom that was off glows from the asset's usual threshold.
+            post.bloom_threshold = bayleaf_scene::post::Bloom::default().threshold;
+        }
+        post.bloom = bloom;
+    }
+    if allowed.color {
+        post.contrast = keys.contrast.unwrap_or(post.contrast);
+        post.saturation = keys.saturation.unwrap_or(post.saturation);
+    }
+    if let Some(vignette) = keys.vignette.filter(|_| allowed.vignette) {
+        if post.vignette <= 0.0 {
+            post.vignette_smoothness = bayleaf_scene::post::Vignette::default().smoothness;
+        }
+        post.vignette = vignette;
     }
     post
 }

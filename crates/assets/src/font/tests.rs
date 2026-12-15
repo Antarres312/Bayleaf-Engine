@@ -273,3 +273,54 @@ fn a_weight_or_slant_picks_the_family_file_beside_the_named_one() {
     assert_eq!(variant(&alone, 700, false), alone, "no bold of its family: the named file");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn right_to_left_and_joined_scripts_are_shaped_and_latin_is_not() {
+    assert!(!needs_shaping("Hello, world! Zażółć 123"), "Latin with its accents is laid out letter by letter");
+    for text in ["שלום", "سلام", "नमस्ते", "abc שלום", "e\u{301}"] {
+        assert!(needs_shaping(text), "{text} is shaped");
+    }
+}
+
+/// A face of a craft-fonts file, baked small.
+fn baked_face(relative: &str) -> Option<FontFace> {
+    let path = craft_face(relative)?;
+    let bytes = std::fs::read(&path).unwrap();
+    let atlas = bake(&bytes, &FontImport { atlas_size: 512, ..FontImport::default() }).unwrap();
+    Some(FontFace::new(Arc::new(bytes), atlas).unwrap())
+}
+
+#[test]
+fn hebrew_reads_from_the_right_and_mixed_runs_keep_their_own_order() {
+    let Some(mut face) = baked_face("noto-sans-hebrew/NotoSansHebrew-Regular.ttf") else { return };
+    let alef = face.layout("א", 1.0, None, Align::Left);
+    let word = face.layout("אב", 1.0, None, Align::Left);
+    assert!(alef.missing.is_empty() && word.glyphs.len() == 2, "{word:?}");
+    let first = word.glyphs.iter().position(|g| g.uv == alef.glyphs[0].uv).expect("alef is drawn");
+    let other = 1 - first;
+    assert!(word.glyphs[first].quad[0] > word.glyphs[other].quad[0], "the first letter written stands on the right");
+    // Latin inside Hebrew keeps its own left-to-right order: "ab" reads a then b, left to right.
+    let a = face.layout("a", 1.0, None, Align::Left).glyphs[0].uv;
+    let b = face.layout("b", 1.0, None, Align::Left).glyphs[0].uv;
+    let mixed = face.layout("א ab ב", 1.0, None, Align::Left);
+    let x = |uv: [f32; 4]| mixed.glyphs.iter().find(|g| g.uv == uv).map(|g| g.quad[0]).unwrap();
+    assert!(x(a) < x(b), "the Latin run inside reads left to right");
+    assert!(x(alef.glyphs[0].uv) > x(b), "and the Hebrew paragraph begins on the right");
+    // Wrapped, a long line breaks between words into more, narrower lines.
+    let long = "שלום עולם שלום עולם שלום עולם";
+    let (one, wrapped) = (face.layout(long, 1.0, None, Align::Right), face.layout(long, 1.0, Some(4.0), Align::Right));
+    assert!(wrapped.size[1] > one.size[1] && wrapped.size[0] < one.size[0], "{:?} {:?}", one.size, wrapped.size);
+}
+
+#[test]
+fn arabic_letters_take_their_joined_forms() {
+    let Some(mut face) = baked_face("noto-sans-arabic/NotoSansArabic.ttf") else { return };
+    let distinct = |laid: &LaidText| laid.glyphs.iter().map(|g| g.uv.map(f32::to_bits)).collect::<HashSet<_>>().len();
+    // Seen, a letter without dots (which some fonts draw as marks of their own).
+    let apart = face.layout("س س س", 1.0, None, Align::Left);
+    let joined = face.layout("سسس", 1.0, None, Align::Left);
+    assert!(apart.missing.is_empty() && joined.missing.is_empty());
+    assert_eq!((apart.glyphs.len(), distinct(&apart)), (3, 1), "three letters alone take the same form");
+    assert_eq!((joined.glyphs.len(), distinct(&joined)), (3, 3), "joined, the first, middle and last forms differ");
+    assert!(joined.size[0] < apart.size[0], "and the word is narrower than the letters apart");
+}

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::tl;
 use crate::theme;
 
-pub use crate::theme::ThemeId;
+pub use crate::theme::{AccentHue, ThemeId};
 
 /// The editor's colours: as the system is set (the dark or the light theme of
 /// [`Personalization::auto`]), or one theme always.
@@ -82,6 +82,24 @@ mod theme_key {
     }
 }
 
+/// An accent of one's own kept by its hue's key, or left out for the theme's own; a hue this
+/// editor does not know (from a newer one) reads as the theme's own.
+mod accent_key {
+    use super::AccentHue;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(hue: &Option<AccentHue>, s: S) -> Result<S::Ok, S::Error> {
+        match hue {
+            Some(hue) => s.serialize_str(hue.key()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AccentHue>, D::Error> {
+        Ok(Option::<String>::deserialize(d)?.and_then(|key| AccentHue::from_key(&key)))
+    }
+}
+
 /// What holding the right button does in the Scene view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +155,9 @@ pub struct Personalization {
     pub theme: ThemeChoice,
     /// The dark and the light theme Auto uses.
     pub auto: AutoThemes,
+    /// An accent colour of one's own in every theme, in place of each theme's own.
+    #[serde(with = "accent_key", skip_serializing_if = "Option::is_none")]
+    pub accent: Option<AccentHue>,
     /// Lines from an object to its children in the Hierarchy.
     pub tree_lines: bool,
     /// Every other row of long lists shaded (zebra stripes).
@@ -161,6 +182,7 @@ impl Default for Personalization {
         Self {
             theme: ThemeChoice::Auto,
             auto: AutoThemes::default(),
+            accent: None,
             tree_lines: true,
             stripes: true,
             compact: false,
@@ -244,7 +266,7 @@ pub(crate) fn current(ctx: &egui::Context) -> Personalization {
 pub(crate) fn apply(ctx: &egui::Context, personalization: Personalization) {
     ctx.data_mut(|d| d.insert_temp(id(), personalization));
     let (dark, light) = personalization.themes();
-    theme::select(ctx, dark, light);
+    theme::select(ctx, dark, light, personalization.accent);
     let wanted = personalization.theme.preference();
     if ctx.options(|o| o.theme_preference) != wanted {
         ctx.set_theme(wanted);
@@ -281,8 +303,24 @@ pub(crate) fn section(ui: &mut egui::Ui, t: &theme::Tokens, mine: &mut Personali
         ui.label(egui::RichText::new(tl("One theme always")).color(t.text_muted));
         ui.horizontal_wrapped(|ui| {
             for id in ThemeId::ALL {
-                if theme_tile(ui, id, mine.theme == ThemeChoice::Always(id)).clicked() {
+                if theme_tile(ui, id, mine.theme == ThemeChoice::Always(id), mine.accent).clicked() {
                     mine.theme = ThemeChoice::Always(id);
+                }
+            }
+        });
+        ui.add_space(theme::GAP);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tl("Accent colour")).color(t.text_muted));
+            crate::hint::info(
+                ui,
+                tl("Accent colour"),
+                tl("The colour of chosen things and main buttons, in every theme. Each theme makes it as light or dark as its text needs to read on it."),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            for hue in std::iter::once(None).chain(AccentHue::ALL.map(Some)) {
+                if accent_swatch(ui, hue, mine.accent == hue).clicked() {
+                    mine.accent = hue;
                 }
             }
         });
@@ -354,15 +392,48 @@ fn auto_theme_row(ui: &mut egui::Ui, t: &theme::Tokens, label: &str, hint: &str,
     });
 }
 
+/// Side of an accent's swatch in the chooser.
+const SWATCH: f32 = 26.0;
+
+/// An accent's swatch: a square in the accent as the theme drawn now makes it (half the theme's
+/// own and half a mark for the theme's own accent), as a radio button named after the hue.
+fn accent_swatch(ui: &mut egui::Ui, hue: Option<AccentHue>, selected: bool) -> egui::Response {
+    let now = theme::tokens(ui);
+    let themes = theme::installed(ui.ctx());
+    let drawn = if ui.visuals().dark_mode { themes.dark } else { themes.light };
+    let its = drawn.tokens_with(hue);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(SWATCH, SWATCH), egui::Sense::click());
+    let name = hue.map_or_else(|| tl("Theme's own"), |hue| tl(hue.name()));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let swatch = rect.shrink(3.0);
+        painter.rect_filled(swatch, theme::RADIUS, its.accent);
+        if hue.is_none() {
+            // The theme's own: a diagonal line through it, as each theme has its own.
+            painter.line_segment([swatch.left_bottom(), swatch.right_top()], egui::Stroke::new(1.5, its.on_accent));
+        }
+        // Chosen: a mark in the text colour on the accent, so the choice does not rest on colour.
+        if selected {
+            painter.circle_filled(swatch.center(), 3.5, its.on_accent);
+            painter.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.5, now.text), egui::StrokeKind::Inside);
+        }
+        if response.has_focus() {
+            painter.rect_stroke(rect.expand(2.0), theme::RADIUS, egui::Stroke::new(1.5, now.focus), egui::StrokeKind::Outside);
+        }
+    }
+    response.on_hover_text(name)
+}
+
 /// Size of a theme's tile in the chooser: a small picture of the theme above its name.
 const TILE: egui::Vec2 = egui::vec2(116.0, 90.0);
 
 /// A theme's tile: a picture drawn in its own colours (a panel with text, a field and an accent
 /// button on its backdrop) and its name, as a radio button. The frame and the name are in the
-/// colours of the theme shown now.
-fn theme_tile(ui: &mut egui::Ui, id: ThemeId, selected: bool) -> egui::Response {
+/// colours of the theme shown now; the picture's accent is `accent` where one of one's own is chosen.
+fn theme_tile(ui: &mut egui::Ui, id: ThemeId, selected: bool, accent: Option<AccentHue>) -> egui::Response {
     let now = theme::tokens(ui);
-    let its = id.tokens();
+    let its = id.tokens_with(accent);
     let (rect, response) = ui.allocate_exact_size(TILE, egui::Sense::click());
     let name = tl(id.name());
     let spoken = if id.high_contrast() { crate::i18n::tf("{name}, high contrast", &[("name", name)]) } else { name.to_owned() };
@@ -454,5 +525,14 @@ mod tests {
         assert_eq!(mine.themes(), (ThemeId::Ember, ThemeId::Linen));
         let light = Personalization { theme: ThemeChoice::Always(ThemeId::Snow), ..mine };
         assert_eq!(light.themes(), (ThemeId::Tide, ThemeId::Snow));
+    }
+
+    #[test]
+    fn an_accent_of_ones_own_comes_back_and_an_unknown_one_is_the_themes_own() {
+        let mine = Personalization { accent: Some(super::AccentHue::Violet), ..Default::default() };
+        assert_eq!(Personalization::from_text(&mine.to_text()), Some(mine));
+        assert!(!Personalization::default().to_text().contains("accent"), "the theme's own is not written");
+        let newer = Personalization::from_text(r#"{"accent":"someNewHue","treeLines":false}"#).unwrap();
+        assert!(newer.accent.is_none() && !newer.tree_lines, "the rest still reads");
     }
 }

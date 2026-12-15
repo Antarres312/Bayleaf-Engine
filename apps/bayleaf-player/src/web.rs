@@ -116,7 +116,9 @@ async fn begin() -> Result<(), String> {
     if web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0) {
         session.set_touch_device(true);
     }
-    let player = super::Player::new(session, failure, false, None);
+    // The page's address asks for the Frame Readout with `?frame-readout`, as the program's launch option.
+    let readout = window.location().search().is_ok_and(|query| query.trim_start_matches('?').split('&').any(|part| part == "frame-readout"));
+    let player = super::Player::new(session, failure, false, None, readout);
     let element: web_sys::Element = canvas.clone().into();
     eframe::WebRunner::new()
         .start(

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 mod layout;
 mod style;
 
-pub use layout::{Placed, Rect, STICK_DEAD_ZONE, TextMeasure, layout, nine_slices, stick_value};
+pub use layout::{Placed, Rect, STICK_DEAD_ZONE, TextMeasure, layout, mirror, nine_slices, stick_value};
 pub use style::{Align, Color, Direction, Justify, Length, PROPERTIES, Rule, STYLE_EXTENSION, STYLE_FORMAT, Style, StyleSheet, TextAlign};
 
 pub const LAYOUT_FORMAT: &str = "bayleaf.interface";

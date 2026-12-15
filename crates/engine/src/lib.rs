@@ -330,6 +330,8 @@ pub struct Session {
     splines: spline_play::Splines,
     /// Project Settings > Game Text as last read, for the fonts game text draws in.
     text_settings: font_cmds::TextSettingsCache,
+    /// The game's text tables as the editor shows Text Labels' keys outside play mode.
+    editor_text: font_cmds::EditorTextCache,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -1026,6 +1028,10 @@ impl CommandRegistry {
         // While recording, edits of the posed parts become keys.
         let id = if timeline_cmds::redirect(session, id, params) { "timeline.key.record" } else { id };
         let spec = self.get(id).ok_or_else(|| CommandError::Unknown(id.to_owned()))?;
+        // A change of the game's text shows on Text Labels at once, not at the next reading.
+        if id.starts_with("text.") || id.starts_with("asset.") {
+            session.forget_editor_text();
+        }
         // The timeline's pose is only shown: it goes before anything else sees or saves the scene.
         timeline_cmds::before_command(session, id);
         modules::command_allowed(session, id).and_then(|()| (spec.enabled)(session)).map_err(|reason| CommandError::Disabled { id: id.to_owned(), reason })?;

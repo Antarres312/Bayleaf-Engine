@@ -479,6 +479,9 @@ pub struct Upright {
 /// Uprights by the object whose Scatter placed them.
 pub type Uprights = HashMap<StableId, std::sync::Arc<Vec<Upright>>>;
 
+/// Most upright colliders of scattered things a world takes, all objects together.
+pub const MAX_UPRIGHTS: usize = 50_000;
+
 /// Surfaces of triangles by the object they are made for (see [`Extras::surfaces`]).
 pub type Surfaces = HashMap<StableId, std::sync::Arc<bayleaf_assets::collision::ColliderMesh>>;
 
@@ -546,13 +549,21 @@ impl Physics {
         self.three.iter_mut().chain(self.two.iter_mut())
     }
 
-    /// Adds the height fields of Terrains that joined the scene after the world was built (a
-    /// streamed area's), as [`Extras::heightfields`] gives them at the start: each becomes fixed
-    /// ground at the next step. A Terrain the world has a height field for keeps it.
-    pub fn add_grounds(&mut self, heightfields: HeightFields) {
+    /// Adds the height fields of Terrains, and the upright colliders of scattered things, of
+    /// objects that joined the scene after the world was built (a streamed area's), as
+    /// [`Extras::heightfields`] and [`Extras::uprights`] give them at the start: each becomes
+    /// fixed at the next step. An object the world has them for keeps its own.
+    pub fn add_grounds(&mut self, heightfields: HeightFields, uprights: Uprights) {
         if let Some(backend) = self.three.as_mut() {
-            on!(backend, w => w.add_grounds(heightfields));
+            on!(backend, w => w.add_grounds(heightfields, uprights));
         }
+    }
+
+    /// How many more upright colliders of scattered things the world takes: the limit for a
+    /// scene, [`MAX_UPRIGHTS`], less those it was given.
+    pub fn uprights_left(&self) -> usize {
+        let given = self.three.as_ref().map_or(0, |backend| on!(backend, w => w.uprights_given()));
+        MAX_UPRIGHTS.saturating_sub(given)
     }
 
     /// Steps this world on its own pool of `threads` workers (1 to [`THREADS_LIMIT`]) instead of

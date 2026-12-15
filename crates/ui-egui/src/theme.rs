@@ -630,16 +630,185 @@ pub(crate) const LABEL_WIDTH: f32 = 88.0;
 /// Space between related controls.
 pub(crate) const GAP: f32 = 4.0;
 
-/// The dark and the light theme installed now.
+/// An accent colour of the person's own, in place of the theme's: a hue, which each theme makes
+/// light or dark enough for its own contrast rules ([`ThemeId::tokens_with`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccentHue {
+    Green,
+    Teal,
+    Blue,
+    Indigo,
+    Violet,
+    Magenta,
+    Pink,
+    Red,
+    Orange,
+    Amber,
+}
+
+impl AccentHue {
+    /// Every hue, in the order the chooser shows them.
+    pub const ALL: [AccentHue; 10] = [
+        AccentHue::Green,
+        AccentHue::Teal,
+        AccentHue::Blue,
+        AccentHue::Indigo,
+        AccentHue::Violet,
+        AccentHue::Magenta,
+        AccentHue::Pink,
+        AccentHue::Red,
+        AccentHue::Orange,
+        AccentHue::Amber,
+    ];
+
+    /// As kept in the editor's settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            AccentHue::Green => "green",
+            AccentHue::Teal => "teal",
+            AccentHue::Blue => "blue",
+            AccentHue::Indigo => "indigo",
+            AccentHue::Violet => "violet",
+            AccentHue::Magenta => "magenta",
+            AccentHue::Pink => "pink",
+            AccentHue::Red => "red",
+            AccentHue::Orange => "orange",
+            AccentHue::Amber => "amber",
+        }
+    }
+
+    /// The hue kept as `key`, if there is one.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|hue| hue.key() == key)
+    }
+
+    /// The name the chooser shows (English; translated where shown).
+    pub fn name(self) -> &'static str {
+        match self {
+            AccentHue::Green => "Green",
+            AccentHue::Teal => "Teal",
+            AccentHue::Blue => "Blue",
+            AccentHue::Indigo => "Indigo",
+            AccentHue::Violet => "Violet",
+            AccentHue::Magenta => "Magenta",
+            AccentHue::Pink => "Pink",
+            AccentHue::Red => "Red",
+            AccentHue::Orange => "Orange",
+            AccentHue::Amber => "Amber",
+        }
+    }
+
+    /// Its place on the colour wheel, in degrees.
+    pub fn degrees(self) -> f32 {
+        match self {
+            AccentHue::Green => 140.0,
+            AccentHue::Teal => 172.0,
+            AccentHue::Blue => 212.0,
+            AccentHue::Indigo => 235.0,
+            AccentHue::Violet => 265.0,
+            AccentHue::Magenta => 300.0,
+            AccentHue::Pink => 330.0,
+            AccentHue::Red => 2.0,
+            AccentHue::Orange => 24.0,
+            AccentHue::Amber => 40.0,
+        }
+    }
+}
+
+impl ThemeId {
+    /// The theme's tokens with `accent` in place of its own accent (its own with `None`).
+    pub(crate) fn tokens_with(self, accent: Option<AccentHue>) -> &'static Tokens {
+        static FITTED: std::sync::OnceLock<Vec<Tokens>> = std::sync::OnceLock::new();
+        let Some(hue) = accent else { return self.tokens() };
+        let fitted = FITTED.get_or_init(|| ThemeId::ALL.iter().flat_map(|id| AccentHue::ALL.map(|hue| fit_accent(id.tokens(), hue))).collect());
+        let theme = ThemeId::ALL.iter().position(|id| *id == self).unwrap_or_default();
+        let at = theme * AccentHue::ALL.len() + AccentHue::ALL.iter().position(|h| *h == hue).unwrap_or_default();
+        fitted.get(at).unwrap_or(self.tokens())
+    }
+}
+
+/// `base` with an accent of `hue`, as light or dark as the theme's own accent where it can be, and
+/// else as near it as keeps the theme's contrast rules: the text on the accent at 4.5:1 and the
+/// accent on panels at 3:1. Text on it stays the theme's own colour unless only white or near
+/// black can reach them. Where no lightness can, the theme keeps its own accent.
+fn fit_accent(base: &Tokens, hue: AccentHue) -> Tokens {
+    let (_, own_saturation, own_lightness) = to_hsl(base.accent);
+    let saturation = own_saturation.clamp(0.5, 0.85);
+    let mut lightness: Vec<f32> = (0..=200).map(|i| i as f32 / 200.0).collect();
+    lightness.sort_by(|a, b| (a - own_lightness).abs().total_cmp(&(b - own_lightness).abs()));
+    for on in [base.on_accent, Color32::WHITE, Color32::from_rgb(0x10, 0x11, 0x14)] {
+        let fits = |c: Color32| contrast(on, c) >= 4.5 && contrast(c, base.panel) >= 3.0;
+        if let Some(accent) = lightness.iter().map(|l| from_hsl(hue.degrees(), saturation, *l)).find(|c| fits(*c)) {
+            return Tokens { accent, on_accent: on, ..*base };
+        }
+    }
+    *base
+}
+
+/// Relative luminance of an sRGB colour (WCAG).
+pub(crate) fn luminance(c: Color32) -> f64 {
+    let channel = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+/// The WCAG contrast ratio of two colours, 1 to 21.
+pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Hue (degrees), saturation and lightness (0 to 1) of an sRGB colour.
+pub(crate) fn to_hsl(c: Color32) -> (f32, f32, f32) {
+    let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let lightness = (max + min) / 2.0;
+    let delta = max - min;
+    if delta <= f32::EPSILON {
+        return (0.0, 0.0, lightness);
+    }
+    let saturation = delta / (1.0 - (2.0 * lightness - 1.0).abs());
+    let sector = if max == r {
+        ((g - b) / delta).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / delta + 2.0
+    } else {
+        (r - g) / delta + 4.0
+    };
+    (sector * 60.0, saturation, lightness)
+}
+
+/// The sRGB colour of a hue (degrees), saturation and lightness (0 to 1).
+pub(crate) fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Color32 {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let h = hue.rem_euclid(360.0) / 60.0;
+    let x = chroma * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = lightness - chroma / 2.0;
+    let byte = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(byte(r), byte(g), byte(b))
+}
+
+/// The dark and the light theme installed now, and the person's own accent, if chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Installed {
     pub dark: ThemeId,
     pub light: ThemeId,
+    pub accent: Option<AccentHue>,
 }
 
 impl Default for Installed {
     fn default() -> Self {
-        Self { dark: ThemeId::Dark, light: ThemeId::Light }
+        Self { dark: ThemeId::Dark, light: ThemeId::Light, accent: None }
     }
 }
 
@@ -655,33 +824,33 @@ pub(crate) fn installed(ctx: &egui::Context) -> Installed {
 /// The tokens for the theme `ui` is drawn with.
 pub(crate) fn tokens(ui: &egui::Ui) -> &'static Tokens {
     let themes = installed(ui.ctx());
-    if ui.visuals().dark_mode { themes.dark.tokens() } else { themes.light.tokens() }
+    if ui.visuals().dark_mode { themes.dark.tokens_with(themes.accent) } else { themes.light.tokens_with(themes.accent) }
 }
 
 /// The tokens for the context's current theme, outside any `Ui`.
 pub(crate) fn tokens_for(ctx: &egui::Context) -> &'static Tokens {
     let themes = installed(ctx);
-    if ctx.theme() == Theme::Dark { themes.dark.tokens() } else { themes.light.tokens() }
+    if ctx.theme() == Theme::Dark { themes.dark.tokens_with(themes.accent) } else { themes.light.tokens_with(themes.accent) }
 }
 
 /// Installs the standard themes and follows the system's light or dark setting (until the person's
 /// personalization chooses otherwise).
 pub(crate) fn install(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Installed>(installed_id()));
-    select(ctx, ThemeId::Dark, ThemeId::Light);
+    select(ctx, ThemeId::Dark, ThemeId::Light, None);
     ctx.set_theme(ThemePreference::System);
 }
 
-/// Makes `dark` the theme drawn when the context is dark and `light` when it is light. A theme of
-/// the other kind is replaced by the standard one of the right kind. Styles are only rebuilt when
-/// the choice changes.
-pub(crate) fn select(ctx: &egui::Context, dark: ThemeId, light: ThemeId) {
-    let wanted = Installed { dark: if dark.is_dark() { dark } else { ThemeId::Dark }, light: if light.is_dark() { ThemeId::Light } else { light } };
+/// Makes `dark` the theme drawn when the context is dark and `light` when it is light, both with
+/// `accent` in place of their own when one is given. A theme of the other kind is replaced by the
+/// standard one of the right kind. Styles are only rebuilt when the choice changes.
+pub(crate) fn select(ctx: &egui::Context, dark: ThemeId, light: ThemeId, accent: Option<AccentHue>) {
+    let wanted = Installed { dark: if dark.is_dark() { dark } else { ThemeId::Dark }, light: if light.is_dark() { ThemeId::Light } else { light }, accent };
     if ctx.data(|d| d.get_temp::<Installed>(installed_id())) == Some(wanted) {
         return;
     }
-    ctx.set_style_of(Theme::Dark, style(wanted.dark));
-    ctx.set_style_of(Theme::Light, style(wanted.light));
+    ctx.set_style_of(Theme::Dark, style(wanted.dark, accent));
+    ctx.set_style_of(Theme::Light, style(wanted.light, accent));
     ctx.data_mut(|d| d.insert_temp(installed_id(), wanted));
 }
 
@@ -772,8 +941,8 @@ impl Headed<'_> {
     }
 }
 
-fn style(theme: ThemeId) -> egui::Style {
-    let t = theme.tokens();
+fn style(theme: ThemeId, accent: Option<AccentHue>) -> egui::Style {
+    let t = theme.tokens_with(accent);
     let mut style = egui::Style::default();
     let mut v = if theme.is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
 
@@ -847,21 +1016,8 @@ fn style(theme: ThemeId) -> egui::Style {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{ThemeId, Tokens};
-    use egui::Color32;
-
-    fn luminance(c: Color32) -> f64 {
-        let channel = |v: u8| {
-            let s = f64::from(v) / 255.0;
-            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-    }
-
-    pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
+    pub(crate) use super::contrast;
+    use super::{AccentHue, ThemeId, Tokens, luminance};
 
     fn check(name: &str, t: &Tokens) {
         let text_pairs = [
@@ -938,6 +1094,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_theme_with_every_accent_of_ones_own_meets_the_same_contrast_rules() {
+        for id in ThemeId::ALL {
+            for hue in AccentHue::ALL {
+                let t = id.tokens_with(Some(hue));
+                check(&format!("{} with {}", id.name(), hue.name()), t);
+                assert_ne!(t.accent, id.tokens().accent, "{} takes {}", id.name(), hue.name());
+                let (got, saturation, _) = super::to_hsl(t.accent);
+                let off = (got - hue.degrees()).rem_euclid(360.0).min((hue.degrees() - got).rem_euclid(360.0));
+                assert!(off < 12.0 && saturation > 0.3, "{} with {}: the accent is still that hue ({got} degrees)", id.name(), hue.name());
+                let own = id.tokens();
+                assert!(t.panel == own.panel && t.text == own.text && t.focus == own.focus, "only the accent and the text on it change");
+            }
+            assert_eq!(id.tokens_with(None).accent, id.tokens().accent, "without one the theme keeps its own");
+            let hues: std::collections::HashSet<_> = AccentHue::ALL.iter().map(|h| id.tokens_with(Some(*h)).accent).collect();
+            assert_eq!(hues.len(), AccentHue::ALL.len(), "{}: each hue is a colour of its own", id.name());
+        }
+    }
+
+    #[test]
     fn the_high_contrast_themes_have_stronger_text_and_outlined_controls() {
         let strong: Vec<ThemeId> = ThemeId::ALL.into_iter().filter(|id| id.high_contrast()).collect();
         assert!(strong.iter().any(|id| id.is_dark()) && strong.iter().any(|id| !id.is_dark()), "a dark and a light one");
@@ -968,8 +1143,8 @@ pub(crate) mod tests {
     #[test]
     fn a_theme_of_the_wrong_kind_is_replaced_by_the_standard_one_of_that_kind() {
         let ctx = egui::Context::default();
-        super::select(&ctx, ThemeId::Linen, ThemeId::Ink);
-        assert_eq!(super::installed(&ctx), super::Installed { dark: ThemeId::Dark, light: ThemeId::Light });
+        super::select(&ctx, ThemeId::Linen, ThemeId::Ink, None);
+        assert_eq!(super::installed(&ctx), super::Installed { dark: ThemeId::Dark, light: ThemeId::Light, accent: None });
         assert!(ctx.style_of(egui::Theme::Dark).visuals.dark_mode && !ctx.style_of(egui::Theme::Light).visuals.dark_mode);
     }
 }

@@ -1,5 +1,6 @@
-//! A cutscene's scene tracks in the Keyframes panel: its camera cuts, sound and event tracks above
-//! the parts, and each part's On/Off and clip tracks under its own. They work like the parts'
+//! A cutscene's scene tracks in the Keyframes panel: its camera cuts, sound, event and
+//! post-processing tracks above the parts, and each part's On/Off, clip and light tracks under its
+//! own. They work like the parts'
 //! tracks: a row per track whose keys sit on its lane, the selected key's settings beside the
 //! lanes. Every edit is a `cutscene.*` command, one undo step.
 //!
@@ -11,7 +12,7 @@
 use bayleaf_core::StableId;
 use bayleaf_engine::cutscene_cmds::TrackRef;
 use bayleaf_engine::scene::components::Camera;
-use bayleaf_engine::scene::timeline::{SAME_TIME, Timed, Timeline};
+use bayleaf_engine::scene::timeline::{Ease, LightValue, PostValue, SAME_TIME, Timed, Timeline};
 use bayleaf_engine::timeline_cmds::TimelineDoc;
 use egui::{Rect, Sense, pos2, vec2};
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ pub(super) fn scene_rows(editor: &Editor, timeline: &Timeline) -> Vec<Row> {
     let mut tracks = vec![TrackRef::Cuts];
     tracks.extend((0..cutscene.sounds.len()).map(|index| TrackRef::Sound { index }));
     tracks.extend((0..cutscene.events.len()).map(|index| TrackRef::Event { index }));
+    tracks.extend(cutscene.post.iter().map(|t| TrackRef::Post { value: t.value }));
     tracks.into_iter().map(|track| Row::Scene { label: label_of(editor, timeline, &track), track }).collect()
 }
 
@@ -53,6 +55,7 @@ pub(super) fn part_rows(editor: &Editor, timeline: &Timeline, part: StableId) ->
     if entry.clips.is_some() {
         tracks.push(TrackRef::Clips { part });
     }
+    tracks.extend(entry.lights.iter().map(|t| TrackRef::Light { part, value: t.value }));
     tracks.into_iter().map(|track| Row::Scene { label: label_of(editor, timeline, &track), track }).collect()
 }
 
@@ -83,6 +86,30 @@ fn label_of(editor: &Editor, timeline: &Timeline, track: &TrackRef) -> String {
         }
         TrackRef::Active { part } => tf("{object} On/Off", &[("object", &object_name(editor, *part))]),
         TrackRef::Clips { part } => tf("{object} Clips", &[("object", &object_name(editor, *part))]),
+        TrackRef::Light { part, value } => tf("{object} Light {value}", &[("object", &object_name(editor, *part)), ("value", tl(value.label()))]),
+        TrackRef::Post { value } => tf("Post-processing {value}", &[("value", tl(value.label()))]),
+    }
+}
+
+/// A light's or the picture's keyed value, in words: a number, or a colour's three.
+fn value_words(value: &Value) -> String {
+    match value {
+        Value::Array(items) => items.iter().map(|v| format!("{:.2}", v.as_f64().unwrap_or_default())).collect::<Vec<_>>().join(", "),
+        other => format!("{:.2}", other.as_f64().unwrap_or_default()),
+    }
+}
+
+/// The keys of a light or post-processing track, saying their value.
+fn valued_keys(keys: &[bayleaf_engine::scene::timeline::Key], label: &str) -> Vec<SceneKey> {
+    keys.iter().map(|k| SceneKey { time: k.time, says: tf("{value} {amount}", &[("value", tl(label)), ("amount", &value_words(&k.value))]) }).collect()
+}
+
+/// The keys of a light or post-processing track.
+fn value_keys<'a>(timeline: &'a Timeline, track: &TrackRef) -> Option<&'a [bayleaf_engine::scene::timeline::Key]> {
+    match track {
+        TrackRef::Light { part, value } => timeline.part(*part).and_then(|p| p.light(*value)).map(|t| t.keys.as_slice()),
+        TrackRef::Post { value } => timeline.cutscene.as_ref().and_then(|c| c.post_track(*value)).map(|t| t.keys.as_slice()),
+        _ => None,
     }
 }
 
@@ -143,6 +170,8 @@ fn keys_of(editor: &Editor, timeline: &Timeline, track: &TrackRef) -> Vec<SceneK
                     .collect()
             })
             .unwrap_or_default(),
+        TrackRef::Light { value, .. } => valued_keys(value_keys(timeline, track).unwrap_or_default(), value.label()),
+        TrackRef::Post { value } => valued_keys(value_keys(timeline, track).unwrap_or_default(), value.label()),
     }
 }
 
@@ -207,6 +236,24 @@ fn new_key(editor: &mut Editor, timeline: &Timeline, track: &TrackRef, time: f32
                     params["clip"] = json!(clip);
                 }
             }
+        }
+        // What the track has there, else the light's own value, else the picture as drawn.
+        TrackRef::Light { part, value } => {
+            let keyed = value_keys(timeline, track).and_then(|keys| bayleaf_engine::scene::timeline::value_at(keys, time));
+            let scene = editor.session.scene();
+            let own = bayleaf_engine::scene::timeline::light_component(scene, *part).and_then(|light| {
+                let field = value.field(light)?;
+                scene.component(*part, light).ok()?.get(field).cloned()
+            });
+            let Some(current) = keyed.or(own) else {
+                editor.keyframes_view.announcement = tl("This light has no such value to key.").to_owned();
+                return None;
+            };
+            params["value"] = current;
+        }
+        TrackRef::Post { value } => {
+            let keyed = value_keys(timeline, track).and_then(|keys| bayleaf_engine::scene::timeline::value_at(keys, time));
+            params["value"] = keyed.unwrap_or_else(|| json!(value.neutral()));
         }
     }
     Some(params)
@@ -326,6 +373,10 @@ fn draw_key(painter: &egui::Painter, center: egui::Pos2, track: &TrackRef, (sele
                 fill,
                 stroke,
             ));
+        }
+        // A light's or the picture's value: a square.
+        TrackRef::Light { .. } | TrackRef::Post { .. } => {
+            painter.rect(Rect::from_center_size(center, vec2(KEY - 1.0, KEY - 1.0)), 1.0, fill, stroke, egui::StrokeKind::Inside);
         }
         TrackRef::Active { .. } | TrackRef::Clips { .. } => {
             painter.add(egui::Shape::convex_polygon(
@@ -563,6 +614,9 @@ pub(super) fn key_settings(editor: &mut Editor, ui: &mut egui::Ui, doc: &Timelin
                 }
                 ended |= drag.drag_stopped() || drag.lost_focus();
             });
+            if let Some(sounds) = cutscene.sounds.get(*index) {
+                ended |= sound_place(editor, ui, &track, sounds, asks);
+            }
         }
         TrackRef::Event { index } => {
             let Some(event) = cutscene.events.get(*index).and_then(|tr| key_at(&tr.keys, time)).cloned() else { return true };
@@ -671,6 +725,15 @@ pub(super) fn key_settings(editor: &mut Editor, ui: &mut egui::Ui, doc: &Timelin
                 }
             }
         }
+        TrackRef::Light { value: which, .. } => {
+            let Some(keyed) = value_keys(&doc.timeline, &track).and_then(|keys| key_at(keys, time)).cloned() else { return true };
+            let range = if *which == LightValue::Color { None } else { Some((0.0, 1.0e6)) };
+            ended |= value_rows(ui, t, (tl(which.label()), range), &keyed, &mut |extra, what| set(asks, extra, what));
+        }
+        TrackRef::Post { value: which } => {
+            let Some(keyed) = value_keys(&doc.timeline, &track).and_then(|keys| key_at(keys, time)).cloned() else { return true };
+            ended |= value_rows(ui, t, (tl(which.label()), Some(which.range())), &keyed, &mut |extra, what| set(asks, extra, what));
+        }
     }
     if ui.button(tl("Delete Key")).clicked() {
         asks.push(Ask::Run("cutscene.key.remove", json!({ "track": track, "time": key.time })));
@@ -681,6 +744,92 @@ pub(super) fn key_settings(editor: &mut Editor, ui: &mut egui::Ui, doc: &Timelin
         editor.gesture += 1;
     }
     true
+}
+
+/// Where a sound track's sounds are heard from: Everywhere, or an object's place and how far
+/// away. Returns whether an edit was finished.
+fn sound_place(editor: &Editor, ui: &mut egui::Ui, track: &TrackRef, sounds: &bayleaf_engine::scene::timeline::SoundTrack, asks: &mut Vec<Ask>) -> bool {
+    let t = theme::tokens(ui);
+    let gesture = editor.gesture;
+    let mut ended = false;
+    let scene = editor.session.scene();
+    let objects: Vec<(StableId, String)> = scene.world_matrices().into_iter().map(|(id, _)| (id, scene.name(id).unwrap_or("Object").to_owned())).collect();
+    let shown = sounds.at.map_or_else(|| tl("Everywhere").to_owned(), |at| object_name(editor, at.object));
+    crate::value_editor::row(ui, t, "Heard From", |ui, label, width| {
+        let combo = craft_ui::ComboBox::from_id_salt("cutscene sound place").width(width).selected_text(&shown).show_ui(ui, |ui| {
+            if ui.selectable_label(sounds.at.is_none(), tl("Everywhere")).clicked() {
+                asks.push(Ask::Run("cutscene.track.set", json!({ "track": track, "at": null })));
+            }
+            for (id, name) in &objects {
+                if ui.selectable_label(sounds.at.is_some_and(|a| a.object == *id), name).clicked() {
+                    asks.push(Ask::Run("cutscene.track.set", json!({ "track": track, "at": id })));
+                }
+            }
+        });
+        combo
+            .response
+            .labelled_by(label)
+            .on_hover_text(tl("The track's sounds play from this object's place in the world and follow it; Everywhere, the same on both sides"));
+    });
+    if let Some(at) = sounds.at {
+        crate::value_editor::row(ui, t, "Range", |ui, label, width| {
+            let mut range = at.range;
+            let drag = ui
+                .add_sized(
+                    [width, ROW_HEIGHT - 4.0],
+                    egui::DragValue::new(&mut range).range(0.01..=bayleaf_engine::scene::timeline::MAX_SOUND_RANGE).speed(0.1),
+                )
+                .labelled_by(label)
+                .on_hover_text(tl("How far away, in world units, the track's sounds are heard"));
+            if drag.changed() {
+                asks.push(Ask::Merged("cutscene.track.set", json!({ "track": track, "range": range }), format!("cutscene range {gesture}")));
+            }
+            ended |= drag.drag_stopped() || drag.lost_focus();
+        });
+    }
+    ended
+}
+
+/// A light's or the picture's key: its value (a number within `range`, or a colour without one)
+/// and how it eases to the next. `set` sends a change. Returns whether an edit was finished.
+fn value_rows(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    (label, range): (&str, Option<(f32, f32)>),
+    key: &bayleaf_engine::scene::timeline::Key,
+    set: &mut dyn FnMut(Value, &str),
+) -> bool {
+    let mut ended = false;
+    crate::value_editor::row(ui, t, label, |ui, label, width| match range {
+        Some((low, high)) => {
+            let mut amount = key.value.as_f64().unwrap_or_default() as f32;
+            let drag = ui.add_sized([width, ROW_HEIGHT - 4.0], egui::DragValue::new(&mut amount).range(low..=high).speed(0.01)).labelled_by(label);
+            if drag.changed() {
+                set(json!({ "value": amount }), "value");
+            }
+            ended |= drag.drag_stopped() || drag.lost_focus();
+        }
+        None => {
+            let numbers: Vec<f32> = key.value.as_array().map(|c| c.iter().map(|v| v.as_f64().unwrap_or_default() as f32).collect()).unwrap_or_default();
+            let mut rgb = [numbers.first().copied().unwrap_or(1.0), numbers.get(1).copied().unwrap_or(1.0), numbers.get(2).copied().unwrap_or(1.0)];
+            let response = egui::color_picker::color_edit_button_rgb(ui, &mut rgb).labelled_by(label);
+            if response.changed() {
+                set(json!({ "value": rgb.map(|c| c.clamp(0.0, 1.0)) }), "value");
+            }
+            ended |= response.drag_stopped() || response.lost_focus();
+        }
+    });
+    crate::value_editor::row(ui, t, "Eases", |ui, label, width| {
+        let combo = craft_ui::ComboBox::from_id_salt("cutscene value ease").width(width).selected_text(tl(key.ease.label())).show_ui(ui, |ui| {
+            for ease in Ease::ALL.into_iter().filter(|e| *e != Ease::Curve || key.ease == Ease::Curve) {
+                if ui.selectable_label(key.ease == ease, tl(ease.label())).clicked() {
+                    set(json!({ "ease": ease }), "ease");
+                }
+            }
+        });
+        combo.response.labelled_by(label);
+    });
+    ended
 }
 
 /// Bind Selected Objects, and Add Cutscene Track.
@@ -707,10 +856,36 @@ pub(super) fn tools(editor: &mut Editor, ui: &mut egui::Ui, doc: &TimelineDoc, a
             asks.push(Ask::Run("cutscene.track.add", json!({ "kind": "event", "name": tl("Events") })));
             ui.close();
         }
+        let cutscene = doc.timeline.cutscene.clone().unwrap_or_default();
+        let free: Vec<PostValue> = PostValue::ALL.into_iter().filter(|v| cutscene.post_track(*v).is_none()).collect();
+        if !free.is_empty() {
+            ui.menu_button(tl("Post-processing Track"), |ui| {
+                for value in free {
+                    if ui.button(tl(value.label())).clicked() {
+                        asks.push(Ask::Run("cutscene.track.add", json!({ "kind": "post", "value": value })));
+                        ui.close();
+                    }
+                }
+            });
+        }
         let mut any = false;
         for id in &selection {
             let name = object_name(editor, *id);
             let part = doc.timeline.part(*id);
+            let light = bayleaf_engine::scene::timeline::light_component(editor.session.scene(), *id);
+            let values: Vec<LightValue> =
+                LightValue::ALL.into_iter().filter(|v| light.is_some_and(|l| v.field(l).is_some()) && part.is_none_or(|p| p.light(*v).is_none())).collect();
+            if !values.is_empty() {
+                any = true;
+                ui.menu_button(tf("Light Track for {object}", &[("object", &name)]), |ui| {
+                    for value in values {
+                        if ui.button(tl(value.label())).clicked() {
+                            asks.push(Ask::Run("cutscene.track.add", json!({ "kind": "light", "part": id, "value": value })));
+                            ui.close();
+                        }
+                    }
+                });
+            }
             if part.is_none_or(|p| p.active.is_none()) {
                 any = true;
                 if ui.button(tf("On/Off Track for {object}", &[("object", &name)])).clicked() {
@@ -727,7 +902,7 @@ pub(super) fn tools(editor: &mut Editor, ui: &mut egui::Ui, doc: &TimelineDoc, a
             }
         }
         if !any {
-            ui.label(egui::RichText::new(tl("Select an object in the scene to give it an On/Off or a clip track")).color(t.text_muted));
+            ui.label(egui::RichText::new(tl("Select an object in the scene to give it an On/Off, a clip or a light track")).color(t.text_muted));
         }
     });
 }

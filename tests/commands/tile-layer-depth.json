@@ -1,0 +1,6 @@
+[
+  {"cmd": "scene.object.create", "params": {"name": "Forest", "components": {"tileMap": {"tileSet": "$root/tests/files/tiles.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 1, "order": 2, "tileLayers": [{"name": "Ground"}, {"name": "Treetops"}]}}}},
+  {"cmd": "tilemap.layer.set", "params": {"id": "$0.id", "tileLayer": 1, "depth": {"layer": 5, "order": -3}}},
+  {"cmd": "tilemap.layer.set", "params": {"id": "$0.id", "tileLayer": 1, "visible": false}},
+  {"cmd": "tilemap.layer.set", "params": {"id": "$0.id", "tileLayer": 1, "depth": null}}
+]

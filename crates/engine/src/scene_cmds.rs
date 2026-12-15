@@ -486,6 +486,10 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
     };
     let mut materials = session.material_library();
     let mut cache = bayleaf_render::assets::AssetCache::new();
+    // Text Labels that name no font draw in the program's built-in face, where it has one.
+    if let Some(face) = crate::font_cmds::builtin_face() {
+        cache.set_fallback_face(face);
+    }
     let allow = |path: &std::path::Path| session.allowed(path, crate::confine::Access::Read).map_err(|e| e.to_string());
     let mut assets =
         bayleaf_render::FileAssets { base: session.script_dir(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };

@@ -120,6 +120,11 @@ rfd = "0.17"
 # tree through egui's text (MIT OR Apache-2.0).
 skrifa = "0.44"
 read-fonts = "0.41"
+# Shaping (joined letters' forms, marks, the scripts of India) and the bidirectional order of
+# right-to-left text in Text Labels; both already in the tree through egui's text, at the versions
+# and features it uses (harfrust MIT, unicode-bidi MIT OR Apache-2.0).
+harfrust = "0.12"
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

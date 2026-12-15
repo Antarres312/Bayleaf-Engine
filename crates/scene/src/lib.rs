@@ -93,6 +93,8 @@ pub struct Scene {
     live_camera: Option<LiveCamera>,
     /// Objects a cutscene turned off: they and everything under them are not drawn; never saved.
     off: std::collections::BTreeSet<StableId>,
+    /// What a cutscene's post-processing tracks set over the picture's; never saved.
+    post_keys: post::PostKeys,
 }
 
 /// The camera a cutscene shows: `camera`, or while a blend runs, the view `blend` (0 to 1) of
@@ -125,6 +127,7 @@ impl Default for Scene {
             transform_log_start: 0,
             live_camera: None,
             off: std::collections::BTreeSet::new(),
+            post_keys: post::PostKeys::default(),
         }
     }
 }
@@ -139,6 +142,17 @@ impl Scene {
     /// scene's own again. Kept while the scene is open, never saved.
     pub fn set_live_camera(&mut self, camera: Option<LiveCamera>) {
         self.live_camera = camera;
+    }
+
+    /// What a cutscene's post-processing tracks set over the picture's own post-processing now.
+    pub fn post_keys(&self) -> post::PostKeys {
+        self.post_keys
+    }
+
+    /// Sets what a cutscene's post-processing tracks set over the picture's (empty: none). Kept
+    /// while the scene is open, never saved.
+    pub fn set_post_keys(&mut self, keys: post::PostKeys) {
+        self.post_keys = keys;
     }
 
     /// Turns object `id` off (it and everything under it are not drawn) or on again. Kept while
