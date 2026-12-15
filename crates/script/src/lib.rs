@@ -97,6 +97,19 @@ pub enum InterfaceChange {
     Remove,
 }
 
+/// What a script asks of a Cutscene Player (`cutscene_*` host functions), done after the step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CutsceneAction {
+    /// Play its cutscene from the start.
+    Play,
+    /// Stop it where it is; the scene's own camera shows again.
+    Stop,
+    /// Pause it where it is (`true`), or go on (`false`).
+    Pause(bool),
+    /// Move it to this many seconds from its start.
+    Seek(f32),
+}
+
 /// What a script asks of an object's animation (`animation_*` host functions), done after the step
 /// as the `animation.*` commands do it.
 #[derive(Clone, Debug, PartialEq)]
@@ -307,6 +320,8 @@ pub enum Request {
     StopSound { by: StableId, object: StableId },
     /// Play the object's Keyframe Animation from its start, or stop it where it is.
     KeyframeAnimation { by: StableId, object: StableId, play: bool },
+    /// Play, stop, pause or move the cutscene of the object's Cutscene Player.
+    Cutscene { by: StableId, object: StableId, action: CutsceneAction },
     /// Play a sound file once (relative to the project folder) from a world position, at a volume.
     PlaySoundAt { by: StableId, path: String, position: [f32; 3], volume: f32 },
     /// Load a scene file (relative to the project folder): in place of the playing one, or added to it.
@@ -1056,6 +1071,8 @@ struct HostState<L> {
     seeds: HashMap<String, DeclaredProperty>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    /// The Cutscene Players whose cutscene plays, for `cutscene_playing`.
+    cutscenes: Arc<HashSet<StableId>>,
     /// Characters' carried velocities, for `character_velocity`.
     carried: Arc<Velocities>,
     /// Agents' statuses and paths, for `nav_status` and `nav_path`.
@@ -1360,6 +1377,7 @@ impl<L> HostState<L> {
             seeds: HashMap::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            cutscenes: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
             splines: Arc::default(),

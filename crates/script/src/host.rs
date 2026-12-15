@@ -271,6 +271,7 @@ pub struct ScriptHost {
     subscriptions: Vec<Subscription>,
     velocities: Arc<Velocities>,
     grounded: Arc<HashSet<StableId>>,
+    cutscenes: Arc<HashSet<StableId>>,
     carried: Arc<Velocities>,
     navigation: Arc<crate::NavigationView>,
     splines: Arc<crate::SplineView>,
@@ -333,6 +334,7 @@ impl ScriptHost {
             subscriptions: Vec::new(),
             velocities: Arc::new(Velocities::new()),
             grounded: Arc::new(HashSet::new()),
+            cutscenes: Arc::new(HashSet::new()),
             carried: Arc::new(Velocities::new()),
             navigation: Arc::default(),
             splines: Arc::default(),
@@ -777,6 +779,7 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            cutscenes: &self.cutscenes,
             carried: &self.carried,
             navigation: &self.navigation,
             splines: &self.splines,
@@ -1002,6 +1005,7 @@ impl ScriptHost {
             input,
             velocities: &self.velocities,
             grounded: &self.grounded,
+            cutscenes: &self.cutscenes,
             carried: &self.carried,
             navigation: &self.navigation,
             splines: &self.splines,
@@ -1207,6 +1211,11 @@ impl ScriptHost {
         self.grounded = Arc::new(grounded.into_iter().collect());
     }
 
+    /// The Cutscene Players whose cutscene plays, as scripts see them in the next calls.
+    pub fn set_cutscenes(&mut self, playing: impl IntoIterator<Item = StableId>) {
+        self.cutscenes = Arc::new(playing.into_iter().collect());
+    }
+
     /// The project's data files as scripts read them (`data_*`), by path relative to the project
     /// folder. Scripts loaded after this see them; play sets them once, before any script loads.
     pub fn set_data(&mut self, data: HashMap<String, crate::DataValues>) {
@@ -1334,6 +1343,7 @@ struct Shares<'a> {
     input: &'a Arc<Input>,
     velocities: &'a Arc<Velocities>,
     grounded: &'a Arc<HashSet<StableId>>,
+    cutscenes: &'a Arc<HashSet<StableId>>,
     carried: &'a Arc<Velocities>,
     navigation: &'a Arc<crate::NavigationView>,
     splines: &'a Arc<crate::SplineView>,
@@ -1366,6 +1376,7 @@ impl Shares<'_> {
         share(&mut state.world, self.world);
         share(&mut state.velocities, self.velocities);
         share(&mut state.grounded, self.grounded);
+        share(&mut state.cutscenes, self.cutscenes);
         share(&mut state.carried, self.carried);
         share(&mut state.navigation, self.navigation);
         share(&mut state.splines, self.splines);
@@ -1935,6 +1946,20 @@ fn interface_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32
     }
     let by = state.object;
     state.requests.push(Request::Interface { by, object, element, change });
+    Ok(1)
+}
+
+/// Records what a script asks of the Cutscene Player of the object with `handle`, done after the step.
+fn cutscene_request(caller: &mut Caller<'_, HostState>, what: &str, handle: i32, action: crate::CutsceneAction) -> Result<i32, Error> {
+    let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+        return Err(fault(caller, format!("{what}: there is no object with handle {handle}")));
+    };
+    let state = caller.data_mut();
+    if state.requests.len() >= MAX_REQUESTS_PER_CALL {
+        return Ok(0);
+    }
+    let by = state.object;
+    state.requests.push(Request::Cutscene { by, object, action });
     Ok(1)
 }
 
@@ -3130,6 +3155,27 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
                 Ok(1)
             })?;
         }
+        for name in ["cutscene_play", "cutscene_stop"] {
+            linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+                let action = if name == "cutscene_play" { crate::CutsceneAction::Play } else { crate::CutsceneAction::Stop };
+                cutscene_request(&mut caller, name, handle, action)
+            })?;
+        }
+        linker.func_wrap("bayleaf", "cutscene_pause", |mut caller: Caller<'_, HostState>, handle: i32, paused: i32| -> Result<i32, Error> {
+            cutscene_request(&mut caller, "cutscene_pause", handle, crate::CutsceneAction::Pause(paused != 0))
+        })?;
+        linker.func_wrap("bayleaf", "cutscene_seek", |mut caller: Caller<'_, HostState>, handle: i32, seconds: f32| -> Result<i32, Error> {
+            if !seconds.is_finite() {
+                return Err(fault(&mut caller, "cutscene_seek: give a finite number of seconds".to_owned()));
+            }
+            cutscene_request(&mut caller, "cutscene_seek", handle, crate::CutsceneAction::Seek(seconds.max(0.0)))
+        })?;
+        linker.func_wrap("bayleaf", "cutscene_playing", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
+            let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {
+                return Err(fault(&mut caller, format!("cutscene_playing: there is no object with handle {handle}")));
+            };
+            Ok(i32::from(caller.data().cutscenes.contains(&object)))
+        })?;
         for (name, play) in [("timeline_play", true), ("timeline_stop", false)] {
             linker.func_wrap("bayleaf", name, move |mut caller: Caller<'_, HostState>, handle: i32| -> Result<i32, Error> {
                 let Some(object) = caller.data().world.get(handle).map(|(id, _)| id) else {

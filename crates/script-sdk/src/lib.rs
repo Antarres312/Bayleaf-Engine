@@ -656,6 +656,33 @@ impl Object {
         abi::timeline_stop(self.0)
     }
 
+    /// Plays the cutscene of its Cutscene Player from the start after this step; its scripts hear
+    /// `cutsceneStarted`. False when this call asked too often.
+    pub fn play_cutscene(self) -> bool {
+        abi::cutscene_play(self.0)
+    }
+
+    /// Stops its cutscene where it is after this step; the scene's own camera shows again.
+    pub fn stop_cutscene(self) -> bool {
+        abi::cutscene_stop(self.0)
+    }
+
+    /// Pauses its cutscene where it is (`true`), or goes on with it (`false`), after this step.
+    pub fn pause_cutscene(self, paused: bool) -> bool {
+        abi::cutscene_pause(self.0, paused)
+    }
+
+    /// Moves its cutscene to `seconds` from its start after this step. Going forward sends the
+    /// messages it passes, in order, and plays none of its sounds.
+    pub fn seek_cutscene(self, seconds: f32) -> bool {
+        abi::cutscene_seek(self.0, seconds)
+    }
+
+    /// Whether its cutscene plays, as of the last step (not once stopped, paused or at its end).
+    pub fn cutscene_playing(self) -> bool {
+        abi::cutscene_playing(self.0)
+    }
+
     /// Its name, as the step began.
     pub fn name(self) -> String {
         abi::name_of(self.0)

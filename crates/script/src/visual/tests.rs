@@ -590,10 +590,21 @@ fn every_node_kind_compiles_and_runs() {
     let stop_keys = b.node("stopKeyframes", json!({}));
     b.link(stop_mine, "then", play_keys, "run");
     b.link(play_keys, "then", stop_keys, "run");
+    // Cutscenes, on the same branch.
+    let play_cutscene = b.node("playCutscene", json!({}));
+    let pause_cutscene = b.node("pauseCutscene", json!({}));
+    let seek_cutscene = b.node("seekCutscene", json!({ "seconds": 2.5 }));
+    let stop_cutscene = b.node("stopCutscene", json!({}));
+    let cutscene_playing = b.node("cutscenePlaying", json!({}));
+    b.link(cutscene_playing, "playing", pause_cutscene, "paused");
+    b.link(stop_keys, "then", play_cutscene, "run");
+    b.link(play_cutscene, "then", pause_cutscene, "run");
+    b.link(pause_cutscene, "then", seek_cutscene, "run");
+    b.link(seek_cutscene, "then", stop_cutscene, "run");
     // Scenes, behind a branch that stays false.
     let add_room = b.node("loadScene", json!({ "scene": "room.bscene", "additive": true }));
     let drop_room = b.node("unloadScene", json!({ "scene": "room.bscene" }));
-    b.link(stop_keys, "then", add_room, "run");
+    b.link(stop_cutscene, "then", add_room, "run");
     b.link(add_room, "then", drop_room, "run");
     // Whole numbers: typed, made whole, divided with a remainder, kept in a variable.
     let seven = b.node("wholeNumber", json!({ "value": 7 }));
