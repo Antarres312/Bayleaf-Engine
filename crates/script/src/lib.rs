@@ -409,6 +409,9 @@ pub enum Request {
     SetField { by: StableId, object: StableId, component: &'static str, field: String, value: [f32; 3] },
     /// Put an object on a layer, 0 to 31.
     SetLayer { by: StableId, object: StableId, layer: u8 },
+    /// Show another image (relative to the project folder; `/` between folders; empty for none) on
+    /// the object's Sprite, all of it; an exported game's packed image shows from its sheet.
+    SpriteImage { by: StableId, object: StableId, image: String },
     /// Set a value of the scene's lighting (one of [`LIGHTING_FIELDS`]), the way `SetField` sets a
     /// component's field.
     SetLighting { by: StableId, field: String, value: [f32; 3] },

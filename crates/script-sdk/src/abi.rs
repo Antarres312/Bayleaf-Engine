@@ -129,6 +129,7 @@ mod raw {
         pub fn raycast_all(args: *const f32, layers: i32, out: *mut u8, cap: i32) -> i32;
         pub fn layer_of(handle: i32) -> i32;
         pub fn layer_set(handle: i32, layer: i32) -> i32;
+        pub fn sprite_image(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn layer_named(name_ptr: *const u8, name_len: usize) -> i32;
         pub fn layer_name(layer: i32, out: *mut u8, cap: usize) -> i32;
         pub fn text_get(key_ptr: *const u8, key_len: usize, out: *mut u8, cap: usize) -> i32;
@@ -1142,6 +1143,10 @@ mod raw {
     }
     pub unsafe fn layer_set(handle: i32, layer: i32) -> i32 {
         plain("layer_set", &[I32(handle), I32(layer)])
+    }
+    pub unsafe fn sprite_image(handle: i32, ptr: *const u8, n: usize) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        numbers_then_text("sprite_image", &[I32(handle)], unsafe { bytes(ptr, n) })
     }
     pub unsafe fn layer_named(ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -2539,6 +2544,12 @@ pub(crate) fn layer_set(handle: i32, layer: u32) -> bool {
     crate::batch::sync();
     // SAFETY: plain numbers in and out.
     unsafe { raw::layer_set(handle, i32::try_from(layer).unwrap_or(-1)) != 0 }
+}
+
+pub(crate) fn sprite_image(handle: i32, image: &str) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `image`; the host only reads.
+    unsafe { raw::sprite_image(handle, image.as_ptr(), image.len()) != 0 }
 }
 
 /// The number of the layer named `name`.
