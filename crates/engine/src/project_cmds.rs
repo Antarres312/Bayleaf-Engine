@@ -32,9 +32,10 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// `Quad.glb`), which meshes name as their models; version 21 the Project panel's folder colours
 /// and badges (`folders`, see `crate::folder_styles`); version 22 the sound groups, their volumes,
 /// effects and ducking (`settings.sound`, see `crate::sound_groups`; older projects have Master
-/// with Music, Effects and Voices in it).
+/// with Music, Effects and Voices in it); version 23 the pictures and sounds read in place of others
+/// per language (`settings.text.files`, see `crate::language_files`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 22;
+pub(crate) const PROJECT_VERSION: u32 = 23;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -102,11 +103,15 @@ pub struct TextSettings {
     pub languages: Vec<String>,
     /// One of `languages`.
     pub default_language: String,
+    /// Pictures and sounds read in place of others in some languages (`crate::language_files`): by
+    /// file, its stand-in per language, paths relative to the project folder.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub files: crate::language_files::LanguageFiles,
 }
 
 impl Default for TextSettings {
     fn default() -> Self {
-        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned() }
+        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned(), files: crate::language_files::LanguageFiles::new() }
     }
 }
 
@@ -119,7 +124,7 @@ impl TextSettings {
         if !self.languages.contains(&self.default_language) {
             return Err(format!("the default language {:?} is not one of the languages", self.default_language));
         }
-        Ok(())
+        crate::language_files::check(&self.files).map_err(|e| format!("files: {e}"))
     }
 }
 
@@ -584,7 +589,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code}: the languages of the game's text tables), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, files?: {file: {language: stand-in}}}: the languages of the game's text tables, and the pictures and sounds read in place of others per language (see text.file.list)), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,

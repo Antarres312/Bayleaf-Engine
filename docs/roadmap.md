@@ -696,11 +696,20 @@ What a larger 3D scene needs to stay fast and look finished.
   use; the script import `text_count` with the Rust SDK's `game_text_count`, the node Game Text by
   Count, and `text.lookup`'s `count`. A language menu the game gets without building one: an
   element that holds others bound to `language:menu` holds a button per language, named in that
-  language, that plays in it (the Interface panel's Add > Language Menu). Still to come: fonts
-  chosen per language (scripts such as Chinese, Japanese and Korean need their own faces in
-  exported games, and the language menu names those languages in their own letters), right-to-left
-  text, pictures and sounds per language (a table of each file's stand-in per language, used when
-  the file is loaded), and counted text in interfaces' binds.)
+  language, that plays in it (the Interface panel's Add > Language Menu). Pictures and sounds per
+  language: the project's settings hold each picture's or sound's stand-in per language (project
+  format 23, `settings.text.files`); while the game plays, every read of the file reads the
+  stand-in of its language (else the default language's, else the file itself) through the game's
+  files, so scenes, interfaces, scripts and exported games read it alike; at a change of language
+  pictures switch at once and each sound played after it is in the new language, while sounds
+  already playing go on. `text.file.list`, `text.file.add`, `text.file.set` and `text.file.remove`;
+  the Game Text panel's Pictures and Sounds per Language; the export check names stand-ins that are
+  not there or are left behind, and an exported game keeps those pictures out of sprite sheets.
+  Counted text in interfaces' binds: `text:<key>#<value name>` shows the form the language uses
+  for a game value's number, following the value and the language. Still to come: fonts chosen
+  per language (scripts such as Chinese, Japanese and Korean need their own faces in exported
+  games, and the language menu names those languages in their own letters), and right-to-left
+  text.)
 - **Behaviour trees.** A graph domain of its own (a behaviour file, in `crates/graph` like the other
   graphs, edited in the Graph panel through `graph.*` commands) that decides what a character does,
   run by a component on the object, a few times a second or every step:
