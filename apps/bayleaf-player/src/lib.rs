@@ -59,6 +59,8 @@ struct Player {
     profile: Option<PathBuf>,
     /// How shadows are drawn, from the project's graphics settings.
     shadows: render::ShadowSettings,
+    /// Leaves out shapes hidden behind others (Project Settings > Graphics > Hide Covered Shapes).
+    hide_covered: bool,
     /// Samples per pixel asked for (Project Settings > Graphics > Antialiasing).
     samples: u32,
     /// The post-processing effects the project lets the game use.
@@ -162,6 +164,7 @@ impl Player {
             let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &self.session);
             render::extract_with(scene, camera, options, &mut posed)
         };
+        frame.hide_covered = self.hide_covered;
         if let Some(particles) = self.session.particles() {
             let as_sprites = bayleaf_engine::draw_paths(&self.session).particles_as_sprites();
             particles.add_to(&mut frame, scene, &mut assets, as_sprites);
@@ -182,6 +185,7 @@ impl Player {
             triangles: stats.triangles,
             mesh_bytes: stats.mesh_bytes,
             image_bytes: stats.image_bytes,
+            hidden: stats.hidden,
             gpu: stats.gpu_ms,
             gpu_timed: stats.gpu_timed,
         });
@@ -284,6 +288,7 @@ impl Player {
             world: bayleaf_ui_egui::world_interface::WorldInterfaces::default(),
             pointer_lock: bayleaf_ui_egui::pointer_lock::PointerLock::default(),
             shadows,
+            hide_covered: graphics.hide_covered,
             samples,
             effects,
             failure,

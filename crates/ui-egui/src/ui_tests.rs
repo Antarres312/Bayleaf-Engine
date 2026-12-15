@@ -8655,3 +8655,25 @@ fn light_bakes_in_the_background_with_its_progress_in_the_status_bar_and_cancel_
     assert!(baked.is_empty(), "the area stopped halfway names no file: {baked:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn hide_covered_shapes_is_on_unless_turned_off_in_graphics_and_the_views_follow_it() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-settings-hide-covered-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_label("Graphics").click();
+    harness.run();
+    let switch = harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Hide Covered Shapes");
+    assert_eq!(switch.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "on in a new project");
+    harness.check_accessibility();
+    switch.click();
+    harness.run();
+    let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
+    assert_eq!(settings["settings"]["graphics"]["hideCovered"], false, "turning it off went through project.settings.set into the file");
+    assert!(!crate::project_settings::current(harness.state_mut()).graphics.hide_covered, "the views draw everything at once");
+    std::fs::remove_dir_all(&dir).ok();
+}

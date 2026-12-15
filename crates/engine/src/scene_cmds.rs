@@ -501,6 +501,7 @@ pub(crate) fn scene_render(session: &mut Session, params: &Value) -> Result<Valu
         let mut posed = crate::animation::Posed::new(&mut assets, session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
+    frame.hide_covered = graphics.hide_covered;
     particles.add_to(&mut frame, scene, &mut assets, crate::draw_paths(session).particles_as_sprites());
     let mut warnings = assets.warnings;
     // The interfaces, by the painter the program installed: those in the world into the frame,

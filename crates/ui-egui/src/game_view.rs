@@ -148,6 +148,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         let mut posed = bayleaf_engine::animation::Posed::new(&mut assets, &editor.session);
         bayleaf_render::extract_with(scene, camera, options, &mut posed)
     };
+    frame.hide_covered = graphics.hide_covered;
     if let Some(particles) = editor.session.particles() {
         particles.add_to(&mut frame, scene, &mut assets, particles_as_sprites);
     }
@@ -169,6 +170,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         triangles: stats.triangles,
         mesh_bytes: stats.mesh_bytes,
         image_bytes: stats.image_bytes,
+        hidden: stats.hidden,
         gpu: stats.gpu_ms,
         gpu_timed: stats.gpu_timed,
     };

@@ -2144,3 +2144,34 @@ fn a_text_label_draws_its_letters_and_an_outline_widens_them() {
     assert!(outlined > 10, "an outline round them: {outlined} red pixels");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn shapes_behind_a_wall_are_left_out_and_the_picture_stays_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    // A floor, a wall across the middle, boxes of many colours behind it and two beside it.
+    let floor = mesh(&mut scene, "plane", [0.0, -1.0, 0.0]);
+    scene.set_component(floor, "transform", json!({"position": [0, -1, 0], "rotation": [0, 0, 0], "scale": [40, 1, 40]})).unwrap();
+    let wall = mesh(&mut scene, "cube", [0.0, 1.0, 0.0]);
+    scene.set_component(wall, "transform", json!({"position": [0, 1, 0], "rotation": [0, 20, 0], "scale": [8, 4, 0.5]})).unwrap();
+    for i in 0..12 {
+        let colour = [(i % 3) as f32 * 0.4 + 0.1, (i % 4) as f32 * 0.25, 0.9 - (i % 5) as f32 * 0.2, 1.0];
+        let at = [(i % 4) as f32 * 1.2 - 1.8, (i / 4) as f32 * 0.8, -2.0 - (i % 3) as f32];
+        object(&mut scene, "mesh", json!({"model": "shapes/Cube.glb", "color": colour, "metallic": 0, "roughness": 0.5}), at, [0.0, i as f32 * 15.0, 0.0]);
+    }
+    mesh(&mut scene, "cube", [6.5, 0.0, -2.0]);
+    mesh(&mut scene, "sphere", [-6.5, 0.0, -2.0]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 160.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(1.0, 1.5, 9.0), Vec3::new(0.0, 0.5, 0.0), 60.0, 1.5);
+    let render = |hide: bool| {
+        let mut frame = extract(&scene, camera, OPTIONS);
+        frame.hide_covered = hide;
+        gpu.render_counted(&frame, 96, 64, 1).unwrap()
+    };
+    let (shown, all) = render(false);
+    let (hid, some) = render(true);
+    assert_eq!(all.hidden, 0, "with hiding off nothing is hidden");
+    assert!(some.hidden >= 8, "most boxes behind the wall are left out: {}", some.hidden);
+    assert!(some.triangles < all.triangles, "fewer triangles are drawn: {} against {}", some.triangles, all.triangles);
+    assert!(hid.pixels == shown.pixels, "and the picture is the same: nothing that shows was left out");
+}

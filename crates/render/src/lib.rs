@@ -16,6 +16,7 @@ mod headless;
 pub mod image_stream;
 pub mod material;
 pub mod merge;
+pub mod occlusion;
 pub mod particle_system;
 pub mod path;
 mod post;

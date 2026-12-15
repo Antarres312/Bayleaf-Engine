@@ -104,6 +104,11 @@ pub trait DrawPath {
     /// map of the asked size) and writes what changed to the GPU.
     fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _layouts: &Layouts<'_>, _frame: &Frame) {}
 
+    /// After [`Self::prepare`]: which of the frame's items are hidden behind others, by their place
+    /// in its items (empty when none are, or hiding is off). A path leaves them out of what the
+    /// camera sees; they still cast shadows.
+    fn hide(&mut self, _hidden: &[bool]) {}
+
     /// Writes this path's part of the frame's values.
     fn globals(&self, _frame: &Frame, _globals: &mut Globals) {}
 

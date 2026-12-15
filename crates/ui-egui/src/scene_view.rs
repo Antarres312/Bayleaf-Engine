@@ -599,6 +599,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
         frame
     };
     add_particles(&view.preview, editor, &mut frame, &mut assets);
+    frame.hide_covered = graphics.hide_covered;
     frame.highlighted = editor.also_selected.clone();
     // The object a dragged script would go to is outlined too.
     frame.highlighted.extend(view.script_target);

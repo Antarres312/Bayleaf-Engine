@@ -45,6 +45,8 @@ pub struct FrameProfile {
     /// Bytes of meshes and of images on the GPU.
     pub mesh_bytes: u64,
     pub image_bytes: u64,
+    /// Shapes in view left out as hidden behind others (Hide Covered Shapes).
+    pub hidden: u32,
 }
 
 /// A part of the play step the profiler times.
@@ -66,6 +68,8 @@ pub struct DrawnStats {
     pub triangles: u64,
     pub mesh_bytes: u64,
     pub image_bytes: u64,
+    /// Shapes in view left out as hidden behind others.
+    pub hidden: u32,
     /// The GPU's time in milliseconds, see [`FrameProfile::gpu`].
     pub gpu: Option<f32>,
     /// Whether the view's device measures GPU time at all.
@@ -221,6 +225,7 @@ impl Profiler {
             frame.triangles += stats.triangles;
             frame.mesh_bytes = frame.mesh_bytes.max(stats.mesh_bytes);
             frame.image_bytes = frame.image_bytes.max(stats.image_bytes);
+            frame.hidden += stats.hidden;
         }
     }
 
@@ -286,7 +291,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "profile.frames",
             "Profile Frames",
-            "{last?}: the last frames recorded (all, at most 3000): {recording, gpuMeasured, frames: [{time, step, scripts, byScript, physics, streaming, sound, particles, extract, draw, gpu, drawCalls, triangles, meshBytes, imageBytes}], average}; gpu is the GPU's own time (null where the device gives no timestamps: gpuMeasured false; null while unknown)",
+            "{last?}: the last frames recorded (all, at most 3000): {recording, gpuMeasured, frames: [{time, step, scripts, byScript, physics, streaming, sound, particles, extract, draw, gpu, drawCalls, triangles, meshBytes, imageBytes, hidden}], average}; gpu is the GPU's own time (null where the device gives no timestamps: gpuMeasured false; null while unknown)",
             profile_frames,
         ),
         spec(

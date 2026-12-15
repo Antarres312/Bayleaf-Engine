@@ -776,6 +776,9 @@ pub struct Frame {
     /// Objects whose shapes never move, with their places in the world: the renderer draws them
     /// merged (see [`crate::merge`]).
     pub still: std::collections::HashMap<StableId, DMat4>,
+    /// Leaves out the shapes hidden behind others (see [`crate::occlusion`]): Hide Covered Shapes in
+    /// Project Settings > Graphics, on unless turned off.
+    pub hide_covered: bool,
     /// Draws the sky (or the clear colour) behind the shapes; off, the background stays transparent
     /// (material previews over a panel) while the sky still lights and is reflected.
     pub background: bool,
@@ -1411,6 +1414,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
         baked_light,
         particle_systems: Vec::new(),
         still,
+        hide_covered: true,
         background: true,
         fog,
         show_grid: options.show_grid,
@@ -1494,6 +1498,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         baked_light: None,
         particle_systems: Vec::new(),
         still: std::collections::HashMap::new(),
+        hide_covered: true,
         background: false,
         fog: (Vec3::ZERO, 0.0),
         show_grid: false,

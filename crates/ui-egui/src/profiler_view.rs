@@ -182,6 +182,7 @@ fn details(ui: &mut egui::Ui, f: &FrameProfile, colors: &[egui::Color32; 7], gpu
         row(ui, "GPU", gpu_text(f.gpu, gpu_timed));
         row(ui, "Draw Calls", f.draw_calls.to_string());
         row(ui, "Triangles", f.triangles.to_string());
+        row(ui, "Hidden Shapes", f.hidden.to_string());
         row(ui, "Meshes", megabytes(f.mesh_bytes));
         row(ui, "Images", megabytes(f.image_bytes));
     });
