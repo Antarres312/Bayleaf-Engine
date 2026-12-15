@@ -323,6 +323,8 @@ const OBJECT_NAME: SettingDef = SettingDef { name: "object", label: "Object Name
 const ANIMATION_PARAMETER: SettingDef = SettingDef { name: "parameter", label: "Parameter", kind: SettingKind::Name("speed") };
 /// The morph target of a model a node sets, by its name in the file.
 const MORPH: SettingDef = SettingDef { name: "morph", label: "Morph Target", kind: SettingKind::Name("Smile") };
+/// The joint a limb of an object's Inverse Kinematics ends at, by its name in the model.
+const LIMB: SettingDef = SettingDef { name: "joint", label: "Limb Ends At", kind: SettingKind::Text("Hand.L") };
 /// The interface element a node works on, by its name.
 const ELEMENT: SettingDef = SettingDef { name: "element", label: "Element", kind: SettingKind::Text("Start") };
 /// What Interface Value and Set Interface Value read or set: an element's number, or its text. The
@@ -1156,6 +1158,36 @@ pub const CATALOG: Catalog = Catalog {
             inputs: &[RUN, TARGET, PinDef::with("weight", "Weight", PinType::Float, PinDefault::Float(1.0))],
             outputs: &[THEN],
             settings: &[MORPH, OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLimbWeight",
+            label: "Set Limb Weight",
+            category: "Animation",
+            description: "Sets how much the limb of the object's Inverse Kinematics that ends at the joint in Limb Ends At reaches: 0 as animated, 1 all the way. Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, PinDef::with("weight", "Weight", PinType::Float, PinDefault::Float(1.0))],
+            outputs: &[THEN],
+            settings: &[LIMB, OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLimbTarget",
+            label: "Set Limb Target",
+            category: "Animation",
+            description: "Sets the object that the limb ending at the joint in Limb Ends At reaches for (none when Reach For is not linked). Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, pin("reach", "Reach For", PinType::Object)],
+            outputs: &[THEN],
+            settings: &[LIMB, OBJECT_NAME],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setLimp",
+            label: "Set Limp",
+            category: "Animation",
+            description: "Turns the object's Skeleton Bodies limp, so they fall and the model follows them, or back to following its animation. Which object: as Play Clip.",
+            inputs: &[RUN, TARGET, PinDef::with("limp", "Limp", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
             unique: false,
         },
         NodeDef {
@@ -3196,6 +3228,7 @@ impl Compiler<'_> {
                     "{indent}(drop (call $morph_set {handle} (i32.const {at}) (i32.const {len}) (f32.min (f32.max {weight} (f32.const -100)) (f32.const 100))))"
                 );
             }
+            "setLimbWeight" | "setLimbTarget" | "setLimp" => code.push_str(&self.limb_call(next, n.kind.as_str(), &indent)?),
             "playClip" | "stopClip" | "setAnimationNumber" | "setAnimationFlag" | "triggerAnimation" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 // The host refuses a fade out of range; held within 0 to 60 here.
@@ -3510,6 +3543,37 @@ impl Compiler<'_> {
                 Val::F(format!("(call $len3 {x} {y} {z})"))
             }
         })
+    }
+
+    /// The call of Set Limb Weight, Set Limb Target or Set Limp (`kind`) for node `node`.
+    fn limb_call(&mut self, node: u32, kind: &str, indent: &str) -> Result<String, Problem> {
+        let handle = self.target(node, Ok("(call $self_handle)"))?;
+        if kind == "setLimp" {
+            let limp = self.input(node, "limp").and_then(|v| as_bool(node, v))?;
+            return Ok(format!(
+                "{indent}(drop (call $limp_set {handle} {limp}))
+"
+            ));
+        }
+        let (at, len) = self.named(node, "joint", "name the joint the limb ends at")?;
+        if kind == "setLimbWeight" {
+            // The host refuses a weight out of range; held within 0 to 1 here.
+            let weight = self.input(node, "weight").and_then(|v| as_float(node, v))?;
+            return Ok(format!(
+                "{indent}(drop (call $limb_weight {handle} (i32.const {at}) (i32.const {len}) (f32.min (f32.max {weight} (f32.const 0)) (f32.const 1))))
+"
+            ));
+        }
+        // An unlinked Reach For reaches for nothing.
+        let reach = if self.graph.link_into(node, "reach").is_some() {
+            self.input(node, "reach").and_then(|v| as_object(node, v))?
+        } else {
+            "(i32.const 0)".to_owned()
+        };
+        Ok(format!(
+            "{indent}(drop (call $limb_target {handle} (i32.const {at}) (i32.const {len}) {reach}))
+"
+        ))
     }
 
     /// An output of Animation State or Joint Position: what the last step posed.
@@ -4443,6 +4507,9 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "animation_flag" (func $animation_flag (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_trigger" (func $animation_trigger (param i32 i32 i32) (result i32)))
   (import "bayleaf" "animation_state" (func $animation_state (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "limb_weight" (func $limb_weight (param i32 i32 i32 f32) (result i32)))
+  (import "bayleaf" "limb_target" (func $limb_target (param i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "limp_set" (func $limp_set (param i32 i32) (result i32)))
   (import "bayleaf" "joint_transform" (func $joint_transform (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_set_text" (func $ui_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "ui_set_value" (func $ui_set_value (param i32 i32 i32 f64) (result i32)))

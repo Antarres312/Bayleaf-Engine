@@ -68,6 +68,9 @@ pub enum Motion {
     /// round it, each by how near it is; before the first or past the last, that one alone (walk
     /// at 1 and run at 3, by speed). They play in step: each reaches its end when the mix does.
     Mix { items: Vec<(Motion, f32)>, by: Number },
+    /// Motions placed at points of a plane, weighed by where the point (`x`, `y`) lies among them
+    /// (walk direction and speed): see [`plane_weights`]. They play in step, as a mix's do.
+    Plane { items: Vec<(Motion, [f32; 2])>, x: Number, y: Number },
     /// `top` over `base` on the joint named `joint` and every node under it (the whole skeleton
     /// when it is empty), by `weight` from 0 to 1.
     Layer { base: Box<Motion>, top: Box<Motion>, joint: String, weight: Number },
@@ -94,6 +97,43 @@ fn mix_weights(points: &[f32], value: f32) -> Vec<f32> {
         }
         (Some(i), _) | (None, Some(i)) => weights[i] = 1.0,
         (None, None) => {}
+    }
+    weights
+}
+
+/// The weight of each point in `points` for the point `at`, adding up to 1.
+///
+/// Each pair of points marks a band across the plane between them: a point's own weight falls
+/// from 1 where it stands to 0 at the other point, measured along the line from one to the other,
+/// and stays 1 on its far side. A point's weight before scaling is the least it has across all its
+/// bands, so standing on a point gives it all the weight, and between points the weight moves
+/// smoothly from one to the next however they are spread (in a ring round the middle for
+/// directions, in rows for speeds). The nearest point always keeps at least a half before scaling,
+/// so the weights never all vanish. Points that stand on one another share their weight.
+pub fn plane_weights(points: &[[f32; 2]], at: [f32; 2]) -> Vec<f32> {
+    let mut weights: Vec<f32> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let to = [at[0] - p[0], at[1] - p[1]];
+            points
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .filter_map(|(_, q)| {
+                    let across = [q[0] - p[0], q[1] - p[1]];
+                    let length = across[0] * across[0] + across[1] * across[1];
+                    (length > 1e-12).then(|| (1.0 - (to[0] * across[0] + to[1] * across[1]) / length).clamp(0.0, 1.0))
+                })
+                .fold(1.0f32, f32::min)
+        })
+        .map(|w| if w.is_finite() { w } else { 0.0 })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    if total > 0.0 {
+        weights.iter_mut().for_each(|w| *w /= total);
+    } else if let Some(first) = weights.first_mut() {
+        *first = 1.0;
     }
     weights
 }
@@ -168,10 +208,9 @@ impl Motion {
                 let d = rig.clips.get(clip).map_or(0.0, |c| c.duration());
                 if *speed > 1e-6 { d / speed } else { d }
             }
-            Motion::Mix { items, by } => {
-                let points: Vec<f32> = items.iter().map(|(_, p)| *p).collect();
-                let weights = mix_weights(&points, by.read(rig.parameters));
-                items.iter().zip(weights).map(|((m, _), w)| if w > 0.0 { m.duration(rig) * w } else { 0.0 }).sum()
+            Motion::Mix { .. } | Motion::Plane { .. } => {
+                let (motions, weights) = self.parts(rig);
+                motions.iter().zip(weights).map(|(m, w)| if w > 0.0 { m.duration(rig) * w } else { 0.0 }).sum()
             }
             Motion::Layer { base, .. } => base.duration(rig),
         }
@@ -183,21 +222,37 @@ impl Motion {
             Motion::Rest => false,
             Motion::Clip { looping, .. } => *looping,
             Motion::Mix { items, .. } => items.iter().any(|(m, _)| m.looping()),
+            Motion::Plane { items, .. } => items.iter().any(|(m, _)| m.looping()),
             Motion::Layer { base, top, .. } => base.looping() || top.looping(),
         }
     }
 
-    /// For each part of a mix, its weight and the time it is at when the mix is at `time`.
-    fn mix_parts(&self, items: &[(Motion, f32)], by: &Number, rig: &Rig<'_>, time: f32) -> Vec<(f32, f32)> {
-        let points: Vec<f32> = items.iter().map(|(_, p)| *p).collect();
-        let weights = mix_weights(&points, by.read(rig.parameters));
+    /// The motions of a mix or a plane and each one's weight now; none for other motions.
+    fn parts(&self, rig: &Rig<'_>) -> (Vec<&Motion>, Vec<f32>) {
+        match self {
+            Motion::Mix { items, by } => {
+                let points: Vec<f32> = items.iter().map(|(_, p)| *p).collect();
+                (items.iter().map(|(m, _)| m).collect(), mix_weights(&points, by.read(rig.parameters)))
+            }
+            Motion::Plane { items, x, y } => {
+                let points: Vec<[f32; 2]> = items.iter().map(|(_, p)| *p).collect();
+                (items.iter().map(|(m, _)| m).collect(), plane_weights(&points, [x.read(rig.parameters), y.read(rig.parameters)]))
+            }
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// For each part of a mix or a plane: the motion, its weight and the time it is at when the
+    /// whole is at `time`.
+    fn mix_parts(&self, rig: &Rig<'_>, time: f32) -> Vec<(&Motion, f32, f32)> {
+        let (motions, weights) = self.parts(rig);
         let whole = self.duration(rig);
-        items
-            .iter()
+        motions
+            .into_iter()
             .zip(weights)
-            .map(|((m, _), w)| {
+            .map(|(m, w)| {
                 let own = m.duration(rig);
-                (w, if whole > 0.0 { time * own / whole } else { time })
+                (m, w, if whole > 0.0 { time * own / whole } else { time })
             })
             .collect()
     }
@@ -212,10 +267,9 @@ impl Motion {
                     c.sample(rig.skeleton, clip_time(c.duration(), *speed, *looping, time), pose);
                 }
             }
-            Motion::Mix { items, by } => {
-                let parts = self.mix_parts(items, by, rig, time);
+            Motion::Mix { .. } | Motion::Plane { .. } => {
                 let mut mixed: Option<(Pose, f32)> = None;
-                for ((motion, _), (weight, at)) in items.iter().zip(parts) {
+                for (motion, weight, at) in self.mix_parts(rig, time) {
                     if weight <= 0.0 {
                         continue;
                     }
@@ -251,10 +305,9 @@ impl Motion {
                 let duration = rig.clips.get(clip).map_or(0.0, |c| c.duration());
                 Some((clip.as_str(), clip_time(duration, *speed, *looping, time)))
             }
-            Motion::Mix { items, by } => {
-                let parts = self.mix_parts(items, by, rig, time);
-                let heaviest = parts.iter().enumerate().max_by(|a, b| a.1.0.total_cmp(&b.1.0)).map(|(i, _)| i)?;
-                let ((motion, _), (_, at)) = (items.get(heaviest)?, parts.get(heaviest)?);
+            Motion::Mix { .. } | Motion::Plane { .. } => {
+                let parts = self.mix_parts(rig, time);
+                let (motion, _, at) = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
                 motion.showing(rig, *at)
             }
             Motion::Layer { base, top, weight, .. } => {
@@ -304,11 +357,11 @@ impl Motion {
                     }
                 }
             }
-            Motion::Mix { items, by } => {
-                let (start, end) = (self.mix_parts(items, by, rig, from), self.mix_parts(items, by, rig, to));
-                let heaviest = start.iter().enumerate().max_by(|a, b| a.1.0.total_cmp(&b.1.0)).map(|(i, _)| i);
-                if let (Some(i), Some((motion, _))) = (heaviest, heaviest.and_then(|i| items.get(i))) {
-                    let (Some((_, a)), Some((_, b))) = (start.get(i), end.get(i)) else { return };
+            Motion::Mix { .. } | Motion::Plane { .. } => {
+                let (start, end) = (self.mix_parts(rig, from), self.mix_parts(rig, to));
+                let heaviest = start.iter().enumerate().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).map(|(i, _)| i);
+                if let Some(i) = heaviest {
+                    let (Some((motion, _, a)), Some((_, _, b))) = (start.get(i), end.get(i)) else { return };
                     motion.events(rig, *a, *b, out);
                 }
             }
@@ -355,13 +408,9 @@ impl Motion {
                     }
                 }
             }
-            Motion::Mix { items, by } => {
-                let (start, end) = (self.mix_parts(items, by, rig, from), self.mix_parts(items, by, rig, to));
-                items
-                    .iter()
-                    .zip(start.iter().zip(&end))
-                    .map(|((m, _), ((w, a), (_, b)))| if *w > 0.0 { m.root_motion(rig, root, *a, *b) * *w } else { Vec3::ZERO })
-                    .sum()
+            Motion::Mix { .. } | Motion::Plane { .. } => {
+                let (start, end) = (self.mix_parts(rig, from), self.mix_parts(rig, to));
+                start.iter().zip(&end).map(|((m, w, a), (_, _, b))| if *w > 0.0 { m.root_motion(rig, root, *a, *b) * *w } else { Vec3::ZERO }).sum()
             }
             Motion::Layer { base, .. } => base.root_motion(rig, root, from, to),
         };
@@ -390,6 +439,7 @@ impl Motion {
                 }
             }
             Motion::Mix { items, .. } => items.iter().for_each(|(m, _)| m.gather_problems(skeleton, clips, out)),
+            Motion::Plane { items, .. } => items.iter().for_each(|(m, _)| m.gather_problems(skeleton, clips, out)),
             Motion::Layer { base, top, joint, .. } => {
                 if skeleton.mask(joint).is_none() {
                     out.push(format!("there is no joint named \"{joint}\""));

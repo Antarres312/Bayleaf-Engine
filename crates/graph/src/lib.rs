@@ -24,11 +24,12 @@ pub const FORMAT: &str = "bayleaf.graph";
 /// (`inspector.choicesFrom`); version 11 added the file types `prefab`, `sound`, `material` and `data`
 /// for variables, properties and function and event values; version 12 made a visual script's
 /// Interface Text and Set Interface Text nodes Interface Value and Set Interface Value of text
-/// (`type`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
+/// (`type`); version 13 added settings that hold points of a plane (animation states' Mix on a
+/// Plane, `mixPlane`, and its `points`). Older files still read: a Menu Path node becomes `menu`, and a catalog's `upgrade`
 /// moves what its own nodes kept (a visual script's Property nodes' defaults become `properties`,
 /// its typed nodes become Variable, Set Variable, Property and Set Property, Interface Value and
 /// Set Interface Value).
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// The node kind versions before 3 kept a visual script's menu path in, as its `path` value.
 const OLD_MENU_NODE: &str = "menuPath";
 /// Longest `menu`, in characters.
@@ -39,6 +40,8 @@ pub const MAX_NODES: usize = 2000;
 pub const MAX_LINKS: usize = 8000;
 /// Longest text value.
 pub const MAX_TEXT: usize = 256;
+/// Most points a points setting holds.
+pub const MAX_POINTS: usize = 64;
 /// Longest file path a variable or property holds, in bytes (as script properties keep them).
 pub const MAX_PATH: usize = 512;
 /// The extensions of sound files, as the scene's sound properties take them.
@@ -185,6 +188,10 @@ pub enum SettingKind {
     /// A list of up to 64 names (1 to 64 characters each) the node keeps for itself, such as the
     /// properties of the script a Get Component names. Not shown as a row of the node.
     Names,
+    /// Points on a plane (two finite numbers each, up to [`MAX_POINTS`]), such as where each motion
+    /// of an animation states' Mix on a Plane lies; the given ones when unset. Not shown as a row of
+    /// the node: the editor gives them a panel of their own.
+    Points(&'static [[f32; 2]]),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -197,7 +204,7 @@ pub struct SettingDef {
 impl SettingDef {
     /// Whether the node shows it as a row (a list of names is kept, not shown).
     pub fn shown(&self) -> bool {
-        !matches!(self.kind, SettingKind::Names)
+        !matches!(self.kind, SettingKind::Names | SettingKind::Points(_))
     }
 }
 
@@ -256,6 +263,7 @@ impl NodeDef {
                 SettingKind::Name(v) => serde_json::json!({ "name": v }),
                 SettingKind::Choice(v) => serde_json::json!({ "choice": v }),
                 SettingKind::Names => serde_json::json!("names"),
+                SettingKind::Points(v) => serde_json::json!({ "points": v }),
             };
             serde_json::json!({ "name": s.name, "label": s.label, "kind": kind })
         };
@@ -1843,6 +1851,12 @@ fn check_value(def: &NodeDef, name: &str, value: &Value) -> Result<(), GraphErro
                 }
                 _ => Err(bad("a list of up to 64 names of 1 to 64 characters")),
             },
+            SettingKind::Points(_) => match value.as_array() {
+                Some(points) if points.len() <= MAX_POINTS && points.iter().all(|p| p.as_array().is_some_and(|xy| xy.len() == 2 && xy.iter().all(number))) => {
+                    Ok(())
+                }
+                _ => Err(bad(&format!("a list of up to {MAX_POINTS} points of two finite numbers"))),
+            },
         };
     }
     let pin = def.input(name).ok_or_else(|| GraphError::NoPin { node: def.label.to_owned(), side: "input or setting", pin: name.to_owned() })?;
@@ -1898,6 +1912,18 @@ pub fn summary(problems: &[Problem]) -> String {
 /// Reads a number value.
 pub fn as_f32(value: &Value) -> Option<f32> {
     value.as_f64().map(|v| v as f32)
+}
+
+/// Reads a points value: each point's two numbers, `None` where an item is not two numbers.
+pub fn as_points(value: &Value) -> Option<Vec<[f32; 2]>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|p| match p.as_array()?.as_slice() {
+            [x, y] => Some([as_f32(x)?, as_f32(y)?]),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Reads a three-number value.

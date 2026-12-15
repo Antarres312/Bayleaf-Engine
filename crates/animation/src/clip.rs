@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bayleaf_assets::skeleton::{Pose, Property, Skeleton, sample_keys};
-use bayleaf_core::math::Quat;
+use bayleaf_assets::skeleton::{Pose, Property, Skeleton, Transform, sample_keys};
+use bayleaf_core::math::{Quat, Vec3};
 
 /// A moment a clip marks (a footstep): when it plays past `time` seconds, the object gets the
 /// script event `name`.
@@ -56,6 +56,94 @@ impl ClipSource for ModelClip {
     fn events(&self) -> &[ClipEvent] {
         &self.events
     }
+}
+
+/// One of another model's animations, played on a model with the same skeleton: each joint it
+/// moves poses the joint of the same name here, turned and moved by as much as it is turned and
+/// moved from its own rest pose. So models whose joints share names and turns at rest share clips
+/// however long their bones are; moves (a walk's hips going up and down) are scaled by how much
+/// higher or lower this model's hips stand. Joints this model lacks are left out (see
+/// [`missing_joints`]).
+#[derive(Clone, Debug)]
+pub struct SharedClip {
+    source: Arc<Skeleton>,
+    animation: usize,
+    duration: f32,
+    /// Each joint the animation moves, in the source, and the one of its name here.
+    joints: Vec<(usize, usize)>,
+    /// How much longer this model's moves are than the source's.
+    scale: f32,
+    events: Vec<ClipEvent>,
+}
+
+/// How far `node` stands from the model's origin at rest, before the import scale.
+fn reach_at_rest(skeleton: &Skeleton, node: usize) -> f32 {
+    skeleton.world(&skeleton.rest_pose()).get(node).map_or(0.0, |m| m.w_axis.truncate().length())
+}
+
+impl SharedClip {
+    /// Animation `animation` of `source` as a clip for `target`, with the moments `events` marks;
+    /// `None` when `source` has no such animation.
+    pub fn new(target: &Skeleton, source: Arc<Skeleton>, animation: usize, events: Vec<ClipEvent>) -> Option<Self> {
+        let made = source.animations.get(animation)?;
+        let duration = made.duration;
+        let mut joints: Vec<(usize, usize)> = Vec::new();
+        for channel in &made.channels {
+            let Some(name) = source.names.get(channel.node) else { continue };
+            if let Some(here) = target.node_named(name)
+                && !joints.contains(&(channel.node, here))
+            {
+                joints.push((channel.node, here));
+            }
+        }
+        // Moves scale by the first moved joint's height, the hips of a walk.
+        let scale = crate::motion::default_root(&source)
+            .and_then(|root| Some((reach_at_rest(target, target.node_named(source.names.get(root)?)?), reach_at_rest(&source, root))))
+            .map_or(1.0, |(here, there)| if here > 1e-4 && there > 1e-4 && (here / there).is_finite() { here / there } else { 1.0 });
+        Some(Self { source, animation, duration, joints, scale, events })
+    }
+}
+
+impl ClipSource for SharedClip {
+    fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    fn sample(&self, skeleton: &Skeleton, time: f32, pose: &mut Pose) {
+        let posed = self.source.sampled(self.animation, time);
+        for &(there, here) in &self.joints {
+            let (Some(now), Some(rest), Some(own_rest)) = (posed.locals.get(there), self.source.nodes.get(there), skeleton.nodes.get(here)) else { continue };
+            let Some(local) = pose.locals.get_mut(here) else { continue };
+            let turn = (now.rotation * rest.rotation.inverse()).normalize();
+            let grow = |now: f32, rest: f32| if rest.abs() > 1e-6 { now / rest } else { 1.0 };
+            *local = Transform {
+                translation: own_rest.translation + (now.translation - rest.translation) * self.scale,
+                rotation: (turn * own_rest.rotation).normalize(),
+                scale: own_rest.scale * Vec3::new(grow(now.scale.x, rest.scale.x), grow(now.scale.y, rest.scale.y), grow(now.scale.z, rest.scale.z)),
+            };
+        }
+    }
+
+    fn events(&self) -> &[ClipEvent] {
+        &self.events
+    }
+}
+
+/// The joints `source`'s animations move that `target` has no joint of the same name for, in the
+/// source's order: what a clip shared from `source` cannot pose on `target`.
+pub fn missing_joints(target: &Skeleton, source: &Skeleton) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for &node in &source.order {
+        let moved = source.animations.iter().any(|a| a.channels.iter().any(|c| c.node == node));
+        if let Some(name) = source.names.get(node)
+            && moved
+            && target.node_named(name).is_none()
+            && !missing.contains(name)
+        {
+            missing.push(name.clone());
+        }
+    }
+    missing
 }
 
 /// Keys of one property of a part named `part`.
@@ -154,6 +242,25 @@ impl Clips {
             clips.insert(&animation.name, Arc::new(ModelClip { animation: index, duration: animation.duration, events: own }));
         }
         clips
+    }
+
+    /// Adds `source`'s animations as clips for `target` ([`SharedClip`]), under their names, with
+    /// the moments `events` marks in them; a name this already has keeps its own clip. Gives the
+    /// names added.
+    pub fn share(&mut self, target: &Skeleton, source: &Arc<Skeleton>, events: &[(String, ClipEvent)]) -> Vec<String> {
+        let mut added = Vec::new();
+        for (index, animation) in source.animations.iter().enumerate() {
+            if self.by_name.contains_key(&animation.name) {
+                continue;
+            }
+            let mut own: Vec<ClipEvent> = events.iter().filter(|(clip, _)| *clip == animation.name).map(|(_, e)| e.clone()).collect();
+            own.sort_by(|a, b| a.time.total_cmp(&b.time));
+            if let Some(clip) = SharedClip::new(target, Arc::clone(source), index, own) {
+                self.insert(&animation.name, Arc::new(clip));
+                added.push(animation.name.clone());
+            }
+        }
+        added
     }
 
     /// Adds `clip` as `name`, in place of one of that name.

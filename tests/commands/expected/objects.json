@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 65
+      "version": 66
     },
     {
       "ids": [
@@ -380,6 +380,21 @@
         "removable": true
       },
       {
+        "label": "Inverse Kinematics",
+        "name": "inverseKinematics",
+        "removable": true
+      },
+      {
+        "label": "Skeleton Bodies",
+        "name": "skeletonBodies",
+        "removable": true
+      },
+      {
+        "label": "Bone Body",
+        "name": "boneBody",
+        "removable": true
+      },
+      {
         "label": "Audio Source",
         "name": "audioSource",
         "removable": true
@@ -586,7 +601,7 @@
             "parent": null
           }
         ],
-        "version": 65
+        "version": 66
       }
     }
   ]
