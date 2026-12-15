@@ -10,7 +10,7 @@ use bayleaf_core::StableId;
 use bayleaf_graph::VariableType;
 use serde_json::{Value, json};
 
-use crate::tree::{Data, Expr, Find, HearingSpec, Kind, SightSpec, Test, Tree, TreeNode, Val, start_values};
+use crate::tree::{Data, Expr, Find, HearingSpec, Kind, ListChange, MAX_ITEMS, SightSpec, Test, TextTest, Tree, TreeNode, Val, close, start_values};
 
 /// What a node gave the last time it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,11 +67,23 @@ pub enum Action {
     Call { function: String },
 }
 
+/// A tree value lent to a function the tree calls (Run Function): its name, what it holds now,
+/// and its revision, which changes whenever the value does (0: as the tree started), so what
+/// was worked out from it can be kept until then.
+#[derive(Clone, Copy, Debug)]
+pub struct Held<'a> {
+    pub name: &'a str,
+    pub value: &'a Val,
+    pub revision: u64,
+}
+
 /// What a script said back while running a function the tree called (Run Function).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     /// Keep a value in a tree value: a function's output.
     Set(String, Val),
+    /// Change a list tree value.
+    List(String, ListChange),
     /// Finish the Run Function waiting for it, with success or failure.
     Finish(bool),
 }
@@ -93,7 +105,7 @@ pub trait World {
     /// Calls a function of `me`'s scripts (Run Function), which read the tree's `values` as they
     /// are now; gives what the scripts said back while it ran. By default it asks
     /// [`act`](World::act) for [`Action::Call`] and hears nothing back.
-    fn call(&mut self, me: StableId, function: &str, values: &[(String, Val)]) -> Result<Vec<Answer>, String> {
+    fn call(&mut self, me: StableId, function: &str, values: &[Held<'_>]) -> Result<Vec<Answer>, String> {
         let _ = values;
         self.act(me, Action::Call { function: function.to_owned() }).map(|_| Vec::new())
     }
@@ -130,6 +142,13 @@ struct NodeState {
 
 type Outputs = Vec<(&'static str, Val)>;
 
+/// A tree value now, and when it last changed (by [`Runner::revision`]).
+#[derive(Clone, Debug)]
+struct Kept {
+    value: Val,
+    revision: u64,
+}
+
 struct Cx<'w> {
     me: StableId,
     world: &'w mut dyn World,
@@ -142,7 +161,9 @@ struct Cx<'w> {
 pub struct Runner {
     tree: Arc<Tree>,
     states: Vec<NodeState>,
-    values: BTreeMap<String, Val>,
+    values: BTreeMap<String, Kept>,
+    /// The revision the next change of a value gets.
+    next_revision: u64,
     rng: u64,
     /// What a script said of the Run Function waiting for it.
     told: Option<bool>,
@@ -157,10 +178,10 @@ pub struct Runner {
 impl Runner {
     /// A runner of `tree`; `seed` picks its random choices (the same seed, the same choices).
     pub fn new(tree: Arc<Tree>, seed: u64) -> Self {
-        let values = start_values(&tree);
+        let values = start_values(&tree).into_iter().map(|(name, value)| (name, Kept { value, revision: 0 })).collect();
         let states = vec![NodeState::default(); tree.nodes.len()];
         let reads_values = reads_values(&tree);
-        Self { states, values, rng: seed | 1, told: None, last_tick: None, cache: Vec::new(), reads_values, messages: Vec::new(), tree }
+        Self { states, values, next_revision: 1, rng: seed | 1, told: None, last_tick: None, cache: Vec::new(), reads_values, messages: Vec::new(), tree }
     }
 
     pub fn tree(&self) -> &Arc<Tree> {
@@ -188,28 +209,97 @@ impl Runner {
         }
     }
 
-    /// A tree value by name.
+    /// A tree value by name (a list or text shared, not copied).
     pub fn value(&self, name: &str) -> Option<Val> {
-        self.values.get(name).copied()
+        self.values.get(name).map(|k| k.value.clone())
     }
 
-    /// Sets a tree value, as its declared type holds it.
+    /// A tree value by name, to read in place.
+    pub fn value_ref(&self, name: &str) -> Option<&Val> {
+        self.values.get(name).map(|k| &k.value)
+    }
+
+    /// When the tree value `name` last changed: a number that grows with each change of any of the
+    /// runner's values, 0 while it holds what it started at. What was worked out from a value
+    /// (the list scripts read) need not be worked out again while it stays the same.
+    pub fn revision(&self, name: &str) -> Option<u64> {
+        self.values.get(name).map(|k| k.revision)
+    }
+
+    /// Sets a tree value, as its declared type holds it; a list's items each so.
     pub fn set_value(&mut self, name: &str, value: Val) -> Result<(), String> {
-        let ty = self.tree.value(name).map(|v| v.ty).ok_or_else(|| format!("the tree has no value {name}"))?;
-        if ty == VariableType::Object && !matches!(value, Val::Object(_)) {
-            return Err(format!("{name} holds an object"));
+        let decl = self.tree.value(name).ok_or_else(|| format!("the tree has no value {name}"))?;
+        let value = value.fit_shaped(decl.ty, decl.shape).map_err(|why| format!("{name} holds a {}: {why}", decl_label(decl.ty, decl.shape)))?;
+        self.forget_reads();
+        let revision = self.bump();
+        self.values.insert(name.to_owned(), Kept { value, revision });
+        Ok(())
+    }
+
+    /// Changes the list tree value `name`: an item in, out, or every item out. A list that is
+    /// not shared changes in place.
+    pub fn change_list(&mut self, name: &str, change: ListChange) -> Result<(), String> {
+        let decl = self.tree.value(name).ok_or_else(|| format!("the tree has no value {name}"))?;
+        let (ty, shape) = (decl.ty, decl.shape);
+        if shape != bayleaf_graph::Shape::List {
+            return Err(format!("{name} is a {} value, not a list", ty.label().to_lowercase()));
         }
-        if ty != VariableType::Object && matches!(value, Val::Object(_)) {
-            return Err(format!("{name} holds a {}, not an object", ty.label().to_lowercase()));
+        let fit = |value: &Val| value.fit(ty).map_err(|why| format!("{name} holds a {}: {why}", decl_label(ty, shape)));
+        // What was worked out from the values (a Tree Value's output holding this list) lets go
+        // of it first, so the list changes in place.
+        self.forget_reads();
+        let revision = self.bump();
+        let Some(kept) = self.values.get_mut(name) else { return Err(format!("the tree has no value {name}")) };
+        let Val::List(items) = &mut kept.value else { return Err(format!("{name} is not a list")) };
+        let len = items.len();
+        let past = |index: usize| format!("{name} has no item {index} (it holds {len})");
+        match change {
+            ListChange::Add(_) | ListChange::Insert(..) if len >= MAX_ITEMS => return Err(format!("{name} is full: a list holds at most {MAX_ITEMS} items")),
+            ListChange::Add(value) => {
+                let value = fit(&value)?;
+                Arc::make_mut(items).push(value);
+            }
+            ListChange::Insert(index, value) => {
+                let value = fit(&value)?;
+                if index > len {
+                    return Err(past(index));
+                }
+                Arc::make_mut(items).insert(index, value);
+            }
+            ListChange::Replace(index, value) => {
+                let value = fit(&value)?;
+                let slot = Arc::make_mut(items).get_mut(index).ok_or_else(|| past(index))?;
+                *slot = value;
+            }
+            ListChange::Remove(index) => {
+                if index >= len {
+                    return Err(past(index));
+                }
+                Arc::make_mut(items).remove(index);
+            }
+            ListChange::Clear => {
+                if len > 0 {
+                    *items = Arc::new(Vec::new());
+                }
+            }
         }
-        self.values.insert(name.to_owned(), value.as_type(ty));
-        // What was worked out from the values this tick is worked out again when next read.
+        kept.revision = revision;
+        Ok(())
+    }
+
+    /// What was worked out from the values this tick is worked out again when next read.
+    fn forget_reads(&mut self) {
         for (slot, reads) in self.cache.iter_mut().zip(&self.reads_values) {
             if *reads {
                 *slot = None;
             }
         }
-        Ok(())
+    }
+
+    fn bump(&mut self) -> u64 {
+        let revision = self.next_revision;
+        self.next_revision = self.next_revision.saturating_add(1);
+        revision
     }
 
     /// A script finished the Run Function waiting for it, with success or failure.
@@ -222,8 +312,9 @@ impl Runner {
         std::mem::take(&mut self.messages)
     }
 
-    /// The nodes running now and what each gave the last time it ran, by graph node id, and the
-    /// tree values: `{nodes: [{node, result, running}], values: {name: value}}`.
+    /// The nodes running now and what each gave the last time it ran, by graph node id, the tree
+    /// values and their types: `{nodes: [{node, result, running}], values: {name: value}, types:
+    /// {name: "number" | "list:text" | ...}}`.
     pub fn report(&self) -> Value {
         let mut nodes: Vec<Value> = self
             .tree
@@ -241,8 +332,9 @@ impl Runner {
             }
         }
         nodes.sort_by_key(|n| n["node"].as_u64());
-        let values: serde_json::Map<String, Value> = self.values.iter().map(|(k, v)| (k.clone(), v.to_json())).collect();
-        json!({ "nodes": nodes, "values": values })
+        let values: serde_json::Map<String, Value> = self.values.iter().map(|(k, v)| (k.clone(), v.value.to_json())).collect();
+        let types: serde_json::Map<String, Value> = self.tree.values.iter().map(|d| (d.name.clone(), Value::from(d.code()))).collect();
+        json!({ "nodes": nodes, "values": values, "types": types })
     }
 
     /// What graph node `id` gave the last time it ran, and whether it runs now.
@@ -562,13 +654,37 @@ impl Runner {
             }
             Kind::SetValue { name, value } => {
                 let value = self.eval(value, cx);
-                match self.set_value(name, value) {
-                    Ok(()) => Status::Succeeded,
-                    Err(error) => {
-                        self.messages.push(error);
-                        Status::Failed
-                    }
+                let done = self.set_value(name, value);
+                self.done(done)
+            }
+            Kind::ListAdd { name, value } => {
+                let value = self.eval(value, cx);
+                let done = self.change_list(name, ListChange::Add(value));
+                self.done(done)
+            }
+            Kind::ListRemove { name, index } => {
+                let index = self.eval(index, cx).number();
+                let len = self.values.get(name).map_or(0, |k| if let Val::List(items) = &k.value { items.len() } else { 0 });
+                // Past the end (or before the start) it fails, as a normal outcome: nothing to say.
+                if !(index >= 0.0 && index < len as f64) {
+                    return Status::Failed;
                 }
+                let done = self.change_list(name, ListChange::Remove(index as usize));
+                self.done(done)
+            }
+            Kind::ListRemoveValue { name, value } => {
+                let value = self.eval(value, cx);
+                match self.find_in(name, &value) {
+                    Some(index) => {
+                        let done = self.change_list(name, ListChange::Remove(index));
+                        self.done(done)
+                    }
+                    None => Status::Failed,
+                }
+            }
+            Kind::ListClear(name) => {
+                let done = self.change_list(name, ListChange::Clear);
+                self.done(done)
             }
             Kind::SendEvent { event, to, value, heard } => {
                 let to = match to {
@@ -600,13 +716,21 @@ impl Runner {
             Kind::RunFunction { function, wait } => {
                 if entering {
                     self.told = None;
-                    let values: Vec<(String, Val)> = self.values.iter().map(|(k, v)| (k.clone(), *v)).collect();
-                    match cx.world.call(cx.me, function, &values) {
+                    // Lent, not copied: the answers then change the values in place.
+                    let values: Vec<Held<'_>> = self.values.iter().map(|(k, v)| Held { name: k, value: &v.value, revision: v.revision }).collect();
+                    let called = cx.world.call(cx.me, function, &values);
+                    drop(values);
+                    match called {
                         Ok(answers) => {
                             for answer in answers {
                                 match answer {
                                     Answer::Set(name, value) => {
                                         if let Err(error) = self.set_value(&name, value) {
+                                            self.messages.push(error);
+                                        }
+                                    }
+                                    Answer::List(name, change) => {
+                                        if let Err(error) = self.change_list(&name, change) {
                                             self.messages.push(error);
                                         }
                                     }
@@ -631,6 +755,25 @@ impl Runner {
             }
             _ => Status::Failed,
         }
+    }
+
+    /// A task that changed a value: it succeeds, or fails saying why.
+    fn done(&mut self, done: Result<(), String>) -> Status {
+        match done {
+            Ok(()) => Status::Succeeded,
+            Err(error) => {
+                self.messages.push(error);
+                Status::Failed
+            }
+        }
+    }
+
+    /// Where the list value `name` first holds `value` (as its items' type holds it).
+    fn find_in(&self, name: &str, value: &Val) -> Option<usize> {
+        let ty = self.tree.value(name)?.ty;
+        let Val::List(items) = &self.values.get(name)?.value else { return None };
+        let value = value.fit(ty).ok()?;
+        items.iter().position(|item| item.same(&value))
     }
 
     /// A task that acts once and succeeds, or fails when the world refuses.
@@ -681,11 +824,11 @@ impl Runner {
 
     fn eval(&mut self, expr: &Expr, cx: &mut Cx<'_>) -> Val {
         match expr {
-            Expr::Const(v) => *v,
+            Expr::Const(v) => v.clone(),
             Expr::Unset => Val::Number(0.0),
             Expr::Out { node, pin } => {
                 let outputs = self.outputs(*node, cx);
-                outputs.iter().find(|(name, _)| name == pin).map_or(Val::Number(0.0), |(_, v)| *v)
+                outputs.into_iter().find(|(name, _)| name == pin).map_or(Val::Number(0.0), |(_, v)| v)
             }
         }
     }
@@ -698,8 +841,43 @@ impl Runner {
         let Some(node) = tree.data.get(index) else { return Vec::new() };
         let outputs = match &node.data {
             Data::Value(name) => {
-                let value = self.values.get(name).copied().unwrap_or(Val::Number(0.0));
-                vec![("value", value), ("found", Val::Bool(value.object().is_some()))]
+                let value = self.values.get(name).map_or(Val::Number(0.0), |k| k.value.clone());
+                let found = Val::Bool(value.object().is_some());
+                vec![("value", value), ("found", found)]
+            }
+            Data::ListItem { name, index } => {
+                let index = self.eval(index, cx).number();
+                let item = self.tree.value(name).map_or(Val::Number(0.0), |d| Val::zero(d.ty));
+                let found = match self.values.get(name).map(|k| &k.value) {
+                    Some(Val::List(items)) if index >= 0.0 && index < items.len() as f64 => items.get(index as usize).cloned(),
+                    _ => None,
+                };
+                let at = Val::Bool(found.is_some());
+                vec![("value", found.unwrap_or(item)), ("found", at)]
+            }
+            Data::ListLength(name) => {
+                let len = match self.values.get(name).map(|k| &k.value) {
+                    Some(Val::List(items)) => items.len(),
+                    _ => 0,
+                };
+                vec![("length", Val::Whole(i32::try_from(len).unwrap_or(i32::MAX)))]
+            }
+            Data::ListContains { name, value } => {
+                let value = self.eval(value, cx);
+                let at = self.find_in(name, &value);
+                vec![("result", Val::Bool(at.is_some())), ("index", Val::Whole(at.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)))]
+            }
+            Data::CompareText { a, test, b, fold } => {
+                let (a, b) = (self.eval(a, cx), self.eval(b, cx));
+                let (a, b) = if *fold { (a.text().to_lowercase(), b.text().to_lowercase()) } else { (a.text().to_owned(), b.text().to_owned()) };
+                let result = match test {
+                    TextTest::Same => a == b,
+                    TextTest::NotSame => a != b,
+                    TextTest::Contains => a.contains(&b),
+                    TextTest::StartsWith => a.starts_with(&b),
+                    TextTest::EndsWith => a.ends_with(&b),
+                };
+                vec![("result", Val::Bool(result))]
             }
             Data::ThisObject => {
                 let at = cx.world.position(cx.me).unwrap_or([0.0; 3]);
@@ -720,7 +898,7 @@ impl Runner {
             }
             Data::Compare(a, test, b) => {
                 let (a, b) = (self.eval(a, cx).number(), self.eval(b, cx).number());
-                let close = (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0);
+                let close = close(a, b);
                 let result = match test {
                     Test::Greater => a > b,
                     Test::Less => a < b,
@@ -774,13 +952,14 @@ impl Runner {
 fn reads_values(tree: &Tree) -> Vec<bool> {
     let inputs = |data: &Data| -> Vec<usize> {
         let exprs: Vec<&Expr> = match data {
-            Data::PositionOf(a) | Data::Not(a) => vec![a],
-            Data::Distance(a, b) | Data::Compare(a, _, b) | Data::And(a, b) | Data::Or(a, b) => vec![a, b],
-            Data::Value(_) | Data::ThisObject | Data::Find(_) | Data::Sight { .. } | Data::Hearing { .. } => Vec::new(),
+            Data::PositionOf(a) | Data::Not(a) | Data::ListItem { index: a, .. } | Data::ListContains { value: a, .. } => vec![a],
+            Data::Distance(a, b) | Data::Compare(a, _, b) | Data::And(a, b) | Data::Or(a, b) | Data::CompareText { a, b, .. } => vec![a, b],
+            Data::Value(_) | Data::ListLength(_) | Data::ThisObject | Data::Find(_) | Data::Sight { .. } | Data::Hearing { .. } => Vec::new(),
         };
         exprs.into_iter().filter_map(|e| if let Expr::Out { node, .. } = e { Some(*node) } else { None }).collect()
     };
-    let mut reads: Vec<bool> = tree.data.iter().map(|d| matches!(d.data, Data::Value(_))).collect();
+    let mut reads: Vec<bool> =
+        tree.data.iter().map(|d| matches!(d.data, Data::Value(_) | Data::ListItem { .. } | Data::ListLength(_) | Data::ListContains { .. })).collect();
     // Spreads to the nodes that read them until nothing changes; each pass marks one more level.
     for _ in 0..tree.data.len() {
         let mut changed = false;
@@ -797,6 +976,11 @@ fn reads_values(tree: &Tree) -> Vec<bool> {
         }
     }
     reads
+}
+
+/// A type and shape as messages name it: `number`, `list of text`.
+fn decl_label(ty: VariableType, shape: bayleaf_graph::Shape) -> String {
+    if shape == bayleaf_graph::Shape::List { ty.list_label().to_lowercase() } else { ty.label().to_lowercase() }
 }
 
 /// The shortest turn from `from` to `to`, in degrees (-180 to 180).
