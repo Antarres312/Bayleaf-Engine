@@ -22,6 +22,9 @@
 //! selection, E changes how it eases (step, linear, smooth), Enter edits it in place, Delete
 //! deletes the selected keys and Escape goes back to its track row. On a curve's handle the arrows
 //! move it. Ctrl+C and Ctrl+V copy and paste keys (at the playhead).
+//!
+//! A cutscene shows its scene tracks too (`cutscene`): camera cuts, sounds and events above the
+//! parts, and each part's On/Off and clip tracks under its own.
 
 use bayleaf_core::StableId;
 use bayleaf_engine::scene::timeline::{CURVE_REACH, Ease, Key, SAME_TIME, Target, Timeline, Track};
@@ -32,6 +35,10 @@ use serde_json::{Value, json};
 use crate::Editor;
 use crate::i18n::{tf, tl, tn};
 use crate::theme::{self, ROW_HEIGHT};
+
+mod cutscene;
+
+pub(crate) use cutscene::new_cutscene;
 
 /// Widest the track names on the left get.
 const NAMES: f32 = 200.0;
@@ -133,13 +140,39 @@ pub(crate) struct KeyframesView {
     editing: Option<egui::Pos2>,
     /// The last change, said to screen readers.
     announcement: String,
+    /// The selected key of a cutscene's scene track: its track and moment.
+    scene_key: Option<(bayleaf_engine::cutscene_cmds::TrackRef, f32)>,
+    /// Where the keyboard goes next frame among the scene tracks.
+    scene_focus: Option<cutscene::SceneFocus>,
+    /// Seconds the selected scene key has been dragged by.
+    scene_drag: Option<f32>,
 }
 
 /// One row of the panel.
 enum Row {
-    Part { id: StableId, name: String, folded: bool, times: Vec<f32> },
-    Group { part: StableId, group: String, label: String, folded: bool, times: Vec<f32> },
-    Track { part: StableId, target: Target, label: String },
+    Part {
+        id: StableId,
+        name: String,
+        folded: bool,
+        times: Vec<f32>,
+    },
+    Group {
+        part: StableId,
+        group: String,
+        label: String,
+        folded: bool,
+        times: Vec<f32>,
+    },
+    Track {
+        part: StableId,
+        target: Target,
+        label: String,
+    },
+    /// A cutscene's scene track.
+    Scene {
+        track: bayleaf_engine::cutscene_cmds::TrackRef,
+        label: String,
+    },
 }
 
 /// Something the panel asks for, run once it is drawn.
@@ -200,7 +233,7 @@ fn key_times<'a>(tracks: impl Iterator<Item = &'a Track>) -> Vec<f32> {
 fn rows(editor: &Editor, timeline: &Timeline) -> Vec<Row> {
     let names = editor.session.timeline_prefab_objects();
     let folded = &editor.keyframes_view.folded;
-    let mut rows = Vec::new();
+    let mut rows = cutscene::scene_rows(editor, timeline);
     for part in &timeline.parts {
         let name = names.iter().find(|(id, _, _)| *id == part.id).map_or_else(|| tl("Missing part").to_owned(), |(_, _, n)| n.clone());
         let part_folded = folded.contains(&(part.id, None));
@@ -227,6 +260,7 @@ fn rows(editor: &Editor, timeline: &Timeline) -> Vec<Row> {
                 }));
             }
         }
+        rows.extend(cutscene::part_rows(editor, timeline, part.id));
     }
     rows
 }
@@ -407,6 +441,15 @@ fn empty(editor: &mut Editor, ui: &mut egui::Ui) {
         let path = editor.session.script_dir().join(&prefab);
         new_for_prefab(editor, &path);
     }
+    let scene_saved = editor.session.scene_path().is_some() && editor.session.open_prefabs().is_empty();
+    if ui
+        .add_enabled(scene_saved, egui::Button::new(tl("New Cutscene")))
+        .on_hover_text(tl("A cutscene for the open scene: camera cuts, objects' animations, sounds and events on tracks"))
+        .on_disabled_hover_text(tl("Save the scene first: a cutscene is kept beside it"))
+        .clicked()
+    {
+        new_cutscene(editor);
+    }
 }
 
 fn toolbar(editor: &mut Editor, ui: &mut egui::Ui, doc: &TimelineDoc, wide: bool, asks: &mut Vec<Ask>) {
@@ -540,6 +583,9 @@ fn part_tools(editor: &mut Editor, ui: &mut egui::Ui, doc: &TimelineDoc, asks: &
             ui.label(egui::RichText::new(tl("Every object of the prefab takes part")).color(t.text_muted));
         }
     });
+    if doc.timeline.is_cutscene() {
+        cutscene::tools(editor, ui, doc, asks);
+    }
     if doc.is_posed() && ui.button(tl("Show Without Animation")).on_hover_text(tl("Put back the values the pose replaced")).clicked() {
         editor.keyframes_view.show_pose = false;
         editor.keyframes_view.previewing = false;
@@ -910,7 +956,7 @@ fn visible_tracks(rows: &[Row]) -> Vec<(StableId, Target)> {
     rows.iter()
         .filter_map(|r| match r {
             Row::Track { part, target, .. } => Some((*part, target.clone())),
-            Row::Part { .. } | Row::Group { .. } => None,
+            Row::Part { .. } | Row::Group { .. } | Row::Scene { .. } => None,
         })
         .collect()
 }
@@ -936,6 +982,7 @@ fn names_column(
         match row {
             Row::Part { id, name, folded, .. } => part_row(editor, ui, doc, (*id, name, *folded), rect, choices, asks),
             Row::Group { part, group, label, folded, .. } => group_row(editor, ui, (*part, group, label, *folded), rect),
+            Row::Scene { track, label } => cutscene::name_row(editor, ui, doc, (track, label), rect, rows, asks),
             Row::Track { part, target, label } => {
                 let count = doc.timeline.part(*part).and_then(|p| p.track(target)).map_or(0, |t| t.keys.len());
                 let at = tracks.iter().position(|(p, tg)| p == part && tg == target).unwrap_or(0);
@@ -969,6 +1016,7 @@ fn rows_area(
         let lane = Rect::from_min_max(pos2(axis.left - KEY / 2.0, top), pos2(area.right(), top + ROW_HEIGHT));
         match row {
             Row::Part { times, .. } | Row::Group { times, .. } => summary(ui, lane, times, axis, t),
+            Row::Scene { track, label } => cutscene::lane_row(editor, ui, doc, (track, label), lane, axis, asks),
             Row::Track { part, target, label } => {
                 let keys = doc.timeline.part(*part).and_then(|p| p.track(target)).map(|t| t.keys.clone()).unwrap_or_default();
                 let row = TrackRow { part: *part, target, label };
@@ -1492,6 +1540,9 @@ fn selected_keys(editor: &Editor, doc: &TimelineDoc) -> Vec<(KeyRef, Key)> {
 
 /// The selected key's time, value, ease and curve; for several keys, their ease and span.
 fn key_settings(editor: &mut Editor, ui: &mut egui::Ui, doc: &TimelineDoc, asks: &mut Vec<Ask>) {
+    if cutscene::key_settings(editor, ui, doc, asks) {
+        return;
+    }
     let t = theme::tokens(ui);
     let keys = selected_keys(editor, doc);
     match keys.as_slice() {
@@ -1985,7 +2036,13 @@ fn run(editor: &mut Editor, asks: Vec<Ask>) {
                 let result = editor.dispatch(id, &params, Some(&key));
                 follow_moved(editor, id, result);
             }
-            Ask::Select(keys) => editor.keyframes_view.selected = keys,
+            Ask::Select(keys) => {
+                // A part's key picked: the scene key is not.
+                if !keys.is_empty() {
+                    editor.keyframes_view.scene_key = None;
+                }
+                editor.keyframes_view.selected = keys;
+            }
             Ask::Copy => copy_selected(editor),
             Ask::TogglePreview => {
                 let view = &mut editor.keyframes_view;

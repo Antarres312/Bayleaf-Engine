@@ -7647,3 +7647,113 @@ fn with_a_gpu_styled_folders_are_drawn_in_their_colours_with_their_badges() {
     keep_for_review(&picture(&mut harness), "folders-list");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A saved scene with two cameras (Near, then Far) and a Hero, the Keyframes panel showing with
+/// no timeline open. Returns the folder, to remove afterwards.
+fn cutscene_scene(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-cutscene-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    editor.dispatch("scene.saveAs", &json!({ "path": dir.join("intro.bscene") }), None);
+    let camera = json!({ "projection": "perspective", "fov": 60, "size": 5, "near": 0.1, "far": 1000 });
+    for name in ["Near", "Far"] {
+        editor.dispatch("scene.object.create", &json!({ "name": name, "components": { "camera": camera } }), None);
+    }
+    editor.dispatch("scene.object.create", &json!({ "name": "Hero" }), None);
+    editor.dispatch("scene.save", &json!({}), None);
+    editor.show_panel(crate::Panel::Keyframes);
+    harness.run();
+    (harness, dir)
+}
+
+fn cut_times(harness: &Harness<'static, Editor>) -> Vec<f32> {
+    let doc = harness.state().session.timeline().unwrap();
+    doc.timeline.cutscene.as_ref().map(|c| c.cuts.iter().map(|k| k.time).collect()).unwrap_or_default()
+}
+
+fn named(harness: &Harness<'static, Editor>, name: &str) -> bayleaf_core::StableId {
+    let scene = harness.state().session.scene();
+    scene.world_matrices().into_iter().map(|(id, _)| id).find(|id| scene.name(*id) == Some(name)).unwrap()
+}
+
+#[test]
+fn a_cutscene_is_made_and_its_camera_cuts_keyed_in_the_keyframes_panel_by_keyboard() {
+    let (mut harness, dir) = cutscene_scene("keys");
+    harness.get_by_label("New Cutscene").click();
+    harness.run();
+    assert!(harness.state().session.timeline().is_some_and(|d| d.timeline.is_cutscene()), "the panel makes a cutscene for the scene");
+    assert!(dir.join("intro Cutscene.btimeline").exists(), "beside the scene's file");
+
+    // K on the Camera Cuts row cuts to a camera at the playhead.
+    harness.get_by_label("Camera Cuts, 0 keys").focus();
+    harness.run();
+    harness.key_press(egui::Key::K);
+    harness.run();
+    assert_eq!(cut_times(&harness), [0.0], "K places a cut at the playhead");
+    let near = named(&harness, "Near");
+    let far = named(&harness, "Far");
+    assert_eq!(bayleaf_render::camera_object(harness.state().session.scene()), Some(near), "the playhead shows the cut's camera");
+
+    // A second later, Enter cuts to the other camera.
+    harness.get_by_label("Playhead").focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    harness.run();
+    harness.get_by_label("Camera Cuts, 1 key").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(cut_times(&harness), [0.0, 1.0]);
+    assert_eq!(bayleaf_render::camera_object(harness.state().session.scene()), Some(far), "the new cut goes to another camera, and shows");
+
+    // Right goes to the key at the playhead; Alt+Right moves it, Delete deletes it, Ctrl+Z brings it back.
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(harness.get_by_label("Cut to Far at 1.00 seconds").is_focused(), "Right goes to the cut at the playhead");
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowRight);
+    harness.run();
+    let times = cut_times(&harness);
+    assert!(times[1] > 1.0 && times[1] < 1.2, "Alt+Right moves the cut later: {times:?}");
+    assert!(harness.query_all_by_label_contains("Cut to Far at 1.10 seconds").next().is_some_and(|k| k.is_focused()), "the focus follows the cut");
+    assert!(harness.query_by_label("Camera").is_some(), "the selected cut's settings show beside the lanes");
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    assert_eq!(cut_times(&harness), [0.0], "Delete deletes the cut");
+    assert!(harness.get_by_label("Camera Cuts, 1 key").is_focused(), "and the focus goes back to its row");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(cut_times(&harness).len(), 2, "Ctrl+Z brings it back in one step");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn selected_objects_are_bound_to_a_cutscene_and_get_an_on_off_track_from_the_toolbar() {
+    let (mut harness, dir) = cutscene_scene("bind");
+    crate::timeline_view::new_cutscene(harness.state_mut());
+    harness.run();
+    let hero = named(&harness, "Hero");
+    harness.state_mut().select_only(Some(hero));
+    harness.run();
+    harness.get_by_label("Bind Selected Objects").click();
+    harness.run();
+    assert!(harness.state().session.timeline().unwrap().timeline.part(hero).is_some(), "the selected Hero takes part");
+    assert!(harness.query_all_by_label_contains("1 object bound").next().is_some(), "and the panel says so");
+    harness.get_by_label("Add Cutscene Track").click();
+    harness.run();
+    harness.get_by_label("On/Off Track for Hero").click();
+    harness.run();
+    harness.get_by_label("Hero On/Off, 0 keys").focus();
+    harness.run();
+    harness.key_press(egui::Key::K);
+    harness.run_steps(2);
+    let active = harness.state().session.timeline().unwrap().timeline.part(hero).and_then(|p| p.active.clone()).unwrap();
+    assert_eq!(active.len(), 1, "K keys the Hero");
+    assert!(!active[0].on, "the first key turns it off");
+    assert!(!harness.state().session.scene().is_shown(hero), "and the playhead shows it off");
+    assert!(!harness.state().session.is_dirty(), "the pose does not change the scene");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
