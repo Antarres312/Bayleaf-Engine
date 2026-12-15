@@ -193,6 +193,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     // Where a card's Reset takes its values from, read only while its menu is open.
     let session = &editor.session;
     let reset_source = |component: &'static str, script: Option<usize>| move || bayleaf_engine::prefab_cmds::reset_source(session, id, component, script);
+    // In a variant open on its own: how this object differs from the variant's base.
+    let variant_base = bayleaf_engine::prefab_cmds::open_variant_base(session).map(str::to_owned);
+    let variant = variant_base.as_ref().and_then(|_| bayleaf_engine::prefab_cmds::variant_changes(session, id)).unwrap_or_default();
 
     let panel = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
@@ -216,7 +219,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     let count = crate::i18n::tf("{selected_count} objects selected, this one shown", &[("selected_count", &selected_count.to_string())]);
                     ui.label(egui::RichText::new(count).small().color(t.text));
-                    crate::hint::info(ui, tl("several objects"), tl("Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one."));
+                    crate::hint::info(
+                        ui,
+                        tl("several objects"),
+                        tl("Delete, Duplicate, Copy and the handles in the scene view act on all of them; the fields below change only this one."),
+                    );
                 });
             }
             ui.add_space(4.0);
@@ -265,7 +272,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                         if ui.button(tl("Open")).on_hover_text(tl("Edit the prefab on its own; every copy follows when you go back")).clicked() {
                             pending = Some(Pending::OpenPrefab(source.clone()));
                         }
-                        if ui.button(tl("Apply")).on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene")).clicked() {
+                        if ui
+                            .button(tl("Apply"))
+                            .on_hover_text(tl("Write this object and its children to the prefab file, and update its other copies in the scene"))
+                            .clicked()
+                        {
                             pending = Some(Pending::Prefab("scene.prefab.apply"));
                         }
                     }
@@ -279,31 +290,25 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             });
         }
 
+        if let Some(base) = &variant_base {
+            let label_of = |name: &str| kinds.iter().find(|k| k.name == name).map_or_else(|| name.to_owned(), |k| tl(k.label).to_owned());
+            if let Some(asked) = variant_section(ui, t, id, base, &variant, &label_of) {
+                pending = Some(asked);
+            }
+        }
+
         let saved_choices = saved_choices(&components, &kinds, &cards);
         for (name, value) in components.iter().filter(|(n, _)| !matches!(*n, "name" | "layer" | "prefab") && *n != Scripts::NAME) {
             let Some(kind) = kinds.iter().find(|k| k.name == *name) else { continue };
             let source = reset_source(kind.name, None);
             let menu = CardMenu { removable: kind.removable, script: None, reset: Some(&source) };
             let off = bayleaf_engine::modules::component_off(&editor.session, kind.name);
+            let variant_change = variant.components.get(*name);
             let chosen = card(ui, t, ("component card", *name), kind.label, None, menu, |ui| {
-                if let Some(module) = off {
-                    let text = crate::i18n::tf(
-                        "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Window > Modules).",
-                        &[("module", crate::i18n::tl(module.name))],
-                    );
-                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+                if let Some(asked) = variant_change.and_then(|change| variant_rows(ui, t, id, (kind.name, tl(kind.label)), change)) {
+                    pending = Some(asked);
                 }
-                if *name == "playerControl" {
-                    for problem in &player_problems {
-                        ui.add(egui::Label::new(egui::RichText::new(problem).small().color(t.warning)).wrap());
-                    }
-                }
-                if *name == "bendAlongSpline"
-                    && let Some(note) = &bend_note
-                {
-                    let text = crate::i18n::tf("Warning: {message}", &[("message", note)]);
-                    ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
-                }
+                card_warnings(ui, t, name, off, &player_problems, bend_note.as_deref());
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
@@ -315,11 +320,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
                 let kept = kept_from_editing(name, &mut edited);
                 // A Sprite Animation's clips, and the one it plays, have rows of their own below.
-                let clips = if *name == "spriteAnimation" {
-                    edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip")))
-                } else {
-                    None
-                };
+                let clips = if *name == "spriteAnimation" { edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip"))) } else { None };
                 let mut keyed = None;
                 let link = (kind.name == "transform").then_some(&mut link_scale);
                 let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed), link);
@@ -421,7 +422,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             let menu = CardMenu { removable: true, script: Some(editable_script(&path)), reset: Some(&source) };
             let chosen = card(ui, t, ("script card", index), &title, Some(&card_data.script.module), menu, |ui| match &card_data.declared {
                 Err(message) => {
-                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {message}", &[("message", &message.to_string())])).color(t.warning)).wrap());
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(crate::i18n::tf("Warning: {message}", &[("message", &message.to_string())])).color(t.warning))
+                            .wrap(),
+                    );
                 }
                 Ok(declared) => {
                     let card = Card { index, script: &card_data.script, declared, layout: &card_data.layout, objects: &objects, files: &files, playing };
@@ -809,6 +813,152 @@ struct CardChoice {
 }
 
 /// The card's menu: Edit Script on a script's card, Reset (to Prefab on a prefab copy), and Remove.
+/// At the top of a component card: why it does nothing as it is (its module is off, the player's
+/// setup lacks something, a bend has a problem).
+fn card_warnings(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    name: &str,
+    off: Option<&bayleaf_engine::modules::Module>,
+    player_problems: &[String],
+    bend_note: Option<&str>,
+) {
+    let warn = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(t.warning)).wrap());
+    };
+    if let Some(module) = off {
+        let text = crate::i18n::tf(
+            "Needs the {module} module, which this project has turned off: kept as it is, it does nothing until the module is on again (Window > Modules).",
+            &[("module", crate::i18n::tl(module.name))],
+        );
+        warn(ui, &text);
+    }
+    if name == "playerControl" {
+        for problem in player_problems {
+            warn(ui, problem);
+        }
+    }
+    if name == "bendAlongSpline"
+        && let Some(note) = bend_note
+    {
+        warn(ui, &crate::i18n::tf("Warning: {message}", &[("message", note)]));
+    }
+}
+
+/// In a variant open on its own: what the object is made from, whether it is the variant's own,
+/// and the base's components it does not have, each with a way to put it back.
+fn variant_section(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    id: bayleaf_core::StableId,
+    base: &str,
+    changes: &bayleaf_engine::prefab_variants::ObjectChanges,
+    label_of: &dyn Fn(&str) -> String,
+) -> Option<Pending> {
+    use bayleaf_engine::prefab_variants::ComponentChange;
+    let mut asked = None;
+    let removed: Vec<&String> = changes.components.iter().filter(|(_, c)| **c == ComponentChange::Removed).map(|(n, _)| n).collect();
+    card(ui, t, "variant card", "Variant", Some(base), CardMenu { removable: false, script: None, reset: None }, |ui| {
+        let made_from = crate::i18n::tf("Made from {base}", &[("base", base)]);
+        ui.add(egui::Label::new(egui::RichText::new(made_from).color(t.text_muted)).truncate());
+        let state = if changes.added {
+            tl("This object is the variant's own: its base has no such object.").to_owned()
+        } else if changes.components.is_empty() && !changes.moved {
+            tl("Same as the base").to_owned()
+        } else if changes.moved {
+            tl("Moved under another parent than in the base").to_owned()
+        } else {
+            tl("Changed from the base: see the marked cards below").to_owned()
+        };
+        ui.add(egui::Label::new(egui::RichText::new(state).small().color(t.text)).wrap());
+        for name in removed {
+            let label = label_of(name);
+            ui.add(
+                egui::Label::new(egui::RichText::new(crate::i18n::tf("Removed in this variant: {component}", &[("component", &label)])).small().color(t.text))
+                    .wrap(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let back = crate::i18n::tf("Put Back {component}", &[("component", &label)]);
+                if ui.button(back).on_hover_text(tl("Give this object the base's component again")).clicked() {
+                    asked = Some(Pending::Command("prefab.variant.revert", json!({ "id": id, "component": name })));
+                }
+                let remove = crate::i18n::tf("Remove {component} from Base", &[("component", &label)]);
+                if ui.button(remove).on_hover_text(tl("Remove it from the base's file too, so its other variants and copies lose it")).clicked() {
+                    asked = Some(Pending::Command("prefab.variant.apply", json!({ "id": id, "component": name })));
+                }
+            });
+        }
+    });
+    asked
+}
+
+/// At the top of a component card in a variant: that it differs from the base, which fields do,
+/// and for each and for the whole component Revert (to the base's value) and Apply to Base.
+fn variant_rows(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    id: bayleaf_core::StableId,
+    (component, title): (&'static str, &str),
+    change: &bayleaf_engine::prefab_variants::ComponentChange,
+) -> Option<Pending> {
+    use bayleaf_engine::prefab_variants::ComponentChange;
+    let mut asked = None;
+    let command = |command: &'static str, field: Option<&str>| Pending::Command(command, json!({ "id": id, "component": component, "field": field }));
+    let marker = |ui: &mut egui::Ui, text: String| {
+        ui.add(egui::Label::new(egui::RichText::new(text).small().strong().color(t.text)).wrap());
+    };
+    match change {
+        ComponentChange::Removed => return None,
+        ComponentChange::Added => marker(ui, tl("Added in this variant: its base has none").to_owned()),
+        ComponentChange::Changed(fields) => {
+            let names: Vec<String> = fields.iter().map(|f| tl(&crate::value_editor::title_case(f)).to_owned()).collect();
+            let text = if names.is_empty() {
+                tl("Changed from the base").to_owned()
+            } else {
+                crate::i18n::tf("Changed from the base: {fields}", &[("fields", &names.join(", "))])
+            };
+            marker(ui, text);
+            for (field, label) in fields.iter().zip(&names) {
+                ui.horizontal_wrapped(|ui| {
+                    let revert = crate::i18n::tf("Revert {field}", &[("field", label)]);
+                    let response = ui.button(&revert).on_hover_text(tl("Give it the base's value again"));
+                    // Named with the card too: two cards may both have a changed Color.
+                    named(&response, crate::i18n::tf("{action} of {component}", &[("action", &revert), ("component", title)]));
+                    if response.clicked() {
+                        asked = Some(command("prefab.variant.revert", Some(field)));
+                    }
+                    let apply = crate::i18n::tf("Apply {field} to Base", &[("field", label)]);
+                    let response = ui.button(&apply).on_hover_text(tl("Write this value to the base's file, so its other variants and copies get it"));
+                    named(&response, crate::i18n::tf("{action} of {component}", &[("action", &apply), ("component", title)]));
+                    if response.clicked() {
+                        asked = Some(command("prefab.variant.apply", Some(field)));
+                    }
+                });
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        let response = ui.button(tl("Revert to Base")).on_hover_text(tl("Make the whole component as the base has it"));
+        named(&response, crate::i18n::tf("{action} of {component}", &[("action", tl("Revert to Base")), ("component", title)]));
+        if response.clicked() {
+            asked = Some(command("prefab.variant.revert", None));
+        }
+        let response =
+            ui.button(tl("Apply to Base")).on_hover_text(tl("Write the whole component to the base's file, so its other variants and copies get it"));
+        named(&response, crate::i18n::tf("{action} of {component}", &[("action", tl("Apply to Base")), ("component", title)]));
+        if response.clicked() {
+            asked = Some(command("prefab.variant.apply", None));
+        }
+    });
+    ui.separator();
+    asked
+}
+
+/// Gives a control the name a screen reader reads.
+fn named(response: &egui::Response, name: String) {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+}
+
 fn card_menu(ui: &mut egui::Ui, menu: CardMenu<'_>, chosen: &mut CardChoice) {
     if let Some(editable) = menu.script {
         let edit = ui.add_enabled(editable, egui::Button::new(tl("Edit Script")));

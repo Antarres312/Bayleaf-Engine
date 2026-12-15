@@ -316,6 +316,22 @@ innermost one to its file, and `prefab.close` (`{discard?}`) goes back a level, 
 changes unless `discard`; the copies underneath then follow the file, keeping their own changes.
 While a prefab is open, play mode, saving the scene and opening another scene or project wait.
 
+A variant is a prefab made from another, its base (scene format 69). `prefab.variant.create`
+(`{base, path}`) writes a new `.bprefab` that names its `base` and keeps only its `changes`: changed
+fields of the base's components (`values`, each `{object, component, fields}`, or `value` for a
+whole component the base lacks), `removedComponents`, `removedObjects`, `moved` (base objects under
+another parent) and `added` (its own objects). Objects are named by their ids in the base's file,
+which opening, saving and `scene.prefab.apply` keep; objects inside a copy of another prefab are
+matched by their place in it. Reading a variant reads its base (which may be a variant too) and
+makes its changes, so a change to the base reaches the variant and its placed copies; a change
+that no longer fits (its object went) is left out, and a variant made from itself is refused.
+`prefab.open` of a variant returns its `base`; saving it, or applying a copy of it, writes only what
+differs from the base. In the open variant, `prefab.variant.revert` (`{id, component, field?}`)
+gives a component or one field the base's value again (an undo step) and `prefab.variant.apply`
+(the same params) writes it to the base's file instead; `prefab.variant.changes` (`{path?}`) lists
+the changes of the open variant or of a file, with its `bases` nearest first. The base of an open
+variant cannot be opened on top of it. The base's files are checked against the confinement roots.
+
 A post-processing asset (`.bpost`) says what a camera does to the drawn picture: `toneMapping`
 (`enabled`, `exposure`), `bloom` (`enabled`, `strength`, `threshold`), `color` (`enabled`, `contrast`,
 `saturation`, `lookup`, `lookupStrength`), `vignette` (`enabled`, `strength`, `smoothness`), `depthFog` (`enabled`, `color`,

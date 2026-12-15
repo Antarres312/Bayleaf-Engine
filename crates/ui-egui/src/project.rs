@@ -633,6 +633,8 @@ enum Action {
     OpenPrefab(PathBuf),
     /// Makes a keyframe animation for this prefab, beside it, and opens it.
     NewKeyframes(PathBuf),
+    /// Makes a variant of this prefab beside it (`prefab.variant.create`).
+    CreateVariant(PathBuf),
     /// Opens a keyframe animation in the Keyframes panel.
     OpenKeyframes(PathBuf),
     OpenGraph(PathBuf),
@@ -797,6 +799,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             editor.dispatch("prefab.open", &json!({ "path": path }), None);
         }
         Some(Action::NewKeyframes(prefab)) => crate::timeline_view::new_for_prefab(editor, &prefab),
+        Some(Action::CreateVariant(base)) => {
+            let folder = base.parent().map(Path::to_path_buf).unwrap_or_default();
+            let stem = base.file_stem().map_or_else(|| "Prefab".to_owned(), |s| s.to_string_lossy().into_owned());
+            let path = new_prefab_path(&folder, &format!("{stem} Variant"));
+            if editor.dispatch("prefab.variant.create", &json!({ "base": base, "path": path }), None).is_some() {
+                editor.project.scanned = None;
+                editor.project.selected = Some(path);
+            }
+        }
         Some(Action::OpenKeyframes(path)) => crate::timeline_view::open(editor, &path),
         Some(Action::OpenGraph(path)) => editor.open_graph(&path),
         Some(Action::StartNew(kind, folder)) => {
@@ -1776,6 +1787,15 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
                 .clicked()
         {
             outcome.action = Some(Action::NewKeyframes(entry.path.clone()));
+            ui.close();
+        }
+        if entry.kind == Kind::Prefab
+            && ui
+                .button(tl("Create Variant"))
+                .on_hover_text(tl("Make a prefab from this one, beside it, that keeps its own changes and follows this one's"))
+                .clicked()
+        {
+            outcome.action = Some(Action::CreateVariant(entry.path.clone()));
             ui.close();
         }
         if entry.kind == Kind::KeyframeAnimation && ui.button(tl("Open in Keyframes Panel")).clicked() {

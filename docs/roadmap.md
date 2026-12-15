@@ -763,6 +763,20 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Input, further.** Touch (taps, drags, pinches) and on-screen controls, players changing their own
   bindings in the game's menu (saved between plays), gamepad vibration.
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.
+  (Done: a variant's `.bprefab` names its base and keeps only its changes (scene format 69): changed
+  fields of the base's components, components and objects it removes, base objects it moves and
+  objects it adds, naming the base's objects by their ids in its file, which opening, saving and
+  Apply now keep. Reading one reads its base first, so the base's changes reach its variants and
+  their copies; a variant may be made from a variant, and one made from itself is refused.
+  `prefab.variant.create`, `.changes`, `.revert` and `.apply`; the Project panel's Create Variant; the
+  prefab bar says what an open variant is made from, and the Inspector's Variant card and each
+  component card say in words what differs from the base, with Revert and Apply to Base for each
+  changed field and for the whole component, and Put Back for a removed one. Decisions: the base's
+  objects keep the base's order among their siblings, and a variant's own objects come after them;
+  objects inside a copy of another prefab are matched by their place in that copy, and a variant
+  changes their values but not which objects there are; the base of an open variant cannot be
+  opened on top of it. Still to come: marking changed fields inside the field rows themselves, and
+  reordering the base's objects in a variant.)
 
 ## M17 Editor and workflow
 

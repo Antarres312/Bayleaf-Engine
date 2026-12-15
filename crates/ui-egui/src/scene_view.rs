@@ -286,6 +286,10 @@ fn prefab_bar(editor: &mut Editor, ui: &mut egui::Ui) {
             let shown = trail.join(" › ");
             let label = ui.label(egui::RichText::new(crate::i18n::tf("Editing prefab: {path}", &[("path", &shown)])).color(t.text));
             label.on_hover_text(&current);
+            if let Some(base) = bayleaf_engine::prefab_cmds::open_variant_base(&editor.session) {
+                let made_from = crate::i18n::tf("Variant of {base}", &[("base", &name(base))]);
+                ui.label(egui::RichText::new(made_from).color(t.text_muted)).on_hover_text(base);
+            }
             if editor.scene_view.asking_back && editor.session.is_dirty() {
                 ui.label(egui::RichText::new(tl("Save the changes?")).color(t.warning));
                 if ui.button(tl("Save and Go Back")).clicked() && editor.dispatch("prefab.save", &serde_json::Value::Null, None).is_some() {
