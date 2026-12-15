@@ -171,6 +171,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
         mesh_bytes: stats.mesh_bytes,
         image_bytes: stats.image_bytes,
         hidden: stats.hidden,
+        unsorted: stats.unsorted,
         gpu: stats.gpu_ms,
         gpu_timed: stats.gpu_timed,
     };

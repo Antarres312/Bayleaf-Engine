@@ -2248,3 +2248,37 @@ fn two_levels_of_detail_fading_into_each_other_leave_no_holes_between_them() {
     let both_lost = half.iter().zip(&other).zip(&before).filter(|((a, b), c)| a.abs_diff(**c) > 12 && b.abs_diff(**c) > 12).count();
     assert!(both_lost < 64 * 64 / 200, "a pixel one leaves out the other keeps: {both_lost} lost by both");
 }
+
+#[test]
+fn blended_particles_on_the_gpu_draw_the_nearer_over_the_farther_whatever_order_they_started_in() {
+    use bayleaf_render::particle_system::{GpuParticle, Motion, OVER_LIFE_STEPS, ParticleRing, ParticleSystem};
+    let Some(gpu) = gpu() else { return };
+    let scene = Scene::new();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 60.0, 1.0);
+    let mut frame = extract(&scene, camera, OPTIONS);
+    // Blue early in a life, red late: the near one started first (old, red), the far one
+    // later (young, blue), so in the order they started the far one would cover the near.
+    let start = |z: f32, born: f32| GpuParticle { position: [0.0, 0.0, z], born, velocity: [0.0; 3], life: 10.0, rotation: 0.0, spin: 0.0 };
+    let mut ring = ParticleRing { slots: vec![GpuParticle::EMPTY; 4], started: 2 };
+    ring.slots[0] = start(1.0, 0.0);
+    ring.slots[1] = start(-1.0, 8.0);
+    let mut over_life: Vec<[f32; 4]> =
+        (0..OVER_LIFE_STEPS).map(|i| if i < OVER_LIFE_STEPS / 2 { [0.0, 0.0, 1.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] }).collect();
+    over_life.extend(vec![[1.5, 0.0, 0.0, 0.0]; OVER_LIFE_STEPS]);
+    frame.particle_systems.push(ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::from_translation(-frame.camera.origin.as_vec3()),
+        time: 9.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(over_life),
+        over_life_key: 1,
+        image: Arc::new(bayleaf_render::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive: false,
+        stretched: false,
+    });
+    let image = gpu.render(&frame, 64, 64).unwrap();
+    let middle = image.pixel(32, 32).unwrap().map(u32::from);
+    assert!(middle[0] > middle[2] + 80, "the near (red) one is over the far (blue) one: {middle:?}");
+}

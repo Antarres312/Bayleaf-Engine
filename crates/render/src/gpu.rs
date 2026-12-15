@@ -220,6 +220,9 @@ pub struct RenderStats {
     pub hidden: u32,
     /// The CPU's time finding them, in milliseconds.
     pub hiding_ms: f32,
+    /// Blended particle systems the last frame drew in the order their particles started, as
+    /// they have room for more than are sorted (see [`crate::particle_system::SORT_MOST`]).
+    pub unsorted: u32,
 }
 
 /// Offscreen colour, multisample and depth textures of one size.
@@ -392,6 +395,8 @@ pub struct Renderer {
     occlusion: crate::occlusion::Occlusion,
     hidden: u32,
     hiding_ms: f32,
+    /// Blended particle systems the last frame could not sort.
+    unsorted: u32,
     /// Every skinned item's matrices this frame, four texels a matrix, [`JOINTS_PER_ROW`] to a row;
     /// the vertex shader reads it (group 0, binding 1). Its rows, grown as needed.
     joints: wgpu::Texture,
@@ -654,6 +659,7 @@ impl Renderer {
             occlusion: crate::occlusion::Occlusion::new(),
             hidden: 0,
             hiding_ms: 0.0,
+            unsorted: 0,
             joints,
             joint_rows: 1,
             cluster_textures,
@@ -720,6 +726,7 @@ impl Renderer {
         hiding += started.elapsed();
         self.hidden = hidden.iter().filter(|h| **h).count() as u32;
         self.hiding_ms = hiding.as_secs_f32() * 1000.0;
+        self.unsorted = frame.particle_systems.iter().filter(|s| s.unsorted()).count() as u32;
         let layouts = Layouts { scene: &self.layout, globals: &self.globals_layout, light: &self.light_layout, samples: self.samples };
         for path in &mut self.paths {
             path.prepare(device, queue, &layouts, frame);
@@ -884,6 +891,7 @@ impl Renderer {
             gpu_timed: timer.is_some_and(crate::timing::GpuTimer::works),
             hidden: self.hidden,
             hiding_ms: self.hiding_ms,
+            unsorted: self.unsorted,
         }
     }
 

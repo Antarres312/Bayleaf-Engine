@@ -427,7 +427,10 @@ and end when there are any; `shape: surface` starts them on the object's own mes
 `flipbookColumns`/`flipbookRows`, `material`, `blend`: `alpha` or `additive`; `space`: `world` or
 `local`). `onGpu` (scene version 47) moves and draws them on the GPU, so `maxParticles` and `burst`
 go up to 1,000,000 and `rate` to 1,000,000 a second; an emitter drawn as `mesh`, with a `material`,
-or in a game without 3D Drawing (as sprites) stays on the CPU. `play.status` counts the particles
+or in a game without 3D Drawing (as sprites) stays on the CPU. Blended (`alpha`) particles on the
+GPU are sorted on the CPU every frame, the farthest drawn first, when the emitter's `maxParticles`
+is at most 4096; an emitter with room for more draws them in the order they started, and
+`profile.frames` counts such emitters (`unsorted`). `play.status` counts the particles
 alive; scripts start, stop and burst emitters.
 
 A Spline component (`spline`, scene format 55: `{points: [{position, in, out, mode?, roll?}], closed}`;

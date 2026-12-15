@@ -782,3 +782,34 @@ fn a_text_label_facing_the_camera_turns_to_it_and_one_without_a_font_says_so() {
     assert!(normal(true).dot(Vec3::X) > 0.99, "facing the camera on the X axis: {}", normal(true));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn blended_particles_on_the_gpu_are_sorted_farthest_first_where_they_are_now_unless_too_many() {
+    use crate::particle_system::{GpuParticle, Motion, ParticleRing, ParticleSystem, SORT_MOST};
+    use std::sync::Arc;
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 60.0, 1.0);
+    let start = |z: f32, speed: f32, life: f32| GpuParticle { position: [0.0, 0.0, z], born: 0.0, velocity: [0.0, 0.0, speed], life, rotation: 0.0, spin: 0.0 };
+    // Started near, moving away fast: by now the farthest. One started far and still; one near
+    // whose life is over; one between.
+    let ring = ParticleRing { slots: vec![start(5.0, -20.0, 9.0), start(-3.0, 0.0, 9.0), start(8.0, 0.0, 0.5), start(1.0, 0.0, 9.0)], started: 4 };
+    let system = |ring: ParticleRing, additive: bool| ParticleSystem {
+        key: 1,
+        ring: Arc::new(ring),
+        model: bayleaf_core::math::Mat4::IDENTITY,
+        time: 1.0,
+        motion: Motion { pull: Vec3::ZERO, drag: 0.0 },
+        over_life: Arc::new(Vec::new()),
+        over_life_key: 0,
+        image: Arc::new(crate::assets::Image::new(1, 1, 1, vec![255; 4])),
+        frames: [1, 1],
+        additive,
+        stretched: false,
+    };
+    let blended = system(ring.clone(), false);
+    assert!(blended.sorts());
+    let order: Vec<f32> = blended.back_to_front(camera.view).iter().map(|p| p.position[2]).collect();
+    assert_eq!(order, vec![5.0, -3.0, 1.0], "the one moved farthest first, the dead one left out");
+    assert!(!system(ring, true).sorts(), "added light needs no order");
+    let many = system(ParticleRing { slots: vec![GpuParticle::EMPTY; SORT_MOST + 1], started: 0 }, false);
+    assert!(!many.sorts() && many.unsorted(), "too many to sort: drawn as they started, and counted");
+}
