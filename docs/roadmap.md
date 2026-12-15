@@ -560,7 +560,7 @@ What a larger 3D scene needs to stay fast and look finished.
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
   straight without navigation ground or a way. The Scene view's Navigation switch draws the baked
-  ground and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
+  ground, the cells Navigation Obstacles cut where they are now, and the agents' ways ahead. An agent whose way crosses a link that shuts (a door closed, a
   link turned off or moved) finds a new way from where it is, or stops with no path when none is
   left. Flat areas take Tile Maps' solid tiles on their layers that collide, as 2D Physics shapes
   them (boxes on square grids, diamonds and hexagons on the others). An area's box turns with its
@@ -1002,9 +1002,22 @@ What a larger 3D scene needs to stay fast and look finished.
   resolution larger than the view cannot be scrolled or shown past fitting; a resolution stands for
   a screen at 100% display scaling, where a player at 150% lays its interface out at two thirds of
   its pixels.)
-- **Third-party plugins.** The plugin model `docs/modules.md` leaves open: what a plugin may touch, how
-  it is sandboxed (likely WebAssembly) and loaded; then editor plugins that add panels, inspectors,
-  importers and commands.
+- **A framework for graph nodes, with the Inspector.** Node kinds registered while the editor runs
+  instead of each domain's fixed catalog, described as data (pins, settings with types, ranges,
+  choices and file kinds, category, search words, version and upgrade) with their compile step as
+  code, so the engine's modules and plugins add nodes the same way. Selecting a node shows all its
+  settings in the Inspector, with the same editors as components, undo and several nodes at once;
+  the card keeps a short form. Changes go through `graph.*` commands. Details in `docs/plugins.md`.
+- **Third-party plugins** (decided in `docs/plugins.md`). A plugin is a Rust crate written against
+  `bayleaf-plugin-api`, which the engine's own modules move onto too (Terrain first, as the test
+  that the API is complete). In the editor it runs isolated as WebAssembly (no rebuild, reloads
+  while the editor runs) or built in (the editor rebuilds itself with it, cached per set of
+  plugins, for full speed); the plugin suggests which, the project chooses. An exported game always
+  has its plugins compiled into the player natively. A manifest with an author-prefixed id, API
+  versions, needs and what it asks to reach; a warning before code runs built in; a safe start
+  without built-in plugins; licences checked when a plugin is turned on. In order: components,
+  systems and commands; graph nodes (the framework above); importers; editor parts described as
+  data the editor draws.
 - **Undo for very large scenes.** Steps that store each command's inverse instead of a snapshot of the
   whole scene (an open question in `docs/vision.md`).
 - **Version control.** Scene and prefab files that merge cleanly, and a way to mend a conflicted file

@@ -77,10 +77,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 }
 
 /// What the Scene view draws of navigation: each area's walkable cells and the edges of its
-/// walkable ground, and while playing each agent's way ahead.
+/// walkable ground, the cells Navigation Obstacles that cut paths leave out where they are now
+/// (baking leaves the obstacles out, so the baked ground runs under them), and while playing each
+/// agent's way ahead.
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
-    pub areas: Vec<OverlayArea>,
+    pub areas: Arc<Vec<OverlayArea>>,
+    /// Per area that obstacles cut, the cut cells (no edges).
+    pub cut: Vec<OverlayArea>,
     /// The corners each moving agent has left to go, from where it is.
     pub paths: Vec<Vec<DVec3>>,
 }
@@ -239,7 +243,11 @@ mod imp {
 
     /// The overlay as last worked out, with what it was worked out from.
     #[derive(Default)]
-    pub(crate) struct OverlayCache(std::sync::Mutex<Option<(String, Arc<Overlay>)>>);
+    pub(crate) struct OverlayCache(std::sync::Mutex<Option<CachedOverlay>>);
+
+    /// What the overlay was worked out from (the baked files or the play), the areas drawn, and
+    /// their grids, which obstacles' cuts are worked out on.
+    type CachedOverlay = (String, Arc<Vec<OverlayArea>>, Arc<Vec<NavGrid>>);
 
     /// Navigation while the game plays: the areas' ground and the agents.
     pub(crate) struct Runtime {
@@ -813,27 +821,45 @@ mod imp {
             Some(r) => format!("play {}", r.play),
             None => files_key(session),
         };
-        let areas = {
+        let (areas, grids) = {
             let mut cache = session.navigation_overlay.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match cache.as_ref() {
-                Some((k, o)) if *k == key => Arc::clone(o),
+                Some((k, areas, grids)) if *k == key => (Arc::clone(areas), Arc::clone(grids)),
                 _ => {
-                    let grids: Vec<NavGrid> = match running {
-                        Some(r) => r.grids.as_ref().clone(),
-                        None => gather::areas(session.scene()).iter().filter_map(|a| read_baked(session, &a.area.baked).ok()).collect(),
+                    let grids: Arc<Vec<NavGrid>> = match running {
+                        Some(r) => Arc::clone(&r.grids),
+                        None => Arc::new(gather::areas(session.scene()).iter().filter_map(|a| read_baked(session, &a.area.baked).ok()).collect()),
                     };
-                    let made = Arc::new(Overlay { areas: grids.iter().map(drawn).collect(), paths: Vec::new() });
-                    *cache = Some((key, Arc::clone(&made)));
-                    made
+                    let areas: Arc<Vec<OverlayArea>> = Arc::new(grids.iter().map(drawn).collect());
+                    *cache = Some((key, Arc::clone(&areas), Arc::clone(&grids)));
+                    (areas, grids)
                 }
             }
         };
-        let Some(running) = running else { return areas };
-        let paths: Vec<Vec<DVec3>> = running.crowd.agents.values().filter(|a| a.status == Status::Moving).map(|a| a.remaining()).collect();
-        if paths.is_empty() {
-            return areas;
-        }
-        Arc::new(Overlay { areas: areas.areas.clone(), paths })
+        // Obstacles move, so what they cut is worked out each time, round where they are now.
+        let obstacles: Vec<bayleaf_navigation::obstacle::Obstacle> = match running {
+            Some(r) => r.crowd.obstacles().to_vec(),
+            None => gather::obstacles(session.scene()).into_iter().map(|(_, o)| o).collect(),
+        };
+        let cut: Vec<OverlayArea> = if obstacles.iter().any(|o| o.cuts) {
+            grids
+                .iter()
+                .filter_map(|grid| {
+                    let mut cells: Vec<usize> = bayleaf_navigation::obstacle::blocked(grid, &obstacles).into_iter().collect();
+                    cells.sort_unstable();
+                    (!cells.is_empty()).then(|| OverlayArea {
+                        origin: grid.origin,
+                        cells: cells.into_iter().map(|c| cell_corners(grid, c)).collect(),
+                        edges: Vec::new(),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let paths: Vec<Vec<DVec3>> =
+            running.map(|r| r.crowd.agents.values().filter(|a| a.status == Status::Moving).map(|a| a.remaining()).collect()).unwrap_or_default();
+        Arc::new(Overlay { areas, cut, paths })
     }
 
     /// What the overlay of the baked files depends on: each area's file and when it last changed.
@@ -848,26 +874,34 @@ mod imp {
             .collect()
     }
 
+    /// A point of `cell` (`a`, `b` across it, in cells from its middle) for drawing, relative to the
+    /// grid's origin.
+    fn corner(grid: &NavGrid, cell: usize, a: f64, b: f64) -> Vec3 {
+        let centre = grid.position(cell);
+        if grid.side {
+            // Seen from the side: a strip along the top of what it stands on.
+            return (centre + DVec3::new(a, b * 0.5, 0.0) * grid.cell - grid.origin).as_vec3();
+        }
+        let lift = if grid.flat { 0.0 } else { 0.03 };
+        let q = grid.plane(centre) + DVec2::new(a, b) * grid.cell;
+        (grid.world(q, grid.height_of(centre) + lift) - grid.origin).as_vec3()
+    }
+
+    /// A cell's corners, a little in from its edges.
+    fn cell_corners(grid: &NavGrid, cell: usize) -> [Vec3; 4] {
+        let inset = 0.45;
+        [corner(grid, cell, -inset, -inset), corner(grid, cell, inset, -inset), corner(grid, cell, inset, inset), corner(grid, cell, -inset, inset)]
+    }
+
     /// A grid's cells and edges for drawing.
     fn drawn(grid: &NavGrid) -> OverlayArea {
-        let origin = grid.origin;
-        let lift = if grid.flat { 0.0 } else { 0.03 };
-        let corner = |cell: usize, a: f64, b: f64| -> Vec3 {
-            let centre = grid.position(cell);
-            if grid.side {
-                // Seen from the side: a strip along the top of what it stands on.
-                return (centre + DVec3::new(a, b * 0.5, 0.0) * grid.cell - origin).as_vec3();
-            }
-            let q = grid.plane(centre) + DVec2::new(a, b) * grid.cell;
-            (grid.world(q, grid.height_of(centre) + lift) - origin).as_vec3()
-        };
-        let inset = 0.45;
-        let mut out = OverlayArea { origin, ..OverlayArea::default() };
+        let corner = |cell: usize, a: f64, b: f64| corner(grid, cell, a, b);
+        let mut out = OverlayArea { origin: grid.origin, ..OverlayArea::default() };
         // Too many cells to fill each frame are drawn as their edges only.
         let fill = grid.cells.len() <= 120_000;
         for cell in 0..grid.cells.len() {
             if fill {
-                out.cells.push([corner(cell, -inset, -inset), corner(cell, inset, -inset), corner(cell, inset, inset), corner(cell, -inset, inset)]);
+                out.cells.push(cell_corners(grid, cell));
             }
             for (d, (da, db)) in DIRECTIONS.iter().enumerate() {
                 if grid.neighbour(cell, d).is_none() && !(grid.side && *db != 0) {

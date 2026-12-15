@@ -66,7 +66,21 @@ struct VertexOut {
     // Where it starts to fade and where it is gone (y 0: it never fades; y below 0: a level of
     // detail fading in or out, x of the way).
     @location(8) @interpolate(flat) fade: vec2<f32>,
+    // For material graphs: where the point is in the object's own space, and the object's origin,
+    // rotation and scale (see SurfaceIn).
+    @location(9) local: vec3<f32>,
+    @location(10) @interpolate(flat) object: vec3<f32>,
+    @location(11) @interpolate(flat) rotation: vec3<f32>,
+    @location(12) @interpolate(flat) scale: vec3<f32>,
 };
+
+// What material graphs read of the object (see SurfaceIn).
+fn bl_fill_object(out: ptr<function, VertexOut>, model: mat4x4<f32>, local: vec3<f32>) {
+    (*out).local = local;
+    (*out).object = model[3].xyz;
+    (*out).rotation = bl_object_rotation(model);
+    (*out).scale = bl_object_scale(model);
+}
 
 // For normals: the inverse transpose of the model's 3x3 part, as its cofactor matrix (the same
 // up to a positive scale, which the normals' normalising takes away), and the 3x3 part itself
@@ -119,6 +133,7 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     out.color = i.color * v.color;
     out.params = i.params;
     bl_fill_uvs(&out, v, i);
+    bl_fill_object(&out, model, (skin * vec4<f32>(v.position, 1.0)).xyz);
     return out;
 }
 
@@ -288,7 +303,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
     // The surface is worked out before any branch that returns, so its images can pick their
     // smaller copies from how fast the texture coordinates change across the screen.
-    let s = surface(SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, screen));
+    let s = surface(SurfaceIn(in.world_pos, n, v, in.color, in.params, globals.camera_pos.w, in.uv, in.uv2, in.glow, in.look, light_dir, light_color, light_shadow, other_light, screen, in.local, in.object, in.rotation, in.scale));
     // A one-sided model's back faces are left out (after the surface, whose images need every
     // pixel of a quad).
     if ((sides & 1u) != 0u && !facing) {
@@ -438,6 +453,7 @@ fn vs_outline(v: VertexIn, i: InstanceIn) -> VertexOut {
     out.color = i.color * v.color;
     out.params = i.params;
     bl_fill_uvs(&out, v, i);
+    bl_fill_object(&out, model, (skin * vec4<f32>(v.position, 1.0)).xyz);
     return out;
 }
 

@@ -223,6 +223,70 @@ fn materials_change_the_drawn_colour_and_every_node_is_valid_on_the_gpu() {
     gpu.render(&frame, 32, 32).unwrap_or_else(|e| panic!("the GPU refused the generated shader: {e}\n{}", every.surface));
 }
 
+/// The object nodes read the object being drawn: its rotation and scale as its Transform gives
+/// them, its origin, and the pixel's place from that origin, which moves with the object.
+#[test]
+fn material_object_nodes_read_the_drawn_object() {
+    let Some(gpu) = gpu() else { return };
+    // A graph showing one node's output as it is, times a factor so it fits 0 to 1.
+    let showing = |kind: &str, pin: &str, factor: f32| {
+        let mut g = Graph::empty(&CATALOG);
+        let out = g.add_node(&CATALOG, "customLighting", [0.0, 0.0]).unwrap();
+        let node = g.add_node(&CATALOG, kind, [0.0, 0.0]).unwrap();
+        let times = g.add_node(&CATALOG, "multiply", [0.0, 0.0]).unwrap();
+        g.set_value(&CATALOG, times, "b", json!(factor)).unwrap();
+        link(&mut g, node, pin, times, "a");
+        link(&mut g, times, "result", out, "color");
+        Arc::new(compile(&g).unwrap_or_else(|p| panic!("{p:?}")))
+    };
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 50.0, 1.0);
+    let drawn = |scene: &Scene, material: &Arc<bayleaf_render::CompiledMaterial>, at: Vec3| {
+        let frame = extract_with(scene, camera, OPTIONS, &mut Materials(None, Arc::clone(material)));
+        let image = gpu.render(&frame, 64, 64).unwrap_or_else(|e| panic!("{e}: {}", material.surface));
+        let (x, y) = camera_pixel(&frame.camera, at, 64);
+        image.pixel(x, y).unwrap()
+    };
+    let placed = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| {
+        let mut scene = Scene::new();
+        let id = mesh(&mut scene, "cube", position);
+        scene.set_component(id, "transform", json!({"position": position, "rotation": rotation, "scale": scale})).unwrap();
+        let model = bayleaf_scene::components::Shape::named("cube").unwrap().model();
+        scene.set_component(id, "mesh", json!({"model": model, "color": [1, 1, 1, 1], "metallic": 0, "roughness": 0.5, "material": "m.bmaterial"})).unwrap();
+        scene
+    };
+
+    // Turned 40, 20 and 60 degrees: green least, then red, then blue, each about its share.
+    let turned = placed([0.0; 3], [40.0, 20.0, 60.0], [1.0; 3]);
+    let [r, g, b, _] = drawn(&turned, &showing("objectRotation", "rotation", 0.01), Vec3::ZERO);
+    assert!(g + 20 < r && r + 20 < b, "rotation (40, 20, 60) as colour: {:?}", [r, g, b]);
+    // The same turn in another order of axes reads differently, so the order is the Transform's.
+    let swapped = placed([0.0; 3], [60.0, 20.0, 40.0], [1.0; 3]);
+    let [r2, _, b2, _] = drawn(&swapped, &showing("objectRotation", "rotation", 0.01), Vec3::ZERO);
+    assert!(r2 > b2 + 20, "rotation (60, 20, 40): {:?}", [r2, b2]);
+
+    // Scaled 1, 2 and 3: the colour rises from red to blue.
+    let scaled = placed([0.0; 3], [0.0; 3], [1.0, 2.0, 3.0]);
+    let [r, g, b, _] = drawn(&scaled, &showing("objectScale", "scale", 0.25), Vec3::ZERO);
+    assert!(r + 20 < g && g + 20 < b, "scale (1, 2, 3) as colour: {:?}", [r, g, b]);
+
+    // The local position a quarter of the way right of the front face's middle is the same
+    // wherever the cube stands, while the world position there changes with it.
+    let local = showing("localPosition", "position", 1.0);
+    let world = showing("position", "position", 1.0);
+    let left = placed([-1.5, 0.0, 0.0], [0.0; 3], [1.0; 3]);
+    let right = placed([1.5, 0.0, 0.0], [0.0; 3], [1.0; 3]);
+    let (on_left, on_right) = (Vec3::new(-1.25, 0.0, 0.5), Vec3::new(1.75, 0.0, 0.5));
+    let (a, b) = (drawn(&left, &local, on_left), drawn(&right, &local, on_right));
+    assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 12), "local position: {a:?} and {b:?}");
+    assert!(a[0] > 100 && a[2] > 100, "a quarter along X, half a unit out along Z: {a:?}");
+    let (a, b) = (drawn(&left, &world, on_left), drawn(&right, &world, on_right));
+    assert!(b[0] > a[0] + 100, "world position: {a:?} and {b:?}");
+    // Object Position is the origin: the right cube's is further along X.
+    let origin = showing("objectPosition", "position", 0.5);
+    let (a, b) = (drawn(&left, &origin, on_left), drawn(&right, &origin, on_right));
+    assert!(b[0] > a[0] + 100, "object position: {a:?} and {b:?}");
+}
+
 /// A wide floor seen from above at an angle, with the given lights.
 fn floor_scene(lights: &[(&str, serde_json::Value, [f32; 3], [f32; 3])]) -> Scene {
     let mut scene = Scene::new();
