@@ -42,6 +42,10 @@ const OUTLINE_SETTINGS: &[SettingDef] = &[
     SettingDef { name: "outlineColor", label: "Outline Color", kind: SettingKind::Color([0.0, 0.0, 0.0]) },
 ];
 
+/// A surface facing straight out, as a tangent-space normal: x along the image's right, y up it,
+/// z out of the surface.
+const FLAT_NORMAL: [f32; 3] = [0.0, 0.0, 1.0];
+
 /// The node kinds of material graphs.
 pub const CATALOG: Catalog = Catalog {
     domain: "material",
@@ -57,13 +61,14 @@ pub const CATALOG: Catalog = Catalog {
             kind: "output",
             label: "Material Output",
             category: "Output",
-            description: "What the surface looks like, lit by the engine. A material has one output: this or Custom Lighting Output.",
+            description: "What the surface looks like, lit by the engine. Normal, when linked or set, turns the surface the way a normal map says (x along its texture's right, y up it, z out of it; a Normal Map node gives it from an image), for meshes and for sprites in the light of 2D lights. A material has one output: this or Custom Lighting Output.",
             inputs: &[
                 PinDef::with("baseColor", "Base Color", Color, PinDefault::Color([0.8, 0.8, 0.8])),
                 number("metallic", "Metallic", Float, 0.0),
                 number("roughness", "Roughness", Float, 0.5),
                 PinDef::with("emissive", "Emission", Color, PinDefault::Color([0.0, 0.0, 0.0])),
                 number("opacity", "Opacity", Float, 1.0),
+                PinDef::with("normal", "Normal", Vec3, PinDefault::Vec3(FLAT_NORMAL)),
             ],
             outputs: &[],
             settings: OUTLINE_SETTINGS,
@@ -216,6 +221,14 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         node("normal", "Normal", "Inputs", "Which way the surface faces, in world space.", &[], &[pin("normal", "Normal", Vec3)]),
+        node(
+            "normalMap",
+            "Normal Map",
+            "Inputs",
+            "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+            &[PinDef::with("color", "Color", Color, PinDefault::Color([0.5, 0.5, 1.0])), number("strength", "Strength", Float, 1.0)],
+            &[pin("normal", "Normal", Vec3)],
+        ),
         node(
             "fresnel",
             "Edge Glow",
@@ -442,8 +455,18 @@ pub fn compile(graph: &Graph) -> Result<CompiledMaterial, Vec<Problem>> {
         let (color, alpha) = (fields[0].clone(), fields[1].clone());
         fields = vec!["vec3<f32>(0.0)".to_owned(), "0.0".to_owned(), "1.0".to_owned(), color, alpha];
     }
-    // Material graphs keep the surface's own normal, and all the light from around.
-    fields.push("s.normal".to_owned());
+    // The surface's own normal, bent by the output's Normal when it is linked or set; and all the
+    // light from around.
+    let bent = !custom && (graph.link_into(output.id, "normal").is_some() || graph.value(output.id, "normal").is_some());
+    let normal = if bent {
+        match compiler.input(output.id, "normal").and_then(|value| convert(value, Ty::V).map_err(|m| problem(output.id, &m))) {
+            Ok(mapped) => format!("bl_normal_map(s.normal, s.position, s.uv, normalize(({mapped}) + vec3<f32>(0.0, 0.0, 1e-6)))"),
+            Err(p) => return Err(vec![p]),
+        }
+    } else {
+        "s.normal".to_owned()
+    };
+    fields.push(normal);
     fields.push("1.0".to_owned());
     let opacity = if custom { "alpha" } else { "opacity" };
     let transparent = graph.link_into(output.id, opacity).is_some() || graph.value(output.id, opacity).and_then(bayleaf_graph::as_f32).is_some_and(|v| v < 1.0);
@@ -637,6 +660,13 @@ impl Compiler<'_> {
                 if pin == "alpha" { (format!("{sample}.a"), Ty::F) } else { (format!("{sample}.rgb"), Ty::V) }
             }
             "normal" => ("s.normal".to_owned(), Ty::V),
+            "normalMap" => {
+                let color = self.input_as(node, "color", Ty::V)?;
+                let strength = self.input_as(node, "strength", Ty::F)?;
+                let raw = name("raw");
+                self.lines.push(format!("let {raw} = ({color}) * 2.0 - vec3<f32>(1.0);"));
+                (format!("normalize(vec3<f32>({raw}.xy * max({strength}, 0.0), max({raw}.z, 1e-3)))"), Ty::V)
+            }
             "fresnel" => {
                 let power = self.input_as(node, "power", Ty::F)?;
                 (format!("pow(1.0 - clamp(dot(s.normal, s.view), 0.0, 1.0), max({power}, 0.0))"), Ty::F)

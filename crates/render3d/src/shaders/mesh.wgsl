@@ -244,28 +244,6 @@ fn reach_of(light: Light, index: i32, world_pos: vec3<f32>, geometric: vec3<f32>
     return LightReach(l, falloff);
 }
 
-// Bends normal n by a tangent-space normal map value. The tangent frame comes from how position
-// and texture coordinates change across the screen, so models need no stored tangents (the
-// cotangent frame of Schüler 2013, "Normal Mapping Without Precomputed Tangents"). Texture v
-// runs down the image, so the map's green (up) is the frame's minus v direction.
-fn bl_normal_map(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, mapped: vec3<f32>) -> vec3<f32> {
-    let dp1 = dpdx(p);
-    let dp2 = dpdy(p);
-    let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let size = max(dot(t, t), dot(b, b));
-    if (size < 1e-20) {
-        return n;
-    }
-    let scale = inverseSqrt(size);
-    // Screen y runs down in wgpu, which turns this frame over: both directions change sign.
-    return normalize(-t * scale * mapped.x + b * scale * mapped.y + n * mapped.z);
-}
-
 // @surface
 
 @fragment

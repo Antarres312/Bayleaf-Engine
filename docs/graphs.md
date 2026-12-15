@@ -95,6 +95,14 @@ The **Image** node reads a PNG or JPEG file (relative to the project folder) by 
 coordinates; **Texture Coordinates** gives them as a vector, to scale or move them. A material may
 use up to 4 images.
 
+The Material Output's **Normal** turns the surface the way a normal map says, in the surface's own
+frame: x along its texture's right, y up it, z out of it (`[0, 0, 1]`, the default, is flat). The
+**Normal Map** node gives it from a normal map's colour, read by an Image whose import settings read
+it as plain numbers, with a Strength (above 1 tilts more, 0 is flat). Left unlinked and unset, the
+surface keeps its own normal. Meshes are lit along the turned normal; a sprite with the material
+takes the light of 2D lights by it, as a sprite's own normal map turns it (the frame comes from how
+the surface and its texture coordinates change across the screen, so no tangents are stored).
+
 Patterns are made from a position (the surface's place in the world unless one is linked) or texture
 coordinates: **Checker**, **Noise**, **Fractal Noise** (noise in layers: Smooth, Ridged or Billowy, with
 Detail, Roughness and Lacunarity), **Voronoi** (cells round scattered points: Distance, Edge and a

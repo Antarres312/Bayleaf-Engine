@@ -1,7 +1,8 @@
 // A sprite with a material graph: the graph's `surface` works out each pixel from what the sprite
 // gives it (its colour times its image as the object's colour, its place, its texture coordinates
 // across it), and the 2D path lights it as it lights other sprites: a sprite in the world takes the
-// light of the scene's 2D lights once it has a Light 2D; an overlay keeps its own colours. Emission
+// light of the scene's 2D lights once it has a Light 2D, turned toward or away from them by the
+// material's Normal (a normal map), as a sprite's own normal map turns it; an overlay keeps its own colours. Emission
 // adds light that no 2D light gives; Custom Lighting Output shows its colour as it is. The graph's
 // images are in slots 0 to 3; the sprite's own image in slot 4.
 
@@ -32,7 +33,10 @@ fn material_shade(in: VertexOut, lit: bool) -> vec4<f32> {
         color = max(s.emissive, vec3<f32>(0.0));
     } else {
         if (lit && globals.ambient2d.w > 0.5) {
-            color = color * light_2d(in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
+            // The way the material turns the pixel (its Normal), with z out of the sprite's side the
+            // lights stand on: a flat one takes the light a plain sprite takes.
+            let turned = s.normal * vec3<f32>(1.0, 1.0, normal.z);
+            color = color * light_2d(in.world_pos, normalize(vec3<f32>(turned.xy, max(turned.z, 1e-3))));
         }
         color = color + max(s.emissive, vec3<f32>(0.0));
     }

@@ -135,6 +135,10 @@ fn every_node_material() -> Graph {
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
         }
+        // The output's Normal too, so the bent normal is compiled.
+        if def.kind == "normalMap" {
+            link(&mut g, id, "normal", out, "normal");
+        }
         // Feed the previous node into the first input that accepts it, then chain onwards.
         if let Some(prev) = previous {
             let prev_def = CATALOG.get(&g.node(prev).unwrap().kind).unwrap();
@@ -804,4 +808,25 @@ fn a_tile_layer_with_a_depth_of_its_own_draws_there_among_sprites_and_the_others
     let walking = frame.items.iter().find(|i| i.object == walker).map(depth).unwrap_or_default();
     assert_eq!(tiles, vec![(0, 3), (2, 5)], "the ground at the map's depth, the treetops at their own");
     assert!(tiles[0] < walking && walking < tiles[1], "the sprite walks over the ground and under the treetops: {tiles:?} {walking:?}");
+}
+
+/// The output's Normal bends the surface's normal only when it is linked or set, so a material
+/// without one draws as before; Custom Lighting Output has none.
+#[test]
+fn a_material_s_normal_bends_the_surface_only_when_given() {
+    let plain = Graph::new(&CATALOG);
+    assert!(!compile(&plain).unwrap().surface.contains("bl_normal_map"), "no Normal: the surface's own");
+    let mut set = Graph::new(&CATALOG);
+    let out = set.nodes[0].id;
+    set.set_value(&CATALOG, out, "normal", json!([0.3, 0.0, 1.0])).unwrap();
+    assert!(compile(&set).unwrap().surface.contains("bl_normal_map"), "a Normal set: bent");
+    let mut linked = Graph::new(&CATALOG);
+    let out = linked.nodes[0].id;
+    let map = linked.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+    let image = linked.add_node(&CATALOG, "texture", [0.0, 0.0]).unwrap();
+    linked.set_value(&CATALOG, image, "image", json!("bumps.png")).unwrap();
+    link(&mut linked, image, "color", map, "color");
+    link(&mut linked, map, "normal", out, "normal");
+    let compiled = compile(&linked).unwrap();
+    assert!(compiled.surface.contains("bl_normal_map") && compiled.textures == ["bumps.png"], "{}", compiled.surface);
 }
