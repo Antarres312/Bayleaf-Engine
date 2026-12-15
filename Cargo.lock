@@ -526,8 +526,10 @@ dependencies = [
  "half",
  "parry3d",
  "png",
+ "read-fonts",
  "serde",
  "serde_json",
+ "skrifa",
  "zune-core",
  "zune-jpeg",
 ]

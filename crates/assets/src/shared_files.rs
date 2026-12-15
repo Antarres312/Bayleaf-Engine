@@ -299,7 +299,7 @@ fn the_shared_models_and_images_read_as_the_expected_files_say() {
         ("fixtures__arm.gltf".to_owned(), std::fs::read_to_string(&arm).unwrap()),
         ("fixtures__arm.gltf.summary".to_owned(), format!("bin {}\n{}", fnv(&std::fs::read(fixture_dir.join("arm.bin")).unwrap()), model_summary(&arm))),
     ];
-    for (kind, file) in [("model", "a.glb"), ("image", "a.png"), ("sound", "a.ogg")] {
+    for (kind, file) in [("model", "a.glb"), ("image", "a.png"), ("sound", "a.ogg"), ("font", "a.ttf")] {
         let text = ImportSettings::defaults_for(Path::new(file)).map(|s| s.to_text()).unwrap_or_default();
         extra.push((format!("defaults__{kind}.bimport"), text));
     }
