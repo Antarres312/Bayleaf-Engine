@@ -158,7 +158,7 @@ pub struct InstanceRaw {
     uv_rect: [f32; 4],
     // x: the first of its skin's matrices in the joint texture, y: 1 when skinned there, or minus
     // how much the wind sways it when not; z and w: the distance from the eye where it starts to
-    // fade and where it is gone (w 0: it never fades).
+    // fade and where it is gone (w 0: it never fades; below 0, a level of detail fading in or out).
     skin: [f32; 4],
 }
 

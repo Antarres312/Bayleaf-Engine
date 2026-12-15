@@ -2214,3 +2214,37 @@ fn see_through_still_shapes_draw_merged_in_fewer_calls_and_look_the_same_from_an
     }
     assert!(bytes[3] <= bytes[0], "meshes joined in another order are let go: {bytes:?}");
 }
+
+#[test]
+fn two_levels_of_detail_fading_into_each_other_leave_no_holes_between_them() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new();
+    let id = mesh(&mut scene, "cube", [0.0; 3]);
+    object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+    let camera = CameraView::look_at(Vec3::new(1.5, 1.5, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let whole = extract(&scene, camera, OPTIONS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 64, 64);
+    let draw = |frame: &bayleaf_render::Frame| {
+        let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+        renderer.render(&gpu.device, &gpu.queue, &target, frame);
+        let image = gpu.read_back(&target).unwrap();
+        (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).map(|(x, y)| brightness(image.pixel(x, y).unwrap())).collect::<Vec<_>>()
+    };
+    // The same cube as both levels, 0.4 of the way through the switch.
+    let mut fading = whole.clone();
+    let cube = fading.items.iter().position(|i| i.object == id).unwrap();
+    let mut leaving = fading.items[cube].clone();
+    fading.items[cube].fade = Some(bayleaf_render::detail_fade(0.4, true));
+    leaving.fade = Some(bayleaf_render::detail_fade(0.4, false));
+    let mut alone = fading.clone();
+    fading.items.push(leaving);
+    let (before, during, half) = (draw(&whole), draw(&fading), draw(&alone.clone()));
+    let differing = before.iter().zip(&during).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    assert!(differing < 64 * 64 / 200, "together they draw the cube whole: {differing} pixels differ");
+    let lost = before.iter().zip(&half).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    assert!(lost > 64 * 64 / 20, "the level fading in alone leaves pixels out: {lost} differ");
+    alone.items[cube].fade = Some(bayleaf_render::detail_fade(0.4, false));
+    let other = draw(&alone);
+    let both_lost = half.iter().zip(&other).zip(&before).filter(|((a, b), c)| a.abs_diff(**c) > 12 && b.abs_diff(**c) > 12).count();
+    assert!(both_lost < 64 * 64 / 200, "a pixel one leaves out the other keeps: {both_lost} lost by both");
+}

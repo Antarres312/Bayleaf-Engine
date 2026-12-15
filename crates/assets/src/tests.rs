@@ -588,10 +588,19 @@ fn nodes_named_for_levels_of_detail_give_a_model_simpler_copies_and_are_not_obje
     assert_eq!(rock.levels[0].indices.len(), 3);
     assert!(load_model_node(&model, "Ground").unwrap().levels.is_empty());
 
-    // An animated model draws its full level, and says so.
+    // An animated model's simpler level moves with the same pose as its full one.
     let animated = load_model(&rock_with_levels(&dir, true)).unwrap();
-    assert!(animated.levels.is_empty() && animated.indices.len() == 12);
-    assert!(animated.warnings.iter().any(|w| w.contains("levels of detail")), "{:?}", animated.warnings);
+    assert_eq!((animated.indices.len(), animated.levels.len()), (12, 1));
+    let simpler = &animated.levels[0];
+    let (Some(full), Some(skeleton)) = (&animated.skeleton, &simpler.skeleton) else { panic!("both levels have the skeleton") };
+    assert_eq!(full.nodes.len(), skeleton.nodes.len(), "the same nodes, so one pose fits both");
+    let slide = skeleton.animation("Slide").expect("the simpler level plays the full one's animations");
+    let moved = |mesh: &crate::MeshData, skeleton: &crate::skeleton::Skeleton| {
+        let posed = skeleton.posed(mesh, Some(slide), 1.0, false, 7, 1);
+        posed.positions.iter().zip(&mesh.positions).map(|(a, b)| glam::Vec3::from(*a).distance(glam::Vec3::from(*b))).fold(0.0, f32::max)
+    };
+    assert!(moved(simpler, skeleton) > 0.5 && (moved(simpler, skeleton) - moved(&animated, full)).abs() < 1e-3, "it slides as far as the full rock");
+    assert!(animated.warnings.iter().all(|w| !w.contains("levels of detail")), "{:?}", animated.warnings);
     std::fs::remove_dir_all(&dir).ok();
 }
 

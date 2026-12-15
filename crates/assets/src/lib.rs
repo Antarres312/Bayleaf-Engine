@@ -805,13 +805,10 @@ fn load_gltf(path: &Path, only: Option<&str>) -> Result<MeshData, String> {
     let mut mesh = match only {
         None => {
             let mut mesh = gather(&read, None, &detail::left_out(&names, 0), id(0))?;
-            let count = detail::level_count(&names);
-            if count > 1 && (gltf.animations().len() > 0 || gltf.skins().len() > 0) {
-                mesh.warnings.push("its simpler levels of detail are left out: a model with animations or skins draws its full level".to_owned());
-            } else {
-                for level in 1..count {
-                    mesh.levels.push(Arc::new(gather(&read, None, &detail::left_out(&names, level), id(level))?));
-                }
+            // An animated model's levels each have the whole skeleton, its nodes in the same order,
+            // so one pose moves any of them.
+            for level in 1..detail::level_count(&names) {
+                mesh.levels.push(Arc::new(gather(&read, None, &detail::left_out(&names, level), id(level))?));
             }
             mesh
         }

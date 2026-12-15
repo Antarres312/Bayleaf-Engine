@@ -61,7 +61,8 @@ struct VertexOut {
     @location(5) uv2: vec2<f32>,
     @location(6) @interpolate(flat) glow: vec4<f32>,
     @location(7) @interpolate(flat) look: vec4<f32>,
-    // Where it starts to fade and where it is gone (y 0: it never fades).
+    // Where it starts to fade and where it is gone (y 0: it never fades; y below 0: a level of
+    // detail fading in or out, x of the way).
     @location(8) @interpolate(flat) fade: vec2<f32>,
 };
 
@@ -318,6 +319,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if (in.fade.y > 0.0) {
         let gone = smoothstep(in.fade.x, in.fade.y, distance(globals.camera_pos.xyz, in.world_pos));
         if (gone >= 1.0 || bl_hash(vec3<f32>(floor(in.clip.xy), 7.0)) < gone) {
+            discard;
+        }
+    } else if (in.fade.y < 0.0) {
+        // A level of detail fading in (y -2) keeps the pixels the fuller level fading out (y -1)
+        // leaves out, x of the way through the switch.
+        let coming = in.fade.y < -1.5;
+        if ((bl_hash(vec3<f32>(floor(in.clip.xy), 7.0)) < in.fade.x) != coming) {
             discard;
         }
     }
