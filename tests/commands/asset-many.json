@@ -1,0 +1,9 @@
+[
+  {"cmd": "project.new", "params": {"path": "$out/a"}},
+  {"cmd": "asset.create", "params": {"kind": "folder", "folder": "", "name": "parts"}},
+  {"cmd": "asset.duplicate", "params": {"paths": ["materials/ground.bmaterial", "scripts/spin.bscript"]}},
+  {"cmd": "asset.move", "params": {"paths": ["materials/ground 2.bmaterial", "scripts/spin 2.bscript"], "folder": "parts"}},
+  {"cmd": "asset.list", "params": {"path": "parts"}},
+  {"cmd": "asset.delete", "params": {"paths": ["parts/ground 2.bmaterial", "parts/spin 2.bscript"], "permanent": true}},
+  {"cmd": "asset.list", "params": {"path": "parts"}}
+]

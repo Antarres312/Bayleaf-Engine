@@ -1,0 +1,17 @@
+{
+  "error": "$out/r/parts/scripts already exists; nothing was moved",
+  "failedStep": 3,
+  "results": [
+    {
+      "name": "r",
+      "path": "$out/r",
+      "scene": "$out/r/scenes/main.bscene"
+    },
+    {
+      "path": "$out/r/parts"
+    },
+    {
+      "path": "$out/r/parts/scripts"
+    }
+  ]
+}

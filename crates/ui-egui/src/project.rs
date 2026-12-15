@@ -34,11 +34,19 @@ const ICON_MAX: f32 = 128.0;
 const SLIDER_WIDTH: f32 = 72.0;
 const SEARCH_WIDTH: f32 = 160.0;
 
-/// Drag-and-drop payload: a project file.
+/// Drag-and-drop payload: the files and folders dragged from the Project panel, the one grabbed
+/// first.
 #[derive(Clone, Debug)]
 pub(crate) struct DraggedAsset {
-    /// Path relative to the project folder, with `/` separators.
+    /// The grabbed one's path relative to the project folder, with `/` separators.
     pub relative: String,
+    /// Every file and folder dragged, as full paths, the grabbed one first.
+    paths: Vec<PathBuf>,
+    /// The grabbed one's kind and folder style, for the badge by the pointer.
+    kind: Kind,
+    style: FolderStyle,
+    /// The grabbed one's shown name.
+    name: String,
 }
 
 impl DraggedAsset {
@@ -46,11 +54,91 @@ impl DraggedAsset {
     pub(crate) fn is_script(&self) -> bool {
         self.relative.ends_with(".wasm") || self.relative.ends_with(".bscript")
     }
+
+    /// How many files and folders are dragged together.
+    pub(crate) fn count(&self) -> usize {
+        self.paths.len().max(1)
+    }
 }
 
-/// The script being dragged from the Project panel, if one is.
+/// The script being dragged from the Project panel, if one is (and it is dragged alone).
 pub(crate) fn dragged_script(ctx: &egui::Context) -> Option<String> {
-    egui::DragAndDrop::payload::<DraggedAsset>(ctx).filter(|a| a.is_script()).map(|a| a.relative.clone())
+    egui::DragAndDrop::payload::<DraggedAsset>(ctx).filter(|a| a.is_script() && a.count() == 1).map(|a| a.relative.clone())
+}
+
+/// What a drop target says about the files dragged over it this frame: the pointer it shows, and
+/// why it does not take them, if it does not.
+#[derive(Clone, Debug)]
+struct DropFeedback {
+    pass: u64,
+    cursor: egui::CursorIcon,
+    reason: Option<String>,
+}
+
+fn feedback_id() -> egui::Id {
+    egui::Id::unique("project drop feedback")
+}
+
+/// Called by a drop target while files from the Project panel are over it: the pointer it shows
+/// (`Move`, `Copy`, `Alias`, `NotAllowed`, …) and why it does not take them, which the status bar
+/// and the badge by the pointer say. The last target to speak in a frame wins.
+pub(crate) fn drop_feedback(ctx: &egui::Context, cursor: egui::CursorIcon, reason: Option<String>) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(feedback_id(), DropFeedback { pass, cursor, reason }));
+}
+
+/// A drop target that takes one file at a time refuses several: says so, and returns true when
+/// several are dragged over it.
+pub(crate) fn refuse_many(ctx: &egui::Context, asset: &DraggedAsset) -> bool {
+    if asset.count() < 2 {
+        return false;
+    }
+    let reason = crate::i18n::tn(asset.count() as u64, "Takes one file at a time; 1 item is dragged", "Takes one file at a time; {n} items are dragged");
+    drop_feedback(ctx, egui::CursorIcon::NotAllowed, Some(reason));
+    true
+}
+
+/// After every panel has drawn: while files from the Project panel are dragged, the badge by the
+/// pointer (the grabbed one's icon and how many), the pointer the target under it asked for
+/// (`Grabbing` over none), and in the status bar why a target refuses them.
+pub(crate) fn finish_drag(editor: &mut Editor, ctx: &egui::Context) {
+    let feedback = ctx.data(|d| d.get_temp::<DropFeedback>(feedback_id())).filter(|f| f.pass == ctx.cumulative_pass_nr());
+    let Some(asset) = egui::DragAndDrop::payload::<DraggedAsset>(ctx) else { return };
+    let Some(pointer) = ctx.pointer_interact_pos().filter(|_| ctx.input(|i| i.pointer.primary_down())) else { return };
+    let reason = feedback.as_ref().and_then(|f| f.reason.clone());
+    ctx.set_cursor_icon(feedback.as_ref().map_or(egui::CursorIcon::Grabbing, |f| f.cursor));
+    if let Some(reason) = &reason {
+        editor.status = reason.clone();
+    }
+    drag_badge(ctx, &asset, pointer, reason.as_deref());
+}
+
+/// The words on the badge by the pointer: the name of one item, or how many.
+fn badge_text(asset: &DraggedAsset) -> String {
+    if asset.count() == 1 { asset.name.clone() } else { crate::i18n::tn(asset.count() as u64, "1 item", "{n} items") }
+}
+
+/// The badge by the pointer while files are dragged: the grabbed one's icon and the name or count,
+/// with a refusing target's reason below. It is also in the accessibility tree, read out as it changes.
+fn drag_badge(ctx: &egui::Context, asset: &DraggedAsset, pointer: egui::Pos2, reason: Option<&str>) {
+    let t = theme::tokens_for(ctx);
+    let text = badge_text(asset);
+    egui::Area::new(egui::Id::unique("project drag badge")).order(egui::Order::Tooltip).fixed_pos(pointer + egui::vec2(14.0, 6.0)).interactable(false).show(
+        ctx,
+        |ui| {
+            egui::Frame::new().fill(t.accent).corner_radius(theme::RADIUS).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    paint_entry(ui.painter(), icon, asset.kind, asset.style, &Thumb::Waiting, t);
+                    let said = ui.label(egui::RichText::new(&text).color(t.on_accent));
+                    ui.ctx().accesskit_node_builder(said.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                });
+                if let Some(reason) = reason {
+                    ui.label(egui::RichText::new(reason).small().color(t.on_accent));
+                }
+            });
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,15 +306,20 @@ pub(crate) struct ProjectView {
     /// The folder's contents take the keyboard next frame: a folder opened from the keyboard keeps it.
     focus_contents: bool,
     mode: ViewMode,
+    /// The selected file or folder clicked last (the one the Inspector shows when it is alone).
     pub(crate) selected: Option<PathBuf>,
+    /// Every selected file and folder, in the order they were selected; holds `selected`.
+    selection: Vec<PathBuf>,
+    /// Where a Shift+click or Shift+arrow range starts.
+    anchor: Option<PathBuf>,
     /// Icon size in points; 0 means the default.
     icon_size: f32,
     /// A new file being named; nothing is written until the name is confirmed.
     naming: Option<Naming>,
     /// A file or folder had keyboard focus last frame: plain keys such as Delete are the panel's.
     pub(crate) focused: bool,
-    /// A file or folder waiting for the delete to be confirmed.
-    deleting: Option<PathBuf>,
+    /// The files and folders waiting for the delete to be confirmed.
+    deleting: Vec<PathBuf>,
     /// Names show without their extensions (the project's preference).
     pub(crate) hide_extensions: bool,
     /// Tests delete for good instead of filling the Recycle Bin.
@@ -234,9 +327,6 @@ pub(crate) struct ProjectView {
     pub(crate) delete_permanently: bool,
     /// The project's data shapes that name a Create menu path, read with the folders.
     shape_menus: Vec<ShapeMenu>,
-    /// Files picked together (Ctrl+click, or Ctrl+Space on the one with the keyboard), to tag
-    /// several with a pack at once.
-    picked: Vec<PathBuf>,
     /// Shows only the files a pack holds (`packs::BASE` for the base pack); `None` for every file.
     pack_filter: Option<String>,
     /// The open project's packs, held here while the panel draws (in `Editor` otherwise).
@@ -489,30 +579,97 @@ impl ProjectView {
         }
     }
 
-    /// Picks a file to join the others or unpicks it; the file selected before joins the first one
-    /// picked. Without one, a plain click (`cleared`) ends the picking.
-    fn pick(&mut self, file: Option<PathBuf>, cleared: bool) {
-        let Some(file) = file else {
-            if cleared {
-                self.picked.clear();
+    /// Keeps `selection` holding `selected`: a file selected from elsewhere (made, renamed, brought
+    /// in) becomes the only one; none selected clears it.
+    fn sync_selection(&mut self) {
+        match &self.selected {
+            None => self.selection.clear(),
+            Some(primary) if !self.selection.contains(primary) => {
+                self.selection = vec![primary.clone()];
+                self.anchor = Some(primary.clone());
             }
-            return;
-        };
-        if self.picked.is_empty()
-            && let Some(selected) = self.selected.clone().filter(|s| s.is_file() && self.is_in_project(s))
-        {
-            self.picked.push(selected);
-        }
-        if let Some(at) = self.picked.iter().position(|p| *p == file) {
-            self.picked.remove(at);
-        } else {
-            self.picked.push(file);
+            Some(_) => {}
         }
     }
 
-    /// Whether a file shows as selected: the one clicked, or one of those picked together.
+    /// How many files and folders are selected.
+    pub(crate) fn selection_count(&self) -> usize {
+        self.selection.len()
+    }
+
+    /// Whether a file or folder shows as selected.
     fn shows_selected(&self, path: &Path) -> bool {
-        self.selected.as_deref() == Some(path) || self.picked.iter().any(|p| p == path)
+        self.selected.as_deref() == Some(path) || self.selection.iter().any(|p| p == path)
+    }
+
+    /// Selects `paths` (in order), the last one clicked being `primary`; nothing when empty.
+    fn set_selection(&mut self, paths: Vec<PathBuf>, primary: Option<PathBuf>) {
+        let mut unique: Vec<PathBuf> = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !unique.contains(&path) {
+                unique.push(path);
+            }
+        }
+        self.selected = primary.filter(|p| unique.contains(p)).or_else(|| unique.last().cloned());
+        self.selection = unique;
+    }
+
+    /// Applies a click or key that changes the selection; `order` is the files and folders as shown.
+    fn choose(&mut self, choice: Choice, order: &[PathBuf]) {
+        match choice {
+            Choice::Only(path) => {
+                self.anchor = Some(path.clone());
+                self.set_selection(vec![path.clone()], Some(path));
+            }
+            Choice::Toggle(path) => {
+                let mut paths = self.selection.clone();
+                if let Some(at) = paths.iter().position(|p| *p == path) {
+                    paths.remove(at);
+                    let primary = self.selected.clone().filter(|p| *p != path);
+                    self.set_selection(paths, primary);
+                } else {
+                    paths.push(path.clone());
+                    self.set_selection(paths, Some(path.clone()));
+                }
+                self.anchor = Some(path);
+            }
+            Choice::Range { to, adds } => {
+                let anchor = [self.anchor.clone(), self.selected.clone()].into_iter().flatten().find(|a| order.contains(a)).unwrap_or_else(|| to.clone());
+                let (Some(a), Some(b)) = (order.iter().position(|p| *p == anchor), order.iter().position(|p| *p == to)) else {
+                    return self.choose(Choice::Only(to), order);
+                };
+                let range = order[a.min(b)..=a.max(b)].iter().cloned();
+                let paths: Vec<PathBuf> = if adds { self.selection.iter().cloned().chain(range).collect() } else { range.collect() };
+                self.set_selection(paths, Some(to));
+                self.anchor = Some(anchor);
+            }
+            Choice::Set(paths) => {
+                let primary = self.selected.clone();
+                self.set_selection(paths, primary);
+            }
+        }
+    }
+
+    /// Applies what the panel's parts asked of the selection this frame. Returns whether the
+    /// Inspector follows it: a selection made by Ctrl, Shift, a rectangle or Ctrl+A shows there (one
+    /// file's card when it is alone, a summary for several); a plain click shows its file itself.
+    fn apply_selection(&mut self, outcome: &mut Outcome) -> bool {
+        if outcome.deselect {
+            self.selected = None;
+            self.selection.clear();
+            self.anchor = None;
+        }
+        let Some(choice) = outcome.choose.take() else { return false };
+        let follows = !matches!(choice, Choice::Only(_));
+        let order: Vec<PathBuf> = outcome.shown.iter().map(|(path, ..)| path.clone()).collect();
+        self.choose(choice, &order);
+        follows
+    }
+
+    /// The files and folders an action on `path` takes: every selected one, in the order selected,
+    /// when `path` is one of them; else `path` alone.
+    fn acting_on(&self, path: &Path) -> Vec<PathBuf> {
+        if self.selection.len() > 1 && self.selection.iter().any(|p| p == path) { self.selection.clone() } else { vec![path.to_path_buf()] }
     }
 
     fn is_built_module(&self, entry: &Entry) -> bool {
@@ -658,8 +815,12 @@ enum Action {
     Reveal(PathBuf),
     /// Read the folders again now.
     Refresh,
-    /// Ask before deleting this file or folder.
-    AskDelete(PathBuf),
+    /// Ask before deleting these files and folders.
+    AskDelete(Vec<PathBuf>),
+    /// Move these files and folders into this folder, in one `asset.move`.
+    Move(Vec<PathBuf>, PathBuf),
+    /// Copy these files and folders beside themselves, in one `asset.duplicate`.
+    Duplicate(Vec<PathBuf>),
     /// Save this object (and its children) as a new prefab in this folder.
     MakePrefab(bayleaf_core::StableId, PathBuf),
     /// Edit a game text table in the Game Text panel.
@@ -680,20 +841,44 @@ enum Action {
     },
 }
 
+/// A change of the selected files and folders.
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    /// This one alone (a click).
+    Only(PathBuf),
+    /// This one in or out (Ctrl+click, Space).
+    Toggle(PathBuf),
+    /// From the anchor to this one in the order shown (Shift+click, Shift+arrow); with `adds`
+    /// (Ctrl too) added to those selected.
+    Range { to: PathBuf, adds: bool },
+    /// These (a selection rectangle, Ctrl+A).
+    Set(Vec<PathBuf>),
+}
+
+/// A selection rectangle being drawn over the files: where the drag started, whether it adds to
+/// the selection (Ctrl or Shift), and what was selected before it.
+#[derive(Clone, Debug)]
+struct Band {
+    from: egui::Pos2,
+    adds: bool,
+    before: Vec<PathBuf>,
+}
+
 /// What the panel's parts ask for after drawing.
 #[derive(Default)]
 struct Outcome {
     action: Option<Action>,
     enter: Option<PathBuf>,
-    select: Option<PathBuf>,
+    /// The selection changes.
+    choose: Option<Choice>,
     /// A file clicked (not only pressed to drag): the Inspector shows it.
     inspect: Option<PathBuf>,
     /// A file or folder has keyboard focus, so plain keys (Delete) are the panel's.
     focused: bool,
-    /// The empty space between the files was clicked: nothing stays selected.
+    /// The empty space between the files was clicked, or Escape pressed: nothing stays selected.
     deselect: bool,
-    /// A file picked or unpicked to join the others (Ctrl+click).
-    pick: Option<PathBuf>,
+    /// The files and folders shown, in order, with where each is drawn and its widget.
+    shown: Vec<(PathBuf, egui::Rect, egui::Id)>,
     /// Pack commands asked for by the Packs menu.
     pack_changes: Vec<crate::packs_view::Change>,
 }
@@ -718,6 +903,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         view.shape_menus = shape_menus(editor);
         ui.ctx().request_repaint_after(RESCAN_INTERVAL);
     }
+    view.sync_selection();
     if !view.tree.contains_key(&view.current) {
         view.current = view.root.clone().unwrap_or_default();
     }
@@ -760,9 +946,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| files(ui, &view, &mut naming, selected_object, thumbnails, &mut outcome));
     });
     view.naming = naming;
-    if outcome.deselect {
-        view.selected = None;
-    }
+    let inspect_alone = view.apply_selection(&mut outcome);
     // Ctrl + mouse wheel over the files resizes the icons. egui reports it as a zoom gesture.
     if view.mode == ViewMode::Icons && files_area.response.contains_pointer() {
         let zoom = ui.input(|i| i.zoom_delta());
@@ -777,14 +961,19 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
     view.focused = outcome.focused;
     view.focus_contents = false;
-    view.pick(outcome.pick.take(), outcome.select.is_some() || outcome.deselect);
-    if let Some(file) = outcome.select {
-        view.selected = Some(file);
+    let many = view.selection.len() > 1;
+    if inspect_alone && !many && outcome.inspect.is_none() {
+        outcome.inspect = view.selected.clone();
     }
     editor.packs = std::mem::take(&mut view.packs);
     editor.project = view;
     crate::packs_view::apply(editor, std::mem::take(&mut outcome.pack_changes));
     if outcome.deselect {
+        editor.inspected_file = None;
+    }
+    if inspect_alone && many {
+        // Several files take the Inspector from the objects, which then sums them up.
+        editor.select_only(None);
         editor.inspected_file = None;
     }
     if let Some(path) = outcome.inspect {
@@ -905,7 +1094,16 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
             }
         }
         Some(Action::StyleFolder { path, color, badge, back_to }) => style_folder(editor, ui.ctx(), &path, color, badge, back_to),
-        Some(Action::AskDelete(path)) => editor.project.deleting = Some(path),
+        Some(Action::AskDelete(paths)) => editor.project.deleting = paths,
+        Some(Action::Move(paths, folder)) => move_files(editor, paths, &folder),
+        Some(Action::Duplicate(paths)) => {
+            if let Some(done) = editor.dispatch("asset.duplicate", &json!({ "paths": paths }), None) {
+                let copies: Vec<PathBuf> = done["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).map(PathBuf::from).collect();
+                editor.status = crate::i18n::tn(copies.len() as u64, "Made 1 copy", "Made {n} copies");
+                editor.project.set_selection(copies, None);
+                editor.project.scanned = None;
+            }
+        }
         Some(Action::BuildScript(dir)) => editor.build_script(&dir),
         Some(Action::AddScript(module)) => {
             if let Some(id) = editor.selected {
@@ -943,22 +1141,38 @@ fn style_folder(editor: &mut Editor, ctx: &egui::Context, path: &Path, color: Op
     ctx.memory_mut(|m| m.request_focus(back_to));
 }
 
-/// Asks before a file or folder goes to the Recycle Bin. The confirm button has focus, so Enter
-/// deletes and Escape cancels.
+/// Asks before files and folders go to the Recycle Bin, naming them (a few, and how many more). The
+/// confirm button has focus, so Enter deletes and Escape cancels. Several go in one `asset.delete`.
 fn delete_dialog(editor: &mut Editor, ctx: &egui::Context) {
-    let Some(path) = editor.project.deleting.clone() else { return };
+    let paths = editor.project.deleting.clone();
+    let Some(first) = paths.first().cloned() else { return };
     let t = theme::tokens_for(ctx);
-    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let folder = path.is_dir();
+    let name_of = |path: &Path| path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let name = name_of(&first);
+    let count = paths.len();
     let mut confirmed = false;
     let mut cancelled = false;
     let modal = egui::Modal::new(egui::Id::unique("delete asset")).show(ctx, |ui| {
         ui.set_max_width(420.0);
-        ui.heading(tl("Move to the Recycle Bin?"));
-        ui.add_space(theme::GAP);
-        let what = if folder { crate::i18n::tf("The folder {name} and everything in it", &[("name", &name.to_string())]) } else { name.clone() };
-        ui.add(egui::Label::new(egui::RichText::new(what).color(t.text)).wrap());
-        ui.label(egui::RichText::new(tl("You can restore it from the Recycle Bin.")).color(t.text_muted));
+        if count == 1 {
+            ui.heading(tl("Move to the Recycle Bin?"));
+            ui.add_space(theme::GAP);
+            let what = if first.is_dir() { crate::i18n::tf("The folder {name} and everything in it", &[("name", &name.to_string())]) } else { name.clone() };
+            ui.add(egui::Label::new(egui::RichText::new(what).color(t.text)).wrap());
+            ui.label(egui::RichText::new(tl("You can restore it from the Recycle Bin.")).color(t.text_muted));
+        } else {
+            ui.heading(crate::i18n::tn(count as u64, "Move 1 item to the Recycle Bin?", "Move {n} items to the Recycle Bin?"));
+            ui.add_space(theme::GAP);
+            for path in paths.iter().take(SHOWN_NAMES) {
+                let what = if path.is_dir() { crate::i18n::tf("The folder {name} and everything in it", &[("name", &name_of(path))]) } else { name_of(path) };
+                ui.add(egui::Label::new(egui::RichText::new(what).color(t.text)).truncate());
+            }
+            if count > SHOWN_NAMES {
+                let more = (count - SHOWN_NAMES) as u64;
+                ui.label(egui::RichText::new(crate::i18n::tn(more, "and 1 more", "and {n} more")).color(t.text));
+            }
+            ui.label(egui::RichText::new(tl("You can restore them from the Recycle Bin.")).color(t.text_muted));
+        }
         ui.add_space(theme::GAP * 2.0);
         ui.horizontal(|ui| {
             let delete = ui.add(egui::Button::new(egui::RichText::new(tl("Move to Recycle Bin")).color(t.on_accent)).fill(t.accent));
@@ -975,7 +1189,7 @@ fn delete_dialog(editor: &mut Editor, ctx: &egui::Context) {
     if !(modal.should_close() || cancelled || confirmed) {
         return;
     }
-    editor.project.deleting = None;
+    editor.project.deleting.clear();
     ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("delete asset focused")));
     if !confirmed {
         return;
@@ -984,16 +1198,87 @@ fn delete_dialog(editor: &mut Editor, ctx: &egui::Context) {
     let permanent = editor.project.delete_permanently;
     #[cfg(not(test))]
     let permanent = false;
-    if editor.dispatch("asset.delete", &json!({ "path": path, "permanent": permanent }), None).is_some() {
+    let params = if count == 1 { json!({ "path": first, "permanent": permanent }) } else { json!({ "paths": paths, "permanent": permanent }) };
+    if editor.dispatch("asset.delete", &params, None).is_some() {
         editor.project.scanned = None;
-        if editor.project.selected.as_ref().is_some_and(|s| s.starts_with(&path)) {
-            editor.project.selected = None;
+        let gone = |p: &Path| paths.iter().any(|d| p.starts_with(d));
+        editor.project.selection.retain(|s| !gone(s));
+        if editor.project.selected.as_deref().is_some_and(gone) {
+            editor.project.selected = editor.project.selection.last().cloned();
         }
-        if editor.inspected_file.as_ref().is_some_and(|f| f.path.starts_with(&path)) {
+        if editor.inspected_file.as_ref().is_some_and(|f| gone(&f.path)) {
             editor.inspected_file = None;
         }
-        editor.status = crate::i18n::tf("Moved {name} to the Recycle Bin.", &[("name", &name.to_string())]);
+        editor.status = if count == 1 {
+            crate::i18n::tf("Moved {name} to the Recycle Bin.", &[("name", &name.to_string())])
+        } else {
+            crate::i18n::tn(count as u64, "Moved 1 item to the Recycle Bin.", "Moved {n} items to the Recycle Bin.")
+        };
     }
+}
+
+/// Most names a question about several files lists; the rest are counted.
+const SHOWN_NAMES: usize = 8;
+
+/// The Inspector while several files and folders are selected in the Project panel: how many, of
+/// which kinds, and their names (the first few).
+pub(crate) fn selection_summary(editor: &Editor, ui: &mut egui::Ui) {
+    let t = theme::tokens(ui);
+    let selection = &editor.project.selection;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(crate::i18n::tn(selection.len() as u64, "1 item selected", "{n} items selected")).heading());
+        ui.add_space(theme::GAP);
+        let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for path in selection {
+            let kind = if path.join("Cargo.toml").is_file() {
+                Kind::ScriptSource
+            } else if path.is_dir() {
+                Kind::Folder
+            } else {
+                Kind::of(path)
+            };
+            *kinds.entry(kind.label()).or_default() += 1;
+        }
+        for (kind, count) in kinds {
+            ui.label(egui::RichText::new(crate::i18n::tf("{kind}: {count}", &[("kind", tl(kind)), ("count", &count.to_string())])).color(t.text));
+        }
+        ui.add_space(theme::GAP);
+        for path in selection.iter().take(SHOWN_NAMES) {
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            ui.add(egui::Label::new(egui::RichText::new(name).color(t.text_muted)).truncate());
+        }
+        if selection.len() > SHOWN_NAMES {
+            let more = (selection.len() - SHOWN_NAMES) as u64;
+            ui.label(egui::RichText::new(crate::i18n::tn(more, "and 1 more", "and {n} more")).color(t.text_muted));
+        }
+        ui.add_space(theme::GAP);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tl("Delete, Duplicate and dragging onto a folder act on all of them; click one to see it alone."))
+                    .small()
+                    .color(t.text_muted),
+            )
+            .wrap(),
+        );
+    });
+}
+
+/// Moves files and folders into `folder` in one `asset.move`, says so, and keeps them selected
+/// where they went; the Inspector follows a file it showed.
+fn move_files(editor: &mut Editor, paths: Vec<PathBuf>, folder: &Path) {
+    let Some(done) = editor.dispatch("asset.move", &json!({ "paths": paths, "folder": folder }), None) else { return };
+    let moved: Vec<PathBuf> = done["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).map(PathBuf::from).collect();
+    let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+    editor.status = crate::i18n::tn(moved.len() as u64, "Moved 1 item to {folder}", "Moved {n} items to {folder}").replace("{folder}", &name);
+    if let Some(shown) = editor.inspected_file.as_ref().map(|f| f.path.clone())
+        && let Some(at) = paths.iter().position(|p| *p == shown)
+        && let Some(to) = moved.get(at)
+    {
+        editor.inspected_file = Some(crate::file_inspector::Inspected::new(to.clone()));
+    }
+    editor.project.set_selection(moved, None);
+    editor.project.scanned = None;
 }
 
 /// The name field in a tile or row, `width` wide. It takes focus with the name selected (a file's
@@ -1281,6 +1566,13 @@ fn toolbar_right(ui: &mut egui::Ui, view: &mut ProjectView) {
         }
     }
     pack_filter(ui, view);
+    // How many are selected, read out as it changes, while there are several.
+    if view.selection.len() > 1 {
+        let t = theme::tokens(ui);
+        let said = crate::i18n::tn(view.selection.len() as u64, "1 item selected", "{n} items selected");
+        let label = ui.label(egui::RichText::new(said).small().color(t.text_muted));
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
 }
 
 /// Chooses a pack whose files alone show, when the project names packs.
@@ -1330,6 +1622,7 @@ fn top_folders(ui: &mut egui::Ui, view: &ProjectView, rows: &mut Vec<egui::Rect>
             .show_header(ui, |ui| {
                 let response = folder_row(ui, name, at_top, expanded, FolderStyle::default()).on_hover_text(hover);
                 object_drop(ui, &response, &dir, outcome);
+                asset_drop(ui, &response, view, &dir, outcome);
                 folder_menu(&response, view, &dir, outcome);
                 if response.clicked() {
                     outcome.enter = Some(dir.clone());
@@ -1358,6 +1651,7 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
                 .show_header(ui, |ui| {
                     let response = folder_row(ui, &entry.name, is_current, expanded, entry.style);
                     object_drop(ui, &response, &entry.path, outcome);
+                    asset_drop(ui, &response, view, &entry.path, outcome);
                     folder_menu(&response, view, &entry.path, outcome);
                     if response.clicked() {
                         outcome.enter = Some(entry.path.clone());
@@ -1370,6 +1664,7 @@ fn folder_tree(ui: &mut egui::Ui, view: &ProjectView, dir: &Path, rows: &mut Vec
                 ui.add_space(18.0);
                 let response = folder_row(ui, &entry.name, is_current, false, entry.style);
                 object_drop(ui, &response, &entry.path, outcome);
+                asset_drop(ui, &response, view, &entry.path, outcome);
                 folder_menu(&response, view, &entry.path, outcome);
                 if response.clicked() {
                     outcome.enter = Some(entry.path.clone());
@@ -1400,6 +1695,42 @@ fn object_drop(ui: &egui::Ui, response: &egui::Response, folder: &Path, outcome:
     if ui.input(|i| i.pointer.any_released()) {
         egui::DragAndDrop::clear_payload(ui.ctx());
         outcome.action = Some(Action::MakePrefab(object, folder.to_path_buf()));
+    }
+}
+
+/// Files and folders dragged from the panel onto a folder (a row or a tile) move into it, all in
+/// one `asset.move`: the folder is ringed and the pointer says Move while it takes them; while it
+/// does not, the pointer says so and the status bar why.
+fn asset_drop(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, folder: &Path, outcome: &mut Outcome) {
+    let Some(asset) = egui::DragAndDrop::payload::<DraggedAsset>(ui.ctx()) else { return };
+    if !ui.ctx().pointer_interact_pos().is_some_and(|p| response.interact_rect.contains(p)) {
+        return;
+    }
+    if let Some(reason) = move_refusal(view, &asset.paths, folder) {
+        drop_feedback(ui.ctx(), egui::CursorIcon::NotAllowed, Some(tl(reason).to_owned()));
+        return;
+    }
+    let t = theme::tokens(ui);
+    ui.painter().rect_stroke(response.rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    drop_feedback(ui.ctx(), egui::CursorIcon::Move, None);
+    if ui.input(|i| i.pointer.any_released()) {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        outcome.action = Some(Action::Move(asset.paths.clone(), folder.to_path_buf()));
+    }
+}
+
+/// Why `folder` does not take `paths`, if it does not.
+fn move_refusal(view: &ProjectView, paths: &[PathBuf], folder: &Path) -> Option<&'static str> {
+    if !view.is_in_project(folder) {
+        Some("Files move only into the project's folders")
+    } else if paths.iter().any(|p| !view.is_in_project(p) || view.root.as_deref() == Some(p.as_path())) {
+        Some("The engine's own files stay where they are")
+    } else if paths.iter().any(|p| folder.starts_with(p)) {
+        Some("A folder cannot go into itself or a folder inside it")
+    } else if paths.iter().any(|p| p.parent() == Some(folder)) {
+        Some("Already in this folder")
+    } else {
+        None
     }
 }
 
@@ -1434,11 +1765,16 @@ fn folder_row(ui: &mut egui::Ui, name: &str, selected: bool, open: bool, style: 
 /// The open folder's entries, or every file matching the search.
 /// Right-clicking the space between them opens the folder's menu.
 fn files(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Naming>, selected_object: bool, thumbnails: &mut Thumbnails, outcome: &mut Outcome) {
-    // Sensed before the files, so a file under the pointer takes the click instead.
-    let background = ui.interact(ui.max_rect(), egui::Id::unique("project files background"), egui::Sense::click());
+    // Sensed before the files, so a file under the pointer takes the click instead. A drag that
+    // starts on it draws a selection rectangle.
+    let background = ui.interact(ui.max_rect(), egui::Id::unique("project files background"), egui::Sense::click_and_drag());
     background.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "Folder contents"));
     if view.focus_contents {
         background.request_focus();
+    }
+    if background.has_focus() {
+        // Escape clears the selection and leaves the keyboard here.
+        ui.memory_mut(|m| m.set_focus_lock_filter(background.id, egui::EventFilter { escape: true, ..Default::default() }));
     }
     outcome.focused |= background.has_focus();
     file_entries(ui, view, naming, selected_object, thumbnails, outcome);
@@ -1446,11 +1782,121 @@ fn files(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Naming>, sel
     if !view.current.as_os_str().is_empty() {
         object_drop(ui, &background, &view.current, outcome);
     }
-    if background.clicked() {
+    let banding = band(ui, &background, view, outcome);
+    let adds = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+    if background.clicked() && !adds {
         outcome.deselect = true;
     }
+    selection_keys(ui, view, banding, outcome);
     if !view.current.as_os_str().is_empty() {
         folder_menu(&background, view, &view.current, outcome);
+    }
+}
+
+/// The selection rectangle: a drag that starts on the space between the files draws it (in the
+/// theme's accent, see-through, with an outline) and selects every file and folder it touches as it
+/// grows; with Ctrl or Shift held they join those selected before. Escape puts the selection back
+/// as it was. Returns whether one is being drawn.
+fn band(ui: &egui::Ui, background: &egui::Response, view: &ProjectView, outcome: &mut Outcome) -> bool {
+    let id = background.id.with("band");
+    if background.drag_started_by(egui::PointerButton::Primary)
+        && let Some(from) = ui.input(|i| i.pointer.press_origin())
+    {
+        let adds = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+        ui.data_mut(|d| d.insert_temp(id, Band { from, adds, before: view.selection.clone() }));
+    }
+    let Some(band) = ui.data(|d| d.get_temp::<Band>(id)) else { return false };
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.remove::<Band>(id));
+        outcome.choose = Some(Choice::Set(band.before));
+        return true;
+    }
+    if !background.dragged() {
+        // Released: what it touched stays selected.
+        ui.data_mut(|d| d.remove::<Band>(id));
+        return false;
+    }
+    let to = ui.ctx().pointer_interact_pos().unwrap_or(band.from);
+    let area = egui::Rect::from_two_pos(band.from, to);
+    let t = theme::tokens(ui);
+    let painter = ui.painter();
+    painter.rect_filled(area, 0.0, t.accent.gamma_multiply(0.15));
+    painter.rect_stroke(area, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    let touched = outcome.shown.iter().filter(|(_, rect, _)| rect.intersects(area)).map(|(path, ..)| path.clone());
+    let paths: Vec<PathBuf> = if band.adds { band.before.iter().cloned().chain(touched).collect() } else { touched.collect() };
+    if paths != view.selection {
+        outcome.choose = Some(Choice::Set(paths));
+    }
+    true
+}
+
+/// Keys while a file, a folder or the space between them has the keyboard: the arrows move the
+/// keyboard to the next one (up and down by rows), Shift and an arrow also selects from the anchor
+/// to it; Ctrl+A selects every one shown, Escape none, Ctrl+D copies those selected (or the one
+/// with the keyboard).
+fn selection_keys(ui: &mut egui::Ui, view: &ProjectView, banding: bool, outcome: &mut Outcome) {
+    let at = outcome.shown.iter().position(|(_, _, id)| ui.memory(|m| m.has_focus(*id)));
+    if !(view.focused || outcome.focused) {
+        return;
+    }
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+        outcome.choose = Some(Choice::Set(outcome.shown.iter().map(|(path, ..)| path.clone()).collect()));
+    }
+    if !banding && view.focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        outcome.deselect = true;
+        outcome.choose = None;
+    }
+    let Some(at) = at else { return };
+    let here = outcome.shown[at].0.clone();
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
+        let paths: Vec<PathBuf> = view.acting_on(&here).into_iter().filter(|p| view.is_in_project(p)).collect();
+        if !paths.is_empty() {
+            outcome.action = Some(Action::Duplicate(paths));
+        }
+    }
+    let step = ui.input_mut(|i| {
+        [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowLeft, egui::Key::ArrowRight].into_iter().find_map(|key| {
+            // Shift first: a key without modifiers also matches one with Shift.
+            if i.consume_key(egui::Modifiers::SHIFT, key) {
+                Some((key, true))
+            } else if i.consume_key(egui::Modifiers::NONE, key) {
+                Some((key, false))
+            } else {
+                None
+            }
+        })
+    });
+    let Some((key, extends)) = step else { return };
+    let Some(next) = neighbour(&outcome.shown, at, key) else { return };
+    let (path, rect, id) = outcome.shown[next].clone();
+    ui.memory_mut(|m| m.request_focus(id));
+    ui.scroll_to_rect(rect, None);
+    if extends {
+        outcome.choose = Some(Choice::Range { to: path, adds: false });
+    }
+}
+
+/// The file or folder an arrow key moves to from the one at `at`: the one before or after it for
+/// Left and Right; for Up and Down, the nearest one across in the row above or below.
+fn neighbour(shown: &[(PathBuf, egui::Rect, egui::Id)], at: usize, key: egui::Key) -> Option<usize> {
+    let here = shown.get(at)?.1;
+    match key {
+        egui::Key::ArrowLeft => at.checked_sub(1),
+        egui::Key::ArrowRight => (at + 1 < shown.len()).then_some(at + 1),
+        egui::Key::ArrowUp | egui::Key::ArrowDown => {
+            let up = key == egui::Key::ArrowUp;
+            let beyond = |rect: &egui::Rect| if up { rect.center().y < here.top() } else { rect.center().y > here.bottom() };
+            let distance = |y: f32| (y - here.center().y).abs();
+            let row = shown.iter().map(|(_, rect, _)| rect).filter(|r| beyond(r)).map(|r| r.center().y).min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
+            shown
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, rect, _))| (rect.center().y - row).abs() < 1.0)
+                .min_by(|(_, (_, a, _)), (_, (_, b, _))| (a.center().x - here.center().x).abs().total_cmp(&(b.center().x - here.center().x).abs()))
+                .map(|(i, _)| i)
+        }
+        _ => None,
     }
 }
 
@@ -1520,6 +1966,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                     let packs = view.packs_label(entry);
                     let response = tile(ui, entry, &picture, view.shows_selected(&entry.path), view.icon(), view.hide_extensions, packs.as_deref());
                     let response = with_packs(response, packs);
+                    outcome.shown.push((entry.path.clone(), response.rect, response.id));
                     interact(ui, &response, view, entry, selected_object, outcome);
                 }
             });
@@ -1540,6 +1987,7 @@ fn file_entries(ui: &mut egui::Ui, view: &ProjectView, naming: &mut Option<Namin
                 let picture = picture(ui, thumbnails, entry);
                 let response = list_row(ui, entry, &picture, view.shows_selected(&entry.path), view.hide_extensions, view.packs_label(entry));
                 rows.push(response.rect);
+                outcome.shown.push((entry.path.clone(), response.rect, response.id));
                 interact(ui, &response, view, entry, selected_object, outcome);
             }
             theme::stripes(ui, slot, rows.into_iter(), full_width);
@@ -1637,6 +2085,7 @@ fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_
         label = crate::i18n::tf("{file}, in {packs}", &[("file", &label), ("packs", packs)]);
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = if selected {
@@ -1696,7 +2145,10 @@ fn list_row(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, h
     if let Some(packs) = &packs {
         label = crate::i18n::tf("{file}, in {packs}", &[("file", &label), ("packs", packs)]);
     }
-    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(label);
+        node.set_selected(selected);
+    });
     hover(response, entry, picture)
 }
 
@@ -1709,34 +2161,55 @@ fn with_packs(response: egui::Response, packs: Option<String>) -> egui::Response
 }
 
 /// Clicks, double-clicks, dragging and the context menu, shared by tiles and list rows.
+///
+/// A click selects the one clicked; Ctrl+click (or Space on the one with the keyboard) adds it or
+/// takes it out; Shift+click selects from the anchor to it as shown, with Ctrl too adding them. A
+/// press on one not selected selects it at once, so a drag takes it alone; a drag of one selected
+/// takes all those selected.
 fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry: &Entry, selected_object: bool, outcome: &mut Outcome) {
     if entry.kind == Kind::Folder {
         object_drop(ui, response, &entry.path, outcome);
+        asset_drop(ui, response, view, &entry.path, outcome);
     }
     // Project files are referred to relative to the project; engine files by their full path.
     let relative = match &view.root {
         Some(root) if entry.path.starts_with(root) => relative_path(root, &entry.path),
         _ => relative_path(Path::new(""), &entry.path),
     };
-    // Ctrl+click (or Ctrl+Space) picks files of the project together, to tag them with a pack.
-    let can_pick = entry.kind != Kind::Folder && view.is_in_project(&entry.path);
-    let picking = can_pick && ui.input(|i| i.modifiers.command);
-    if picking && response.clicked() || can_pick && response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Space)) {
-        outcome.pick = Some(entry.path.clone());
-        response.request_focus();
-    } else if !picking {
-        if response.clicked() || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())) {
-            outcome.select = Some(entry.path.clone());
-        }
-        if response.clicked() {
+    let modifiers = ui.input(|i| i.modifiers);
+    let selected_here = view.shows_selected(&entry.path);
+    let space = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space));
+    if space {
+        // Space (with Ctrl or not) adds the one with the keyboard or takes it out; Shift+Space
+        // selects up to it.
+        outcome.choose =
+            Some(if modifiers.shift { Choice::Range { to: entry.path.clone(), adds: modifiers.command } } else { Choice::Toggle(entry.path.clone()) });
+    } else if response.clicked() {
+        outcome.choose = Some(if modifiers.shift {
+            Choice::Range { to: entry.path.clone(), adds: modifiers.command }
+        } else if modifiers.command {
+            Choice::Toggle(entry.path.clone())
+        } else {
             outcome.inspect = Some(entry.path.clone());
-            // Keyboard keys (Delete) then act on it.
-            response.request_focus();
-        }
+            Choice::Only(entry.path.clone())
+        });
+        // Keyboard keys (Delete) then act on it.
+        response.request_focus();
+    } else if !selected_here
+        && !modifiers.command
+        && !modifiers.shift
+        && (response.secondary_clicked() || response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()))
+    {
+        outcome.choose = Some(Choice::Only(entry.path.clone()));
+    }
+    if response.has_focus() {
+        // The arrows and Escape are the panel's while a file has the keyboard.
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false }));
     }
     outcome.focused |= response.has_focus();
     if response.has_focus() && view.is_in_project(&entry.path) && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
-        outcome.action = Some(Action::AskDelete(entry.path.clone()));
+        let paths: Vec<PathBuf> = view.acting_on(&entry.path).into_iter().filter(|p| view.is_in_project(p)).collect();
+        outcome.action = Some(Action::AskDelete(paths));
     }
     if response.has_focus() && view.is_in_project(&entry.path) && ui.input(|i| i.key_pressed(egui::Key::F2)) {
         outcome.action = Some(Action::StartRename(entry.path.clone()));
@@ -1749,40 +2222,56 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
     }
     // A Rust script is dragged as its module, and built first when it has none yet.
     let module = (entry.kind == Kind::ScriptSource).then(|| format!("{relative}.wasm"));
-    if entry.kind != Kind::Folder {
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            egui::DragAndDrop::set_payload(ui.ctx(), DraggedAsset { relative: module.clone().unwrap_or_else(|| relative.clone()) });
-            if module.is_some() && !entry.path.with_extension("wasm").is_file() {
-                outcome.action = Some(Action::BuildScript(entry.path.clone()));
-            }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        // The one grabbed first, then the others selected with it.
+        let mut paths = vec![entry.path.clone()];
+        if selected_here {
+            paths.extend(view.selection.iter().filter(|p| **p != entry.path).cloned());
         }
-        if response.dragged_by(egui::PointerButton::Primary)
-            && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        {
-            drag_ghost(ui, entry.shown(view.hide_extensions), pointer);
+        let dragged = DraggedAsset {
+            relative: module.clone().unwrap_or_else(|| relative.clone()),
+            paths,
+            kind: entry.kind,
+            style: entry.style,
+            name: entry.shown(view.hide_extensions).to_owned(),
+        };
+        if dragged.count() == 1 && module.is_some() && !entry.path.with_extension("wasm").is_file() {
+            outcome.action = Some(Action::BuildScript(entry.path.clone()));
         }
+        egui::DragAndDrop::set_payload(ui.ctx(), dragged);
     }
+    let many = selected_here && view.selection.len() > 1;
     // A right-click, the menu key or Shift+F10 opens the menu; by keyboard its first entry takes focus.
     crate::hierarchy::context_menu(response, crate::hierarchy::menu_key(response), |ui, by_key| {
-        if entry.kind == Kind::ScriptSource && ui.button(tl("Build Script")).on_hover_text(tl("Build it to WebAssembly, next to its folder")).clicked() {
+        if many {
+            let said = crate::i18n::tn(view.selection.len() as u64, "1 item selected", "{n} items selected");
+            ui.label(egui::RichText::new(said).small().color(theme::tokens(ui).text_muted));
+        }
+        // What works on one item only is offered, but off, while several are selected.
+        let one =
+            |ui: &mut egui::Ui, button: egui::Button<'_>| ui.add_enabled(!many, button).on_disabled_hover_text(tl("Works on one item: select only this one"));
+        if entry.kind == Kind::ScriptSource
+            && one(ui, egui::Button::new(tl("Build Script"))).on_hover_text(tl("Build it to WebAssembly, next to its folder")).clicked()
+        {
             outcome.action = Some(Action::BuildScript(entry.path.clone()));
             ui.close();
         }
-        if matches!(entry.kind, Kind::Folder | Kind::ScriptSource) && ui.button(tl("Open Folder")).clicked() {
+        if matches!(entry.kind, Kind::Folder | Kind::ScriptSource) && one(ui, egui::Button::new(tl("Open Folder"))).clicked() {
             outcome.enter = Some(entry.path.clone());
             ui.close();
         }
-        if entry.kind == Kind::Scene && ui.button(tl("Open Scene")).clicked() {
+        if entry.kind == Kind::Scene && one(ui, egui::Button::new(tl("Open Scene"))).clicked() {
             outcome.action = Some(Action::OpenScene(entry.path.clone()));
             ui.close();
         }
-        if entry.kind == Kind::Prefab && ui.button(tl("Place in Scene")).on_hover_text(tl("Adds a linked copy after the selected object")).clicked() {
+        if entry.kind == Kind::Prefab
+            && one(ui, egui::Button::new(tl("Place in Scene"))).on_hover_text(tl("Adds a linked copy after the selected object")).clicked()
+        {
             outcome.action = Some(Action::PlacePrefab(entry.path.clone()));
             ui.close();
         }
         if entry.kind == Kind::Prefab
-            && ui
-                .button(tl("New Keyframe Animation"))
+            && one(ui, egui::Button::new(tl("New Keyframe Animation")))
                 .on_hover_text(tl("Make an animation of this prefab's parts, beside it, and open it in the Keyframes panel"))
                 .clicked()
         {
@@ -1790,81 +2279,100 @@ fn interact(ui: &egui::Ui, response: &egui::Response, view: &ProjectView, entry:
             ui.close();
         }
         if entry.kind == Kind::Prefab
-            && ui
-                .button(tl("Create Variant"))
+            && one(ui, egui::Button::new(tl("Create Variant")))
                 .on_hover_text(tl("Make a prefab from this one, beside it, that keeps its own changes and follows this one's"))
                 .clicked()
         {
             outcome.action = Some(Action::CreateVariant(entry.path.clone()));
             ui.close();
         }
-        if entry.kind == Kind::KeyframeAnimation && ui.button(tl("Open in Keyframes Panel")).clicked() {
+        if entry.kind == Kind::KeyframeAnimation && one(ui, egui::Button::new(tl("Open in Keyframes Panel"))).clicked() {
             outcome.action = Some(Action::OpenKeyframes(entry.path.clone()));
             ui.close();
         }
-        if entry.kind == Kind::Project && ui.button(tl("Open Project")).clicked() {
+        if entry.kind == Kind::Project && one(ui, egui::Button::new(tl("Open Project"))).clicked() {
             outcome.action = Some(Action::OpenScene(entry.path.clone()));
             ui.close();
         }
         if matches!(entry.kind, Kind::Material | Kind::VisualScript | Kind::AnimationStates | Kind::BehaviourTree)
-            && ui.button(tl("Open in Graph Editor")).clicked()
+            && one(ui, egui::Button::new(tl("Open in Graph Editor"))).clicked()
         {
             outcome.action = Some(Action::OpenGraph(entry.path.clone()));
             ui.close();
         }
         if matches!(entry.kind, Kind::Script | Kind::VisualScript | Kind::ScriptSource) {
-            let button = ui.add_enabled(selected_object, egui::Button::new(tl("Add to Selected Object")));
-            if button.on_disabled_hover_text(tl("Select an object first")).clicked() {
+            let button = ui.add_enabled(selected_object && !many, egui::Button::new(tl("Add to Selected Object")));
+            let why = if many { tl("Works on one item: select only this one") } else { tl("Select an object first") };
+            if button.on_disabled_hover_text(why).clicked() {
                 outcome.action = Some(Action::AddScript(module.clone().unwrap_or_else(|| relative.clone())));
                 ui.close();
             }
         }
-        if entry.kind != Kind::Folder && ui.button(tl("Open with System App")).on_hover_text(tl("Open it with the program your system uses for it")).clicked() {
+        if entry.kind != Kind::Folder
+            && one(ui, egui::Button::new(tl("Open with System App"))).on_hover_text(tl("Open it with the program your system uses for it")).clicked()
+        {
             outcome.action = Some(Action::OpenExternal(source_file(entry).unwrap_or_else(|| entry.path.clone())));
             ui.close();
         }
-        if ui.button(tl("Show in File Explorer")).clicked() {
+        if one(ui, egui::Button::new(tl("Show in File Explorer"))).clicked() {
             outcome.action = Some(Action::Reveal(entry.path.clone()));
             ui.close();
         }
-        if ui.button(tl("Copy Relative Path")).clicked() {
-            ui.ctx().copy_text(relative.clone());
+        let acting = view.acting_on(&entry.path);
+        let copy =
+            if many { crate::i18n::tn(acting.len() as u64, "Copy 1 Relative Path", "Copy {n} Relative Paths") } else { tl("Copy Relative Path").to_owned() };
+        if ui.button(copy).clicked() {
+            // One path a line, as shown.
+            let relative_of = |p: &Path| match &view.root {
+                Some(root) if p.starts_with(root) => relative_path(root, p),
+                _ => relative_path(Path::new(""), p),
+            };
+            ui.ctx().copy_text(acting.iter().map(|p| relative_of(p)).collect::<Vec<_>>().join("\n"));
             ui.close();
         }
         if entry.kind == Kind::Folder && view.is_in_project(&entry.path) {
             ui.separator();
-            ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(&entry.path), &view.shape_menus, outcome));
-            if ui
-                .button(tl("Apply Import Defaults"))
-                .on_hover_text(tl("Give the images, models and sounds in it, and in the folders in it, the import settings of Project Settings > Import"))
-                .clicked()
-            {
-                outcome.action = Some(Action::ApplyImportDefaults(entry.path.clone()));
-                ui.close();
-            }
-            ui.separator();
-            style_menus(ui, &entry.path, entry.style, response.id, outcome);
+            ui.add_enabled_ui(!many, |ui| {
+                ui.menu_button(tl("Create"), |ui| create_panel(ui, Some(&entry.path), &view.shape_menus, outcome));
+                if ui
+                    .button(tl("Apply Import Defaults"))
+                    .on_hover_text(tl("Give the images, models and sounds in it, and in the folders in it, the import settings of Project Settings > Import"))
+                    .on_disabled_hover_text(tl("Works on one item: select only this one"))
+                    .clicked()
+                {
+                    outcome.action = Some(Action::ApplyImportDefaults(entry.path.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                style_menus(ui, &entry.path, entry.style, response.id, outcome);
+            });
         }
-        if entry.kind != Kind::Folder
-            && let Some(own) = view.project_relative(&entry.path)
-        {
-            // The files picked together when this is one of them (those still there), else this one.
-            let files: Vec<String> = if view.picked.contains(&entry.path) {
-                view.picked.iter().filter(|p| p.is_file()).filter_map(|p| view.project_relative(p)).collect()
-            } else {
-                vec![own]
-            };
+        if entry.kind != Kind::Folder && view.project_relative(&entry.path).is_some() {
+            // The project's files among those selected (those still there), else this one.
+            let files: Vec<String> = acting.iter().filter(|p| p.is_file()).filter_map(|p| view.project_relative(p)).collect();
             let title = if files.len() > 1 { crate::i18n::tn(files.len() as u64, "Packs of 1 File", "Packs of {n} Files") } else { tl("Packs").to_owned() };
             ui.menu_button(title, |ui| crate::packs_view::tag_menu(ui, &view.packs.packs, &files, &mut outcome.pack_changes));
         }
         if view.is_in_project(&entry.path) {
+            let in_project: Vec<PathBuf> = acting.iter().filter(|p| view.is_in_project(p)).cloned().collect();
             ui.separator();
-            if ui.add(egui::Button::new(tl("Rename")).shortcut_text("F2")).clicked() {
+            if one(ui, egui::Button::new(tl("Rename")).shortcut_text("F2")).clicked() {
                 outcome.action = Some(Action::StartRename(entry.path.clone()));
                 ui.close();
             }
-            if ui.button(tl("Delete…")).on_hover_text(tl("Move it to the Recycle Bin (Delete)")).clicked() {
-                outcome.action = Some(Action::AskDelete(entry.path.clone()));
+            let (duplicate, delete) = if many {
+                let n = in_project.len() as u64;
+                (crate::i18n::tn(n, "Duplicate 1 Item", "Duplicate {n} Items"), crate::i18n::tn(n, "Delete 1 Item…", "Delete {n} Items…"))
+            } else {
+                (tl("Duplicate").to_owned(), tl("Delete…").to_owned())
+            };
+            let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::D));
+            if ui.add(egui::Button::new(duplicate).shortcut_text(keys)).on_hover_text(tl("Copy it beside itself")).clicked() {
+                outcome.action = Some(Action::Duplicate(in_project.clone()));
+                ui.close();
+            }
+            if ui.button(delete).on_hover_text(tl("Move it to the Recycle Bin (Delete)")).clicked() {
+                outcome.action = Some(Action::AskDelete(in_project));
                 ui.close();
             }
         }
@@ -2040,16 +2548,6 @@ pub(crate) fn system_open(path: &Path, reveal: bool) -> std::io::Result<()> {
     let _ = (path, reveal);
     #[cfg(not(any(target_os = "windows", unix)))]
     return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "opening files with other programs is not supported here"));
-}
-
-fn drag_ghost(ui: &egui::Ui, name: &str, pointer: egui::Pos2) {
-    let t = theme::tokens(ui);
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("project drag ghost")));
-    let galley = painter.layout_no_wrap(name.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.on_accent);
-    let rect = egui::Rect::from_min_size(pointer + egui::vec2(12.0, 4.0), galley.size() + egui::vec2(16.0, 8.0));
-    painter.rect_filled(rect, theme::RADIUS, t.accent);
-    painter.galley(rect.min + egui::vec2(8.0, 4.0), galley, t.on_accent);
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 /// Simple drawn icons, one per kind; no image files needed.
@@ -2464,12 +2962,15 @@ impl ProjectView {
             self.current = root.clone().unwrap_or_default();
             self.selected = None;
         }
-        // Files picked together that were renamed, moved or deleted are no longer picked, nor are
-        // those of another project.
+        // Files selected that were renamed, moved or deleted are no longer selected, nor are those
+        // of another project.
         if self.root != root {
-            self.picked.clear();
+            self.selection.clear();
         }
-        self.picked.retain(|p| p.is_file());
+        self.selection.retain(|p| p.exists());
+        if self.selected.as_ref().is_some_and(|p| !p.exists()) {
+            self.selected = self.selection.last().cloned();
+        }
         self.root = root;
         self.scanned = Some(Instant::now());
     }

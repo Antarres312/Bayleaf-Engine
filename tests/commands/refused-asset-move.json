@@ -1,0 +1,1 @@
+[{"cmd": "project.new", "params": {"path": "$out/r"}}, {"cmd": "asset.create", "params": {"kind": "folder", "folder": "", "name": "parts"}}, {"cmd": "asset.create", "params": {"kind": "folder", "folder": "parts", "name": "scripts"}}, {"cmd": "asset.move", "params": {"paths": ["materials/ground.bmaterial", "scripts"], "folder": "parts"}}]

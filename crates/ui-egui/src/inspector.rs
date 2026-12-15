@@ -66,6 +66,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     } else if editor.inspected_file.is_some() {
         crate::file_inspector::show(editor, ui);
         return;
+    } else if !editor.scene_selected && editor.project.selection_count() > 1 {
+        // Several files selected in the Project panel: how many, not one file's card.
+        crate::project::selection_summary(editor, ui);
+        return;
     }
     let t = theme::tokens(ui);
     let Some(id) = editor.selected else {
@@ -504,8 +508,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     if let Some(asset) = egui::DragAndDrop::payload::<project::DraggedAsset>(ui.ctx())
         && asset.is_script()
         && ui.ctx().pointer_interact_pos().is_some_and(|p| area.contains(p))
+        && !project::refuse_many(ui.ctx(), &asset)
     {
         ui.painter().rect_stroke(area, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+        // The object is given the script: a link to the file, not a copy.
+        project::drop_feedback(ui.ctx(), egui::CursorIcon::Alias, None);
         if ui.input(|i| i.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(ui.ctx());
             pending = Some(Pending::AddScript(asset.relative.clone()));

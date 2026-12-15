@@ -251,12 +251,18 @@ pub(crate) fn removable_text(ui: &mut egui::Ui, value: &mut String, label: egui:
 /// left for whatever else may take it. Returns the dropped file's path (relative to the project).
 pub(crate) fn file_drop(ui: &egui::Ui, response: &egui::Response, accepts: impl Fn(&str) -> bool) -> Option<String> {
     let asset = response.dnd_hover_payload::<crate::project::DraggedAsset>()?;
+    // A field names one file: several dragged together are refused, with the reason.
+    if crate::project::refuse_many(ui.ctx(), &asset) {
+        return None;
+    }
     if !accepts(&asset.relative) {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::NoDrop);
+        crate::project::drop_feedback(ui.ctx(), egui::CursorIcon::NoDrop, None);
         return None;
     }
     let t = theme::tokens(ui);
     ui.painter().rect_stroke(response.rect, theme::RADIUS, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
+    // The field takes the file's path: a link to it, not a copy.
+    crate::project::drop_feedback(ui.ctx(), egui::CursorIcon::Alias, None);
     if !ui.input(|i| i.pointer.any_released()) {
         return None;
     }

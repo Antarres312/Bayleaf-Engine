@@ -544,6 +544,24 @@ fn end_stroke_without_brush(view: &mut SceneView, editor: &mut Editor, brushing:
     }
 }
 
+/// While files from the Project panel are over the view, the pointer says what a drop does: a
+/// prefab is copied in, a script linked to the object under it (`over_object`); several files at
+/// once, or anything else, are not taken.
+fn drop_pointer(ui: &egui::Ui, response: &egui::Response, over_object: bool) {
+    let Some(asset) = response.dnd_hover_payload::<crate::project::DraggedAsset>() else { return };
+    if crate::project::refuse_many(ui.ctx(), &asset) {
+        return;
+    }
+    let cursor = if asset.relative.ends_with(".bprefab") {
+        egui::CursorIcon::Copy
+    } else if asset.is_script() && over_object {
+        egui::CursorIcon::Alias
+    } else {
+        egui::CursorIcon::NotAllowed
+    };
+    crate::project::drop_feedback(ui.ctx(), cursor, None);
+}
+
 fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &egui_wgpu::RenderState) {
     let graphics = crate::project_settings::current(editor).graphics;
     let shadows = graphics.shadows();
@@ -636,7 +654,10 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     };
     view.script_target =
         crate::project::dragged_script(ui.ctx()).is_some().then(|| response.hover_pos()).flatten().and_then(|pos| bayleaf_render::pick(&frame, ndc_at(pos)));
-    if let Some(asset) = response.dnd_release_payload::<crate::project::DraggedAsset>() {
+    drop_pointer(ui, &response, view.script_target.is_some());
+    if let Some(asset) = response.dnd_release_payload::<crate::project::DraggedAsset>()
+        && asset.count() == 1
+    {
         if asset.relative.ends_with(".bprefab") {
             let path = editor.session.script_dir().join(&asset.relative);
             editor.place_prefab(&path);

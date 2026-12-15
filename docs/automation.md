@@ -154,6 +154,16 @@ agents can do it too; they read the console with `console.read` and list the pro
 layout (and maximised panels), recent projects, opening files with other programs, and building a
 Rust script, which `script.build` refuses for agents because it runs the crate's own build code.
 
+Files and folders of the project move and copy in one call each, as the Project panel does with the
+items selected there: `asset.move` (`{paths, folder}`) moves them into a folder, keeping their names,
+and `asset.duplicate` (`{paths}`) copies each beside itself as `name 2`, `name 3`, … `asset.delete`
+takes `paths` for several as well as `path` for one. Each checks every path first (inside the write
+roots, inside the project, not the project folder or the project file, nothing written over) and does
+nothing when one is refused; a path inside another one listed goes along with it. A moved Rust
+script takes its built module and its workspace entry along; a folder its colour and badge; a file
+its import settings; the open scene and graph follow their files. Files that name a moved file by
+its path are not changed. None of them records an undo step, as `asset.rename` does not.
+
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.
 

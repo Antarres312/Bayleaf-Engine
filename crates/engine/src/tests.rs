@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::{CommandError, CommandRegistry, Session};
@@ -127,6 +129,11 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"action": "x".repeat(10_000), "bindings": ["key:".repeat(1000), "screen:", "touch:Nothing"]}),
         json!({"action": "Player/Jump", "slot": usize::MAX, "cancel": "yes"}),
         json!({"keys": [], "touches": [{"id": 1, "x": f64::MAX, "y": 0}, {"id": 1, "x": 0, "y": 0}], "screen": {"": {"x": 1e30}}, "padVibrates": 5}),
+        json!({"paths": ["../../bayleaf-no-such-file", "C:/Windows/bayleaf-no-such-file"], "folder": "../../bayleaf-no-such-folder"}),
+        json!({"paths": [], "folder": "C:/Windows/bayleaf-no-such-folder"}),
+        json!({"paths": ["x".repeat(10_000)], "permanent": true}),
+        json!({"paths": ["bayleaf-no-such-file"]}),
+        json!({"path": "bayleaf-no-such-file", "paths": ["bayleaf-no-such-file"], "permanent": "yes"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -2213,6 +2220,107 @@ fn asset_rename_keeps_extensions_moves_script_crates_and_follows_open_files() {
     let scenes = dir.join("scenes");
     session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
     assert!(rename(&mut session, "materials/Grass.bmaterial", "Moss").is_err(), "agents rename only inside their folders");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn asset_move_takes_many_in_one_call_with_what_follows_them_or_none_at_all() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-asset-move-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    registry.execute(&mut session, "asset.create", &json!({"kind": "folder", "folder": "", "name": "art"})).unwrap();
+    registry.execute(&mut session, "script.new", &json!({"folder": "scripts", "name": "Mover"})).unwrap();
+    std::fs::write(dir.join("scripts/mover.wasm"), b"\0asm").unwrap();
+    std::fs::write(dir.join("logo.png"), b"").unwrap();
+    std::fs::write(bayleaf_render::assets::import::settings_path(&dir.join("logo.png")), "{}").unwrap();
+    registry.execute(&mut session, "graph.open", &json!({"path": dir.join("materials/ground.bmaterial")})).unwrap();
+    let move_ = |session: &mut Session, paths: Value, folder: &str| registry.execute(session, "asset.move", &json!({"paths": paths, "folder": folder}));
+    let files = |dir: &Path| -> Vec<bool> {
+        ["materials/ground.bmaterial", "logo.png", "scripts/mover", "art/ground.bmaterial", "art/logo.png", "art/mover"]
+            .iter()
+            .map(|f| dir.join(f).exists())
+            .collect()
+    };
+
+    // One already there refuses them all, before any moves.
+    std::fs::write(dir.join("art/logo.png"), b"other").unwrap();
+    assert!(move_(&mut session, json!(["materials/ground.bmaterial", "logo.png"]), "art").is_err());
+    assert!(dir.join("materials/ground.bmaterial").is_file(), "nothing moved when one could not");
+    std::fs::remove_file(dir.join("art/logo.png")).unwrap();
+    assert!(move_(&mut session, json!(["art"]), "art").is_err(), "a folder does not go into itself");
+    assert!(move_(&mut session, json!(["materials/ground.bmaterial"]), "materials").is_err(), "nor where it already is");
+    assert!(move_(&mut session, json!(["."]), "art").is_err(), "never the project folder");
+    assert!(move_(&mut session, json!([]), "art").is_err());
+
+    let moved = move_(&mut session, json!(["materials/ground.bmaterial", "logo.png", "scripts/mover"]), "art").unwrap();
+    assert_eq!(moved["paths"].as_array().map(Vec::len), Some(3), "where each went: {moved}");
+    assert_eq!(files(&dir), [false, false, false, true, true, true], "all three moved in one call");
+    assert!(dir.join("art/mover.wasm").is_file(), "a Rust script's module goes along");
+    assert!(bayleaf_render::assets::import::settings_path(&dir.join("art/logo.png")).is_file(), "and an image's import settings");
+    let workspace: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap().parse().unwrap();
+    assert_eq!(workspace["workspace"]["members"].as_array().unwrap().iter().filter_map(|m| m.as_str()).collect::<Vec<_>>(), ["art/mover"]);
+    let open = registry.execute(&mut session, "graph.get", &Value::Null).unwrap();
+    assert!(open["path"].as_str().unwrap().replace('\\', "/").ends_with("art/ground.bmaterial"), "the open graph follows its file");
+
+    // A folder holding a script moves its workspace entry too.
+    registry.execute(&mut session, "asset.create", &json!({"kind": "folder", "folder": "", "name": "old"})).unwrap();
+    move_(&mut session, json!(["art"]), "old").unwrap();
+    let workspace: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap().parse().unwrap();
+    assert_eq!(workspace["workspace"]["members"].as_array().unwrap().iter().filter_map(|m| m.as_str()).collect::<Vec<_>>(), ["old/art/mover"]);
+
+    // Agents move only inside their write folders, from and to.
+    let scenes = dir.join("scenes");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
+    assert!(move_(&mut session, json!(["scripts/spin.bscript"]), "scenes").is_err(), "from outside the write roots");
+    assert!(move_(&mut session, json!([scenes.join("main.bscene")]), "old").is_err(), "to outside the write roots");
+    assert!(dir.join("scripts/spin.bscript").is_file() && scenes.join("main.bscene").is_file());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn asset_delete_and_duplicate_take_many_paths_and_check_them_all_first() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-asset-many-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    registry.execute(&mut session, "asset.create", &json!({"kind": "folder", "folder": "", "name": "art"})).unwrap();
+    for name in ["a.png", "b.png", "Crate 2.png"] {
+        std::fs::write(dir.join("art").join(name), name).unwrap();
+    }
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+
+    let copies = run(&mut session, "asset.duplicate", json!({"paths": ["art/a.png", "art/Crate 2.png", "art"]})).unwrap();
+    let names: Vec<String> =
+        copies["paths"].as_array().unwrap().iter().map(|p| Path::new(p.as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["art 2"], "files inside a folder copied too go with its copy: {copies}");
+    assert!(dir.join("art 2/a.png").is_file() && dir.join("art 2/Crate 2.png").is_file(), "the folder is copied with what it holds");
+    let copies = run(&mut session, "asset.duplicate", json!({"paths": ["art/a.png", "art/Crate 2.png"]})).unwrap();
+    assert_eq!(copies["paths"].as_array().map(Vec::len), Some(2));
+    assert_eq!(std::fs::read(dir.join("art/a 2.png")).unwrap(), b"a.png", "a copy beside it, the extension kept");
+    assert!(dir.join("art/Crate 3.png").is_file(), "a name ending in a number counts on");
+    assert!(run(&mut session, "asset.duplicate", json!({"paths": ["art/a.png", "missing.png"]})).is_err());
+    assert!(!dir.join("art/a 3.png").exists(), "nothing is copied when one cannot be");
+    registry.execute(&mut session, "script.new", &json!({"folder": "scripts", "name": "Mover"})).unwrap();
+    assert!(run(&mut session, "asset.duplicate", json!({"paths": ["scripts/mover"]})).is_err(), "a Rust script's crate is not copied");
+
+    let delete = |session: &mut Session, paths: Value| registry.execute(session, "asset.delete", &json!({"paths": paths, "permanent": true}));
+    assert!(delete(&mut session, json!(["art/a.png", "missing.png"])).is_err());
+    assert!(dir.join("art/a.png").is_file(), "nothing is deleted when one cannot be");
+    assert!(delete(&mut session, json!(["art/a.png", "."])).is_err(), "never the project folder");
+    assert!(registry.execute(&mut session, "asset.delete", &json!({"path": "art/a.png", "paths": ["art/b.png"]})).is_err(), "path or paths, not both");
+    let deleted = delete(&mut session, json!(["art/a.png", "art/b.png", "art 2", "art 2/a.png"])).unwrap();
+    assert_eq!(deleted["paths"].as_array().map(Vec::len), Some(3), "a path inside another listed goes with it: {deleted}");
+    assert!(!dir.join("art/a.png").exists() && !dir.join("art/b.png").exists() && !dir.join("art 2").exists());
+
+    // Agents copy and delete only inside their write folders.
+    let scenes = dir.join("scenes");
+    session.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
+    assert!(delete(&mut session, json!([scenes.join("main.bscene"), "art/a 2.png"])).is_err());
+    assert!(run(&mut session, "asset.duplicate", json!({"paths": ["art/a 2.png"]})).is_err());
+    assert!(scenes.join("main.bscene").is_file() && dir.join("art/a 2.png").is_file() && !dir.join("art/a 3.png").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 
