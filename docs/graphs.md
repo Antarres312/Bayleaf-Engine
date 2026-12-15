@@ -132,8 +132,11 @@ placed; one from any state never goes to the state already playing, and only one
 
 Motions come from **Clip** (one of the model's clips by name, at a speed from 0 to 10, Loop or
 Once), **Mix** (A and B by where By lies from At A to At B, both in step; a Mix linked into A or B
-mixes more) and **Layer** (Top over Base on the joint named Joint and every joint under it, by
-Weight). A motion's number (By, Weight) is typed in or comes from a **Number Parameter**.
+mixes more), **Mix on a Plane** (Motion 1 to 8, each at its point of a plane, by where X and Y
+lie among the points; graph version 13 keeps the points as `points`, `[[x, y], ...]`, which the
+editor's panel beside the graph sets while the node is selected; see `docs/animation.md`) and
+**Layer** (Top over Base on the joint named Joint and every joint under it, by Weight). A motion's
+number (By, X, Y, Weight) is typed in or comes from a **Number Parameter**.
 Conditions come from **True/False Parameter**, **Trigger Parameter** (true once a script triggers
 it, until a transition it lets through uses it up), **Compare** (Greater, Less, At Least, At Most,
 Equal, Not Equal, of numbers typed in or from a Number Parameter or **Time in State**: its Seconds,
@@ -142,7 +145,7 @@ parameter's name holds one kind: the same name as a number and as a trigger is a
 
 Motion pins (**Motion**) link only to motion inputs. The compiler (`crates/animation/src/states.rs`)
 names what is wrong on its node: a state or transition naming no state, two states of one name, a Mix
-or Layer missing a motion, a clip node without a clip. A Model Animation component names the file in
+or Layer missing a motion, a Mix on a Plane with none, a clip node without a clip. A Model Animation component names the file in
 its States field; in play mode the object then runs it, and `animation.get` (its `state`) and `animation.state.set`
 read and change its state (see `docs/animation.md`). `cargo test -p bayleaf-animation` builds a graph
 with every node kind and runs it.

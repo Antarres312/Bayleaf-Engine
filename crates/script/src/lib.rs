@@ -142,6 +142,21 @@ pub enum AnimationAction {
         name: String,
         weight: Option<f32>,
     },
+    /// Set how much the limb of the object's Inverse Kinematics that ends at `joint` reaches, from
+    /// 0 to 1.
+    LimbWeight {
+        joint: String,
+        weight: f32,
+    },
+    /// Set the object that limb reaches for (`None` for none).
+    LimbTarget {
+        joint: String,
+        target: Option<StableId>,
+    },
+    /// Turn the object's skeleton bodies limp, or back to following its animation.
+    Limp {
+        limp: bool,
+    },
 }
 
 /// What scripts read of the animated objects: each one's animation state, and its joints' places in

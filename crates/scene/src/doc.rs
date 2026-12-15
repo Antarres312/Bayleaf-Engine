@@ -40,9 +40,11 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// from their solid tiles), a Light 2D's size for soft shadows (`light2d.size`) and staggered
 /// isometric Tile Maps (`tileMap.grid` `isometricStaggered`); version 64 save games: the Saved
 /// Object (`savedObject`), which marks what a save keeps of an object; version 65 cutscenes: the
-/// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`).
+/// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`); version 66 animation,
+/// further: clips shared from other models (`modelAnimation.clipsFrom`), the Inverse Kinematics
+/// (`inverseKinematics`), and bodies for a model's skeleton (`skeletonBodies`, `boneBody`).
 /// Older files still load.
-pub const VERSION: u32 = 65;
+pub const VERSION: u32 = 66;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

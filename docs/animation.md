@@ -36,6 +36,18 @@ implementing `ClipSource`, or by filling a `NamedClip` (keys of translation, rot
 parts by name, which are found in the skeleton by their node names); adding it to an object's
 `Clips` under a name lets motions, animation states, scripts and commands play it like any other.
 
+### Clips from other models
+
+Models made on the same skeleton share their clips: a Model Animation's **Clips From**
+(`clipsFrom`, up to 16 model files) adds the clips of each of those models to the object's own,
+under their names (a name the model already has keeps its own clip). A shared clip finds each joint
+it moves by its name in the object's model. It carries each joint's change from its own model's
+rest pose over to the object's model's rest pose: a joint turns by as much as it turned in the
+clip, and a move (the hips rising) is scaled by how much taller or shorter the object's model is,
+measured at the root joint. Joints the clip moves that the object's model lacks are left out; in
+play mode the console names them. `animation.clips.check` says before play whether a model's clips
+fit (`missing` lists the joints that do not).
+
 ## Fades, mixes and layers
 
 What plays is a **motion**:
@@ -45,6 +57,13 @@ What plays is a **motion**:
   by angle); before the first point the first motion alone, past the last the last alone. The motions
   of a mix play in step: each reaches its end when the mix does. The number is typed in or names a
   parameter;
+- a **mix on a plane** of up to 8 motions by two numbers, X and Y (walk direction and speed): each
+  motion has a point on the plane, set in the animation states editor (Mix on a Plane's points, or
+  `points` in the file: `[[x, y], ...]`). Each motion's weight is worked out on its own: for every
+  other point, the line from its point to that one is a band from 1 (at its point) to 0 (at the
+  other), and where X and Y fall on that band (held within 0 and 1) counts; the motion takes the
+  smallest of those, and the weights are then shared out to make 1. On a point that motion plays
+  alone; between points the nearest ones mix, and the nearest always has at least half;
 - a **layer**: one motion over another on a joint and every joint under it only (a wave on the arm
   while the legs walk), by a weight from 0 to 1.
 
@@ -58,7 +77,11 @@ pose, and stopping another layer fades it out.
 | Command | Params | |
 |---|---|---|
 | `animation.get` | `{id}` | the object's clips (`{name, duration}`), joints, layers (`{joint, motion, time, fading}`), parameters and whether it plays, and `state` and `states` when it runs animation states |
-| `animation.play` | `{id, clip? \| mix?: [{clip, at}], by?, layer?, fade?, loop?, speed?}` | plays a clip or a mix on the base layer, or on `layer` (a joint's name); `by` is a number or a parameter's name; `fade` defaults to 0.25 seconds |
+| `animation.play` | `{id, clip? \| mix?: [{clip, at}] \| plane?: [{clip, at: [x, y]}], by?, x?, y?, layer?, fade?, loop?, speed?}` | plays a clip, a mix or a mix on a plane on the base layer, or on `layer` (a joint's name); `by`, `x` and `y` are numbers or parameters' names; `fade` defaults to 0.25 seconds |
+| `animation.clips.check` | `{id, model}` | whether the clips of the model at `model` play on the object's model: `{clips, missing, shared}` |
+| `animation.limb.set` | `{id, joint, weight?, target?}` | changes the limb of the object's Inverse Kinematics that ends at `joint` |
+| `skeleton.bodies.make` | `{id, mass?, thickness?}` | makes the object's Skeleton Bodies (below); one undo step; not in play mode |
+| `skeleton.bodies.limp` | `{id, limp}` | in play mode, turns them limp or back |
 | `animation.stop` | `{id, layer?, fade?}` | |
 | `animation.parameter.set` | `{id, name, value}` | a number or true/false |
 | `animation.trigger` | `{id, name}` | sets a trigger |
@@ -107,13 +130,49 @@ the scene is drawn (the views, `scene.render`, picking); the object's Transform 
 change, so scripts that need the joint read it (`animation.joint.get`, or the script functions
 below).
 
+## Inverse kinematics
+
+An object with an **Inverse Kinematics** component (`inverseKinematics`) bends limbs of its model
+after its animation poses it, in play mode. Each of its **Limbs** (up to 8) ends at a joint (a foot
+or a hand) and bends the two joints above it (thigh and knee, shoulder and elbow) so the end reaches
+its goal, the middle joint bending toward the limb's **Pole** (a direction in the object's own
+space; forward by default, as knees bend). Its **Weight** (0 to 1) mixes the bent limb with the
+animated one; scripts and `animation.limb.set` change it to bring a limb in and out.
+
+- **Ground** (the default goal): a ray goes down through the foot, from **Ground Search** above it
+  to as far below the object's own ground, and the foot goes onto the first collider it meets (not
+  the object's own or its children's), lifted as much as the animation lifts it, turned to lie
+  along the ground there. When a foot needs to go lower than the legs reach, the **Hips** joint goes
+  down as far as the lowest foot needs. It needs 3D Physics; without it feet stay as animated.
+- **Object**: the end reaches for the object named in **Target** (a hand on a door handle).
+
+The solver (`crates/animation/src/ik.rs`) works on the pose: the two bones keep their lengths, the
+middle joint's angle comes from the three sides of the triangle they make with the target, and a
+target out of reach straightens the limb toward it.
+
+## Skeleton bodies
+
+**Make Bodies** on a **Skeleton Bodies** component (`skeletonBodies`), or `skeleton.bodies.make`,
+makes a child object for each bone of the object's model (bones shorter than a tenth of the longest,
+fingers and toes, get none). Each has a **Bone Body** (`boneBody`, the joint it moves with), a Rigid
+Body, a capsule Collider along the bone (its width a share of its length), and a ball Joint to the
+body of the nearest joint above it with one, turning up to 40 degrees each way from how they were
+made. The mass is shared out by the bodies' sizes. Making them again replaces them.
+
+While the component is not **Limp** the bodies are kinematic and follow the animated pose, pushing
+what they meet. Limp (a script's `set_limp`, the **Set Limp** node or `skeleton.bodies.limp`), they
+fall as bodies held by their joints and the model takes its pose from them; back from limp, they
+follow the animation again from wherever the object stands.
+
 ## Scripts
 
 Every script action is a command first. Rust scripts (`Object::play_clip`, `stop_clips`,
 `set_animation_number`, `set_animation_flag`, `trigger_animation`, `animation_state`, `joint`,
-`set_morph` and `clear_morph`) and visual scripts (**Play Clip**, **Stop Clip**, **Set Animation
-Number**, **Set Animation Flag**, **Trigger Animation**, **Animation State**, **Joint Position** and
-**Set Morph Weight**, in the Animation category) reach the host functions in `docs/script-abi.md`.
+`set_morph`, `clear_morph`, `set_limb_weight`, `set_limb_target` and `set_limp`) and visual scripts
+(**Play Clip**, **Stop Clip**, **Set Animation Number**, **Set Animation Flag**, **Trigger
+Animation**, **Animation State**, **Joint Position**, **Set Morph Weight**, **Set Limb Weight**,
+**Set Limb Target** and **Set Limp**, in the Animation category) reach the host functions in
+`docs/script-abi.md`.
 A morph weight a script sets is the Mesh's own (`mesh.morphs`), held over the animations until
 the script clears it or play stops. Changes are made after the step, as `animation.play`,
 `animation.stop`, `animation.parameter.set` and `animation.trigger` make them; what they cannot do

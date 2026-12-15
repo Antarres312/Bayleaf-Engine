@@ -4097,6 +4097,156 @@
       },
       {
         "category": "Animation",
+        "description": "Sets how much the limb of the object's Inverse Kinematics that ends at the joint in Limb Ends At reaches: 0 as animated, 1 all the way. Which object: as Play Clip.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "float": 1.0
+            },
+            "label": "Weight",
+            "name": "weight",
+            "type": "float"
+          }
+        ],
+        "kind": "setLimbWeight",
+        "label": "Set Limb Weight",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": "Hand.L"
+            },
+            "label": "Limb Ends At",
+            "name": "joint"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Animation",
+        "description": "Sets the object that the limb ending at the joint in Limb Ends At reaches for (none when Reach For is not linked). Which object: as Play Clip.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": null,
+            "label": "Reach For",
+            "name": "reach",
+            "type": "object"
+          }
+        ],
+        "kind": "setLimbTarget",
+        "label": "Set Limb Target",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": "Hand.L"
+            },
+            "label": "Limb Ends At",
+            "name": "joint"
+          },
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Animation",
+        "description": "Turns the object's Skeleton Bodies limp, so they fall and the model follows them, or back to following its animation. Which object: as Play Clip.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "bool": true
+            },
+            "label": "Limp",
+            "name": "limp",
+            "type": "bool"
+          }
+        ],
+        "kind": "setLimp",
+        "label": "Set Limp",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "text": ""
+            },
+            "label": "Object Name",
+            "name": "object"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Animation",
         "description": "Sets the true/false parameter named in Parameter. Which object: as Play Clip.",
         "inputs": [
           {

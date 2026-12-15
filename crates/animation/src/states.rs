@@ -17,6 +17,13 @@ const fn number(name: &'static str, label: &'static str, value: f32) -> PinDef {
     PinDef::with(name, label, PinType::Float, PinDefault::Float(value))
 }
 
+/// Where a Mix on a Plane places its motions until moved: still in the middle, then forward, right,
+/// back and left at 1, and forward, right, back and left at 2 (by direction and speed).
+pub const PLANE_POINTS: &[[f32; 2]] = &[[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, -1.0], [-1.0, 0.0], [0.0, 2.0], [2.0, 0.0], [0.0, -2.0]];
+
+/// The motion inputs of a Mix on a Plane, in the order of its points.
+pub const PLANE_INPUTS: &[&str] = &["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"];
+
 const MOTION_OUT: &[PinDef] = &[pin("motion", "Motion", PinType::Motion)];
 const BOOL_OUT: &[PinDef] = &[pin("result", "Result", PinType::Bool)];
 const NAME: &[SettingDef] = &[SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") }];
@@ -90,6 +97,27 @@ pub const CATALOG: Catalog = Catalog {
                 SettingDef { name: "atA", label: "At A", kind: SettingKind::Float(0.0) },
                 SettingDef { name: "atB", label: "At B", kind: SettingKind::Float(1.0) },
             ],
+            unique: false,
+        },
+        NodeDef {
+            kind: "mixPlane",
+            label: "Mix on a Plane",
+            category: "Motions",
+            description: "Up to eight motions, each at a point of a plane, by where (X, Y) lies among the points (walk direction and speed): all of one standing on its point, moving smoothly from one to the next between them. Each point is placed in the node's panel. They play in step.",
+            inputs: &[
+                pin("m1", "Motion 1", PinType::Motion),
+                pin("m2", "Motion 2", PinType::Motion),
+                pin("m3", "Motion 3", PinType::Motion),
+                pin("m4", "Motion 4", PinType::Motion),
+                pin("m5", "Motion 5", PinType::Motion),
+                pin("m6", "Motion 6", PinType::Motion),
+                pin("m7", "Motion 7", PinType::Motion),
+                pin("m8", "Motion 8", PinType::Motion),
+                number("x", "X", 0.0),
+                number("y", "Y", 0.0),
+            ],
+            outputs: MOTION_OUT,
+            settings: &[SettingDef { name: "points", label: "Points", kind: SettingKind::Points(PLANE_POINTS) }],
             unique: false,
         },
         NodeDef {
@@ -419,6 +447,22 @@ impl Compiler<'_> {
                 }
                 let by = self.number_into(node, "by", 0.0);
                 Motion::Mix { items: vec![(a, self.float(node, "atA", 0.0)), (b, self.float(node, "atB", 1.0))], by }
+            }
+            "mixPlane" => {
+                let points = self.graph.value(node, "points").and_then(bayleaf_graph::as_points).unwrap_or_default();
+                let mut items = Vec::new();
+                for (i, input) in PLANE_INPUTS.iter().enumerate() {
+                    if self.source(node, input).is_none() {
+                        continue;
+                    }
+                    let at = points.get(i).or_else(|| PLANE_POINTS.get(i)).copied().unwrap_or([0.0, 0.0]);
+                    items.push((self.motion_into(node, input, depth), at));
+                }
+                if items.is_empty() {
+                    self.problems.push(Problem::on(node, "Mix on a Plane · link at least one motion into it"));
+                }
+                let (x, y) = (self.number_into(node, "x", 0.0), self.number_into(node, "y", 0.0));
+                Motion::Plane { items, x, y }
             }
             "layer" => {
                 let (base, top) = (self.motion_into(node, "base", depth), self.motion_into(node, "top", depth));

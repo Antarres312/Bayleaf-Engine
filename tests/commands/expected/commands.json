@@ -2363,11 +2363,48 @@
     "enabled": true
   },
   {
+    "id": "animation.clips.check",
+    "label": "Check Shared Clips",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, model}: whether the clips of the model at `model` (relative to the project folder) play on the object's model by its joints' names: {clips: [names], missing: [the joints they move that the object's model lacks], shared: true when none are missing}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "animation.state.set",
     "label": "Go to Animation State",
     "menu": "",
     "shortcut": "",
     "params": "{id, state, fade?: seconds}: an object running animation states goes to that state now, fading over `fade` (default 0.25)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "skeleton.bodies.make",
+    "label": "Make Skeleton Bodies",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, mass?: kilograms (70), thickness?: each body's width as a share of its bone's length (0.3)}: makes a body for each bone of the object's model, a child object with a Bone Body, a kinematic Rigid Body, a capsule Collider along the bone and a ball Joint to its parent bone's body (turning up to 40 degrees each way), in place of the bodies it had; gives the object Skeleton Bodies. Bones shorter than a tenth of the longest get none. One undo step. Returns {ids, count}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "skeleton.bodies.limp",
+    "label": "Set Skeleton Bodies Limp",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, limp: true/false}: in play mode the object's skeleton bodies fall limp and the model follows them, or follow its animation again, kinematic. Returns the Skeleton Bodies",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "animation.limb.set",
+    "label": "Set Limb",
+    "menu": "",
+    "shortcut": "",
+    "params": "{id, joint, weight?: 0 to 1, target?: an object's name, or \"\"}: changes the limb of the object's Inverse Kinematics that ends at `joint`: how much it reaches, and the object a limb reaching for an object reaches for. Returns the Inverse Kinematics",
     "prompt": "none",
     "enabled": true
   },
