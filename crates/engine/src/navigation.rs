@@ -243,7 +243,11 @@ mod imp {
 
     /// The overlay as last worked out, with what it was worked out from.
     #[derive(Default)]
-    pub(crate) struct OverlayCache(std::sync::Mutex<Option<(String, Arc<Vec<OverlayArea>>, Arc<Vec<NavGrid>>)>>);
+    pub(crate) struct OverlayCache(std::sync::Mutex<Option<CachedOverlay>>);
+
+    /// What the overlay was worked out from (the baked files or the play), the areas drawn, and
+    /// their grids, which obstacles' cuts are worked out on.
+    type CachedOverlay = (String, Arc<Vec<OverlayArea>>, Arc<Vec<NavGrid>>);
 
     /// Navigation while the game plays: the areas' ground and the agents.
     pub(crate) struct Runtime {
