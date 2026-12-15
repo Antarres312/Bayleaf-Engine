@@ -141,6 +141,10 @@ fn every_node_material() -> Graph {
         if def.kind == "texture" {
             g.set_value(&CATALOG, id, "image", json!("any.png")).unwrap();
         }
+        // The output's Normal too, so the bent normal is drawn.
+        if def.kind == "normalMap" {
+            link(&mut g, id, "normal", out, "normal");
+        }
         // Feed the previous node into the first input that accepts it, then chain onwards.
         if let Some(prev) = previous {
             let prev_def = CATALOG.get(&g.node(prev).unwrap().kind).unwrap();
@@ -2381,4 +2385,46 @@ fn a_light_map_draws_a_roofs_shadow_on_a_still_floor_that_the_points_alone_blur_
     assert!(under + 60 < open, "under the roof darker than in the open: {under} against {open}");
     let blurred = at(&without, Vec3::ZERO);
     assert!(under + 40 < blurred, "the points alone leave it brighter there: {blurred} against {under}");
+}
+
+/// A sprite's material turns it toward or away from 2D lights by its Normal, as a sprite's own
+/// normal map does; a flat Normal takes the light a material without one takes.
+#[test]
+fn a_sprite_s_material_normal_turns_it_toward_or_away_from_2d_lights() {
+    let Some(gpu) = gpu() else { return };
+    let dir = asset_folder("material-normals");
+    let material = |name: &str, normal: Option<[f32; 3]>| {
+        let mut graph = Graph::new(&CATALOG);
+        let out = graph.nodes[0].id;
+        graph.set_value(&CATALOG, out, "baseColor", json!([0.4, 0.4, 0.4])).unwrap();
+        if let Some(normal) = normal {
+            // Through a Normal Map node, as a normal map's colour would come.
+            let map = graph.add_node(&CATALOG, "normalMap", [0.0, 0.0]).unwrap();
+            graph.set_value(&CATALOG, map, "color", json!(normal.map(|v| v * 0.5 + 0.5))).unwrap();
+            link(&mut graph, map, "normal", out, "normal");
+        }
+        std::fs::write(dir.join(format!("{name}.bmaterial")), graph.to_json()).unwrap();
+    };
+    material("plain", None);
+    material("flat", Some([0.0, 0.0, 1.0]));
+    material("left", Some([-0.7, 0.0, 0.7]));
+    material("right", Some([0.7, 0.0, 0.7]));
+    let camera = CameraView::flat(DVec3::ZERO, 5.0, 1.0);
+    let (x, y) = camera_pixel(&camera, camera.relative_point(DVec3::ZERO), 64);
+    // A sprite 4 wide, lit by a point light off to its left.
+    let shade = |name: &str| {
+        let mut scene = Scene::new();
+        let sprite = json!({"color": [1, 1, 1, 1], "size": [4, 2], "material": format!("{name}.bmaterial")});
+        object(&mut scene, "sprite", sprite, [0.0; 3], [0.0; 3]);
+        let light = json!({"kind": "point", "color": [1, 1, 1], "intensity": 1, "radius": 10, "falloff": 0.2, "angle": 60, "softness": 0.3});
+        object(&mut scene, "light2d", light, [-4.0, 0.0, 0.0], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        brightness(image.pixel(x, y).unwrap())
+    };
+    let (plain, flat, toward, away) = (shade("plain"), shade("flat"), shade("left"), shade("right"));
+    assert!(plain > 60, "the light reaches the sprite: {plain}");
+    assert!(plain.abs_diff(flat) < 8, "a flat Normal takes the light a material without one takes: {plain} {flat}");
+    assert!(toward > plain + 30, "turned toward the light it takes more: {toward} {plain}");
+    assert!(away + 30 < plain, "turned away it takes less: {away} {plain}");
+    std::fs::remove_dir_all(&dir).ok();
 }

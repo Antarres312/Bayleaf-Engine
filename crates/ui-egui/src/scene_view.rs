@@ -667,7 +667,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     repaint_while_moving(ui.ctx(), &frame, editor);
     repaint_for_animated_tiles(ui.ctx(), assets.materials, editor);
     // Interfaces standing in the world show where they stand; here they do not answer the pointer.
-    let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new() };
+    let no_pointer = crate::world_interface::PointerInput { ndc: None, buttons: Vec::new(), keys: Vec::new(), touches: Vec::new() };
     let parts =
         crate::world_interface::View { gpu, renderer: &mut gpu_view.renderer, camera: &frame.camera, pointer: &no_pointer, interactive: false, rect: picture };
     editor.world_scene.prepare(parts, &mut editor.session, &mut editor.game_interfaces, &mut frame.items);

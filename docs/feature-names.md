@@ -242,6 +242,9 @@ Finding nothing does not mean a name is free.
 | Joint Limits, Set Skeleton Body Limits (`skeleton.bodies.limit.set`) | 2026-12-15 | Pass: plain words for how far each body's joint turns; Lower and Upper are the Joint's own, recorded on 2026-11-23. No new online search was run in this change | Inspector, Skeleton Bodies card; command list |
 | Light Map Detail (a Baked Light Area's texels of its light map a world unit; `bakedLightArea.lightMapDetail`) | 2026-12-15 | Pass: plain words for how fine the baked map is; "light map" is the common graphics term owned by no one. No new online search was run in this change | Inspector, Baked Light Area card |
 | Unsorted Particles (the profiler's count of blended GPU particle emitters too large to sort back to front; `unsorted`) | 2026-12-15 | Pass: plain words for what it counts. No new online search was run in this change | Profiler |
+| Set Sprite Image, Image File (visual script node and its setting) | 2026-12-15 | Pass: plain words for showing another picture on a sprite, owned by no one. No new online search was run in this change | Visual script palette; the host function `sprite_image` and `sheets/index.json` are not labels |
+| Normal Map (material node), Normal (Material Output input), Strength | 2026-12-15 | Pass: "normal map" is the general graphics term for a picture of which way a surface faces, owned by no one; Normal is the existing node's name, recorded on 2026-11-23. No new online search was run in this change | Graph editor |
+| `mirrorInRtl` (interface style property) | 2026-12-15 | Pass: our own property name in the style files, a plain description of mirroring for right-to-left languages, not a label. No new online search was run in this change | Interface style files, docs |
 
 The full search record (every query and page read) is in the pull request or commit that adds this
 section.

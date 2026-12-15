@@ -7,7 +7,7 @@
       "nodes": [
         {
           "category": "Output",
-          "description": "What the surface looks like, lit by the engine. A material has one output: this or Custom Lighting Output.",
+          "description": "What the surface looks like, lit by the engine. Normal, when linked or set, turns the surface the way a normal map says (x along its texture's right, y up it, z out of it; a Normal Map node gives it from an image), for meshes and for sprites in the light of 2D lights. A material has one output: this or Custom Lighting Output.",
           "inputs": [
             {
               "label": "Base Color",
@@ -33,6 +33,11 @@
               "label": "Opacity",
               "name": "opacity",
               "type": "float"
+            },
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
             }
           ],
           "kind": "output",
@@ -523,6 +528,32 @@
           "inputs": [],
           "kind": "normal",
           "label": "Normal",
+          "outputs": [
+            {
+              "label": "Normal",
+              "name": "normal",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+          "inputs": [
+            {
+              "label": "Color",
+              "name": "color",
+              "type": "color"
+            },
+            {
+              "label": "Strength",
+              "name": "strength",
+              "type": "float"
+            }
+          ],
+          "kind": "normalMap",
+          "label": "Normal Map",
           "outputs": [
             {
               "label": "Normal",
@@ -5713,6 +5744,42 @@
             {
               "label": "Layer",
               "name": "layer"
+            }
+          ]
+        },
+        {
+          "category": "Actions",
+          "description": "Shows another image (PNG or JPEG) on the linked object's (else this object's) Sprite after this step, all of it: a file linked into File, else the one chosen here. In an exported game whose images went into sheets, the sprite shows the image's part of its sheet. An object without a Sprite says so in the console.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "File",
+              "name": "file",
+              "type": "text"
+            }
+          ],
+          "kind": "setSpriteImage",
+          "label": "Set Sprite Image",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Image File",
+              "name": "image"
             }
           ]
         },

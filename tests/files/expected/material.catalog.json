@@ -6,7 +6,7 @@
   "nodes": [
     {
       "category": "Output",
-      "description": "What the surface looks like, lit by the engine. A material has one output: this or Custom Lighting Output.",
+      "description": "What the surface looks like, lit by the engine. Normal, when linked or set, turns the surface the way a normal map says (x along its texture's right, y up it, z out of it; a Normal Map node gives it from an image), for meshes and for sprites in the light of 2D lights. A material has one output: this or Custom Lighting Output.",
       "inputs": [
         {
           "default": {
@@ -55,6 +55,18 @@
           "label": "Opacity",
           "name": "opacity",
           "type": "float"
+        },
+        {
+          "default": {
+            "vec3": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          "label": "Normal",
+          "name": "normal",
+          "type": "vec3"
         }
       ],
       "kind": "output",
@@ -686,6 +698,44 @@
       "inputs": [],
       "kind": "normal",
       "label": "Normal",
+      "outputs": [
+        {
+          "default": null,
+          "label": "Normal",
+          "name": "normal",
+          "type": "vec3"
+        }
+      ],
+      "settings": [],
+      "unique": false
+    },
+    {
+      "category": "Inputs",
+      "description": "A normal map's colour (from an Image whose import settings read it as plain numbers) as the way the surface faces across it, for the Material Output's Normal: x along the image's right, y up it, z out of the surface. Strength tilts it more (above 1) or less (0 is flat).",
+      "inputs": [
+        {
+          "default": {
+            "color": [
+              0.5,
+              0.5,
+              1.0
+            ]
+          },
+          "label": "Color",
+          "name": "color",
+          "type": "color"
+        },
+        {
+          "default": {
+            "float": 1.0
+          },
+          "label": "Strength",
+          "name": "strength",
+          "type": "float"
+        }
+      ],
+      "kind": "normalMap",
+      "label": "Normal Map",
       "outputs": [
         {
           "default": null,

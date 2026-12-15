@@ -16,7 +16,7 @@ pub const STYLE_EXTENSION: &str = "bstyle";
 pub const MAX_RULES: usize = 1024;
 
 /// Every style property, with a value to start from when one is added.
-pub const PROPERTIES: [(&str, &str); 29] = [
+pub const PROPERTIES: [(&str, &str); 30] = [
     ("direction", "row"),
     ("gap", "8px"),
     ("padding", "8px"),
@@ -46,6 +46,7 @@ pub const PROPERTIES: [(&str, &str); 29] = [
     ("accent", "#5fb3f9"),
     ("pointer", "pass"),
     ("slices", "8px"),
+    ("mirrorInRtl", "true"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,9 +82,12 @@ impl StyleSheet {
     }
 
     /// The file's text; rules that set `slices` make it at least version 3, rules picking an
-    /// on-screen control's kind at least version 4, and rules choosing a font at least version 5.
+    /// on-screen control's kind at least version 4, rules choosing a font at least version 5, and
+    /// rules setting `mirrorInRtl` at least version 6.
     pub fn to_text(&self) -> String {
-        let needed = if self.rules.iter().any(|r| r.set.keys().any(|p| is_font_property(p))) {
+        let needed = if self.rules.iter().any(|r| r.set.contains_key(MIRROR_PROPERTY)) {
+            crate::MIRROR_VERSION
+        } else if self.rules.iter().any(|r| r.set.keys().any(|p| is_font_property(p))) {
             crate::FONTS_VERSION
         } else if self.rules.iter().any(|r| r.kind.is_some_and(Kind::is_on_screen)) {
             crate::SCREEN_CONTROLS_VERSION
@@ -232,6 +236,9 @@ pub struct Style {
     pub slices: [f32; 4],
     /// How wide the borders are drawn: the slices' pixels, scaled with the layout.
     pub slice_size: [f32; 4],
+    /// An image that points one way (an arrow, a hand): drawn as in a mirror while the game plays
+    /// in a language read from right to left, as the interface around it is.
+    pub mirror_in_rtl: bool,
 }
 
 const WHITE: Color = Color([255, 255, 255, 255]);
@@ -271,6 +278,7 @@ impl Style {
             pointer: None,
             slices: [0.0; 4],
             slice_size: [0.0; 4],
+            mirror_in_rtl: false,
         };
         match kind {
             Kind::Row => style.direction = Direction::Row,
@@ -403,6 +411,7 @@ impl Style {
                 }
                 (self.slices, self.slice_size) = (slices, slices);
             }
+            MIRROR_PROPERTY => self.mirror_in_rtl = keyword(value, &[("true", true), ("false", false)])?,
             other => return Err(format!("{other:?} is not a style property; see the list in docs/interface.md")),
         }
         Ok(())
@@ -416,6 +425,10 @@ pub(crate) fn check_property(property: &str, value: &str) -> Result<(), String> 
     }
     Style::defaults(Kind::Panel).apply(property, value).map_err(|e| if e.starts_with(property) || e.starts_with('"') { e } else { format!("{property}: {e}") })
 }
+
+/// The style property that mirrors a pointing image for languages read from right to left
+/// (version 6).
+pub(crate) const MIRROR_PROPERTY: &str = "mirrorInRtl";
 
 /// Whether a style property chooses the font (version 5).
 pub(crate) fn is_font_property(property: &str) -> bool {
