@@ -884,8 +884,6 @@ What a larger 3D scene needs to stay fast and look finished.
   the path a step took drawn on the graph; a guide for debugging Rust scripts.
 - **Where a file is used.** The Project panel shows what names a file (scenes, prefabs, materials,
   data files), and renaming or moving a file mends every reference.
-- **Several scenes open at once.** Scenes added to the open one for editing (a level split by area or
-  by discipline), each saved to its own file.
 - **Placing comfort.** Snapping to the grid, to surfaces and to vertices while moving; aligning and
   spreading selected objects; saved Scene view cameras.
 - **A view palette in the Scene view.** Beside the tool palette, a second palette of the same kind
@@ -1000,3 +998,5 @@ Large enough to need their own design before they are planned:
   prediction and correction for movement, lobbies.
 - **Virtual and mixed reality** through OpenXR, if wgpu's support allows it.
 - **Consoles**, which need their makers' agreements and tools first.
+- **Scenes loaded on top of another** (additive loading), to think about some day. Several scenes
+  open at once for editing is not planned (decided 2026-12-15).
