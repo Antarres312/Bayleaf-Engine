@@ -1321,8 +1321,12 @@ fn name_field(ui: &mut egui::Ui, naming: &mut Option<Naming>, width: f32, outcom
             crate::i18n::tf("New name of {name}", &[("name", &(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).to_string())])
         }
     };
-    let field =
-        ui.add_sized([width, LIST_ROW + 2.0], egui::TextEdit::singleline(&mut name.text).margin(egui::vec2(4.0, 1.0)).align(egui::Align2::CENTER_CENTER));
+    // A short name sits in the middle; a longer one starts at the left, so the field scrolls to
+    // keep what is typed in sight (a centred one would run off both ends).
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = ui.fonts_mut(|f| f.layout_no_wrap(name.text.clone(), font, t.text).size().x) > width - 12.0;
+    let align = if wide { egui::Align2::LEFT_CENTER } else { egui::Align2::CENTER_CENTER };
+    let field = ui.add_sized([width, LIST_ROW + 2.0], egui::TextEdit::singleline(&mut name.text).margin(egui::vec2(4.0, 1.0)).align(align));
     ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(label));
     if let Some(error) = &name.error {
         ui.painter().rect_stroke(field.rect, theme::RADIUS, egui::Stroke::new(1.5, t.error), egui::StrokeKind::Outside);
@@ -2108,6 +2112,35 @@ fn paint_picture(painter: &egui::Painter, rect: egui::Rect, kind: Kind, picture:
     }
 }
 
+/// A name too long for one line of a tile, split where a reader would: after a space, a dash, an
+/// underscore or a dot, or where a capital letter or a number starts a word inside it
+/// (`MirrorMaterial` as `Mirror` and `Material`). The first line is the longest such start that
+/// `fits`; with no such place the name is left whole, to be broken where the row ends.
+fn two_line_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_owned();
+    }
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let mut best = None;
+    for pair in chars.windows(2) {
+        let ((_, before), (at, after)) = (pair[0], pair[1]);
+        let after_mark = matches!(before, ' ' | '-' | '_' | '.');
+        let word_starts = (before.is_lowercase() && after.is_uppercase()) || (before.is_alphabetic() && after.is_ascii_digit());
+        if !(after_mark || word_starts) {
+            continue;
+        }
+        let first = name[..at].trim_end();
+        if first.is_empty() || !fits(first) {
+            continue;
+        }
+        best = Some(at);
+    }
+    match best {
+        Some(at) => format!("{}\n{}", name[..at].trim_end(), name[at..].trim_start()),
+        None => name.to_owned(),
+    }
+}
+
 /// A tile's size in the icon view: room for the icon, a little padding, and two lines of name
 /// below. The compact view (Project Settings > Preferences) keeps less room beside the icon, so
 /// more files fit in a row; long names take their second line sooner.
@@ -2150,9 +2183,14 @@ fn tile(ui: &mut egui::Ui, entry: &Entry, picture: &Thumb, selected: bool, icon_
         let icon = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 6.0 + icon_size / 2.0), egui::vec2(icon_size, icon_size));
         paint_entry(painter, icon, entry.kind, entry.style, picture, t);
         let color = if selected { t.on_accent } else { t.text };
-        let mut job = egui::text::LayoutJob::simple(name.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color, tile_size.x - 6.0);
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let room = tile_size.x - 6.0;
+        let fits = |text: &str| ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color).size().x) <= room;
+        let mut job = egui::text::LayoutJob::simple(two_line_name(name, fits), font, color, room);
         job.wrap.max_rows = 2;
+        // A name with nowhere to break is broken where the row ends; a second line too long ends in "…".
         job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('\u{2026}');
         job.halign = egui::Align::Center;
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(egui::pos2(rect.center().x, icon.bottom() + 4.0), galley, color);
@@ -3080,8 +3118,21 @@ impl ProjectView {
 
 #[cfg(test)]
 mod tests {
-    use super::{CREATABLE, CREATE_GROUPS, Kind, ProjectView, project_folder, relative_path};
+    use super::{CREATABLE, CREATE_GROUPS, Kind, ProjectView, project_folder, relative_path, two_line_name};
     use std::path::Path;
+
+    #[test]
+    fn long_names_split_at_spaces_marks_and_word_starts() {
+        let up_to = |n: usize| move |text: &str| text.chars().count() <= n;
+        assert_eq!(two_line_name("Short", up_to(10)), "Short", "a name that fits stays on one line");
+        // The latest place that still fits: a space, a mark, or a capital starting a word.
+        assert_eq!(two_line_name("Third Person Mirror", up_to(13)), "Third Person\nMirror");
+        assert_eq!(two_line_name("ground_checker_floor", up_to(15)), "ground_checker_\nfloor");
+        assert_eq!(two_line_name("MirrorMaterialTest", up_to(15)), "MirrorMaterial\nTest");
+        assert_eq!(two_line_name("Level2Boss", up_to(7)), "Level\n2Boss", "a number starts a word too");
+        // Neither a word nor a mark to break at: left whole, for the row to break.
+        assert_eq!(two_line_name("abcdefghijklmnop", up_to(8)), "abcdefghijklmnop");
+    }
 
     #[test]
     fn every_kind_that_can_be_made_is_in_the_create_menu_or_one_of_its_groups() {
