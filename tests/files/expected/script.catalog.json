@@ -7859,6 +7859,144 @@
         ],
         "settings": [],
         "unique": false
+      },
+      {
+        "category": "Behaviour Trees",
+        "description": "The value named in Name of the behaviour tree of the linked object, else this object, as the last step left it (while its tree calls this script with Run Function, as the tree holds it now), of the type chosen in Type: a number, whole number, true/false, vector, object or text (a file value gives its path). Zero, none or empty when the tree has no such value.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          }
+        ],
+        "kind": "treeValue",
+        "label": "Tree Value",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Value",
+            "name": "value",
+            "type": "float"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "name": ""
+            },
+            "label": "Name",
+            "name": "name"
+          },
+          {
+            "kind": {
+              "choice": [
+                "Number",
+                "Whole Number",
+                "True/False",
+                "Vector",
+                "Object",
+                "Text"
+              ]
+            },
+            "label": "Type",
+            "name": "type"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Behaviour Trees",
+        "description": "Sets the value named in Name of the behaviour tree of the linked object, else this object, to Value, of the type chosen in Type, after this step (while its tree calls this script with Run Function, at once). A value the tree does not have, or of another type, is an error in the console.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": null,
+            "label": "Object",
+            "name": "target",
+            "type": "object"
+          },
+          {
+            "default": {
+              "float": 0.0
+            },
+            "label": "Value",
+            "name": "value",
+            "type": "float"
+          }
+        ],
+        "kind": "setTreeValue",
+        "label": "Set Tree Value",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [
+          {
+            "kind": {
+              "name": ""
+            },
+            "label": "Name",
+            "name": "name"
+          },
+          {
+            "kind": {
+              "choice": [
+                "Number",
+                "Whole Number",
+                "True/False",
+                "Vector",
+                "Object",
+                "Text"
+              ]
+            },
+            "label": "Type",
+            "name": "type"
+          }
+        ],
+        "unique": false
+      },
+      {
+        "category": "Behaviour Trees",
+        "description": "Finishes the Run Function task this object's behaviour tree waits on (one whose Finishes is When the Script Says): as succeeded when Succeeded is true, else as failed. While the tree calls this script, the tree goes on in the same tick. Nothing happens when no task waits.",
+        "inputs": [
+          {
+            "default": null,
+            "label": "Run",
+            "name": "run",
+            "type": "flow"
+          },
+          {
+            "default": {
+              "bool": true
+            },
+            "label": "Succeeded",
+            "name": "succeeded",
+            "type": "bool"
+          }
+        ],
+        "kind": "finishTreeTask",
+        "label": "Finish Tree Task",
+        "outputs": [
+          {
+            "default": null,
+            "label": "Then",
+            "name": "then",
+            "type": "flow"
+          }
+        ],
+        "settings": [],
+        "unique": false
       }
     ],
     "starter": [

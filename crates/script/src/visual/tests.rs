@@ -1068,6 +1068,17 @@ fn every_node_kind_compiles_and_runs() {
     b.link(bound, "listening", listening_gate, "condition");
     let sprite_image = b.node("setSpriteImage", json!({ "image": "art/hero.png" }));
     b.link(listening_gate, "false", sprite_image, "run");
+    // Behaviour tree values: this object has no tree, so each reads zero and sets nothing.
+    let tree_speed = b.node("treeValue", json!({ "name": "speed" }));
+    let tree_goal = b.node("treeValue", json!({ "name": "goal", "type": "Vector" }));
+    let set_speed = b.node("setTreeValue", json!({ "name": "speed" }));
+    b.link(sprite_image, "then", set_speed, "run");
+    b.link(tree_speed, "value", set_speed, "value");
+    let set_goal = b.node("setTreeValue", json!({ "name": "goal", "type": "Vector" }));
+    b.link(set_speed, "then", set_goal, "run");
+    b.link(tree_goal, "value", set_goal, "value");
+    let finish_task = b.node("finishTreeTask", json!({}));
+    b.link(set_goal, "then", finish_task, "run");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }

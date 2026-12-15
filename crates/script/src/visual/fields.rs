@@ -349,6 +349,9 @@ pub fn variant(node: &Node) -> Option<&'static NodeDef> {
     if let Some(def) = super::typed::variant(node) {
         return Some(def);
     }
+    if super::TREE_VALUE_KINDS.contains(&node.kind.as_str()) {
+        return super::tree_variant(node);
+    }
     if super::COLLECTION_KINDS.contains(&node.kind.as_str()) {
         return super::collections::variant(node);
     }

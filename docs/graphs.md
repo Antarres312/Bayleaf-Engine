@@ -212,7 +212,8 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   what it gives back in the tree values named as its outputs (text, files, lists and maps too: a list
   or map is copied into one the script keeps under `tree:` and the input's name, and what it gives
   back is copied into the tree); a function with a map by keys other than text does not answer. A
-  Rust script reads and sets the tree's values itself, lists and maps included. What a script sets or finishes while the tree calls it counts at once, so the
+  Rust script reads and sets the tree's values itself, lists and maps included, and a visual script
+  can too, with Tree Value, Set Tree Value and Finish Tree Task (below). What a script sets or finishes while the tree calls it counts at once, so the
   nodes after Run Function see it in the same tick. With Finishes At Once it succeeds then; with When
   the Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
   agent `behaviour.finish`.
@@ -395,6 +396,15 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   names when the script's properties change (one undo step; links to dropped properties go away);
   a script that does not build leaves them as they were. Reads see the other script's values as the step
   began; a set reaches it when the step ends.
+- **Tree Value** reads a value of an object's behaviour tree, named in Name, of the type chosen in
+  Type (Number, Whole Number, True/False, Vector, Object or Text; a file value reads as its path),
+  and **Set Tree Value** sets one, after the step. Both work on the linked object, else this
+  object; a value the tree lacks reads as zero, none or empty, and setting one is an error in the
+  console. **Finish Tree Task** finishes the Run Function task this object's tree waits on (Finishes:
+  When the Script Says), as succeeded or failed by Succeeded. While the tree calls the script with
+  Run Function, all three count at once, so the tree goes on in the same tick. A tree's lists and
+  maps reach a visual script as a Run Function's inputs and outputs (above), not through these
+  nodes: Type would then have to say both the shape and what it holds.
 - Position Of, Set Position Of, Send Message, Walk, Jump, Add Impulse, Set Velocity and **Destroy
   Object** take an Object input. Unlinked, they use the first object named in Object Name, else
   their own default (this object, or for Send Message every object).

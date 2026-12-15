@@ -6800,3 +6800,55 @@ fn hostile_script_debug_params_change_nothing() {
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A visual script's function that a tree calls with Run Function reads a tree value (Tree Value),
+/// sets another (Set Tree Value) and ends the task (Finish Tree Task); the tree goes on.
+#[test]
+fn a_visual_script_reads_and_sets_tree_values_and_finishes_the_task_that_called_it() {
+    use bayleaf_graph::{Graph, Link, PinRef, VariableType};
+    // The tree: x starts at 5; it calls `aim` and waits for the script, then sets `done`.
+    let mut b = TreeBuild::new();
+    b.graph.add_variable("x", VariableType::Number, Some(json!(5.0))).unwrap();
+    b.value("y", VariableType::Number);
+    b.value("done", VariableType::TrueFalse);
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, "child", &[sequence]);
+    let call = b.node("runFunction", json!({"function": "aim", "finish": "When the Script Says"}));
+    let set = b.flag("setValue", "done", json!({"value": true}));
+    b.under(sequence, "children", &[call, set]);
+    let dir = behaviour_dir("visual-tree-nodes", &b);
+    // The script's `aim` keeps y = 2 × x in the tree, then says the task succeeded.
+    let catalog = &bayleaf_script::visual::CATALOG;
+    let mut script = Graph::empty(catalog);
+    script.add_function("aim").unwrap();
+    let mut node = |kind: &str, values: Value| {
+        let id = script.add_node(catalog, kind, [0.0, 0.0]).unwrap();
+        for (k, v) in values.as_object().unwrap() {
+            script.set_value(catalog, id, k, v.clone()).unwrap();
+        }
+        id
+    };
+    let begin = node("functionStart", json!({"function": "aim"}));
+    let x = node("treeValue", json!({"name": "x"}));
+    let twice = node("multiply", json!({"b": 2.0}));
+    let set_y = node("setTreeValue", json!({"name": "y"}));
+    let finish = node("finishTreeTask", json!({}));
+    for (from, out, to, input) in [(x, "value", twice, "a"), (twice, "result", set_y, "value"), (begin, "then", set_y, "run"), (set_y, "then", finish, "run")] {
+        script.connect(catalog, Link { from: PinRef::new(from, out), to: PinRef::new(to, input) }).unwrap();
+    }
+    assert!(bayleaf_script::visual::compile(&script).is_ok(), "{:?}", bayleaf_script::visual::compile(&script).err());
+    std::fs::write(dir.join("aim.bscript"), script.to_json()).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let archer = create(&registry, &mut session, json!({"name": "Archer", "components": {"behaviourTree": tree, "scripts": [{"module": "aim.bscript"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("range.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 5})).unwrap();
+    let report = registry.execute(&mut session, "behaviour.get", &json!({"id": archer})).unwrap();
+    assert_eq!(report["values"]["y"], json!(10.0), "the script read x and set y: {report}");
+    assert_eq!(report["values"]["done"], json!(true), "the script finished the task, so the tree went on: {report}");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}

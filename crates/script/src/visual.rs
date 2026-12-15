@@ -1950,8 +1950,90 @@ pub const CATALOG: Catalog = Catalog {
         node("lowerCase", "Lower Case", "Text", "The text with A to Z made a to z.", &[text("text", "Text", "")], TEXT_OUT),
         node("trimText", "Trim Text", "Text", "The text without spaces, tabs and line breaks at its start and end.", &[text("text", "Text", "")], TEXT_OUT),
         node("nameOf", "Name Of", "Text", "The name of the linked object, else this object.", &[TARGET], TEXT_OUT),
+        NodeDef {
+            kind: "treeValue",
+            label: "Tree Value",
+            category: "Behaviour Trees",
+            description: "The value named in Name of the behaviour tree of the linked object, else this object, as the last step left it (while its tree calls this script with Run Function, as the tree holds it now), of the type chosen in Type: a number, whole number, true/false, vector, object or text (a file value gives its path). Zero, none or empty when the tree has no such value.",
+            inputs: &[TARGET],
+            outputs: TREE_VALUE_OUTPUTS[0],
+            settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setTreeValue",
+            label: "Set Tree Value",
+            category: "Behaviour Trees",
+            description: "Sets the value named in Name of the behaviour tree of the linked object, else this object, to Value, of the type chosen in Type, after this step (while its tree calls this script with Run Function, at once). A value the tree does not have, or of another type, is an error in the console.",
+            inputs: SET_TREE_VALUE_INPUTS[0],
+            outputs: &[THEN],
+            settings: &[TREE_VALUE_NAME, TREE_VALUE_TYPE],
+            unique: false,
+        },
+        NodeDef {
+            kind: "finishTreeTask",
+            label: "Finish Tree Task",
+            category: "Behaviour Trees",
+            description: "Finishes the Run Function task this object's behaviour tree waits on (one whose Finishes is When the Script Says): as succeeded when Succeeded is true, else as failed. While the tree calls this script, the tree goes on in the same tick. Nothing happens when no task waits.",
+            inputs: &[RUN, PinDef::with("succeeded", "Succeeded", Bool, PinDefault::Bool(true))],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
     ],
 };
+
+/// The value of a behaviour tree that a Tree Value or Set Tree Value node names.
+const TREE_VALUE_NAME: SettingDef = SettingDef { name: "name", label: "Name", kind: SettingKind::Name("") };
+/// The types a Tree Value or Set Tree Value node reads or sets, as its Type says; its Value pin
+/// takes that type. A tree's lists and maps reach a script as a Run Function's inputs and outputs.
+pub const TREE_VALUE_TYPES: [&str; 6] = ["Number", "Whole Number", "True/False", "Vector", "Object", "Text"];
+const TREE_VALUE_TYPE: SettingDef = SettingDef { name: "type", label: "Type", kind: SettingKind::Choice(&TREE_VALUE_TYPES) };
+/// Tree Value (reads) and Set Tree Value.
+pub const TREE_VALUE_KINDS: [&str; 2] = ["treeValue", "setTreeValue"];
+/// Tree Value's outputs, by type (as [`TREE_VALUE_TYPES`]).
+const TREE_VALUE_OUTPUTS: [&[PinDef]; 6] = [
+    &[pin("value", "Value", Float)],
+    &[pin("value", "Value", PinType::Int)],
+    &[pin("value", "Value", Bool)],
+    &[pin("value", "Value", Vec3)],
+    &[pin("value", "Value", PinType::Object)],
+    &[pin("value", "Value", PinType::Text)],
+];
+/// Set Tree Value's inputs, by type.
+const SET_TREE_VALUE_INPUTS: [&[PinDef]; 6] = [
+    &[RUN, TARGET, number("value", "Value", Float, 0.0)],
+    &[RUN, TARGET, PinDef::with("value", "Value", PinType::Int, PinDefault::Int(0))],
+    &[RUN, TARGET, PinDef::with("value", "Value", Bool, PinDefault::Bool(false))],
+    &[RUN, TARGET, vector("value", "Value", [0.0; 3])],
+    &[RUN, TARGET, pin("value", "Value", PinType::Object)],
+    &[RUN, TARGET, text("value", "Value", "")],
+];
+
+/// Which of [`TREE_VALUE_TYPES`] a Tree Value or Set Tree Value node holds: a number when unset.
+fn tree_value_type(node: &bayleaf_graph::Node) -> usize {
+    node.values.get("type").and_then(serde_json::Value::as_str).and_then(|t| TREE_VALUE_TYPES.iter().position(|x| *x == t)).unwrap_or(0)
+}
+
+/// The pins Tree Value and Set Tree Value take from their Type (the catalog's are a number's).
+pub(crate) fn tree_variant(node: &bayleaf_graph::Node) -> Option<&'static NodeDef> {
+    /// The definitions made so far: at most one per kind and type, so the leak is bounded.
+    static MADE: std::sync::Mutex<Vec<(bool, usize, &'static NodeDef)>> = std::sync::Mutex::new(Vec::new());
+    let at = tree_value_type(node);
+    if at == 0 {
+        return None;
+    }
+    let set = node.kind == "setTreeValue";
+    let base = CATALOG.nodes.iter().find(|d| d.kind == node.kind)?;
+    let mut made = MADE.lock().ok()?;
+    if let Some((_, _, def)) = made.iter().find(|(s, a, _)| *s == set && *a == at) {
+        return Some(def);
+    }
+    let pins = if set { NodeDef { inputs: SET_TREE_VALUE_INPUTS.get(at)?, ..*base } } else { NodeDef { outputs: TREE_VALUE_OUTPUTS.get(at)?, ..*base } };
+    let def: &'static NodeDef = Box::leak(Box::new(pins));
+    made.push((set, at, def));
+    Some(def)
+}
 
 /// The nodes of one type each that Variable, Set Variable, Property and Set Property replaced
 /// (version 9), and Interface Value and Set Interface Value (version 12): not in the catalog, so no graph adds one, but a file before version 9 is upgraded
@@ -3298,6 +3380,28 @@ impl Compiler<'_> {
                     );
                 }
             }
+            "setTreeValue" => {
+                let handle = self.target(next, Ok("(call $self_handle)"))?;
+                let (at, len) = self.named(next, "name", "name the tree value to set")?;
+                let key = format!("{handle} (i32.const {at}) (i32.const {len})");
+                let value = self.input(next, "value")?;
+                let set = match TREE_VALUE_TYPES.get(tree_value_type(n)).copied().unwrap_or_default() {
+                    "Whole Number" => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", as_int(next, value)?),
+                    "True/False" => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", as_bool(next, value)?),
+                    "Vector" => {
+                        let [x, y, z] = as_vec(next, value)?;
+                        format!("(call $tree_set_vector {key} {x} {y} {z})")
+                    }
+                    "Object" => format!("(call $tree_set_object {key} {})", as_object(next, value)?),
+                    "Text" => format!("(call $tree_put_text {key} {})", as_text(next, value)?),
+                    _ => format!("(call $tree_set_number {key} (f64.promote_f32 {}))", as_float(next, value)?),
+                };
+                let _ = writeln!(code, "{indent}(drop {set})");
+            }
+            "finishTreeTask" => {
+                let succeeded = self.input(next, "succeeded").and_then(|v| as_bool(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $tree_finish (call $self_handle) {succeeded}))");
+            }
             "destroyObject" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $destroy {handle}))");
@@ -4085,6 +4189,19 @@ impl Compiler<'_> {
                 Val::T(format!("(call $replace {t} {find} {with})"))
             }
             "nameOf" => Val::T(format!("(call $name {})", self.target(node, Ok("(call $self_handle)"))?)),
+            "treeValue" => {
+                let handle = self.target(node, Ok("(call $self_handle)"))?;
+                let (at, len) = self.named(node, "name", "name the tree value to read")?;
+                let key = format!("{handle} (i32.const {at}) (i32.const {len})");
+                match TREE_VALUE_TYPES.get(tree_value_type(n)).copied().unwrap_or_default() {
+                    "Whole Number" => Val::I(format!("(i32.trunc_sat_f64_s (call $tree_number {key}))")),
+                    "True/False" => Val::B(format!("(f64.ne (call $tree_number {key}) (f64.const 0))")),
+                    "Vector" => Val::V([0, 1, 2].map(|i| format!("(call $tree_vector_part {key} (i32.const {i}))"))),
+                    "Object" => Val::O(format!("(call $tree_object {key})")),
+                    "Text" => Val::T(format!("(call $tree_text_of {key})")),
+                    _ => Val::F(format!("(f32.demote_f64 (call $tree_number {key}))")),
+                }
+            }
             "animationState" | "jointPosition" => self.animation_output(node, n.kind.as_str(), pin)?,
             "cutscenePlaying" => Val::B(format!("(call $cutscene_playing {})", self.target(node, Ok("(call $self_handle)"))?)),
             "interfaceValue" | "interfaceText" => {
@@ -4781,6 +4898,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "tree_set_text" (func $tree_set_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "tree_load" (func $tree_load (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "tree_store" (func $tree_store (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_finish" (func $tree_finish (param i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))
@@ -5391,6 +5509,15 @@ const PRELUDE: &str = r#"(module
     (local.set $at (call $alloc (local.get $n)))
     (drop (call $tree_text (local.get $h) (local.get $p) (local.get $l) (local.get $at) (local.get $n)))
     (call $mk (local.get $at) (local.get $n)))
+  ;; Part i (0 x, 1 y, 2 z) of the vector value named by p, l of the behaviour tree of the object
+  ;; with handle h (zeros when it has none).
+  (func $tree_vector_part (param $h i32) (param $p i32) (param $l i32) (param $i i32) (result f32)
+    (drop (call $tree_vector (local.get $h) (local.get $p) (local.get $l) (i32.const 0)))
+    (f32.load (i32.shl (local.get $i) (i32.const 2))))
+  ;; Sets the text (or file) value named by p, l of the behaviour tree of the object with handle h
+  ;; to the text t.
+  (func $tree_put_text (param $h i32) (param $p i32) (param $l i32) (param $t i64) (result i32)
+    (call $tree_set_text (local.get $h) (local.get $p) (local.get $l) (call $tp (local.get $t)) (call $tl (local.get $t))))
   ;; Part i (0 x, 1 y, 2 z) of where the joint named by p, n of the object with handle h is.
   (func $joint_part (param $h i32) (param $p i32) (param $n i32) (param $i i32) (result f32)
     (drop (call $joint_transform (local.get $h) (local.get $p) (local.get $n) (i32.const 0)))

@@ -809,7 +809,11 @@ What a larger 3D scene needs to stay fast and look finished.
   `Object::tree_map` and the others). A visual script function's text, file, list and map inputs
   and outputs answer Run Function: a list or map is copied into the script's own and back
   (`tree_load`, `tree_store`). Spawn and Play Sound take their prefab or sound from a file value
-  linked into Prefab Value or Sound Value. Decision: a tree's maps have text keys only.)
+  linked into Prefab Value or Sound Value. Decision: a tree's maps have text keys only. Visual
+  scripts reach tree values directly too: Tree Value and Set Tree Value read and set one of a type
+  chosen on the node (number, whole number, true/false, vector, object or text), and Finish Tree
+  Task ends a Run Function task waiting on When the Script Says; lists and maps stay with Run
+  Function's inputs and outputs.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made
