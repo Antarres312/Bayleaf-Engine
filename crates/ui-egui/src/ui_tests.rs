@@ -8601,3 +8601,38 @@ fn delete_and_duplicate_act_on_every_file_selected_and_say_how_many() {
     assert_eq!(harness.state().status, "Moved 2 items to the Recycle Bin.");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn an_accent_colour_of_ones_own_is_chosen_by_keyboard_and_every_theme_draws_with_it() {
+    use crate::personalization::{AccentHue, ThemeChoice, ThemeId};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    open_preferences(&mut harness);
+    let selection = |harness: &Harness<'static, Editor>| harness.ctx.style_of(harness.ctx.theme()).visuals.selection.bg_fill;
+    let own = selection(&harness);
+    assert_eq!(harness.get_by_role_and_label(Role::RadioButton, "Theme's own").accesskit_node().toggled(), Some(Toggled::True), "the theme's own at first");
+    harness.get_by_role_and_label(Role::RadioButton, "Violet").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(harness.state().personalization.accent, Some(AccentHue::Violet));
+    assert_eq!(harness.get_by_role_and_label(Role::RadioButton, "Violet").accesskit_node().toggled(), Some(Toggled::True), "the swatch reads as chosen");
+    let accent = crate::theme::tokens_for(&harness.ctx).accent;
+    assert_ne!(accent, own, "the accent changed");
+    assert_eq!(selection(&harness), accent, "egui's own selections follow");
+    // Another theme makes the same hue fit its own contrast rules.
+    harness.state_mut().personalization.theme = ThemeChoice::Always(ThemeId::Snow);
+    harness.run_steps(2);
+    let snow = crate::theme::tokens_for(&harness.ctx);
+    assert_eq!(snow.accent, ThemeId::Snow.tokens_with(Some(AccentHue::Violet)).accent);
+    assert_ne!(snow.accent, ThemeId::Snow.tokens().accent);
+    // Kept with the editor's settings; the theme's own swatch takes it back.
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert_eq!(again.personalization.accent, Some(AccentHue::Violet));
+    harness.get_by_role_and_label(Role::RadioButton, "Theme's own").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().personalization.accent, None);
+    assert_eq!(crate::theme::tokens_for(&harness.ctx).accent, ThemeId::Snow.tokens().accent);
+}
