@@ -314,8 +314,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 // A mesh's morph weights have rows of their own, one for each of its model's morphs.
                 let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
                 let kept = kept_from_editing(name, &mut edited);
-                // A Saved Object's lists are check boxes below, shown when it keeps only some.
-                let saved_lists = if *name == "savedObject" { edited.as_object_mut().map(|o| (o.remove("components"), o.remove("properties"))) } else { None };
                 // A Sprite Animation's clips, and the one it plays, have rows of their own below.
                 let clips = if *name == "spriteAnimation" {
                     edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip")))
@@ -331,18 +329,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 gesture_ended |= outcome.ended;
                 if outcome.changed {
                     if let Some(object) = edited.as_object_mut() {
-                        if let Some((key, kept)) = &kept {
+                        for (key, kept) in &kept {
                             object.insert((*key).to_owned(), kept.clone());
                         }
                         if let Some(morphs) = &morphs {
                             object.insert("morphs".to_owned(), morphs.clone());
-                        }
-                        if let Some((components, properties)) = &saved_lists {
-                            for (key, kept) in [("components", components), ("properties", properties)] {
-                                if let Some(kept) = kept {
-                                    object.insert(key.to_owned(), kept.clone());
-                                }
-                            }
                         }
                         if let Some((clips, clip)) = &clips {
                             for (key, kept) in [("clips", clips), ("clip", clip)] {
@@ -411,15 +402,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 {
                     pending = Some(command);
                 }
-                if *name == "behaviourTree"
-                    && let Some(values) = &tree_values
-                {
-                    tree_value_rows(ui, t, values);
-                }
-                if *name == "savedObject"
-                    && let Some(value) = saved_object_rows(ui, t, value, &saved_choices)
-                {
-                    pending = Some(Pending::Set { component: "savedObject", value });
+                if let Some(asked) = rows_below(ui, t, (name, value), tree_values.as_deref(), &saved_choices) {
+                    pending = Some(asked);
                 }
             });
             if chosen.removed {
@@ -554,16 +538,38 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     }
 }
 
-/// The field of component `name` its card shows instead of the rows that edit values, taken out
-/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them) and a
-/// Scatter's painted ones (placed by its brush). A Terrain's height map is a file field.
-fn kept_from_editing(name: &str, edited: &mut Value) -> Option<(&'static str, Value)> {
-    let field = match name {
-        "tileMap" => "tileLayers",
-        "scatter" => "painted",
-        _ => return None,
+/// The fields of component `name` its card shows instead of the rows that edit values, taken out
+/// of `edited`: a tile map's layers of cells (painted, not typed: the card lists them), a
+/// Scatter's painted ones (placed by its brush) and a Saved Object's lists (check boxes, shown
+/// when it keeps only some). A Terrain's height map is a file field.
+fn kept_from_editing(name: &str, edited: &mut Value) -> Vec<(&'static str, Value)> {
+    let fields: &[&'static str] = match name {
+        "tileMap" => &["tileLayers"],
+        "scatter" => &["painted"],
+        "savedObject" => &["components", "properties"],
+        _ => &[],
     };
-    edited.as_object_mut()?.remove(field).map(|value| (field, value))
+    let Some(object) = edited.as_object_mut() else { return Vec::new() };
+    fields.iter().filter_map(|field| object.remove(*field).map(|value| (*field, value))).collect()
+}
+
+/// The rows a card shows below its values: a Behaviour Tree's values now, a Saved Object's
+/// lists; returns a change to make.
+fn rows_below(
+    ui: &mut egui::Ui,
+    t: &theme::Tokens,
+    (name, value): (&str, &Value),
+    tree_values: Option<&[(String, String)]>,
+    saved_choices: &SavedChoices,
+) -> Option<Pending> {
+    match name {
+        "behaviourTree" => {
+            tree_value_rows(ui, t, tree_values?);
+            None
+        }
+        "savedObject" => saved_object_rows(ui, t, value, saved_choices).map(|value| Pending::Set { component: "savedObject", value }),
+        _ => None,
+    }
 }
 
 /// The brush rows of a Tile Map's, a Terrain's or a Scatter's card (`name`); returns a command

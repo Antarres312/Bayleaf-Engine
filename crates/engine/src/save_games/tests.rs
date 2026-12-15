@@ -143,6 +143,9 @@ fn a_slot_brings_back_the_objects_it_keeps_their_script_properties_and_the_copie
     let listed = g.run("save.slot.list", Value::Null).unwrap();
     assert_eq!(listed["slots"][0]["label"], "The harbour");
     assert_eq!(listed["slots"][0]["scene"], "scenes/level.bscene");
+    // A picture is drawn where there is a GPU; without one the slot is saved anyway and says why.
+    let pictured = g.run("save.slot.save", json!({"name": "Pictured", "picture": true})).unwrap();
+    assert!(pictured["picture"] == true || pictured["pictureProblem"].is_string(), "{pictured}");
 
     // Everything changes after the save; the load undoes what the slot keeps.
     g.step(3);

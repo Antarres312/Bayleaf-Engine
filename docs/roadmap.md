@@ -645,6 +645,22 @@ What a larger 3D scene needs to stay fast and look finished.
 
 - **Save games.** Slots that save and load the state of a scene's objects (their components and
   script properties, chosen per object), beside today's saved values.
+  (Done: the Saved Object component (`savedObject`, scene format 64) marks an object to keep, with
+  all or chosen components and script properties, whether copies of prefabs placed while playing
+  are kept and placed again, and whether a removed object stays removed. Slots are
+  `saves/slots/<name>.bsave` in the project (an exported game's own folder, as saved values are),
+  a versioned JSON format of our own (`bayleaf.save` 1, `crates/scene/src/save_game.rs`) with the
+  scene, the time, a label and an optional small picture; a slot from a newer engine is refused
+  with a message that says so. Loading starts the slot's scene again (or keeps the playing one),
+  matches objects by stable id, and restores components, script properties, transforms, body and
+  character velocities and the game's and players' values; then scripts get `gameLoaded`.
+  Scripts: `save_slot`, `load_slot`, `delete_slot`, `list_slots` (SDK `save_game`, `load_game`,
+  `delete_save`, `save_slots`); visual scripts: Save Game, Load Game, Delete Save, Slots, On
+  Loaded. Agents: `save.slot.list`, `save.slot.save`, `save.slot.load`, `save.slot.delete`. The
+  editor: the Saved Object's card and the Game tab's Saves section. Not kept: list and map script
+  properties, angular velocities, and objects of scenes added while playing (they get new ids
+  each time, so a slot cannot find them). A browser game keeps its slots in the browser's storage
+  with its saved values, and forgets a deleted one there too.)
 - **Game text in many languages.** Text tables for the game's own text, chosen by the player's
   language, read by interfaces and scripts; the editor edits and exports them. (Done: text tables
   (`.btext`, keys with a text per language code) and the project's languages and default language
