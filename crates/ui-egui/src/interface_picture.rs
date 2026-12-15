@@ -80,7 +80,7 @@ impl bayleaf_engine::InterfacePainter for InterfacePictures {
             let points = panel_points(&component);
             let one = vec![(id, component.clone())];
             let rgba = self.paint(points, |ui, screen, cache| {
-                crate::game_interface::show_list(ui, screen, session, cache, false, one.clone());
+                crate::game_interface::show_list(ui, screen, 1.0, session, cache, false, one.clone());
             });
             let picture =
                 bayleaf_render::assets::Image { mipmaps: false, ..bayleaf_render::assets::Image::new(picture_id(id, points), points[0], points[1], rgba) };

@@ -87,7 +87,11 @@ pixel as a whole number of the picture's pixels and stands on whole pixels, as i
 `mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
 `wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the
 lit ones leave post-processing out, as the palette's do. `view` draws through a Scene view camera
-the scene keeps by name in place of a camera object.
+the scene keeps by name in place of a camera object. `width` and `height` are the game's screen, as
+the Game view's Size menu sets it in the editor: the camera's view and the interfaces over the
+screen lay out at that size (an interface point a pixel), so a picture at `{"width": 390, "height":
+844}` shows what the menu's upright phone shows. The menu itself has no command; it is how the
+editor shows the game, kept with its layout.
 
 Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
 so the boxes around their shapes (children included) share the lowest side (`min`), middle
