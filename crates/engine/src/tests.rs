@@ -4248,16 +4248,21 @@ fn a_variables_nodes_follow_a_new_type_and_shape_and_lose_links_that_no_longer_f
     // One value becomes a list, which starts with items and gets list nodes.
     run(&mut session, "graph.variable.set", json!({"name": "count", "shape": "list", "start": ["a", "b"]})).unwrap();
     assert!(run(&mut session, "graph.variable.set", json!({"name": "count", "start": [1, 2]})).is_err(), "a list of text holds text");
-    let add = run(&mut session, "graph.node.add", json!({"kind": "listAdd", "position": [0, 200]})).unwrap()["node"].clone();
-    run(&mut session, "graph.node.set", json!({"node": add, "name": "item", "value": ["text"]})).unwrap();
-    run(&mut session, "graph.node.set", json!({"node": add, "name": "name", "value": "count"})).unwrap();
+    // Add to List, with a Get List of `count` linked in (choice 0 is Get List alone).
+    let add = run(&mut session, "graph.node.fromFile", json!({"variable": "count", "position": [0, 200], "choice": 1})).unwrap()["node"].clone();
+    assert!(
+        run(&mut session, "graph.node.set", json!({"node": add, "name": "name", "value": "count"})).is_err(),
+        "it names no list: it works on the one linked in"
+    );
     let name = run(&mut session, "graph.node.add", json!({"kind": "nameOf", "position": [0, 400]})).unwrap()["node"].clone();
     run(&mut session, "graph.link.add", json!({"from": {"node": name, "pin": "result"}, "to": {"node": add, "pin": "value"}})).unwrap();
     run(&mut session, "graph.variable.set", json!({"name": "count", "type": "number", "rename": "scores"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(add.as_u64().unwrap()).unwrap();
-    assert_eq!(graph.value(id, "name"), Some(&json!("scores")), "list nodes follow the new name");
-    assert_eq!(graph.value(id, "item"), Some(&json!(["number", "text"])), "and what the list now holds");
+    let get = graph.link_into(id, "list").map(|l| l.from.node).expect("the Get List stays linked in");
+    assert_eq!(graph.value(get, "name"), Some(&json!("scores")), "its Get List follows the new name");
+    assert_eq!(graph.value(get, "item"), Some(&json!(["number", "text"])), "and what the list now holds");
+    assert_eq!(graph.value(id, "item"), Some(&json!(["number", "text"])), "and so does the node it feeds");
     assert!(graph.links.iter().all(|l| l.to.node != id || l.to.pin != "value"), "text no longer goes into a list of numbers");
     assert_eq!(graph.variable("scores").unwrap().start, json!([]), "text items do not fit numbers");
 
@@ -4300,9 +4305,8 @@ fn a_maps_key_type_changes_and_its_nodes_and_start_follow() {
         run(&mut session, "graph.variable.add", json!({"name": "bad", "type": "text", "shape": "map", "key": "wholeNumber", "start": {"easy": "?"}})).is_err(),
         "easy is no whole number"
     );
-    let set = run(&mut session, "graph.node.add", json!({"kind": "mapSet", "position": [0, 0]})).unwrap()["node"].clone();
-    run(&mut session, "graph.node.set", json!({"node": set, "name": "item", "value": ["text", "text"]})).unwrap();
-    run(&mut session, "graph.node.set", json!({"node": set, "name": "name", "value": "waves"})).unwrap();
+    // Set Map Value, with a Get Map of `waves` linked in.
+    let set = run(&mut session, "graph.node.fromFile", json!({"variable": "waves", "position": [0, 0], "choice": 1})).unwrap()["node"].clone();
     run(&mut session, "graph.variable.set", json!({"name": "waves", "key": "wholeNumber"})).unwrap();
     let graph = &session.graph().unwrap().graph;
     let id = u32::try_from(set.as_u64().unwrap()).unwrap();
@@ -4310,6 +4314,7 @@ fn a_maps_key_type_changes_and_its_nodes_and_start_follow() {
     assert_eq!(graph.variable("waves").unwrap().start, json!({}), "easy is no whole number, so the map starts empty");
     let (_, def) = graph.node_def(&bayleaf_script::visual::CATALOG, id).unwrap();
     assert_eq!(def.input("key").map(|p| p.ty), Some(bayleaf_graph::PinType::Int), "and its Key pin takes one");
+    assert!(graph.link_into(id, "map").is_some(), "the Get Map stays linked in");
 }
 
 /// Moves its object to x = the `hp` field of `Goblin.bdata`, each step.

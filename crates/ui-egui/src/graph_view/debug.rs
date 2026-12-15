@@ -199,6 +199,13 @@ pub(super) fn can_break(view: &GraphView) -> bool {
     view.debug.is_some()
 }
 
+/// F9 on the focused `node`, one that runs: turns its breakpoint on or off.
+pub(super) fn break_key(ui: &egui::Ui, view: &GraphView, node: u32, requests: &mut Requests) {
+    if can_break(view) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9)) {
+        toggle(view, node, requests);
+    }
+}
+
 /// Asks to turn the breakpoint on `node` on or off.
 pub(super) fn toggle(view: &GraphView, node: u32, requests: &mut Requests) {
     let Some(live) = view.debug.as_ref() else { return };

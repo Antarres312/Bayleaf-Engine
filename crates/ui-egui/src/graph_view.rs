@@ -1341,6 +1341,36 @@ fn comment_ui(
     }
 }
 
+/// The focused node's keys: the arrows move it a grid step (a quarter of one with Shift), and Delete
+/// removes it, or the selection it is in, as one undo step.
+fn node_keys(ui: &egui::Ui, node: &Node, gesture: u64, view: &GraphView, requests: &mut Requests) {
+    let (step, delete) = ui.input(|i| {
+        let mut d = Vec2::ZERO;
+        for (key, v) in [
+            (egui::Key::ArrowLeft, vec2(-1.0, 0.0)),
+            (egui::Key::ArrowRight, vec2(1.0, 0.0)),
+            (egui::Key::ArrowUp, vec2(0.0, -1.0)),
+            (egui::Key::ArrowDown, vec2(0.0, 1.0)),
+        ] {
+            if i.key_pressed(key) {
+                d += v;
+            }
+        }
+        let amount = if i.modifiers.shift { NUDGE / 4.0 } else { NUDGE };
+        (d * amount, i.key_pressed(egui::Key::Delete))
+    });
+    if step != Vec2::ZERO {
+        requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
+    }
+    if delete {
+        let removing = if view.selected.contains(&node.id) { view.selected.clone() } else { vec![node.id] };
+        for id in removing {
+            requests.merge("graph.node.remove", json!({ "node": id }), format!("graph delete {gesture}"));
+        }
+        requests.end_gesture = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn node_ui(
     ui: &mut egui::Ui,
@@ -1449,37 +1479,11 @@ fn node_ui(
     // Arrows move the focused node instead of moving focus to the next widget.
     ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
     if title.has_focus() {
-        let (step, delete) = ui.input(|i| {
-            let step = if i.modifiers.shift { NUDGE / 4.0 } else { NUDGE };
-            let mut d = Vec2::ZERO;
-            if i.key_pressed(egui::Key::ArrowLeft) {
-                d.x -= step;
-            }
-            if i.key_pressed(egui::Key::ArrowRight) {
-                d.x += step;
-            }
-            if i.key_pressed(egui::Key::ArrowUp) {
-                d.y -= step;
-            }
-            if i.key_pressed(egui::Key::ArrowDown) {
-                d.y += step;
-            }
-            (d, i.key_pressed(egui::Key::Delete))
-        });
         // F9 sets or clears a breakpoint on a node that runs.
-        if breaks && debug::can_break(view) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9)) {
-            debug::toggle(view, node.id, requests);
+        if breaks {
+            debug::break_key(ui, view, node.id, requests);
         }
-        if step != Vec2::ZERO {
-            requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
-        }
-        if delete {
-            let removing = if view.selected.contains(&node.id) { view.selected.clone() } else { vec![node.id] };
-            for id in removing {
-                requests.merge("graph.node.remove", json!({ "node": id }), format!("graph delete {gesture}"));
-            }
-            requests.end_gesture = true;
-        }
+        node_keys(ui, node, gesture, view, requests);
         painter.rect_stroke(rect.expand(2.0), theme::CARD_RADIUS, Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
     }
     title.context_menu(|ui| {

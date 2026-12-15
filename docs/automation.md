@@ -215,15 +215,20 @@ step. `script.debug.step` moves to the next node the script ran, then plays on i
 the next one (up to 10 s), and `script.debug.continue` plays on. None of them records an undo step.
 
 Dropping a file on a graph in the editor has its commands too (`docs/graphs.md`).
-`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, or `{object}`
-for an object of the scene) lists what the graph in use can make that uses it, the likeliest first:
+`graph.node.fileChoices` (`{path}` for a file of the project, relative to its folder, `{object}`
+for an object of the scene, or `{variable}` for a list or map variable or property of the visual
+script in use) lists what the graph in use can make that uses it, the likeliest first:
 `{choices: [{index, label, kinds, note}]}`, where `note` says when a node does not name the file
 itself (Play Keyframe Animation plays the object's own). `graph.node.fromFile` (the same, with
 `position` and `choice`, the first when left out) makes that choice's nodes, already naming the file
 or object and linked to each other, as one undo step, and returns `{node, nodes, label}`. Both read
 the file (a script's properties and events, a data file's shape, an Input Map's actions, a model's
 clips) inside the read roots, and refuse a path outside the project folder and a file no node of
-the graph uses yet, saying why.
+the graph uses yet, saying why. A visual script's list and map nodes, but Get List and Get Map, work
+only on the list or map linked into them (graph version 15), so an agent makes one from a declared
+list or map with `graph.node.fromFile` and `{variable}`: Get List (or Get Map) alone is choice 0,
+and each other choice is that node with a Get List (or Get Map) naming it linked in, in one undo step.
+`graph.node.set` refuses `name` on them, and with nothing linked in the script does not compile.
 
 `scene.script.setProperty` takes a value of the property's type: a number, `true`/`false`, three numbers or text
 (an object property's object name); `null` goes back to the script's default.

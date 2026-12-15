@@ -19,7 +19,8 @@ impl Builder {
     }
 
     /// A node of `kind`; a typed variable or property node of before version 9 (`setVectorVariable`)
-    /// is the unified node holding that type, as a file of then opens.
+    /// is the unified node holding that type, as a file of then opens, and a list or map node given
+    /// a `name` gets a Get List or Get Map of that name linked in, as a file before version 15 opens.
     fn node(&mut self, kind: &str, values: serde_json::Value) -> u32 {
         let (kind, item) = match super::unified_of(kind) {
             Some((unified, ty)) if unified != kind => (unified, Some(ty)),
@@ -29,8 +30,19 @@ impl Builder {
         if let Some(ty) = item {
             self.0.set_value(&CATALOG, id, "item", super::item_value(ty)).unwrap();
         }
-        for (name, value) in values.as_object().cloned().unwrap_or_default() {
+        let mut values = values.as_object().cloned().unwrap_or_default();
+        let named = (super::COLLECTION_KINDS.contains(&kind) && !super::COLLECTION_GETTERS.contains(&kind)).then(|| values.remove("name")).flatten();
+        for (name, value) in values {
             self.0.set_value(&CATALOG, id, &name, value).unwrap();
+        }
+        if let Some(name) = named {
+            let (getter, pin) = if kind.starts_with("map") { ("getMap", "map") } else { ("getList", "list") };
+            let mut held = json!({ "name": name });
+            if let Some(item) = self.0.value(id, "item").cloned() {
+                held["item"] = item;
+            }
+            let get = self.node(getter, held);
+            self.link(get, pin, id, pin);
         }
         id
     }
@@ -3061,16 +3073,20 @@ fn lists_keep_their_order_and_maps_their_keys_for_the_whole_of_play() {
 }
 
 #[test]
-fn a_list_node_naming_a_map_or_nothing_is_a_problem_on_that_node() {
+fn a_list_node_with_nothing_linked_and_a_get_list_naming_a_map_or_nothing_are_problems_on_those_nodes() {
     let mut b = Builder::new();
     shaped_variable(&mut b, "Words", VariableType::Text, Shape::Map, None);
     let start = b.node("start", json!({}));
-    let clear = b.node("listClear", json!({ "name": "Words", "item": ["text"] }));
+    let clear = b.node("listClear", json!({ "item": ["text"] }));
     b.link(start, "then", clear, "run");
     let problem = compile(&b.0).unwrap_err();
-    assert!(problem.iter().any(|p| p.node == Some(clear)), "the node that names a map as a list is the one in trouble: {problem:?}");
+    assert!(problem.iter().any(|p| p.node == Some(clear) && p.message.contains("link a list")), "a list node works only on a list linked in: {problem:?}");
+    let words = b.node("getList", json!({ "name": "Words", "item": ["text"] }));
+    b.link(words, "list", clear, "list");
+    let problem = compile(&b.0).unwrap_err();
+    assert!(problem.iter().any(|p| p.node == Some(words)), "the Get List that names a map as a list is the one in trouble: {problem:?}");
     b.0.remove_variable("Words").unwrap();
-    assert!(compile(&b.0).unwrap_err().iter().any(|p| p.node == Some(clear)), "and so is one naming a list or map the script lost");
+    assert!(compile(&b.0).unwrap_err().iter().any(|p| p.node == Some(words)), "and so is one naming a list or map the script lost");
 }
 
 /// Declares a variable of `ty` in `shape`, starting with `start` (else empty).
@@ -3615,4 +3631,43 @@ fn component_nodes_with_no_object_linked_work_on_this_object_and_a_linked_none_s
         .iter()
         .any(|r| matches!(r, crate::Request::SetField { object, component, field, .. } if *object == id && *component == "pointLight" && field == "intensity"));
     assert!(set_own, "Set Component sets this object's light: {requests:?}");
+}
+
+/// A file from before version 15: a Set Map Value and a Map Value that name the map with nothing
+/// linked in open with a Get Map of it linked into each, to their left, and work as they did.
+#[test]
+fn list_and_map_nodes_that_named_one_get_a_get_node_linked_in_when_an_older_file_opens() {
+    let old = json!({
+        "format": "bayleaf.graph",
+        "version": 14,
+        "domain": "script",
+        "nodes": [
+            { "id": 1, "kind": "start", "position": [0, 0] },
+            { "id": 2, "kind": "mapSet", "position": [300, 0], "values": { "name": "Scores", "item": ["number", "text"], "key": "a", "value": 3.0 } },
+            { "id": 3, "kind": "mapGet", "position": [300, 200], "values": { "name": "Scores", "item": ["number", "text"], "key": "a" } },
+            { "id": 4, "kind": "log", "position": [600, 0], "values": { "message": "got" } }
+        ],
+        "links": [
+            { "from": { "node": 1, "pin": "then" }, "to": { "node": 2, "pin": "run" } },
+            { "from": { "node": 2, "pin": "then" }, "to": { "node": 4, "pin": "run" } },
+            { "from": { "node": 3, "pin": "value" }, "to": { "node": 4, "pin": "value" } }
+        ],
+        "variables": [{ "name": "Scores", "type": "number", "shape": "map", "start": {} }]
+    });
+    let graph = Graph::from_json(&old.to_string(), &CATALOG).unwrap();
+    assert_eq!(graph.version, bayleaf_graph::VERSION);
+    for (id, at) in [(2, [300.0, 0.0]), (3, [300.0, 200.0])] {
+        let node = graph.node(id).unwrap();
+        assert!(!node.values.contains_key("name"), "the setting is gone: {node:?}");
+        let link = graph.link_into(id, "map").unwrap_or_else(|| panic!("a Get Map feeds node {id}"));
+        let get = graph.node(link.from.node).unwrap();
+        assert_eq!(get.kind, "getMap");
+        assert_eq!(get.values.get("name"), Some(&json!("Scores")));
+        assert!(get.position[0] < at[0] && (get.position[1] - at[1]).abs() < f32::EPSILON, "left of it: {:?}", get.position);
+    }
+    let bytes = compile(&graph).unwrap();
+    let (mut scene, _, mut host) = run(&bytes, &[]);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    assert_eq!(host.take_logs().into_iter().map(|l| l.text).collect::<Vec<_>>(), ["got 3"]);
 }

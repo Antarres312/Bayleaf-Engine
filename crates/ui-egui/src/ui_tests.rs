@@ -9712,3 +9712,29 @@ fn with_a_gpu_the_game_view_draws_an_aspect_ratio_inside_its_panel() {
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A map dragged from the script's panel onto the canvas: the menu at the pointer offers its nodes,
+/// and Set Map Value comes with a Get Map of it linked in, to its left, in one undo step. The node
+/// shows no Map field: it works on the map linked in.
+#[test]
+fn a_map_dragged_from_the_script_panel_makes_set_map_value_with_a_get_map_linked_in() {
+    let mut harness = graph_harness("script");
+    harness.state_mut().dispatch("graph.variable.add", &json!({ "name": "ammo", "type": "wholeNumber", "shape": "map" }), None);
+    harness.run_steps(2);
+    let canvas = harness.get_by_label("Graph canvas").rect();
+    let empty = egui::pos2(canvas.left() + canvas.width() * 0.6, canvas.bottom() - 60.0);
+    let steps = harness.state().session.history().len();
+    drag_entry_to(&mut harness, "Drag ammo onto the graph", empty);
+    assert!(harness.query_by_label("Get Map: ammo").is_some(), "the menu offers Get Map alone: {}", harness.state().status);
+    harness.get_by_label("Set Map Value: ammo").click();
+    harness.run_steps(2);
+    let g = graph(&harness);
+    let set = g.nodes.iter().find(|n| n.kind == "mapSet").cloned().unwrap_or_else(|| panic!("Set Map Value is made: {}", harness.state().status));
+    let get = g.link_into(set.id, "map").and_then(|l| g.node(l.from.node)).cloned().expect("a Get Map is linked into its Map pin");
+    assert_eq!((get.kind.as_str(), get.values.get("name")), ("getMap", Some(&json!("ammo"))));
+    assert!(get.position[0] < set.position[0], "the Get Map is to its left");
+    assert_eq!(harness.state().session.history().len(), steps + 1, "one undo step");
+    assert!(harness.query_by_label_contains(&format!("Map of node {}", set.id)).is_none(), "Set Map Value has no Map field");
+    assert!(harness.query_by_label_contains(&format!("Map of node {}", get.id)).is_some(), "its Get Map names the map");
+    harness.check_accessibility();
+}

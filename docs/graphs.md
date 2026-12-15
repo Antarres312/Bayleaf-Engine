@@ -482,11 +482,11 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   Item** (with **Found**), **List Length**, **Find in List** (`-1` when it is not there) and **For
   Each in List**; map nodes: **Set Map Value**, **Remove from Map**, **Clear Map**, **Map Value**
   (with Found), **Map Count** and **For Each in Map**. An index past the end, or a key the map lacks,
-  changes nothing and reads as empty. Each node keeps the name it works on and the type code of what
-  it holds (`item`), so its Value pin has that type; Get and Set nodes do not work on a list or map,
+  changes nothing and reads as empty. Each node keeps the type code of what it holds (`item`), so its
+  Value pin has that type; Get List and Get Map also keep the name of the one they give; Get and Set nodes do not work on a list or map,
   and a list and a map may not share a name between a variable and a property. A list or map starts
   with at most 1,024 items and holds at most 65,536; a script keeps at most 64.
-- **List and map pins.** A list or map also goes through pins of its own type (**List of Number**, **Map from Text to Number**…), which link only to the same type; list pins are drawn as three rows, map pins as two columns of them, in the colour of what they hold. **Get List** and **Get Map** give one of the script's lists or maps; every list and map node takes one through its List (or Map) input, and works on the one it names only while nothing is linked there. A list or map node just placed holds numbers; linking a list of another type into it makes it that type's, in the same undo step. A function's inputs and outputs and an event's values can be lists and maps (their **Kind** field says so): a function gets the list itself, so what it changes stays changed; an event brings a copy, as it was when triggered.
+- **List and map pins.** A list or map also goes through pins of its own type (**List of Number**, **Map from Text to Number**…), which link only to the same type; list pins are drawn as three rows, map pins as two columns of them, in the colour of what they hold. **Get List** and **Get Map** give one of the script's lists or maps, named in their List (or Map) setting; every other list and map node works only on the one linked into its List (or Map) input, and has no setting naming one: with nothing linked there, the script does not compile, and the problem names the node (graph version 15; an older file's node that named one gets a Get List or Get Map of it, linked in and placed to its left, as it opens). Dragging a list or map from the script's panel onto the canvas offers its nodes at the pointer, and **Place Node** in the panel offers the same: Get List (or Get Map) alone, or a node with a Get List (or Get Map) of it linked in, to its left, in one undo step (`graph.node.fromFile` with `{variable}`). A list or map node just placed holds numbers; linking a list of another type into it makes it that type's, in the same undo step, and changing what a list or map holds changes it on its Get List (or Get Map) and on the nodes that one feeds. A function's inputs and outputs and an event's values can be lists and maps (their **Kind** field says so): a function gets the list itself, so what it changes stays changed; an event brings a copy, as it was when triggered.
 
 `bayleaf_describe` is generated from the Property nodes. `cargo test -p bayleaf-script` builds a
 graph with every node kind and runs it.
@@ -530,8 +530,8 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.function.set` | `{name, rename?, inputs?, outputs?}`, inputs and outputs `[{name, type}]`; its nodes follow, and links to pins that went away go | yes |
 | `graph.function.remove` | `{name}`; its nodes stay and say they name no function | yes |
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
-| `graph.node.fileChoices` | `{path}` (a file of the project) or `{object}`: what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
-| `graph.node.fromFile` | `{path}` or `{object}`, `{position, choice?}`: makes that choice's nodes, naming the file or object; returns `{node, nodes, label}` | yes |
+| `graph.node.fileChoices` | `{path}` (a file of the project), `{object}` or `{variable}` (a list or map of the visual script): what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
+| `graph.node.fromFile` | `{path}`, `{object}` or `{variable}`, `{position, choice?}`: makes that choice's nodes, naming the file, object, list or map, linked; returns `{node, nodes, label}` | yes |
 | `script.debug.watch` | `{file, object?}`: follows the visual script `file` (a `.bscript` of the project) on the object, in play mode by default the first object running it; `{file: null}` stops | no |
 | `script.debug.breakpoint.set` | `{file, node, on}`: a breakpoint on a node that runs, kept for this user, not in the script; returns `{file, breakpoints}` | no |
 | `script.debug.continue` | none: plays on from where play stopped (F5) | no |
@@ -588,6 +588,7 @@ the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.
 | An image | Set Sprite Image | Image | |
 | A model | | | a State playing each of its clips (a Clip linked into it) |
 | An object from the hierarchy | Find Object Named with its name | | |
+| A list or map from the script's panel | Get List (or Get Map) naming it, then each list (or map) node with a Get List (or Get Map) of it linked in | | |
 
 A material, a model or a tile set makes no node of a visual script yet: Set Component Values sets only
 number, vector, colour and true/false fields, so the editor says so and does nothing. Behaviour trees

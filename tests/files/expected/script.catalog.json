@@ -1312,7 +1312,7 @@
       },
       {
         "category": "Lists",
-        "description": "The list itself, to pass on: into a list node, a function or an event.",
+        "description": "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
         "inputs": [],
         "kind": "getList",
         "label": "Get List",
@@ -1344,7 +1344,7 @@
       },
       {
         "category": "Lists",
-        "description": "Puts the value at the end of the list: the one linked in, else the one named.",
+        "description": "Puts the value at the end of the list linked in.",
         "inputs": [
           {
             "default": null,
@@ -1380,13 +1380,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -1442,13 +1435,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -1503,13 +1489,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -1556,13 +1535,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -1600,13 +1572,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -1654,13 +1619,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -1692,13 +1650,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -1739,13 +1690,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -1803,13 +1747,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -1819,7 +1756,7 @@
       },
       {
         "category": "Maps",
-        "description": "The map itself, to pass on: into a map node, a function or an event.",
+        "description": "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
         "inputs": [],
         "kind": "getMap",
         "label": "Get Map",
@@ -1854,7 +1791,7 @@
       },
       {
         "category": "Maps",
-        "description": "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+        "description": "Keeps the value under the key, in place of what was there, in the map linked in.",
         "inputs": [
           {
             "default": null,
@@ -1901,13 +1838,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -1958,13 +1888,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2005,13 +1928,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2062,13 +1978,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -2103,13 +2012,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -2169,13 +2071,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10154,7 +10049,7 @@
     {
       "def": {
         "category": "Lists",
-        "description": "Puts the value at the end of the list: the one linked in, else the one named.",
+        "description": "Puts the value at the end of the list linked in.",
         "inputs": [
           {
             "default": null,
@@ -10190,13 +10085,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10247,13 +10135,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10319,13 +10200,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "List",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -10344,7 +10218,7 @@
     {
       "def": {
         "category": "Lists",
-        "description": "The list itself, to pass on: into a list node, a function or an event.",
+        "description": "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
         "inputs": [],
         "kind": "getList",
         "label": "Get List",
@@ -10424,13 +10298,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -10449,7 +10316,7 @@
     {
       "def": {
         "category": "Maps",
-        "description": "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+        "description": "Keeps the value under the key, in place of what was there, in the map linked in.",
         "inputs": [
           {
             "default": null,
@@ -10496,13 +10363,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",
@@ -10572,13 +10432,6 @@
         ],
         "settings": [
           {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
-          {
             "kind": "names",
             "label": "Holds",
             "name": "item"
@@ -10596,7 +10449,7 @@
     {
       "def": {
         "category": "Maps",
-        "description": "The map itself, to pass on: into a map node, a function or an event.",
+        "description": "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
         "inputs": [],
         "kind": "getMap",
         "label": "Get Map",
@@ -10679,13 +10532,6 @@
           }
         ],
         "settings": [
-          {
-            "kind": {
-              "name": ""
-            },
-            "label": "Map",
-            "name": "name"
-          },
           {
             "kind": "names",
             "label": "Holds",

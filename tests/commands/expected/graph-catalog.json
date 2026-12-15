@@ -2213,7 +2213,7 @@
         },
         {
           "category": "Lists",
-          "description": "The list itself, to pass on: into a list node, a function or an event.",
+          "description": "A list this script declares, named in List, to pass on: into a list node, a function or an event.",
           "inputs": [],
           "kind": "getList",
           "label": "Get List",
@@ -2239,7 +2239,7 @@
         },
         {
           "category": "Lists",
-          "description": "Puts the value at the end of the list: the one linked in, else the one named.",
+          "description": "Puts the value at the end of the list linked in.",
           "inputs": [
             {
               "label": "Run",
@@ -2269,10 +2269,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "List",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2317,10 +2313,6 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2364,10 +2356,6 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2406,10 +2394,6 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2442,10 +2426,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "List",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2485,10 +2465,6 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2516,10 +2492,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "List",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2553,10 +2525,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "List",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2606,10 +2574,6 @@
           ],
           "settings": [
             {
-              "label": "List",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2617,7 +2581,7 @@
         },
         {
           "category": "Maps",
-          "description": "The map itself, to pass on: into a map node, a function or an event.",
+          "description": "A map this script declares, named in Map, to pass on: into a map node, a function or an event.",
           "inputs": [],
           "kind": "getMap",
           "label": "Get Map",
@@ -2646,7 +2610,7 @@
         },
         {
           "category": "Maps",
-          "description": "Keeps the value under the key, in place of what was there, in the map linked in, else the one named.",
+          "description": "Keeps the value under the key, in place of what was there, in the map linked in.",
           "inputs": [
             {
               "label": "Run",
@@ -2684,10 +2648,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "Map",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2730,10 +2690,6 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2769,10 +2725,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "Map",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2815,10 +2767,6 @@
           ],
           "settings": [
             {
-              "label": "Map",
-              "name": "name"
-            },
-            {
               "label": "Holds",
               "name": "item"
             }
@@ -2849,10 +2797,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "Map",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"
@@ -2904,10 +2848,6 @@
             }
           ],
           "settings": [
-            {
-              "label": "Map",
-              "name": "name"
-            },
             {
               "label": "Holds",
               "name": "item"

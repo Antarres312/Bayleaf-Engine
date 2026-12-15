@@ -800,6 +800,15 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "navigation.overlay",
+    "label": "Navigation Overlay",
+    "menu": "",
+    "shortcut": "",
+    "params": "{limit?}: what the Scene view's navigation overlay shows, as numbers: {areas: [{origin, cells, edges}] (each Navigation Area's baked walkable cells and edges of its ground, counted; while playing, the ground play uses), cut: [{origin, cells, points: [[x, y, z]]}] (per area, the cells Navigation Obstacles that cut paths leave out where they are now, and the world centres of the first limit of them, 256 by default, at most 4096), paths: [[[x, y, z]]] (while playing, the corners each moving agent has left to go), truncated: whether any cut cells were left out of points}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "data.shape.get",
     "label": "Read Data Shape",
     "menu": "",
@@ -1431,7 +1440,7 @@
     "label": "Nodes for a File",
     "menu": "",
     "shortcut": "",
-    "params": "{path} (a file of the project, relative to its folder) or {object} (an object of the scene): the nodes the graph in use can make that use it, the likeliest first: {choices: [{index, label, kinds, note?}]}; note says when a node does not name the file itself",
+    "params": "{path} (a file of the project, relative to its folder), {object} (an object of the scene) or {variable} (a list or map variable or property of the visual script in use): the nodes the graph in use can make that use it, the likeliest first: {choices: [{index, label, kinds, note?}]}; note says when a node does not name the file itself. For a list or map: Get List (or Get Map) naming it, then each list (or map) node with a Get List (or Get Map) naming it linked in",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"
@@ -1441,7 +1450,7 @@
     "label": "Add Node for a File",
     "menu": "",
     "shortcut": "",
-    "params": "{path} or {object}, {position: [x, y], choice?}: makes the nodes of choice (an index from graph.node.fileChoices; the first when left out) already naming the file or object, as one undo step; returns {node, nodes, label}",
+    "params": "{path}, {object} or {variable}, {position: [x, y], choice?}: makes the nodes of choice (an index from graph.node.fileChoices; the first when left out) already naming the file, object, list or map, linked, as one undo step; returns {node, nodes, label}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "open or create a graph first"

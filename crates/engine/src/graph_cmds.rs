@@ -327,9 +327,9 @@ struct VariableSetParams {
 }
 
 /// The node kinds that name a declaration by their `name` setting: its Get and Set nodes (`kinds`),
-/// and the list and map nodes.
+/// and Get List and Get Map.
 fn naming_kinds(kinds: [&'static str; 2]) -> Vec<&'static str> {
-    kinds.into_iter().chain(bayleaf_script::visual::COLLECTION_KINDS).collect()
+    kinds.into_iter().chain(bayleaf_script::visual::COLLECTION_GETTERS).collect()
 }
 
 /// After a declaration `name` went from `old` to `new` type and shape: its Get and Set nodes (`kinds`)
@@ -356,7 +356,26 @@ fn follow_retype(
         }
     }
     if !new.1.is_single() {
-        graph.follow_item(catalog, name, new.0, new.2, &bayleaf_script::visual::COLLECTION_KINDS).map_err(failed)?;
+        // The list and map nodes its Get List or Get Map feeds take what it now holds too, so the
+        // links between them stay; their links that no longer fit go.
+        let code = json!([new.0.code(), new.2.code()]);
+        let getters: Vec<u32> = graph
+            .nodes
+            .iter()
+            .filter(|n| bayleaf_script::visual::COLLECTION_GETTERS.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
+            .map(|n| n.id)
+            .collect();
+        let fed: Vec<u32> =
+            graph.links.iter().filter(|l| getters.contains(&l.from.node) && matches!(l.to.pin.as_str(), "list" | "map")).map(|l| l.to.node).collect();
+        for id in &fed {
+            if graph.value(*id, "item") != Some(&code) {
+                graph.set_value(catalog, *id, "item", code.clone()).map_err(failed)?;
+            }
+        }
+        graph.follow_item(catalog, name, new.0, new.2, &bayleaf_script::visual::COLLECTION_GETTERS).map_err(failed)?;
+        for id in fed {
+            graph.drop_unfit_links(catalog, id);
+        }
     }
     Ok(())
 }

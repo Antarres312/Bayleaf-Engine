@@ -1,9 +1,10 @@
 //! Files and objects dropped on a graph: the nodes that use them, already naming them.
 //!
-//! `graph.node.fileChoices` lists what a file of the project (or an object of the scene) can make
-//! in the graph in use, the likeliest first; `graph.node.fromFile` makes one of them, as one undo
-//! step. The Graph panel offers the same when a file is dropped on its canvas or chosen in the
-//! Project panel (docs/graphs.md).
+//! `graph.node.fileChoices` lists what a file of the project (or an object of the scene, or a list
+//! or map the visual script declares) can make in the graph in use, the likeliest first;
+//! `graph.node.fromFile` makes one of them, as one undo step. The Graph panel offers the same when
+//! a file is dropped on its canvas or chosen in the Project panel, and when a list or map is dragged
+//! from the script's panel or placed from it (docs/graphs.md).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -98,11 +99,13 @@ impl DropChoice {
 }
 
 /// What was dropped: a file of the project by its path (relative to the project folder, with `/`),
-/// or an object of the scene by its name.
+/// an object of the scene by its name, or a list or map the visual script declares (a variable or
+/// property) by its name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dropped {
     File(String),
     Object(String),
+    Collection(String),
 }
 
 /// The lower-case extension of `path`, or empty.
@@ -161,6 +164,8 @@ pub fn takes(domain: &str, dropped: &Dropped) -> Result<(), String> {
     let path = match dropped {
         Dropped::Object(_) if domain == "script" => return Ok(()),
         Dropped::Object(_) => return Err("Only visual scripts take objects from the hierarchy".to_owned()),
+        Dropped::Collection(_) if domain == "script" => return Ok(()),
+        Dropped::Collection(_) => return Err("Only visual scripts have lists and maps of their own".to_owned()),
         Dropped::File(path) => path,
     };
     if Path::new(path).components().any(|c| !matches!(c, Component::Normal(_))) {
@@ -185,6 +190,7 @@ pub fn choices(session: &Session, graph: &Graph, dropped: &Dropped) -> Result<Ve
     takes(&graph.domain, dropped)?;
     let path = match dropped {
         Dropped::Object(name) => return Ok(vec![DropChoice::one("Find Object Named", "findNamed", vec![("name", json!(name))]).detail(name)]),
+        Dropped::Collection(name) => return collection_choices(graph, name),
         Dropped::File(path) => path,
     };
     let full = session.script_dir().join(path);
@@ -233,6 +239,38 @@ pub fn choices(session: &Session, graph: &Graph, dropped: &Dropped) -> Result<Ve
         return Err("No node of this graph uses this file now (a module it needs may be off)".to_owned());
     }
     Ok(offered)
+}
+
+/// A list or map the script declares: Get List (or Get Map) naming it, then each node that works on
+/// one, with a Get List (or Get Map) naming it linked into its List (or Map) pin, to its left.
+fn collection_choices(graph: &Graph, name: &str) -> Result<Vec<DropChoice>, String> {
+    use bayleaf_graph::Shape;
+    let declared = graph.variable(name).map(|v| (v.ty, v.shape, v.key)).or_else(|| graph.property(name).map(|p| (p.ty, p.shape, p.key)));
+    let Some((ty, shape, key)) = declared.filter(|(_, shape, _)| !shape.is_single()) else {
+        return Err(format!("{name} is not a list or map of this script"));
+    };
+    let visual = &bayleaf_script::visual::CATALOG;
+    let (kinds, getter, pin): (&[&str], &'static str, &'static str) =
+        if shape == Shape::Map { (&bayleaf_script::visual::MAP_KINDS, "getMap", "map") } else { (&bayleaf_script::visual::LIST_KINDS, "getList", "list") };
+    let item = json!([ty.code(), key.code()]);
+    let get = Planned { kind: getter, offset: FEEDER_OFFSET, values: vec![("name", json!(name)), ("item", item.clone())] };
+    Ok(visual
+        .nodes
+        .iter()
+        .filter(|d| kinds.contains(&d.kind))
+        .map(|def| {
+            if def.kind == getter {
+                return DropChoice::one(def.label, getter, vec![("name", json!(name)), ("item", item.clone())]).detail(name);
+            }
+            DropChoice {
+                label: def.label,
+                detail: Some(name.to_owned()),
+                note: None,
+                nodes: vec![Planned { kind: def.kind, offset: [0.0, 0.0], values: vec![("item", item.clone())] }, get.clone()],
+                links: vec![((1, pin), (0, pin))],
+            }
+        })
+        .collect())
 }
 
 /// The fields of a data shape, as a Data File node keeps them (`name:type`).
@@ -380,14 +418,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         crate::graph_cmds::spec(
             "graph.node.fileChoices",
             "Nodes for a File",
-            "{path} (a file of the project, relative to its folder) or {object} (an object of the scene): the nodes the graph in use can make that use it, the likeliest first: {choices: [{index, label, kinds, note?}]}; note says when a node does not name the file itself",
+            "{path} (a file of the project, relative to its folder), {object} (an object of the scene) or {variable} (a list or map variable or property of the visual script in use): the nodes the graph in use can make that use it, the likeliest first: {choices: [{index, label, kinds, note?}]}; note says when a node does not name the file itself. For a list or map: Get List (or Get Map) naming it, then each list (or map) node with a Get List (or Get Map) naming it linked in",
             Mutates::No,
             file_choices,
         ),
         crate::graph_cmds::spec(
             "graph.node.fromFile",
             "Add Node for a File",
-            "{path} or {object}, {position: [x, y], choice?}: makes the nodes of choice (an index from graph.node.fileChoices; the first when left out) already naming the file or object, as one undo step; returns {node, nodes, label}",
+            "{path}, {object} or {variable}, {position: [x, y], choice?}: makes the nodes of choice (an index from graph.node.fileChoices; the first when left out) already naming the file, object, list or map, linked, as one undo step; returns {node, nodes, label}",
             Mutates::Graph,
             from_file,
         ),
@@ -401,6 +439,8 @@ struct ChoicesParams {
     path: Option<PathBuf>,
     #[serde(default)]
     object: Option<StableId>,
+    #[serde(default)]
+    variable: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -411,16 +451,20 @@ struct FromParams {
     #[serde(default)]
     object: Option<StableId>,
     #[serde(default)]
+    variable: Option<String>,
+    #[serde(default)]
     position: [f32; 2],
     #[serde(default)]
     choice: usize,
 }
 
-/// What `path` or `object` names, checked: a file inside the project folder that may be read, kept
-/// relative to it with `/`; or an object of the scene, by its name.
-fn dropped(session: &Session, path: Option<PathBuf>, object: Option<StableId>) -> Result<Dropped, CommandError> {
-    match (path, object) {
-        (Some(path), None) => {
+/// What `path`, `object` or `variable` names, checked: a file inside the project folder that may be
+/// read, kept relative to it with `/`; an object of the scene, by its name; or a list or map of the
+/// visual script, by its name (`choices` checks it is one).
+fn dropped(session: &Session, path: Option<PathBuf>, object: Option<StableId>, variable: Option<String>) -> Result<Dropped, CommandError> {
+    match (path, object, variable) {
+        (None, None, Some(name)) => Ok(Dropped::Collection(name)),
+        (Some(path), None, None) => {
             let base = session.script_dir();
             let relative = if path.is_absolute() {
                 path.strip_prefix(&base).map(Path::to_path_buf).map_err(|_| CommandError::BadParams("name a file inside the project folder".to_owned()))?
@@ -438,17 +482,17 @@ fn dropped(session: &Session, path: Option<PathBuf>, object: Option<StableId>) -
             }
             Ok(Dropped::File(text))
         }
-        (None, Some(id)) => {
+        (None, Some(id), None) => {
             let name = session.scene().name(id).ok_or_else(|| CommandError::Said(crate::msg!("there is no object {id}", id = id)))?;
             Ok(Dropped::Object(name.to_owned()))
         }
-        _ => Err(CommandError::BadParams("give a path or an object".to_owned())),
+        _ => Err(CommandError::BadParams("give one of path, object and variable".to_owned())),
     }
 }
 
 fn file_choices(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: ChoicesParams = parse(params)?;
-    let what = dropped(session, p.path, p.object)?;
+    let what = dropped(session, p.path, p.object, p.variable)?;
     let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(crate::graph_cmds::NO_GRAPH.to_owned()))?;
     let found = choices(session, &doc.graph, &what).map_err(CommandError::Failed)?;
     Ok(json!({ "choices": found.iter().enumerate().map(|(i, c)| c.to_json(i)).collect::<Vec<_>>() }))
@@ -456,7 +500,7 @@ fn file_choices(session: &mut Session, params: &Value) -> Result<Value, CommandE
 
 fn from_file(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: FromParams = parse(params)?;
-    let what = dropped(session, p.path, p.object)?;
+    let what = dropped(session, p.path, p.object, p.variable)?;
     let doc = session.graph.as_ref().ok_or_else(|| CommandError::Failed(crate::graph_cmds::NO_GRAPH.to_owned()))?;
     let found = choices(session, &doc.graph, &what).map_err(CommandError::Failed)?;
     let choice = found.get(p.choice).ok_or_else(|| CommandError::BadParams(format!("choice {} is not one of the {} offered", p.choice, found.len())))?;
@@ -597,5 +641,36 @@ mod tests {
         assert!(registry.execute(&mut session, "graph.node.fileChoices", &json!({"path": "stone.bmaterial"})).is_err(), "no script node takes a material yet");
         assert!(registry.execute(&mut session, "graph.node.fileChoices", &json!({"path": "bang.wav"})).is_ok(), "a script plays a sound");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What dragging a map from the script's panel onto the canvas does: Set Map Value with a Get
+    /// Map of it linked in, to its left, in one undo step; Get Map alone is offered first.
+    #[test]
+    fn a_map_of_the_script_makes_its_node_with_a_get_map_linked_in_as_one_undo_step() {
+        let registry = CommandRegistry::with_builtins();
+        let mut session = Session::default();
+        registry.execute(&mut session, "graph.new", &json!({"domain": "script"})).unwrap();
+        registry.execute(&mut session, "graph.variable.add", &json!({"name": "ammo", "type": "wholeNumber", "shape": "map"})).unwrap();
+        registry.execute(&mut session, "graph.variable.add", &json!({"name": "speed", "type": "number"})).unwrap();
+        let offered = labels(&registry, &mut session, json!({"variable": "ammo"}));
+        assert_eq!(offered.first().map(String::as_str), Some("Get Map: ammo"), "{offered:?}");
+        let set = offered.iter().position(|l| l == "Set Map Value: ammo").expect("Set Map Value is offered");
+        let before = (nodes(&session), session.history().len());
+        let made = registry.execute(&mut session, "graph.node.fromFile", &json!({"variable": "ammo", "position": [400, 100], "choice": set})).unwrap();
+        let node = made_node(&session, &made);
+        let graph = &session.graph().unwrap().graph;
+        assert_eq!(node.kind, "mapSet");
+        let get = graph.link_into(node.id, "map").and_then(|l| graph.node(l.from.node)).expect("a Get Map is linked into Map");
+        assert_eq!((get.kind.as_str(), get.values.get("name")), ("getMap", Some(&json!("ammo"))));
+        assert!(get.position[0] < node.position[0], "to its left");
+        let (_, def) = graph.node_def(&bayleaf_script::visual::CATALOG, node.id).unwrap();
+        assert_eq!(def.input("value").map(|p| p.ty), Some(bayleaf_graph::PinType::Int), "it holds what the map holds");
+        assert_eq!(session.history().len(), before.1 + 1, "both nodes in one undo step");
+        registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+        assert_eq!(nodes(&session), before.0);
+        // One value is no list or map, and a material has no lists of its own.
+        assert!(registry.execute(&mut session, "graph.node.fromFile", &json!({"variable": "speed"})).is_err());
+        registry.execute(&mut session, "graph.new", &json!({"domain": "material"})).unwrap();
+        assert!(registry.execute(&mut session, "graph.node.fileChoices", &json!({"variable": "ammo"})).is_err());
     }
 }
