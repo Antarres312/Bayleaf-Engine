@@ -37,6 +37,15 @@ from a readable folder), `save.slot.save` (`{name, label?, picture?}`) and `save
 (`{name, keepScene?}`) save and load the playing game, and `save.slot.delete` (`{name}`) deletes one.
 Saving and deleting need `saves/slots` inside a write root; a slot name that is not 1 to 64 letters,
 digits, spaces, `-`, `_` and `.` (so no `/`, `\` or `..`) is refused before any file is touched.
+Players' own bindings for the project's Input Map live in the project's `saves/input.json`:
+`input.bindings` lists each action's bindings now (with readable names, the Input Map's defaults and the
+actions of its map that share a binding), `input.bindings.set` (`{action, bindings}`) and
+`input.bindings.reset` (`{action?}`) change them as a player would (at once while playing) and keep them,
+which needs `saves` inside a write root; while playing, `input.bindings.listen` (`{action, slot?}` or
+`{cancel: true}`) waits for the next input pressed, as a game's rebinding menu does. `play.input` takes
+fingers (`touches: [{id, x, y}]`; fingers not listed lift, and the steps tell the gestures), on-screen
+controls held (`screen: {name: {x, y, pressed}}`) and whether the gamepad can vibrate (`padVibrates`);
+`input.state` tells the fingers, this step's gestures and the last vibration the game asked for.
 While playing, `cutscene.play`, `cutscene.stop`, `cutscene.pause`, `cutscene.seek`, `cutscene.skip` and
 `cutscene.status` drive a Cutscene Player; its cutscene file must be inside the readable folders, or it
 does not play and the command says why. The `cutscene.track.*` and `cutscene.key.*` edits change the open

@@ -1563,6 +1563,82 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[SettingDef { name: "key", label: "Key", kind: SettingKind::Name("Space") }],
             unique: false,
         },
+        node(
+            "touches",
+            "Touches",
+            "Inputs",
+            "How many fingers are on the game view, and where the one at Index is (0 the first down), from -1 to 1 (x right, y up); Down is false past the last finger.",
+            &[number("index", "Index", PinType::Int, 0.0)],
+            &[pin("count", "Count", PinType::Int), pin("position", "Position", Vec3), pin("down", "Down", Bool)],
+        ),
+        node(
+            "gestures",
+            "Gestures",
+            "Inputs",
+            "What the fingers did in this step: a tap, a double tap, a long press (each true in the step it happens), a swipe's way (1 left, 2 right, 3 up, 4 down, 0 none), one finger dragging and how far it moved (in the view's units, y up), two fingers pinching (how far apart they are now over the last step: above 1 spreading) and turning (radians, counterclockwise), and where it happened.",
+            &[],
+            &[
+                pin("tapped", "Tapped", Bool),
+                pin("doubleTapped", "Double Tapped", Bool),
+                pin("longPressed", "Long Pressed", Bool),
+                pin("swipe", "Swipe", PinType::Int),
+                pin("dragging", "Dragging", Bool),
+                pin("drag", "Drag", Vec3),
+                pin("pinch", "Pinch", Float),
+                pin("turn", "Turn", Float),
+                pin("position", "Position", Vec3),
+            ],
+        ),
+        NodeDef {
+            kind: "vibratePad",
+            label: "Vibrate Gamepad",
+            category: "Inputs",
+            description: "Makes the gamepad vibrate after this step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for Seconds (at most 10); a new one replaces the one before. Nothing happens where no gamepad can vibrate (Gamepad Can Vibrate says so).",
+            inputs: &[RUN, number("strong", "Strong", Float, 1.0), number("weak", "Weak", Float, 1.0), number("seconds", "Seconds", Float, 0.25)],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        node(
+            "padCanVibrate",
+            "Gamepad Can Vibrate",
+            "Inputs",
+            "True while a gamepad that can vibrate is connected here; false without one, or where the system or the browser cannot make it vibrate.",
+            &[],
+            &[pin("can", "Can Vibrate", Bool)],
+        ),
+        NodeDef {
+            kind: "rebindAction",
+            label: "Rebind Action",
+            category: "Inputs",
+            description: "Listens for a new binding for the action (Jump, or Player/Jump for a map that is not active) of the project's Input Map: the next key, mouse button, gamepad button or stick the player presses takes its binding at Slot (0 the first; one past the last adds one). What is held as it begins counts only once let go, Esc cancels, and no action reads while it listens. The player's bindings are kept between plays.",
+            inputs: &[RUN, number("slot", "Slot", PinType::Int, 0.0)],
+            outputs: &[THEN],
+            settings: &[ACTION],
+            unique: false,
+        },
+        action("cancelRebind", "Cancel Rebind", "Stops listening for a new binding.", &[RUN]),
+        action(
+            "resetBindings",
+            "Reset Bindings",
+            "Gives the action named in Action its bindings from the Input Map again, or every action when Action is empty, and keeps that for the next plays.",
+            &[RUN, text("action", "Action", "")],
+        ),
+        NodeDef {
+            kind: "actionBindings",
+            label: "Action Bindings",
+            category: "Inputs",
+            description: "The action's bindings as a player reads them (Space, Gamepad South, Left Stick Up): how many, and the one at Index; whether rebinding listens now; and the actions of its map that share a binding with it (map/action, separated by commas), to warn the player.",
+            inputs: &[number("index", "Index", PinType::Int, 0.0)],
+            outputs: &[
+                pin("count", "Count", PinType::Int),
+                pin("name", "Name", PinType::Text),
+                pin("listening", "Listening", Bool),
+                pin("conflicts", "Shared With", PinType::Text),
+            ],
+            settings: &[ACTION],
+            unique: false,
+        },
         node("add", "Add", "Math", "A + B.", &[number("a", "A", Any, 0.0), number("b", "B", Any, 0.0)], MATH_OUT),
         node("subtract", "Subtract", "Math", "A − B.", &[number("a", "A", Any, 0.0), number("b", "B", Any, 0.0)], MATH_OUT),
         node("multiply", "Multiply", "Math", "A × B.", &[number("a", "A", Any, 1.0), number("b", "B", Any, 1.0)], MATH_OUT),
@@ -3274,6 +3350,25 @@ impl Compiler<'_> {
                 let locked = self.input(next, "locked").and_then(|v| as_bool(next, v))?;
                 let _ = writeln!(code, "{indent}(drop (call $pointer_lock {locked}))");
             }
+            "vibratePad" => {
+                let strong = self.input(next, "strong").and_then(|v| as_float(next, v))?;
+                let weak = self.input(next, "weak").and_then(|v| as_float(next, v))?;
+                let seconds = self.input(next, "seconds").and_then(|v| as_float(next, v))?;
+                let _ = writeln!(code, "{indent}(call $vibrate {strong} {weak} {seconds})");
+            }
+            "rebindAction" => {
+                let name = self.setting_text(next, "action", "Jump");
+                let (at, len) = self.text(name.as_bytes());
+                let slot = self.input(next, "slot").and_then(|v| as_int(next, v))?;
+                let _ = writeln!(code, "{indent}(drop (call $binding_listen (i32.const {at}) (i32.const {len}) {slot}))");
+            }
+            "cancelRebind" => {
+                let _ = writeln!(code, "{indent}(drop (call $binding_cancel))");
+            }
+            "resetBindings" => {
+                let action = self.input(next, "action").and_then(|v| as_text(next, v))?;
+                let _ = writeln!(code, "{indent}(call $reset_bindings {action})");
+            }
             "moveTo" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let [x, y, z] = vec3(self, "point")?;
@@ -3543,6 +3638,53 @@ impl Compiler<'_> {
             "hasFlags" => Val::B(format!("(call $has_flags {v} {f})")),
             "addFlags" => Val::I(format!("(i32.or {v} {f})")),
             _ => Val::I(format!("(i32.and {v} (i32.xor {f} (i32.const -1)))")),
+        })
+    }
+
+    /// The value of an output of the touch, vibration and rebinding nodes.
+    fn touch_output(&mut self, node: u32, kind: &str, pin: &str) -> Result<Val, Problem> {
+        Ok(match kind {
+            "touches" => {
+                if pin == "count" {
+                    Val::I("(call $touch_count)".to_owned())
+                } else {
+                    let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+                    if pin == "down" {
+                        Val::B(format!("(i32.ne (call $touch_point {index} (i32.const 40)) (i32.const 0))"))
+                    } else {
+                        Val::V([format!("(call $touch_x {index})"), format!("(call $touch_y {index})"), lit(0.0)])
+                    }
+                }
+            }
+            "gestures" => {
+                let read = |kind: u32| format!("(call $gesture (i32.const {kind}))");
+                let flag = |kind: u32| Val::B(format!("(f32.ne {} (f32.const 0))", read(kind)));
+                match pin {
+                    "tapped" => flag(0),
+                    "doubleTapped" => flag(1),
+                    "longPressed" => flag(2),
+                    "swipe" => Val::I(format!("(i32.trunc_sat_f32_s {})", read(3))),
+                    "dragging" => flag(8),
+                    "drag" => Val::V([read(4), read(5), lit(0.0)]),
+                    "pinch" => Val::F(read(6)),
+                    "turn" => Val::F(read(7)),
+                    _ => Val::V(["(call $gesture_x)".to_owned(), "(call $gesture_y)".to_owned(), lit(0.0)]),
+                }
+            }
+            "padCanVibrate" => Val::B("(call $pad_can_vibrate)".to_owned()),
+            _ => {
+                let name = self.setting_text(node, "action", "Jump");
+                let (at, len) = self.text(name.as_bytes());
+                match pin {
+                    "count" => Val::I(format!("(call $binding_count (i32.const {at}) (i32.const {len}))")),
+                    "listening" => Val::B("(call $binding_listening)".to_owned()),
+                    "conflicts" => Val::T(format!("(call $conflict_text (i32.const {at}) (i32.const {len}))")),
+                    _ => {
+                        let index = self.input(node, "index").and_then(|v| as_int(node, v))?;
+                        Val::T(format!("(call $binding_text (i32.const {at}) (i32.const {len}) {index})"))
+                    }
+                }
+            }
         })
     }
 
@@ -3894,6 +4036,7 @@ impl Compiler<'_> {
                 let (at, len) = self.text(key.as_bytes());
                 Val::B(format!("(call $key_down (i32.const {at}) (i32.const {len}))"))
             }
+            "touches" | "gestures" | "padCanVibrate" | "actionBindings" => self.touch_output(node, n.kind.as_str(), pin)?,
             "add" | "subtract" | "multiply" | "divide" => {
                 let op = match n.kind.as_str() {
                     "add" => "f32.add",
@@ -4479,6 +4622,18 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "pad_connected" (func $pad_connected (result i32)))
   (import "bayleaf" "pad_axis" (func $pad_axis (param i32) (result f32)))
   (import "bayleaf" "pad_button" (func $pad_button (param i32) (result i32)))
+  (import "bayleaf" "pad_can_vibrate" (func $pad_can_vibrate (result i32)))
+  (import "bayleaf" "pad_vibrate" (func $pad_vibrate (param f32 f32 f32) (result i32)))
+  (import "bayleaf" "touch_count" (func $touch_count (result i32)))
+  (import "bayleaf" "touch_point" (func $touch_point (param i32 i32) (result i32)))
+  (import "bayleaf" "gesture" (func $gesture (param i32) (result f32)))
+  (import "bayleaf" "gesture_at" (func $gesture_at (param i32) (result i32)))
+  (import "bayleaf" "binding_listen" (func $binding_listen (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "binding_cancel" (func $binding_cancel (result i32)))
+  (import "bayleaf" "binding_listening" (func $binding_listening (result i32)))
+  (import "bayleaf" "binding_reset" (func $binding_reset (param i32 i32) (result i32)))
+  (import "bayleaf" "binding_get" (func $binding_get (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "binding_conflicts" (func $binding_conflicts (param i32 i32 i32 i32) (result i32)))
   (global $dt (mut f32) (f32.const 0))
   (global $message (mut f32) (f32.const 0))
   (global $heap (mut i32) (i32.const 0))
@@ -4493,6 +4648,15 @@ const PRELUDE: &str = r#"(module
   (func $pointer_y (result f32) (drop (call $pointer (i32.const 40))) (f32.load (i32.const 44)))
   (func $motion_x (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 40)))
   (func $motion_y (result f32) (drop (call $pointer_motion (i32.const 40))) (f32.load (i32.const 44)))
+  (func $touch_x (param $i i32) (result f32) (drop (call $touch_point (local.get $i) (i32.const 40))) (f32.load (i32.const 40)))
+  (func $touch_y (param $i i32) (result f32) (drop (call $touch_point (local.get $i) (i32.const 40))) (f32.load (i32.const 44)))
+  (func $gesture_x (result f32) (drop (call $gesture_at (i32.const 40))) (f32.load (i32.const 40)))
+  (func $gesture_y (result f32) (drop (call $gesture_at (i32.const 40))) (f32.load (i32.const 44)))
+  ;; Vibrates the gamepad; numbers that are not finite ask nothing (the host would stop the script).
+  (func $vibrate (param $s f32) (param $w f32) (param $t f32)
+    (if (i32.and (i32.and (f32.eq (f32.sub (local.get $s) (local.get $s)) (f32.const 0)) (f32.eq (f32.sub (local.get $w) (local.get $w)) (f32.const 0)))
+          (f32.eq (f32.sub (local.get $t) (local.get $t)) (f32.const 0)))
+      (then (drop (call $pad_vibrate (local.get $s) (local.get $w) (local.get $t))))))
   ;; Transform value i of the object with handle h (0: none, which stops the script with a reason).
   (func $t_of (param $h i32) (param $i i32) (result f32)
     (call $transform_get_of (local.get $h) (i32.const 0))
@@ -4901,6 +5065,29 @@ const PRELUDE: &str = r#"(module
     (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
     (local.set $p (call $alloc (local.get $n)))
     (drop (call $list_slots (local.get $i) (local.get $f) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; Resets the bindings of the action named $t (empty: every action); a name too long for one asks nothing.
+  (func $reset_bindings (param $t i64)
+    (if (i32.le_u (call $tl (local.get $t)) (i32.const 129))
+      (then (drop (call $binding_reset (call $tp (local.get $t)) (call $tl (local.get $t)))))))
+  ;; How many bindings the action has; 0 for an action the Input Map does not have.
+  (func $binding_count (param $np i32) (param $nl i32) (result i32) (local $n i32)
+    (local.set $n (call $binding_get (local.get $np) (local.get $nl) (i32.const -1) (i32.const 0) (i32.const 0) (i32.const 0)))
+    (if (result i32) (i32.lt_s (local.get $n) (i32.const 0)) (then (i32.const 0)) (else (local.get $n))))
+  ;; Binding $i of the action as players read it; empty past the last.
+  (func $binding_text (param $np i32) (param $nl i32) (param $i i32) (result i64) (local $n i32) (local $p i32)
+    (if (i32.lt_s (local.get $i) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $n (call $binding_get (local.get $np) (local.get $nl) (local.get $i) (i32.const 1) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $binding_get (local.get $np) (local.get $nl) (local.get $i) (i32.const 1) (local.get $p) (local.get $n)))
+    (call $mk (local.get $p) (local.get $n)))
+  ;; The actions sharing a binding with the action, separated by commas.
+  (func $conflict_text (param $np i32) (param $nl i32) (result i64) (local $n i32) (local $p i32)
+    (local.set $n (call $binding_conflicts (local.get $np) (local.get $nl) (i32.const 0) (i32.const 0)))
+    (if (i32.lt_s (local.get $n) (i32.const 0)) (then (return (call $mk (i32.const 0) (i32.const 0)))))
+    (local.set $p (call $alloc (local.get $n)))
+    (drop (call $binding_conflicts (local.get $np) (local.get $nl) (local.get $p) (local.get $n)))
     (call $mk (local.get $p) (local.get $n)))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))

@@ -104,6 +104,9 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"track": {"kind": "event", "index": 0}, "time": 1e30, "to": f64::MIN}),
         json!({"track": {"kind": "active", "part": "0".repeat(32)}, "time": 0, "on": "yes"}),
         json!({"id": real, "time": f64::MAX, "paused": "yes"}),
+        json!({"action": "x".repeat(10_000), "bindings": ["key:".repeat(1000), "screen:", "touch:Nothing"]}),
+        json!({"action": "Player/Jump", "slot": usize::MAX, "cancel": "yes"}),
+        json!({"keys": [], "touches": [{"id": 1, "x": f64::MAX, "y": 0}, {"id": 1, "x": 0, "y": 0}], "screen": {"": {"x": 1e30}}, "padVibrates": 5}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {
@@ -6146,4 +6149,157 @@ fn a_native_export_stops_its_build_when_asked() {
     assert!(steps.contains(&Step::Building), "it got to the build: {steps:?}");
     assert!(!job.folder().exists(), "the game's folder is written only once the player is built");
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn players_rebind_actions_which_is_kept_between_plays_and_conflicts_are_told() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-rebinding-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    std::fs::write(dir.join("walker.wasm"), action_reader(&[("Jump", "jump"), ("Fire", "fire")])).unwrap();
+    create(&registry, &mut session, json!({"name": "Walker", "components": {"scripts": [{"module": "walker.wasm"}]}}));
+    let bindings = |registry: &CommandRegistry, session: &mut Session, action: &str| -> Vec<String> {
+        let all = registry.execute(session, "input.bindings", &Value::Null).unwrap();
+        let found = all["actions"].as_array().unwrap().iter().find(|a| a["action"] == action).unwrap().clone();
+        found["bindings"].as_array().unwrap().iter().map(|b| b["binding"].as_str().unwrap().to_owned()).collect()
+    };
+    let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
+    let kept = dir.join(crate::input_cmds::BINDINGS_FILE);
+    let original = bindings(&registry, &mut session, "Player/Jump");
+    assert!(!original.is_empty() && !kept.exists(), "the Input Map's bindings, and nothing kept yet");
+
+    // A binding another action of the map has is told as a conflict, and kept all the same.
+    let set = registry.execute(&mut session, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:F", "mouse:Left"]})).unwrap();
+    assert_eq!(set["action"], "Player/Jump");
+    assert_eq!(set["sharedWith"][0]["action"], "Player/Fire", "{set}");
+    assert!(kept.is_file(), "kept for the next plays");
+    assert!(registry.execute(&mut session, "input.bindings.set", &json!({"action": "Nowhere", "bindings": []})).is_err());
+    assert!(registry.execute(&mut session, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:"]})).is_err());
+
+    // Play reads the player's bindings over the Input Map's.
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["F"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 1.0, "the player's binding");
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 0.0, "the Input Map's is overridden");
+
+    // Listening: what is held counts once let go; the next press is the binding, and nothing
+    // reads meanwhile.
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"action": "Jump", "slot": 5})).is_err(), "past the end");
+    registry.execute(&mut session, "input.bindings.listen", &json!({"action": "Jump", "slot": 1})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Space", "G"], "buttons": 1})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "fire"), 0.0, "no action reads while listening");
+    let after = registry.execute(&mut session, "input.bindings", &Value::Null).unwrap();
+    assert_eq!(after["listening"], Value::Null);
+    assert_eq!(after["rebound"]["binding"], "key:G", "{after}");
+    assert_eq!(bindings(&registry, &mut session, "Player/Jump"), ["key:F", "key:G"]);
+    // Esc cancels, and leaves the bindings be.
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "input.bindings.listen", &json!({"action": "Jump"})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": ["Escape"]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(bindings(&registry, &mut session, "Player/Jump"), ["key:F", "key:G"]);
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    assert!(registry.execute(&mut session, "input.bindings.listen", &json!({"cancel": true})).is_err(), "only in play mode");
+
+    // Another session of the project reads them back; resetting goes back to the Input Map's.
+    let mut again = Session::default();
+    registry.execute(&mut again, "project.open", &json!({"path": dir})).unwrap();
+    assert_eq!(bindings(&registry, &mut again, "Player/Jump"), ["key:F", "key:G"]);
+    let reset = registry.execute(&mut again, "input.bindings.reset", &json!({"action": "Jump"})).unwrap();
+    assert!(reset["actions"].as_array().unwrap().iter().all(|a| a["changed"] == false), "{reset}");
+    assert_eq!(bindings(&registry, &mut again, "Player/Jump"), original);
+
+    // A bindings file that does not read is told at play start, and play goes on.
+    std::fs::write(&kept, "{").unwrap();
+    registry.execute(&mut again, "play.start", &Value::Null).unwrap();
+    assert!(again.console().iter().any(|l| l.text.contains("player's bindings")), "{:?}", again.console());
+    registry.execute(&mut again, "play.stop", &Value::Null).unwrap();
+
+    // Agents keep them only inside their write roots.
+    let scenes = dir.join("scenes");
+    again.set_confinement(Some(crate::confine::Confinement::new(std::slice::from_ref(&dir), std::slice::from_ref(&scenes)).unwrap()));
+    std::fs::remove_file(&kept).unwrap();
+    assert!(registry.execute(&mut again, "input.bindings.set", &json!({"action": "Jump", "bindings": ["key:H"]})).is_err());
+    assert!(!kept.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fingers_and_on_screen_controls_drive_actions_and_gestures_are_told() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let dir = std::env::temp_dir().join(format!("bayleaf-touch-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    registry.execute(&mut session, "project.new", &json!({"path": dir})).unwrap();
+    let touch = json!({"start": "", "touch": {"mouseFromTouch": false}, "maps": [{"name": "Touch", "actions": [
+        {"name": "Jump", "kind": "trigger", "bindings": ["touch:Tap", "screen:Jump"]},
+        {"name": "Walk", "kind": "value", "bindings": ["screen:Stick/X+"]},
+        {"name": "Zoom", "kind": "value", "bindings": ["touch:PinchOut"]}
+    ]}]});
+    registry.execute(&mut session, "input.asset.set", &json!({"path": "input/touch.binput", "asset": touch})).unwrap();
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("input/touch.binput")).unwrap()).unwrap();
+    assert_eq!(written["version"], json!(crate::input_cmds::VERSION));
+    assert_eq!(written["touch"]["mouseFromTouch"], false);
+    // A version 2 file, from before touch, reads with the usual settings.
+    let mut old = written.clone();
+    old["version"] = json!(2);
+    old.as_object_mut().unwrap().remove("touch");
+    old["maps"][0]["actions"] = json!([{"name": "Jump", "kind": "trigger", "bindings": ["key:Space"]}]);
+    std::fs::write(dir.join("input/old.binput"), old.to_string()).unwrap();
+    let read = registry.execute(&mut session, "input.asset", &json!({"path": "input/old.binput"})).unwrap();
+    assert_eq!(read["asset"]["touch"]["mouseFromTouch"], true, "{read}");
+
+    std::fs::write(dir.join("toucher.wasm"), action_reader(&[("Jump", "jump"), ("Walk", "walk"), ("Zoom", "zoom")])).unwrap();
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Toucher", "components": {"scripts": [{"module": "toucher.wasm"}], "inputMap": {"asset": "input/touch.binput", "start": ""}}}),
+    );
+    let game = |session: &Session, key: &str| session.game_state().and_then(|s| s.game.get(key).copied()).unwrap_or(f64::NAN);
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    // A quick still touch taps once it lifts.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": 0.2, "y": 0.1}]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["touch"]["touches"].as_array().map(Vec::len), Some(1), "{state}");
+    assert_eq!(game(&session, "jump"), 0.0, "not while down");
+    registry.execute(&mut session, "play.input", &json!({"keys": []})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 1.0, "a tap");
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["touch"]["gestures"]["tap"], true, "{state}");
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!(game(&session, "jump"), 0.0, "once");
+
+    // Two fingers spreading apart pinch out.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": -0.1, "y": 0}, {"id": 2, "x": 0.1, "y": 0}]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": -0.3, "y": 0}, {"id": 2, "x": 0.3, "y": 0}]})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert!(game(&session, "zoom") > 0.0, "spread apart");
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert!(state["touch"]["gestures"]["pinch"].as_f64().unwrap() > 1.0, "{state}");
+
+    // On-screen controls, by element name.
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "screen": {"Jump": {"pressed": true}, "Stick": {"x": 3, "y": 0}}})).unwrap();
+    registry.execute(&mut session, "play.step", &Value::Null).unwrap();
+    assert_eq!((game(&session, "jump"), game(&session, "walk")), (1.0, 1.0), "pressed, and the stick leans at most 1");
+    assert!(registry.execute(&mut session, "play.input", &json!({"keys": [], "touches": [{"id": 1, "x": 0, "y": 0}, {"id": 1, "x": 1, "y": 0}]})).is_err());
+
+    // Vibration: none until the gamepad can.
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["vibration"]["canVibrate"], false);
+    registry.execute(&mut session, "play.input", &json!({"keys": [], "pad": {"axes": [0, 0, 0, 0, 0, 0], "buttons": []}, "padVibrates": true})).unwrap();
+    let state = registry.execute(&mut session, "input.state", &Value::Null).unwrap();
+    assert_eq!(state["vibration"]["canVibrate"], true);
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
 }

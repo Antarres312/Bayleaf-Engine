@@ -5739,6 +5739,262 @@
           ]
         },
         {
+          "category": "Inputs",
+          "description": "How many fingers are on the game view, and where the one at Index is (0 the first down), from -1 to 1 (x right, y up); Down is false past the last finger.",
+          "inputs": [
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            }
+          ],
+          "kind": "touches",
+          "label": "Touches",
+          "outputs": [
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            },
+            {
+              "label": "Down",
+              "name": "down",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "What the fingers did in this step: a tap, a double tap, a long press (each true in the step it happens), a swipe's way (1 left, 2 right, 3 up, 4 down, 0 none), one finger dragging and how far it moved (in the view's units, y up), two fingers pinching (how far apart they are now over the last step: above 1 spreading) and turning (radians, counterclockwise), and where it happened.",
+          "inputs": [],
+          "kind": "gestures",
+          "label": "Gestures",
+          "outputs": [
+            {
+              "label": "Tapped",
+              "name": "tapped",
+              "type": "bool"
+            },
+            {
+              "label": "Double Tapped",
+              "name": "doubleTapped",
+              "type": "bool"
+            },
+            {
+              "label": "Long Pressed",
+              "name": "longPressed",
+              "type": "bool"
+            },
+            {
+              "label": "Swipe",
+              "name": "swipe",
+              "type": "int"
+            },
+            {
+              "label": "Dragging",
+              "name": "dragging",
+              "type": "bool"
+            },
+            {
+              "label": "Drag",
+              "name": "drag",
+              "type": "vec3"
+            },
+            {
+              "label": "Pinch",
+              "name": "pinch",
+              "type": "float"
+            },
+            {
+              "label": "Turn",
+              "name": "turn",
+              "type": "float"
+            },
+            {
+              "label": "Position",
+              "name": "position",
+              "type": "vec3"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "Makes the gamepad vibrate after this step: its strong (low, heavy) and weak (high, light) motors, each 0 to 1, for Seconds (at most 10); a new one replaces the one before. Nothing happens where no gamepad can vibrate (Gamepad Can Vibrate says so).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Strong",
+              "name": "strong",
+              "type": "float"
+            },
+            {
+              "label": "Weak",
+              "name": "weak",
+              "type": "float"
+            },
+            {
+              "label": "Seconds",
+              "name": "seconds",
+              "type": "float"
+            }
+          ],
+          "kind": "vibratePad",
+          "label": "Vibrate Gamepad",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "True while a gamepad that can vibrate is connected here; false without one, or where the system or the browser cannot make it vibrate.",
+          "inputs": [],
+          "kind": "padCanVibrate",
+          "label": "Gamepad Can Vibrate",
+          "outputs": [
+            {
+              "label": "Can Vibrate",
+              "name": "can",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "Listens for a new binding for the action (Jump, or Player/Jump for a map that is not active) of the project's Input Map: the next key, mouse button, gamepad button or stick the player presses takes its binding at Slot (0 the first; one past the last adds one). What is held as it begins counts only once let go, Esc cancels, and no action reads while it listens. The player's bindings are kept between plays.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Slot",
+              "name": "slot",
+              "type": "int"
+            }
+          ],
+          "kind": "rebindAction",
+          "label": "Rebind Action",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Action",
+              "name": "action"
+            }
+          ]
+        },
+        {
+          "category": "Actions",
+          "description": "Stops listening for a new binding.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            }
+          ],
+          "kind": "cancelRebind",
+          "label": "Cancel Rebind",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Gives the action named in Action its bindings from the Input Map again, or every action when Action is empty, and keeps that for the next plays.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Action",
+              "name": "action",
+              "type": "text"
+            }
+          ],
+          "kind": "resetBindings",
+          "label": "Reset Bindings",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Inputs",
+          "description": "The action's bindings as a player reads them (Space, Gamepad South, Left Stick Up): how many, and the one at Index; whether rebinding listens now; and the actions of its map that share a binding with it (map/action, separated by commas), to warn the player.",
+          "inputs": [
+            {
+              "label": "Index",
+              "name": "index",
+              "type": "int"
+            }
+          ],
+          "kind": "actionBindings",
+          "label": "Action Bindings",
+          "outputs": [
+            {
+              "label": "Count",
+              "name": "count",
+              "type": "int"
+            },
+            {
+              "label": "Name",
+              "name": "name",
+              "type": "text"
+            },
+            {
+              "label": "Listening",
+              "name": "listening",
+              "type": "bool"
+            },
+            {
+              "label": "Shared With",
+              "name": "conflicts",
+              "type": "text"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Action",
+              "name": "action"
+            }
+          ]
+        },
+        {
           "category": "Math",
           "description": "A + B.",
           "inputs": [

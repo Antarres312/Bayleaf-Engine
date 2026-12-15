@@ -1,0 +1,19 @@
+[
+  {"cmd": "project.new", "params": {"path": "$out/g", "start": "empty"}},
+  {"cmd": "input.bindings"},
+  {"cmd": "input.bindings.set", "params": {"action": "Jump", "bindings": ["key:F", "mouse:Left"]}},
+  {"cmd": "play.start"},
+  {"cmd": "input.bindings.listen", "params": {"action": "Jump", "slot": 2}},
+  {"cmd": "play.step"},
+  {"cmd": "play.input", "params": {"keys": [], "pad": {"axes": [0, 0, 0, 0, 0, 0], "buttons": ["North"]}}},
+  {"cmd": "play.step"},
+  {"cmd": "input.bindings"},
+  {"cmd": "play.input", "params": {"keys": [], "touches": [{"id": 1, "x": 0, "y": 0}]}},
+  {"cmd": "play.step"},
+  {"cmd": "play.input", "params": {"keys": [], "screen": {"Jump": {"pressed": true}, "Stick": {"x": 0.6, "y": 0.8}}}},
+  {"cmd": "play.step"},
+  {"cmd": "input.state"},
+  {"cmd": "play.stop"},
+  {"cmd": "input.bindings.reset"},
+  {"cmd": "console.read"}
+]

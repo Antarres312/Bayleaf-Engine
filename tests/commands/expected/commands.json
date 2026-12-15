@@ -316,7 +316,7 @@
     "label": "Set Held Keys",
     "menu": "",
     "shortcut": "",
-    "params": "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game}; what scripts see as held, until the next call or the next editor frame",
+    "params": "{keys: [names], pointer?: [x, y] (-1 to 1, +y up; null when outside the view), buttons?: n (bit 0 left, 1 right, 2 middle), pad?: {axes: [left x, left y, right x, right y, left trigger, right trigger], buttons: [South, East, …]}, padVibrates?: whether that gamepad can vibrate, wheel?: notches turned since the last step (+up), motion?: [dx, dy] the mouse's own motion since the last step (about pixels, +y up; across a view 1000 points square for the movement bindings while locked), locked?: whether the pointer is locked to the game, touches?: [{id, x, y}] the fingers on the view (-1 to 1, +y up, over a view 1000 points square: new ids go down, listed ones move, fingers not listed lift; the next steps tell the gestures), screen?: {name: {x, y, pressed}} on-screen controls held (a stick's lean, -1 to 1, at most 1 long)}; what scripts see as held, until the next call or the next editor frame",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -1750,7 +1750,7 @@
     "label": "Read Input Map",
     "menu": "",
     "shortcut": "",
-    "params": "{path}: a .binput file; returns {asset: {start, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | mouse:MoveX+ | pad:South | axis:LeftX+]}]}]}, maps, problem}; scripts name an action map/action",
+    "params": "{path}: a .binput file; returns {asset: {start, touch: {mouseFromTouch, touchFromMouse}, maps: [{name, actions: [{name, kind: \"trigger\" | \"held\" | \"value\", bindings: [key:W | mouse:Left | mouse:MoveX+ | pad:South | axis:LeftX+ | touch:Tap | screen:Jump | screen:Move/X+]}]}]}, maps, problem}; scripts name an action map/action",
     "prompt": "none",
     "enabled": true
   },
@@ -1759,7 +1759,7 @@
     "label": "Change Input Map",
     "menu": "",
     "shortcut": "",
-    "params": "{path, asset: {start, maps: [{name, actions: [{name, kind, bindings}]}]}}: checks the maps and actions (names of letters, digits and _, unique; known bindings) and writes the file; play mode reads it from its next start",
+    "params": "{path, asset: {start, touch?: {mouseFromTouch? = true, touchFromMouse? = false}, maps: [{name, actions: [{name, kind, bindings}]}]}}: checks the maps and actions (names of letters, digits and _, unique; known bindings) and writes the file; play mode reads it from its next start",
     "prompt": "none",
     "enabled": true
   },
@@ -1774,11 +1774,48 @@
     "disabledReason": "play mode is not running"
   },
   {
+    "id": "input.bindings",
+    "label": "Player Bindings",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; the actions of the project's Input Map with the bindings a player has now (theirs, kept in the project's saves/input.json, else the Input Map's): {actions: [{action: map/action, kind, bindings: [{binding, name}], defaults: [binding], changed, sharedWith: [{action, binding}]}], listening: map/action | null, rebound: {action, binding, sharedWith} | null, file, playing}; sharedWith lists the actions of the same map that share a binding (a conflict)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "input.bindings.set",
+    "label": "Set Player Bindings",
+    "menu": "",
+    "shortcut": "",
+    "params": "{action: Jump | map/action, bindings: [key:K | pad:South | ...]}: the player's bindings for an action of the project's Input Map, in play mode at once; kept in the project's saves/input.json. Returns {action, bindings, sharedWith}",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "input.bindings.reset",
+    "label": "Reset Player Bindings",
+    "menu": "",
+    "shortcut": "",
+    "params": "{action?}: gives the action (else every action) the Input Map's bindings again, and keeps that",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "input.bindings.listen",
+    "label": "Listen for a Binding",
+    "menu": "",
+    "shortcut": "",
+    "params": "{action, slot? = 0} or {cancel: true}: in play mode, the next key, mouse button, gamepad button or stick pressed becomes the action's binding at slot (one past the last adds one); what is held now counts only once let go, Esc cancels, and no action reads meanwhile. input.bindings tells what it took",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
     "id": "input.state",
     "label": "Input State",
     "menu": "",
     "shortcut": "",
-    "params": "none; in play mode the active map of the project's Input Map and of each object's own, with their maps",
+    "params": "none; in play mode the active map of the project's Input Map and of each object's own, with their maps; the fingers on the view and this step's gestures; and the gamepad's vibration: {canVibrate, last: {strong, weak, seconds, at} | null}",
     "prompt": "none",
     "enabled": true
   },

@@ -416,7 +416,11 @@
             "name": "Menu"
           }
         ],
-        "start": "Player"
+        "start": "Player",
+        "touch": {
+          "mouseFromTouch": true,
+          "touchFromMouse": false
+        }
       },
       "maps": [
         "Player",
@@ -451,7 +455,11 @@
             "name": "Menu"
           }
         ],
-        "start": "Menu"
+        "start": "Menu",
+        "touch": {
+          "mouseFromTouch": true,
+          "touchFromMouse": false
+        }
       },
       "maps": [
         "Menu"

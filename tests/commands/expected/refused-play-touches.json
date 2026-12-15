@@ -1,0 +1,11 @@
+{
+  "error": "invalid params: touches: each finger has its own id",
+  "failedStep": 1,
+  "results": [
+    {
+      "running": 0,
+      "runtime": "interpreted",
+      "scripts": 0
+    }
+  ]
+}
