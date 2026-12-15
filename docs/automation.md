@@ -84,6 +84,19 @@ so in `warnings`). `time` picks the moment, in seconds: the particles are run up
 (scripts and physics do not run); while the game plays it defaults to the game's moment and its own
 particles. An orthographic camera with `pixelsPerUnit` (image pixels per scene unit, 0 for none) shows each image
 pixel as a whole number of the picture's pixels and stands on whole pixels, as in the Game view and the player.
+`mode` draws the shapes as the Scene view's view palette does: `lit` (the default), `unlit`,
+`wireframe`, `litWireframe`, `normals` or `lighting` (only the light, on plain grey); all but the
+lit ones leave post-processing out, as the palette's do. `view` draws through a Scene view camera
+the scene keeps by name in place of a camera object.
+
+Placing and saved views: `scene.object.align {ids, axis, to}` moves objects along `x`, `y` or `z`
+so the boxes around their shapes (children included) share the lowest side (`min`), middle
+(`center`) or highest side (`max`) of the box around them all, and `scene.object.spread {ids,
+axis}` leaves equal gaps between three or more, the first and last staying; each is one undo step,
+and an object inside another listed one moves with it. `scene.view.save {name, target, yaw,
+pitch, distance, flat?}` keeps a Scene view camera with the scene (in its settings, so saving the
+scene keeps it), replacing one of the same name; `scene.view.list` gives them in order (the
+editor's Ctrl+1 to Ctrl+9 go to the first nine) and `scene.view.delete {name}` forgets one.
 
 To add it to Claude Code, put this in the project's `.mcp.json` (paths are examples):
 
