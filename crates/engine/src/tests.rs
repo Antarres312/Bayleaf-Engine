@@ -6244,6 +6244,56 @@ fn without_navigation_its_commands_say_this_build_has_none() {
     assert!(matches!(&refused, Err(CommandError::Failed(m)) if m.contains("no Navigation")), "{refused:?}");
 }
 
+/// Baking leaves a Navigation Obstacle out, so the baked ground runs under it; the Scene view's
+/// overlay shows the cells it cuts out of paths where it is now, follows it when it moves, and
+/// shows none once it no longer cuts paths.
+#[cfg(feature = "navigation")]
+#[test]
+fn navigation_overlay_shows_what_an_obstacle_cuts_where_it_is() {
+    use bayleaf_core::math::DVec3;
+
+    let dir = std::env::temp_dir().join(format!("bayleaf-navigation-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let collider = json!({"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false});
+    let placed = |p: [f64; 3], s: [f64; 3]| json!({"position": p, "rotation": [0, 0, 0], "scale": s});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"collider": collider, "transform": placed([0.0, -0.5, 0.0], [20.0, 1.0, 20.0])}}));
+    let area =
+        create(&registry, &mut session, json!({"name": "Ground", "components": {"navigationArea": {}, "transform": placed([0.0, 1.0, 0.0], [1.0, 1.0, 1.0])}}));
+    let block = create(
+        &registry,
+        &mut session,
+        json!({"name": "Block", "components": {"collider": collider, "navigationObstacle": {}, "transform": placed([3.0, 0.5, 0.0], [2.0, 1.0, 2.0])}}),
+    );
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("cut.bscene")})).unwrap();
+    registry.execute(&mut session, "navigation.bake", &json!({"id": area})).unwrap();
+
+    let middle = |overlay: &crate::navigation::Overlay| -> Option<DVec3> {
+        let cut = overlay.cut.first()?;
+        let sum: DVec3 = cut.cells.iter().map(|c| cut.origin + DVec3::from(c[0] + c[2]) * 0.5).sum();
+        Some(sum / cut.cells.len() as f64)
+    };
+    let overlay = crate::navigation::overlay(&session);
+    let walkable: usize = overlay.areas.iter().map(|a| a.cells.len()).sum();
+    let near = |p: DVec3, x: f64| (p.x - x).abs() < 0.5 && p.z.abs() < 0.5;
+    let under = overlay.areas.iter().any(|a| a.cells.iter().any(|c| near(a.origin + DVec3::from(c[0] + c[2]) * 0.5, 3.0)));
+    assert!(under, "baking leaves the obstacle out, so the ground runs under it");
+    let cut: usize = overlay.cut.iter().map(|a| a.cells.len()).sum();
+    assert!(cut > 0 && cut < walkable, "it cuts some of the ground, not all: {cut} of {walkable}");
+    assert!(middle(&overlay).is_some_and(|p| near(p, 3.0)), "round where it stands: {:?}", middle(&overlay));
+
+    let params = json!({"id": block, "component": "transform", "value": placed([-4.0, 0.5, 0.0], [2.0, 1.0, 2.0])});
+    registry.execute(&mut session, "scene.component.set", &params).unwrap();
+    let moved = crate::navigation::overlay(&session);
+    assert!(middle(&moved).is_some_and(|p| near(p, -4.0)), "the cut follows it without baking again: {:?}", middle(&moved));
+
+    let params = json!({"id": block, "component": "navigationObstacle", "value": {"shape": "box", "size": [1, 1, 1], "cutPaths": false}});
+    registry.execute(&mut session, "scene.component.set", &params).unwrap();
+    assert!(crate::navigation::overlay(&session).cut.is_empty(), "one that only makes agents step aside cuts nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A copy of a baked Navigation Area names the same baked file; baking gives the copy a file of its
 /// own, so the original's ground is not overwritten with the copy's.
 #[cfg(feature = "navigation")]

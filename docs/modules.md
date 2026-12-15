@@ -108,7 +108,7 @@ walking and jumping to coins by lamp light); Empty has none. The Modules window
 7. **Modules are ours; plugins are later.** Modules are first-party Rust code built into the
    engine. Third-party plugins (code from others, loaded into the editor or the game) need their own
    model: what they may touch, how they are sandboxed (likely WebAssembly, as scripts are) and how
-   they are loaded. That is decided separately, before any plugin is loaded.
+   they are loaded. That is decided in `docs/plugins.md`.
 
 ## The 2D set
 

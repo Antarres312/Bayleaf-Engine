@@ -1679,7 +1679,7 @@ fn paint_navigation(ui: &egui::Ui, overlay: &bayleaf_engine::navigation::Overlay
     let t = crate::theme::tokens(ui);
     let painter = ui.painter().with_clip_rect(clip);
     let fill = t.accent.gamma_multiply(0.3);
-    for area in &overlay.areas {
+    for area in overlay.areas.iter() {
         let m = projector.relative(bayleaf_core::math::DMat4::from_translation(area.origin));
         let mut mesh = egui::Mesh::default();
         for cell in &area.cells {
@@ -1697,6 +1697,29 @@ fn paint_navigation(ui: &egui::Ui, overlay: &bayleaf_engine::navigation::Overlay
             if let (Some(a), Some(b)) = (projector.project(m.transform_point3(*a)), projector.project(m.transform_point3(*b))) {
                 painter.line_segment([a, b], egui::Stroke::new(1.5, t.accent));
             }
+        }
+    }
+    // The cells Navigation Obstacles cut out of paths: filled in the warning colour and crossed, so
+    // they differ from the walkable ground by more than colour.
+    let cut_fill = t.warning.gamma_multiply(0.45);
+    for area in &overlay.cut {
+        let m = projector.relative(bayleaf_core::math::DMat4::from_translation(area.origin));
+        let mut mesh = egui::Mesh::default();
+        let mut crosses = Vec::with_capacity(area.cells.len());
+        for cell in &area.cells {
+            let corners: Option<Vec<egui::Pos2>> = cell.iter().map(|c| projector.project(m.transform_point3(*c))).collect();
+            let Some(corners) = corners else { continue };
+            let first = mesh.vertices.len() as u32;
+            for p in &corners {
+                mesh.colored_vertex(*p, cut_fill);
+            }
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
+            crosses.push([corners[0], corners[2]]);
+        }
+        painter.add(mesh);
+        for line in crosses {
+            painter.line_segment(line, egui::Stroke::new(1.0, t.warning));
         }
     }
     for path in &overlay.paths {
