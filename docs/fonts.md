@@ -25,6 +25,15 @@ them is drawn into a page of its own the first time text needs it, and pages gro
 Pairs of letters the font moves closer or apart (its `kern` and `GPOS` pair adjustments) are kept
 with the atlas.
 
+Text in a script read from right to left, or whose letters join or stack (Hebrew, Arabic, the
+scripts of India and South-East Asia, letters with combining marks), is shaped instead: `harfrust`
+picks the font's own form of each letter where it meets its neighbours, and the Unicode
+bidirectional algorithm (`unicode-bidi`) puts each line in display order, so a Hebrew sentence
+starts on the right and a Latin word inside it still reads left to right. Lines of such text wrap
+between words in reading order. Shaped glyphs are drawn into the atlas's further pages by their
+glyph id the first time they show. Both crates are already in the build through egui's text
+(MIT, and MIT or Apache-2.0).
+
 The atlas is kept in the project's `.build/fonts` folder, under the font's own path: the picture
 (`<font>.batlas.png`) and a JSON file of our own format (`<font>.batlas`: `format: "bayleaf.fontAtlas"`,
 `version: 1`, the key, kind, sizes, line metrics, each glyph's place and the kerning pairs). Its key
@@ -91,8 +100,14 @@ glyph (`crates/render/src/text.rs`), drawn by the text path with `shaders/text.w
 field's edge is found at any size, softened over about a screen pixel, with the outline grown from
 it. Labels draw after the other see-through things, farthest first, hidden by solid shapes in front
 of them. The Scene view, the Game view and the player draw them; the Scene view and the Game view
-fall back to the editor's face when the label and the game name no font. Outside play mode a label
-shows its `text` (its key when it has none). Dropping a font into the scene (`scene.file.place`)
+fall back to the editor's face when the label and the game name no font, and pictures drawn
+without a window (`scene.render`, the CLI) fall back to the program's built-in face: Inter Regular
+from storytold/craft-fonts, embedded when the engine is built with `CRAFT_FONTS_DIR` naming a
+craft-fonts checkout (`crates/engine/build.rs`). A build without one has no built-in face, and the
+picture's warnings say so and how to get it. Outside play mode a label with a key shows the key's
+text in the project's default language, as the game would, read again a second after the text
+tables change; a key no table has shows the label's `text`, and with none the key itself.
+Dropping a font into the scene (`scene.file.place`)
 makes an object with a Text Label in it. A label whose font lacks some letters leaves them out and
 the frame says which.
 
@@ -115,8 +130,6 @@ the game's fonts with `text.font.set` (`{language?, font}`), and Text Labels wit
 
 ## Not yet
 
-- Text Labels in headless renders (`scene.render`) draw only in a font the label or the game
-  names: the CLI has no built-in face to fall back on.
-- Right-to-left text and shaping of joined scripts (Arabic, the scripts of India) are not done:
-  their letters are placed one after another as written.
+- A build without `CRAFT_FONTS_DIR` (and the web player) has no built-in face: Text Labels in its
+  headless pictures draw only in a font the label or the game names.
 - Text Labels sort among themselves, after the other see-through things, not interleaved with them.

@@ -5,6 +5,12 @@
 //! default (the edge stays sharp at any size), or plain coverage for one size. Glyphs outside the
 //! baked ranges are drawn into further pages when text first needs them ([`FontFace::glyph`]).
 //!
+//! Text in a right-to-left script or one whose letters join or stack (Arabic, Hebrew with its
+//! points, the scripts of India and South-East Asia) is shaped with `harfrust` and put in
+//! display order by the Unicode bidirectional algorithm (`unicode-bidi`): its glyphs are the
+//! font's own forms of the letters where they meet, drawn by their glyph id. Other text is laid
+//! out letter by letter with the kerning baked with the atlas.
+//!
 //! A baked atlas is kept in two files of our own: its picture (`.batlas.png`) and its glyphs'
 //! places, sizes and kerning (`.batlas`, JSON, [`ATLAS_FORMAT`]). They sit in the project's
 //! `.build/fonts` folder, or beside the font in an exported game, and carry a key of the font's
@@ -595,6 +601,27 @@ pub struct LaidText {
     pub missing: Vec<char>,
 }
 
+/// A glyph placed on a line: its pen place along the line and how far it is raised, in ems.
+#[derive(Clone, Copy, Debug)]
+struct Pen {
+    glyph: Glyph,
+    x: f32,
+    y: f32,
+}
+
+/// Whether a paragraph needs shaping: it has right-to-left letters (Hebrew, Arabic and the
+/// others), marks set on letters, or letters of the scripts of India and South-East Asia, whose
+/// forms depend on their neighbours.
+fn needs_shaping(text: &str) -> bool {
+    use unicode_bidi::BidiClass;
+    text.chars().any(|ch| {
+        let code = u32::from(ch);
+        matches!(unicode_bidi::bidi_class(ch), BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::NSM)
+            || (0x0900..=0x109F).contains(&code)
+            || (0x1780..=0x17FF).contains(&code)
+    })
+}
+
 /// A font ready to draw text from: its file, its baked atlas and the pages glyphs drawn later went
 /// into.
 pub struct FontFace {
@@ -613,6 +640,8 @@ pub struct FontFace {
     pages: Vec<Page>,
     /// Characters it has no glyph for.
     absent: HashSet<char>,
+    /// Glyphs of shaped text, by their id in the font, drawn into further pages when needed.
+    by_id: HashMap<u32, Glyph>,
     /// Glyphs drawn after baking.
     extra: usize,
 }
@@ -661,6 +690,7 @@ impl FontFace {
             kerning,
             pages: vec![page],
             absent: HashSet::new(),
+            by_id: HashMap::new(),
             extra: 0,
         })
     }
@@ -704,10 +734,34 @@ impl FontFace {
             self.absent.insert(ch);
             return None;
         };
+        let glyph = self.draw_more(&font, id)?;
+        self.glyphs.insert(ch, glyph);
+        Some(glyph)
+    }
+
+    /// The glyph with id `id` in the font, for shaped text: drawn into a further page the first
+    /// time. `None` when no more glyphs may be drawn.
+    pub fn glyph_by_id(&mut self, id: u32) -> Option<Glyph> {
+        if let Some(glyph) = self.by_id.get(&id) {
+            return Some(*glyph);
+        }
+        if self.extra >= MAX_EXTRA_GLYPHS {
+            return None;
+        }
+        let bytes = self.bytes.clone();
+        let Ok(font) = face(&bytes) else { return None };
+        let glyph = self.draw_more(&font, skrifa::GlyphId::new(id))?;
+        self.by_id.insert(id, glyph);
+        Some(glyph)
+    }
+
+    /// Draws glyph `id` into a further page and counts it.
+    fn draw_more(&mut self, font: &skrifa::FontRef<'_>, id: skrifa::GlyphId) -> Option<Glyph> {
         let how = Drawing { kind: self.kind, em: self.em, spread: self.spread.max(1.0) };
-        let drawn = draw_glyph(&font, id, how);
+        let drawn = draw_glyph(font, id, how);
         let (page, rect) = if drawn.w == 0 { (0, [0, 0, 0, 0]) } else { self.place_extra(&drawn)? };
-        let glyph = Glyph {
+        self.extra += 1;
+        Some(Glyph {
             page,
             rect,
             left: drawn.left / self.em,
@@ -715,10 +769,7 @@ impl FontFace {
             width: drawn.w as f32 / self.em,
             height: drawn.h as f32 / self.em,
             advance: drawn.advance / self.em,
-        };
-        self.extra += 1;
-        self.glyphs.insert(ch, glyph);
-        Some(glyph)
+        })
     }
 
     /// Puts a glyph drawn after baking in the last further page, growing it or starting another.
@@ -760,20 +811,41 @@ impl FontFace {
 
     /// Lays out `text` at `size` units per em: lines broken at line breaks and, with `wrap`, at
     /// spaces before a line grows wider than it; each line placed by `align`; the block's middle at
-    /// 0 (its left edge for [`Align::Left`], its right edge for [`Align::Right`]).
+    /// 0 (its left edge for [`Align::Left`], its right edge for [`Align::Right`]). A paragraph with
+    /// right-to-left or joined letters is shaped, and each line put in display order.
     pub fn layout(&mut self, text: &str, size: f32, wrap: Option<f32>, align: Align) -> LaidText {
         let size = if size.is_finite() && size > 0.0 { size } else { 1.0 };
         let wrap = wrap.filter(|w| w.is_finite() && *w > 0.0).map(|w| w / size);
         let mut missing = Vec::new();
-        // Lines of (character, pen x) in ems, and each line's width.
-        let mut lines: Vec<(Vec<(char, f32)>, f32)> = Vec::new();
+        // Lines of glyphs at their pen place in ems, and each line's width.
+        let mut lines: Vec<(Vec<Pen>, f32)> = Vec::new();
         for paragraph in text.split('\n') {
+            let paragraph: String = paragraph.chars().filter(|c| !c.is_control()).collect();
+            if needs_shaping(&paragraph) {
+                lines.extend(self.shaped_lines(&paragraph, wrap, &mut missing));
+            } else {
+                let plain = self.plain_lines(&paragraph, wrap, &mut missing);
+                lines.extend(plain.into_iter().map(|(line, width)| (self.pens(&line), width)));
+            }
+        }
+        self.place(&lines, size, align, missing)
+    }
+
+    /// `line`'s characters as glyphs at their pen places.
+    fn pens(&self, line: &[(char, f32)]) -> Vec<Pen> {
+        line.iter().filter_map(|(ch, x)| self.glyphs.get(ch).map(|glyph| Pen { glyph: *glyph, x: *x, y: 0.0 })).collect()
+    }
+
+    /// A paragraph laid out letter by letter: lines of (character, pen x) in ems, and their widths.
+    fn plain_lines(&mut self, paragraph: &str, wrap: Option<f32>, missing: &mut Vec<char>) -> Vec<(Vec<(char, f32)>, f32)> {
+        let mut lines: Vec<(Vec<(char, f32)>, f32)> = Vec::new();
+        {
             let mut line: Vec<(char, f32)> = Vec::new();
             let mut pen = 0.0f32;
             // Where the last space on the line is: its place in `line` and the pen after it.
             let mut space: Option<usize> = None;
             let mut before: Option<char> = None;
-            for ch in paragraph.chars().filter(|c| !c.is_control()) {
+            for ch in paragraph.chars() {
                 let Some(glyph) = self.glyph(ch) else {
                     if !ch.is_whitespace() && !missing.contains(&ch) {
                         missing.push(ch);
@@ -818,6 +890,102 @@ impl FontFace {
             let width = self.width_of(&line);
             lines.push((line, width));
         }
+        lines
+    }
+
+    /// A paragraph shaped: broken into lines in reading order at spaces (with `wrap`), each line
+    /// put in display order by the bidirectional algorithm and each of its runs shaped in its own
+    /// direction. Glyph 0 (the font has no glyph) marks its character missing.
+    fn shaped_lines(&mut self, paragraph: &str, wrap: Option<f32>, missing: &mut Vec<char>) -> Vec<(Vec<Pen>, f32)> {
+        let bytes = self.bytes.clone();
+        let Ok(font) = face(&bytes) else { return vec![(Vec::new(), 0.0)] };
+        let data = harfrust::ShaperData::new(&font);
+        let shaper = data.shaper(&font).build();
+        let unit = 1.0 / shaper.units_per_em().max(1) as f32;
+        let bidi = unicode_bidi::BidiInfo::new(paragraph, None);
+        let Some(para) = bidi.paragraphs.first() else { return vec![(Vec::new(), 0.0)] };
+        // A line's glyphs left to right: (glyph id, pen x, y offset, byte of its character), and its width.
+        let shape = |line: std::ops::Range<usize>| -> (Vec<(u32, f32, f32, usize)>, f32) {
+            let mut placed = Vec::new();
+            let mut pen = 0.0f32;
+            if line.is_empty() {
+                return (placed, pen);
+            }
+            let (levels, runs) = bidi.visual_runs(para, line);
+            for run in runs {
+                let rtl = levels.get(run.start).is_some_and(|l| l.is_rtl());
+                let mut buffer = harfrust::UnicodeBuffer::new();
+                buffer.push_str(&paragraph[run.clone()]);
+                buffer.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
+                buffer.guess_segment_properties();
+                let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
+                for (info, at) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                    placed.push((info.glyph_id, pen + at.x_offset as f32 * unit, at.y_offset as f32 * unit, run.start + info.cluster as usize));
+                    pen += at.x_advance as f32 * unit;
+                }
+            }
+            (placed, pen)
+        };
+        // Words in reading order: where each starts and where its letters end.
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        let mut start: Option<usize> = None;
+        for (at, ch) in paragraph.char_indices() {
+            match (ch.is_whitespace(), start) {
+                (false, None) => start = Some(at),
+                (true, Some(from)) => {
+                    words.push((from, at));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(from) = start {
+            words.push((from, paragraph.len()));
+        }
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        let (mut line_start, mut line_end) = (0usize, 0usize);
+        for (from, to) in words {
+            if let Some(limit) = wrap
+                && line_end > line_start
+                && shape(line_start..to).1 > limit
+            {
+                ranges.push(line_start..line_end);
+                line_start = from;
+            }
+            line_end = to;
+        }
+        ranges.push(line_start..line_end.max(line_start));
+        let mut lines = Vec::new();
+        for range in ranges {
+            let (placed, width) = shape(range);
+            let mut pens = Vec::with_capacity(placed.len());
+            for (id, x, y, byte) in placed {
+                let ch = paragraph.get(byte..).and_then(|rest| rest.chars().next());
+                if id == 0 {
+                    if let Some(ch) = ch
+                        && !ch.is_whitespace()
+                        && !missing.contains(&ch)
+                    {
+                        missing.push(ch);
+                    }
+                    continue;
+                }
+                // A character's own glyph is the one baked for it; other forms are drawn by id.
+                let glyph = match ch.filter(|c| glyph_of(&font, *c).is_some_and(|g| g.to_u32() == id)) {
+                    Some(ch) => self.glyph(ch),
+                    None => self.glyph_by_id(id),
+                };
+                if let Some(glyph) = glyph {
+                    pens.push(Pen { glyph, x, y });
+                }
+            }
+            lines.push((pens, width));
+        }
+        lines
+    }
+
+    /// Lines of placed glyphs as quads, each line placed by `align`, the block's middle at 0.
+    fn place(&self, lines: &[(Vec<Pen>, f32)], size: f32, align: Align, missing: Vec<char>) -> LaidText {
         let line_height = self.line_height();
         let block_width = lines.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
         let block_height = line_height * lines.len() as f32;
@@ -829,11 +997,14 @@ impl FontFace {
                 Align::Right => -width,
             };
             let baseline = block_height / 2.0 - self.ascent - line_height * row as f32;
-            for (ch, x) in line {
-                let Some(glyph) = self.glyphs.get(ch).copied().filter(|g| g.rect[2] > 0) else { continue };
+            for pen in line {
+                let glyph = pen.glyph;
+                if glyph.rect[2] == 0 {
+                    continue;
+                }
                 let Some(page) = self.pages.get(glyph.page) else { continue };
-                let left = shift + x + glyph.left;
-                let top = baseline + glyph.top;
+                let left = shift + pen.x + glyph.left;
+                let top = baseline + pen.y + glyph.top;
                 let [px, py, pw, ph] = glyph.rect.map(|v| v as f32);
                 let (w, h) = (page.width as f32, page.height as f32);
                 glyphs.push(LaidGlyph {

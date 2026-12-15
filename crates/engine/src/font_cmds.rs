@@ -287,12 +287,78 @@ impl Session {
     }
 }
 
+/// The face built into this program for Text Labels that name no font in pictures drawn without a
+/// window (`scene.render`): its name and bytes, from craft-fonts when the build had
+/// `CRAFT_FONTS_DIR` (see `build.rs`); `None` otherwise.
+pub static BUILTIN_FACE: Option<(&str, &[u8])> = include!(concat!(env!("OUT_DIR"), "/builtin_face.rs"));
+
+/// [`BUILTIN_FACE`] baked with the default settings, once for the program.
+pub fn builtin_face() -> Option<bayleaf_render::assets::SharedFace> {
+    static BAKED: std::sync::OnceLock<Option<bayleaf_render::assets::SharedFace>> = std::sync::OnceLock::new();
+    BAKED
+        .get_or_init(|| {
+            let (_, bytes) = BUILTIN_FACE?;
+            let atlas = font::bake(bytes, &bayleaf_render::assets::import::FontImport::default()).ok()?;
+            let face = font::FontFace::new(std::sync::Arc::new(bytes.to_vec()), atlas).ok()?;
+            Some(std::sync::Arc::new(std::sync::Mutex::new(face)))
+        })
+        .clone()
+}
+
+/// The game's text tables as the editor reads them outside play mode, with the project they are
+/// of, the language they show in and when they were read.
+#[derive(Default)]
+pub(crate) struct EditorTextCache(std::sync::Mutex<Option<EditorText>>);
+
+struct EditorText {
+    project: PathBuf,
+    language: String,
+    read: bayleaf_core::time::Instant,
+    text: bayleaf_script::SharedText,
+}
+
+/// Seconds the editor's copy of the game's text tables is kept before they are read again, so a
+/// table changed outside the editor shows soon without reading them for every frame.
+const EDITOR_TEXT_SECONDS: f64 = 1.0;
+
+impl Session {
+    /// The game's text outside play mode, in the project's default language: every text table,
+    /// read again a second after the last reading or at once after a `text.*` or `asset.*`
+    /// command. `None` outside a project.
+    pub fn editor_game_text(&self) -> Option<bayleaf_script::SharedText> {
+        let project = self.project_dir()?.to_path_buf();
+        let language = self.text_settings().default_language;
+        let Ok(mut kept) = self.editor_text.0.lock() else { return None };
+        if let Some(held) = kept.as_ref()
+            && held.project == project
+            && held.language == language
+            && held.read.elapsed().as_secs_f64() < EDITOR_TEXT_SECONDS
+        {
+            return Some(held.text.clone());
+        }
+        let (texts, _) = crate::game_text::load_all(self);
+        let text: bayleaf_script::SharedText = std::sync::Arc::new(bayleaf_script::GameText::new(texts, language.clone()));
+        *kept = Some(EditorText { project, language, read: bayleaf_core::time::Instant::now(), text: text.clone() });
+        Some(text)
+    }
+
+    /// Reads the game's text tables again the next time the editor shows them.
+    pub(crate) fn forget_editor_text(&self) {
+        if let Ok(mut kept) = self.editor_text.0.lock() {
+            *kept = None;
+        }
+    }
+}
+
 /// What `object`'s Text Label shows now: while the game plays, its game text key's text in the
 /// language it plays in (else its own text), with `{name}` filled in from the game's values;
-/// outside play mode its own text as written, its key when it has none.
+/// outside play mode its key's text in the project's default language where a text table gives
+/// the key, else its own text as written, its key when it has none.
 pub fn label_text(session: &Session, _object: bayleaf_core::StableId, label: &bayleaf_scene::components::TextLabel) -> String {
-    let template = match session.game_text() {
-        Some(text) if !label.key.is_empty() => text.text(&label.key),
+    let editing = if label.key.is_empty() || session.game_text().is_some() { None } else { session.editor_game_text() };
+    let template = match (session.game_text(), editing) {
+        (Some(text), _) if !label.key.is_empty() => text.text(&label.key),
+        (None, Some(text)) if text.texts().has(&label.key) => text.text(&label.key),
         _ if label.text.is_empty() => return label.key.clone(),
         _ => label.text.clone(),
     };

@@ -496,7 +496,8 @@ pub struct Skin {
 }
 
 /// A Tile Map's cells, each a sprite in the world showing its tile's part of the tile set's image:
-/// its visible layers first to last, tinted by the map's and the layer's colour, an animated tile
+/// its visible layers first to last (each at its own draw depth among sprites where it has one,
+/// else the map's), tinted by the map's and the layer's colour, an animated tile
 /// showing its frame at `time`. On a square grid a tile fills its cell; on the others it is as wide
 /// as the cell, as tall as the tile set's tiles are for that width, and stands on the bottom of the
 /// cell's box, rows farther up drawn first. Without a tile set that loads, each cell shows the
@@ -536,6 +537,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
     };
     for (index, layer) in map.tile_layers.iter().enumerate().filter(|(_, l)| l.visible) {
         let color = Vec4::from(map.color) * Vec4::from(layer.color);
+        let depth = layer.draw_depth(map);
         for &[x, y, painted] in &layer.cells {
             let tile = tiles.as_ref().map_or(painted as u32, |t| t.shown(painted as u32, time));
             let uv_rect = match (&tiles, &image) {
@@ -552,7 +554,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
             let centre = Vec3::new(cx, cy - h * 0.5 + tall * 0.5, 0.0);
             let model = world * Mat4::from_translation(centre) * Mat4::from_scale(Vec3::new(w, tall, 1.0));
             let tile_order = [index as i32, bayleaf_scene::tile_grid::draw_rank(map.grid, x, y)];
-            let sprite = Some(SpriteOrder { layer: map.layer, order: map.order, overlay: false, tile_order, slices: None });
+            let sprite = Some(SpriteOrder { layer: depth.layer, order: depth.order, overlay: false, tile_order, slices: None });
             items.push(DrawItem { model, uv_rect, color, sprite, ..base.clone() });
         }
     }

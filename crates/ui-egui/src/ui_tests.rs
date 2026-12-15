@@ -2053,6 +2053,9 @@ fn the_project_panel_hides_file_extensions_until_the_preference_is_turned_off() 
     harness.run();
     harness.get_by_label("Preferences").click();
     harness.run();
+    // Below the editor's own preferences (themes, accent colours), so brought into view first.
+    harness.get_by_label("Hide file extensions").scroll_to_me();
+    harness.run();
     harness.get_by_label("Hide file extensions").click();
     harness.run_steps(2);
     let settings = harness.state_mut().dispatch("project.settings", &json!({}), None).unwrap();
@@ -8676,6 +8679,118 @@ fn hide_covered_shapes_is_on_unless_turned_off_in_graphics_and_the_views_follow_
     assert_eq!(settings["settings"]["graphics"]["hideCovered"], false, "turning it off went through project.settings.set into the file");
     assert!(!crate::project_settings::current(harness.state_mut()).graphics.hide_covered, "the views draw everything at once");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_accent_colour_of_ones_own_is_chosen_by_keyboard_and_every_theme_draws_with_it() {
+    use crate::personalization::{AccentHue, ThemeChoice, ThemeId};
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness();
+    open_preferences(&mut harness);
+    let selection = |harness: &Harness<'static, Editor>| harness.ctx.style_of(harness.ctx.theme()).visuals.selection.bg_fill;
+    let own = selection(&harness);
+    assert_eq!(harness.get_by_role_and_label(Role::RadioButton, "Theme's own").accesskit_node().toggled(), Some(Toggled::True), "the theme's own at first");
+    harness.get_by_role_and_label(Role::RadioButton, "Violet").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(harness.state().personalization.accent, Some(AccentHue::Violet));
+    assert_eq!(harness.get_by_role_and_label(Role::RadioButton, "Violet").accesskit_node().toggled(), Some(Toggled::True), "the swatch reads as chosen");
+    let accent = crate::theme::tokens_for(&harness.ctx).accent;
+    assert_ne!(accent, own, "the accent changed");
+    assert_eq!(selection(&harness), accent, "egui's own selections follow");
+    // Another theme makes the same hue fit its own contrast rules.
+    harness.state_mut().personalization.theme = ThemeChoice::Always(ThemeId::Snow);
+    harness.run_steps(2);
+    let snow = crate::theme::tokens_for(&harness.ctx);
+    assert_eq!(snow.accent, ThemeId::Snow.tokens_with(Some(AccentHue::Violet)).accent);
+    assert_ne!(snow.accent, ThemeId::Snow.tokens().accent);
+    // Kept with the editor's settings; the theme's own swatch takes it back.
+    let mut again = Editor::default();
+    again.restore_personalization(&harness.state().personalization_text());
+    assert_eq!(again.personalization.accent, Some(AccentHue::Violet));
+    harness.get_by_role_and_label(Role::RadioButton, "Theme's own").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().personalization.accent, None);
+    assert_eq!(crate::theme::tokens_for(&harness.ctx).accent, ThemeId::Snow.tokens().accent);
+}
+
+#[test]
+fn a_tile_layer_gets_a_draw_depth_of_its_own_by_keyboard_and_gives_it_back() {
+    use bayleaf_engine::scene::components::{TileDepth, TileMap};
+    use egui_kittest::kittest::NodeT as _;
+    let (mut harness, dir) = project_harness("tile-depth");
+    bayleaf_render::Image { width: 16, height: 16, pixels: vec![90; 16 * 16 * 4] }.write_png(&dir.join("rock.png")).unwrap();
+    let editor = harness.state_mut();
+    editor.dispatch("tileset.create", &json!({ "image": "rock.png", "tileSize": [8, 8] }), None).unwrap();
+    let map = json!({ "tileSet": "rock.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 2, "order": 4 });
+    editor.dispatch("scene.object.create", &json!({ "name": "Ground", "components": { "tileMap": map } }), None);
+    editor.project.rescan_soon();
+    harness.run_steps(2);
+    let id = harness.state().selected.unwrap();
+    let depth = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<TileMap>(id).unwrap().tile_layers[0].depth;
+    assert!(harness.query_by_label("Draw Layer").is_none(), "the map's depth at first, with no fields of its own");
+    harness.get_by_label("Own Draw Depth").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(depth(&harness), Some(TileDepth { layer: 2, order: 4 }), "it starts from the map's");
+    assert_eq!(harness.get_by_label("Own Draw Depth").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label("Draw Layer").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run_steps(2);
+    assert_eq!(depth(&harness), Some(TileDepth { layer: 3, order: 4 }), "the arrow key steps it by one");
+    harness.get_by_label("Own Draw Depth").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert_eq!(depth(&harness), None, "the map's depth again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_a_gpu_a_cut_sprites_border_line_is_dragged_with_the_bounds_tool_as_one_undo_step() {
+    use bayleaf_engine::scene::components::Sprite;
+    let Some((_turn, mut harness)) = gpu_harness() else { return };
+    let editor = harness.state_mut();
+    // 4 by 2 units, its left border 50 pixels in at 100 pixels a unit: the line at x = -1.5.
+    let slices = json!({ "left": 50, "right": 50, "top": 0, "bottom": 0, "pixelsPerUnit": 100, "tile": false });
+    let sprite = json!({ "color": [1, 1, 1, 1], "size": [4, 2], "slices": slices });
+    let made = editor.dispatch("scene.object.create", &json!({ "name": "Frame", "components": { "sprite": sprite } }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    editor.select_only(Some(id));
+    editor.scene_view.orbit.flat = true;
+    editor.scene_view.orbit.frame(bayleaf_core::math::DVec3::ZERO, 3.0);
+    harness.run_steps(2);
+    harness.get_by_label("Bounds Tool").click();
+    harness.run_steps(2);
+    let view = harness.get_by_label("Scene view").rect();
+    let on_screen = |harness: &Harness<'static, Editor>, x: f64, y: f64| {
+        let camera = harness.state().scene_view.orbit.view(view.width() / view.height());
+        let clip = camera.view_proj() * camera.relative_point(bayleaf_core::math::DVec3::new(x, y, 0.0)).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        view.min + egui::vec2((ndc.x + 1.0) / 2.0 * view.width(), (1.0 - ndc.y) / 2.0 * view.height())
+    };
+    let (from, to) = (on_screen(&harness, -1.5, 0.3), on_screen(&harness, -1.0, 0.3));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let shown = |harness: &Harness<'static, Editor>| harness.state().session.scene().get::<Sprite>(id).unwrap().clone();
+    let after = shown(&harness);
+    assert!(after.slices.left > 90.0 && after.slices.left < 110.0, "the left border followed the pointer: {:?}", after.slices);
+    assert_eq!((after.slices.right, after.size), (50.0, [4.0, 2.0]), "the other border and the sprite's size stay");
+    harness.state_mut().dispatch("edit.undo", &json!({}), None);
+    harness.run();
+    assert_eq!(shown(&harness).slices.left, 50.0, "the drag is one undo step");
 }
 
 #[test]

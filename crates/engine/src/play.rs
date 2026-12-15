@@ -689,7 +689,9 @@ fn grounds(session: &Session, three: bool) -> (bayleaf_physics::HeightFields, ba
 }
 
 /// Gives physics the ground of the Terrains under `roots`, which joined the playing scene after
-/// its world was built (a streamed area's tiles), so they collide like those there at the start.
+/// its world was built (a streamed area's tiles), and the upright colliders of their scattered
+/// things that collide, so they collide like those there at the start. The scattered things stay
+/// within what [`crate::terrain_cmds`]'s limit for a scene leaves.
 pub(crate) fn add_grounds(session: &mut Session, roots: &[bayleaf_core::StableId]) {
     #[cfg(all(feature = "terrain", any(feature = "physics", feature = "physics2d")))]
     if crate::modules::is_on(session, "terrain") && session.play.as_ref().is_some_and(|p| p.physics.is_some()) {
@@ -703,10 +705,18 @@ pub(crate) fn add_grounds(session: &mut Session, roots: &[bayleaf_core::StableId
             .into_iter()
             .map(|(id, f)| (id, std::sync::Arc::new(bayleaf_physics::HeightField { heights: f.heights, samples: f.samples, size: f.size, holes: f.holes })))
             .collect();
+        let left = session.play.as_ref().and_then(|p| p.physics.as_ref()).map_or(0, |p| p.uprights_left());
+        let uprights: bayleaf_physics::Uprights = crate::terrain_cmds::scatter_colliders_among(session, &under, left)
+            .into_iter()
+            .map(|(id, things)| {
+                let things = things.into_iter().map(|t| bayleaf_physics::Upright { foot: t.foot, radius: t.radius, height: t.height }).collect();
+                (id, std::sync::Arc::new(things))
+            })
+            .collect();
         if let Some(physics) = session.play.as_mut().and_then(|p| p.physics.as_mut())
-            && !fields.is_empty()
+            && !(fields.is_empty() && uprights.is_empty())
         {
-            physics.add_grounds(fields);
+            physics.add_grounds(fields, uprights);
         }
     }
     let _ = (session, roots);

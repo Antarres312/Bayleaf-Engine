@@ -500,7 +500,9 @@ them and write only zeros), and both are null before a view has drawn. `profile.
 (`{show?}`) shows or hides the Frame Readout over the Game view and returns `{shown}` with, while
 it shows, the numbers it shows: `frames`, `fps`, `frameMs`, `slowestMs` over the frames the Game
 view drew in the last half second, and `drawCalls`, `triangles`, `gpuMs`, `scriptsMs`, `physicsMs`,
-`soundMs`, `meshBytes`, `imageBytes`; it gathers them, recording or not, only while it shows. With
+`soundMs`, `meshBytes`, `imageBytes`; it gathers them, recording or not, only while it shows. The
+player's `--frame-readout` (in a browser, `?frame-readout` after the page's address) shows it over
+the game with every row. With
 no view drawing (headless) `frames` is 0 and the times are null. `HeadlessGpu` and the
 windows take `WGPU_BACKEND` and `WGPU_POWER_PREF` to choose another adapter.
 
@@ -688,7 +690,8 @@ map's `grid` and its layers' names. `tilemap.locate` (`{id, at?, cell?}`) gives 
 world point `at` (`{cell}`) and the world centre of `cell` (`{centre}`). `tilemap.layer.add` (`{id,
 name?, index?}`; "Layer N" and the top unless given), `tilemap.layer.remove` (`{id, tileLayer}`;
 never the last), `tilemap.layer.move` (`{id, tileLayer, to}`) and `tilemap.layer.set` (`{id,
-tileLayer, name?, visible?, color?, collides?}`) change the layers, each one undo step. With 2D
+tileLayer, name?, visible?, color?, collides?, depth?}`; `depth` is `{layer, order}` among sprites,
+apart from the map's, or `null` for the map's again) change the layers, each one undo step. With 2D
 Physics on, the solid tiles of each layer that collides are fixed colliders in play: one box per run
 of solid cells in a row on a square grid, one diamond or hexagon per cell on the others, so bodies
 stand on them and pass through the other tiles; a map changed during play is built again. Script

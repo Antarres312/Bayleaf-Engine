@@ -42,6 +42,18 @@ impl Rect {
     }
 }
 
+/// Turns placed elements for a language read from right to left: each box mirrored across a
+/// screen `width` points wide, so a row starts on the right and a box's left padding is on its
+/// right. Pictures are not flipped; text's start and end, and which way bars fill, are the
+/// drawing's to follow.
+pub fn mirror(placed: &mut [Placed<'_>], width: f32) {
+    for item in placed {
+        item.rect.x = width - item.rect.right();
+        item.clip.x = width - item.clip.right();
+        item.style.padding.swap(1, 3);
+    }
+}
+
 /// How far from a stick's middle, over its reach, a finger must be before it leans the stick.
 pub const STICK_DEAD_ZONE: f32 = 0.15;
 

@@ -782,3 +782,26 @@ fn a_text_label_facing_the_camera_turns_to_it_and_one_without_a_font_says_so() {
     assert!(normal(true).dot(Vec3::X) > 0.99, "facing the camera on the X axis: {}", normal(true));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_tile_layer_with_a_depth_of_its_own_draws_there_among_sprites_and_the_others_at_the_maps() {
+    let mut scene = Scene::new();
+    let layers = json!([
+        {"name": "Ground", "cells": [[0, 0, 0]]},
+        {"name": "Treetops", "cells": [[0, 0, 1]], "depth": {"layer": 2, "order": 5}}
+    ]);
+    let map = object(
+        &mut scene,
+        "tileMap",
+        json!({"tileSet": "lit.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "layer": 0, "order": 3, "tileLayers": layers}),
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let walker = object(&mut scene, "sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "layer": 1}), [0.0; 3], [0.0; 3]);
+    let frame = crate::extract_with(&scene, CameraView::flat(DVec3::ZERO, 10.0, 1.0), OPTIONS, &mut Sheets);
+    let depth = |item: &crate::DrawItem| item.sprite.map(|s| (s.layer, s.order)).unwrap_or_default();
+    let tiles: Vec<(i32, i32)> = frame.items.iter().filter(|i| i.object == map).map(depth).collect();
+    let walking = frame.items.iter().find(|i| i.object == walker).map(depth).unwrap_or_default();
+    assert_eq!(tiles, vec![(0, 3), (2, 5)], "the ground at the map's depth, the treetops at their own");
+    assert!(tiles[0] < walking && walking < tiles[1], "the sprite walks over the ground and under the treetops: {tiles:?} {walking:?}");
+}

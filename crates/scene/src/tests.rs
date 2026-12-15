@@ -928,3 +928,13 @@ fn a_shadow_caster_2d_s_opacity_and_a_light_2d_s_size_read_from_older_files_and_
         assert!(Light2d { size: bad, ..Light2d::default() }.validate().is_err(), "size {bad}");
     }
 }
+
+#[test]
+fn arabic_hebrew_and_their_scripts_read_from_the_right_and_others_do_not() {
+    for code in ["ar", "he", "fa-IR", "ur", "az-Arab", "AR-eg"] {
+        assert!(crate::text::right_to_left(code), "{code}");
+    }
+    for code in ["en", "pl", "ja", "ku-Latn", "zh-Hant", "x"] {
+        assert!(!crate::text::right_to_left(code), "{code}");
+    }
+}

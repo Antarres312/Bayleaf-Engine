@@ -179,6 +179,8 @@ pub(crate) struct SceneView {
     pub(crate) bounds_tool: bool,
     /// A Bounds tool grip, or the inside of its face, being dragged.
     pub(crate) bounds_drag: Option<crate::bounds_tool::BoundsDrag>,
+    /// A border line of a sprite cut in nine being dragged (with the Bounds tool, in 2D).
+    pub(crate) slice_drag: Option<crate::slice_tool::SliceDrag>,
     /// The palette's ground brush in use (Sculpt Terrain, Paint Terrain or Paint Scatter).
     pub(crate) terrain_tool: Option<crate::terrain_brush::Kind>,
     /// A ground brush stroke being dragged.
@@ -763,7 +765,8 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     // Mouse. The view stays the editor's in play mode too: the game's pointer comes from the Game
     // view, so here the mouse still orbits, pans and selects to look around the running game.
     // While a handle is dragged or a selection rectangle drawn, the view stays put.
-    let handled = view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some() || view.spline_drag.is_some();
+    let handled =
+        view.gizmo_drag.is_some() || view.collider_drag.is_some() || view.bounds_drag.is_some() || view.slice_drag.is_some() || view.spline_drag.is_some();
     let selecting = area_selection(view, editor, ui, &response, (&projector, &frame), &icons, handled || hovered.is_some() || gripping || painting);
     if !handled && !selecting {
         move_view(view, ui, &response, size, (painting, gripping), !editor.session.is_playing(), editor.personalization.right_drag);
@@ -990,9 +993,17 @@ fn tool_grips(
             false
         }
     };
+    // A sprite's border lines lie inside its bounds: near one, its grip goes first.
+    let slices = match crate::slice_tool::target(view, editor) {
+        Some(sprite) if view.bounds_drag.is_none() => crate::slice_tool::edit(view, editor, ui, response, projector, sprite),
+        _ => {
+            view.slice_drag = None;
+            false
+        }
+    };
     let bounds = match crate::bounds_tool::target(view, editor, frame, projector) {
-        Some(face) => crate::bounds_tool::edit(view, editor, ui, response, projector, face),
-        None => {
+        Some(face) if !slices => crate::bounds_tool::edit(view, editor, ui, response, projector, face),
+        _ => {
             view.bounds_drag = None;
             false
         }
@@ -1005,7 +1016,7 @@ fn tool_grips(
             false
         }
     };
-    collider || bounds || spline
+    collider || slices || bounds || spline
 }
 
 /// The mouse moves the view: the left button with Alt orbits (or pans with Shift, and in 2D), the

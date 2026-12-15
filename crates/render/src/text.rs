@@ -53,7 +53,10 @@ pub(crate) fn label_items(
     }
     let named = if label.font.is_empty() { assets.game_font() } else { Some(label.font.clone()) };
     let Some(face) = named.and_then(|path| assets.font(&path)).or_else(|| assets.fallback_font()) else {
-        assets.warn("A Text Label draws nothing: it names no font that reads, and there is no built-in one to fall back on.".to_owned());
+        assets.warn(
+            "A Text Label draws nothing: it names no font that reads, the game names none, and this program has no built-in face to fall back on (it is built with one when CRAFT_FONTS_DIR names a craft-fonts checkout)."
+                .to_owned(),
+        );
         return;
     };
     let Ok(mut face) = face.lock() else { return };

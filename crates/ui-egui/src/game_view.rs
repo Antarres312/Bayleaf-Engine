@@ -227,7 +227,7 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     if response.has_focus() {
         ui.painter().rect_stroke(response.rect, 0.0, egui::Stroke::new(2.0, t.focus), egui::StrokeKind::Inside);
     }
-    crate::frame_readout::paint(ui, editor, &mut view.readout, response.rect);
+    crate::frame_readout::paint(ui, &editor.session, &mut view.readout, response.rect);
 }
 
 /// The game's values, each player's and the saved ones, as name and number rows.
