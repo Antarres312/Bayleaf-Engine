@@ -334,18 +334,27 @@ What a larger 3D scene needs to stay fast and look finished.
   objects hidden behind others.
   (Done for the view and for lights: a shape is drawn when any of its box is inside the camera's
   view, and into each shadow map face that sees it; shapes out of view still cast shadows into it.
-  Hiding what is behind other shapes is still to come.)
+  Hiding what is behind other shapes is done too, on the CPU so the web player has it: each frame
+  the largest solid, closed and convex shapes in view (up to 32: boxes, walls, rocks) cover a 128
+  by 72 picture, a cell only where one covers all of it, at the farthest depth its surface has over
+  the cell, and a shape whose box is behind that in every cell it covers is left out of the
+  camera's view (it still casts shadows). Project Settings > Graphics > Hide Covered Shapes turns
+  it off, and the profiler counts the hidden shapes (`hidden`).)
 - **Many copies drawn at once.** Objects that share a mesh and material draw as one instanced call;
   static objects can be merged.
   (Instancing is done, in the 3D and 2D paths alike, and a test now keeps it. Merging is done
   too: a Mesh's Still joins the still shapes that look the same within a 32-unit cell into one
   mesh in world space, drawn in one call and made again only when one of them moves, not when the
-  camera does. Still to come: merging shapes with a material graph, and with see-through colours.)
+  camera does. Shapes with the same material graph merge too, and see-through ones, joined
+  farthest from the camera first and made again when the camera's move changes that order.)
 - **Level of detail.** A model gives simpler meshes for distance (from Blender, objects named for
   their level, M13), switched (or faded) by screen size.
   (Done as a switch: nodes named `_LOD0`, `_LOD1`… give a model its levels, whole or placed as
   objects, and the import settings' Simpler Below sets the screen size where the next one starts.
-  Fading between levels, and levels for animated models, are still to come.)
+  Fading is done too: over the last fifth of a level's screen sizes the fuller level still draws,
+  the two dithered so each keeps the pixels the other leaves out. Animated and skinned models keep
+  their levels, each with the whole skeleton, so one pose moves any of them. Spline pieces,
+  scattered things and terrain chunks still switch without fading.)
 - **More lights.** Beyond 8 lights a frame: lights sorted into screen tiles or clusters, so a scene
   can have hundreds of small lights.
   (Done with clusters: the first 8 lights (suns first, then the nearest) light every point and may
@@ -369,9 +378,10 @@ What a larger 3D scene needs to stay fast and look finished.
   point (the sky past what hides it, the lights past shadows, and light bounced off shapes, up to
   four bounces) and kept in a `.bbake` file; Object > Bake Light or the area's card bakes it.
   Shapes inside it take that light in place of the sky's even light, and rough ones reflect it.
-  Still to come: light maps for sharper baked shadows on large surfaces, several areas blended,
-  baking off the editor's thread with progress, and a model's textures' own colours beyond their
-  average.)
+  In the editor the bake runs on a thread of its own, with its progress in the status bar and
+  Cancel Bake, which keeps the light the unfinished areas had; light bounced off an image takes
+  its colour where the ray met it, not the image's average. Still to come: light maps for sharper
+  baked shadows on large surfaces, and several areas blended.)
 - **Decals.** Images projected onto surfaces (marks, dirt, signs).
   (Done: a Decal's box cuts the triangles of the still shapes inside it on the CPU and draws them
   again a hair above, with its image cast along the box's axis, so it is lit like the surface and
