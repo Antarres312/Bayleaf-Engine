@@ -342,7 +342,9 @@ A variant is a prefab made from another, its base (scene format 69). `prefab.var
 (`{base, path}`) writes a new `.bprefab` that names its `base` and keeps only its `changes`: changed
 fields of the base's components (`values`, each `{object, component, fields}`, or `value` for a
 whole component the base lacks), `removedComponents`, `removedObjects`, `moved` (base objects under
-another parent) and `added` (its own objects). Objects are named by their ids in the base's file,
+another parent), `added` (its own objects) and `order` (scene format 74: `{parent, children}`, the
+base's children of a parent in the variant's own order; the listed children take the places they
+had in the base, so ones the base adds later keep theirs). Objects are named by their ids in the base's file,
 which opening, saving and `scene.prefab.apply` keep; objects inside a copy of another prefab are
 matched by their place in it. Reading a variant reads its base (which may be a variant too) and
 makes its changes, so a change to the base reaches the variant and its placed copies; a change

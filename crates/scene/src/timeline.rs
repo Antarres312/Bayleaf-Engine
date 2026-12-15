@@ -13,7 +13,10 @@
 //! A cutscene is a timeline for a whole scene ([`Timeline::cutscene`]): its parts are the scene's
 //! own objects, by their ids, and it adds tracks of its own: the camera cuts, sounds and events
 //! ([`Cutscene`]), and, per part, when the object is on or off and which animation clip or state
-//! it plays.
+//! it plays. From version 4 a cutscene's sounds may play at an object's place in the world, a
+//! part's light tracks animate the main values of whichever light it has ([`LightTrack`]), and
+//! post-processing tracks animate the main values of the picture's post-processing
+//! ([`PostTrack`]).
 
 use std::collections::BTreeMap;
 
@@ -27,8 +30,10 @@ use crate::components::{PropertyValue, Scripts};
 /// `format` of timeline files.
 pub const FORMAT: &str = "bayleaf.timeline";
 /// Version of the timeline file format. 2 adds the frame rate keys snap to and keys whose easing
-/// follows a curve of their own; 3 adds cutscenes (`cutscene`, and a part's `active` and `clips`).
-pub const VERSION: u32 = 3;
+/// follows a curve of their own; 3 adds cutscenes (`cutscene`, and a part's `active` and `clips`);
+/// 4 adds a cutscene's sounds placed in the world (a sound track's `at`), light tracks (a part's
+/// `lights`) and post-processing tracks (`cutscene.post`).
+pub const VERSION: u32 = 4;
 /// File extension of timeline files.
 pub const EXTENSION: &str = "btimeline";
 
@@ -65,6 +70,11 @@ pub const MAX_NAME: usize = 59;
 pub const MAX_CLIP_NAME: usize = 256;
 /// Loudest a cutscene's sound plays (1 as recorded).
 pub const MAX_VOLUME: f32 = 4.0;
+/// How far a cutscene's sound placed in the world is heard when its track does not say, in world
+/// units.
+pub const SOUND_RANGE: f32 = 30.0;
+/// Farthest a cutscene's sound placed in the world is heard.
+pub const MAX_SOUND_RANGE: f32 = 100_000.0;
 
 /// How a key's value changes towards the next key's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,15 +228,7 @@ impl Track {
     /// The value at `time`: the first key's before it, the last key's after the last. `None`
     /// without keys.
     pub fn value_at(&self, time: f32) -> Option<Value> {
-        let after = self.keys.partition_point(|k| k.time <= time);
-        if after == 0 {
-            return self.keys.first().map(|k| k.value.clone());
-        }
-        let key = &self.keys[after - 1];
-        let Some(next) = self.keys.get(after) else { return Some(key.value.clone()) };
-        let span = next.time - key.time;
-        let t = if span > 0.0 { (time - key.time) / span } else { 1.0 };
-        Some(blend(&key.value, &next.value, key.ease.progress(t, key.handles())))
+        value_at(&self.keys, time)
     }
 
     /// The index of the key at `time` (within [`SAME_TIME`]).
@@ -246,6 +248,168 @@ impl Track {
     }
 }
 
+/// The value `keys` (in time order) have at `time`: the first key's before it, the last key's
+/// after the last, eased between. `None` without keys.
+pub fn value_at(keys: &[Key], time: f32) -> Option<Value> {
+    let after = keys.partition_point(|k| k.time <= time);
+    if after == 0 {
+        return keys.first().map(|k| k.value.clone());
+    }
+    let key = &keys[after - 1];
+    let Some(next) = keys.get(after) else { return Some(key.value.clone()) };
+    let span = next.time - key.time;
+    let t = if span > 0.0 { (time - key.time) / span } else { 1.0 };
+    Some(blend(&key.value, &next.value, key.ease.progress(t, key.handles())))
+}
+
+/// The light components a light track animates, in the order an object's light is looked for.
+pub const LIGHT_COMPONENTS: [&str; 4] = ["pointLight", "spotLight", "directionalLight", "light2d"];
+
+/// The light component object `id` has, which its light tracks animate.
+pub fn light_component(scene: &Scene, id: StableId) -> Option<&'static str> {
+    LIGHT_COMPONENTS.into_iter().find(|c| scene.component(id, c).is_ok())
+}
+
+/// A main value of a light, which a light track animates on whichever light its object has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LightValue {
+    /// Three numbers, red, green and blue, each 0 to 1.
+    Color,
+    Intensity,
+    /// How far it reaches (a 2D light's radius); a directional light has none.
+    Range,
+}
+
+impl LightValue {
+    pub const ALL: [LightValue; 3] = [LightValue::Color, LightValue::Intensity, LightValue::Range];
+
+    /// English label; the translation key.
+    pub fn label(self) -> &'static str {
+        match self {
+            LightValue::Color => "Color",
+            LightValue::Intensity => "Intensity",
+            LightValue::Range => "Range",
+        }
+    }
+
+    /// The field of light `component` it animates, if that light has one.
+    pub fn field(self, component: &str) -> Option<&'static str> {
+        match (self, component) {
+            (LightValue::Color, _) => Some("color"),
+            (LightValue::Intensity, _) => Some("intensity"),
+            (LightValue::Range, "pointLight" | "spotLight") => Some("range"),
+            (LightValue::Range, "light2d") => Some("radius"),
+            (LightValue::Range, _) => None,
+        }
+    }
+
+    /// Checks a key's value: a colour of three numbers 0 to 1, or a number from 0 to 1000000.
+    pub fn check(self, value: &Value) -> Result<(), String> {
+        let fits = match self {
+            LightValue::Color => value.as_array().is_some_and(|c| c.len() == 3 && c.iter().all(|v| v.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v)))),
+            LightValue::Intensity | LightValue::Range => value.as_f64().is_some_and(|v| (0.0..=1.0e6).contains(&v)),
+        };
+        match (fits, self) {
+            (true, _) => Ok(()),
+            (false, LightValue::Color) => Err("a light's colour key is three numbers, each 0 to 1".to_owned()),
+            (false, _) => Err("a light's intensity or range key is a number from 0 to 1000000".to_owned()),
+        }
+    }
+}
+
+/// A cutscene part's light track: one main value of the object's light, keyed (version 4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightTrack {
+    pub value: LightValue,
+    #[serde(default)]
+    pub keys: Vec<Key>,
+}
+
+/// A main value of the picture's post-processing, which a cutscene's post-processing track sets
+/// over the scene's (or the camera's) post-processing and Effects Areas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PostValue {
+    /// Brightness before tone mapping, 0 to 16; 1 as drawn.
+    Exposure,
+    /// How strongly bright parts glow, 0 to 4.
+    Bloom,
+    /// 0 to 2; 1 as drawn.
+    Contrast,
+    /// 0 (grey) to 2; 1 as drawn.
+    Saturation,
+    /// How dark the corners go, 0 to 1.
+    Vignette,
+}
+
+impl PostValue {
+    pub const ALL: [PostValue; 5] = [PostValue::Exposure, PostValue::Bloom, PostValue::Contrast, PostValue::Saturation, PostValue::Vignette];
+
+    /// English label; the translation key.
+    pub fn label(self) -> &'static str {
+        match self {
+            PostValue::Exposure => "Exposure",
+            PostValue::Bloom => "Bloom",
+            PostValue::Contrast => "Contrast",
+            PostValue::Saturation => "Saturation",
+            PostValue::Vignette => "Vignette",
+        }
+    }
+
+    /// The lowest and highest value a key holds, as in a post-processing asset.
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            PostValue::Exposure => (0.0, 16.0),
+            PostValue::Bloom => (0.0, 4.0),
+            PostValue::Contrast | PostValue::Saturation => (0.0, 2.0),
+            PostValue::Vignette => (0.0, 1.0),
+        }
+    }
+
+    /// The value that leaves the picture as drawn: a likely first key.
+    pub fn neutral(self) -> f32 {
+        match self {
+            PostValue::Exposure | PostValue::Contrast | PostValue::Saturation => 1.0,
+            PostValue::Bloom | PostValue::Vignette => 0.0,
+        }
+    }
+
+    /// Checks a key's value: a number within [`PostValue::range`].
+    pub fn check(self, value: &Value) -> Result<(), String> {
+        let (low, high) = self.range();
+        if value.as_f64().is_some_and(|v| (f64::from(low)..=f64::from(high)).contains(&v)) {
+            Ok(())
+        } else {
+            Err(format!("a key of {} is a number from {low} to {high}", self.label()))
+        }
+    }
+}
+
+/// A cutscene's post-processing track: one main value of the picture, keyed (version 4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostTrack {
+    pub value: PostValue,
+    #[serde(default)]
+    pub keys: Vec<Key>,
+}
+
+/// Checks keyed values: at most [`MAX_KEYS`], in time order inside the length, each one `check`
+/// allows, with sound curves.
+fn check_keys(keys: &[Key], length: f32, what: &str, check: impl Fn(&Value) -> Result<(), String>) -> Result<(), String> {
+    check_count(keys.len())?;
+    check_order(keys, length, what)?;
+    for key in keys {
+        check(&key.value)?;
+        if let Some(curve) = key.curve {
+            check_curve(curve)?;
+        }
+    }
+    Ok(())
+}
+
 /// A part of the prefab that the timeline animates.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,12 +425,24 @@ pub struct Part {
     /// to that state of its animation states (version 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clips: Option<Vec<ClipKey>>,
+    /// A cutscene's light tracks: main values of the object's light, one track each (version 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<LightTrack>,
 }
 
 impl Part {
     /// A part with no tracks.
     pub fn new(id: StableId) -> Self {
-        Self { id, tracks: Vec::new(), active: None, clips: None }
+        Self { id, tracks: Vec::new(), active: None, clips: None, lights: Vec::new() }
+    }
+
+    /// Its light track of `value`.
+    pub fn light(&self, value: LightValue) -> Option<&LightTrack> {
+        self.lights.iter().find(|t| t.value == value)
+    }
+
+    pub fn light_mut(&mut self, value: LightValue) -> Option<&mut LightTrack> {
+        self.lights.iter_mut().find(|t| t.value == value)
     }
 
     /// Whether the object is on at `time`, by its On/Off track; `None` before its first key or
@@ -370,7 +546,8 @@ pub struct Cut {
     pub blend: f32,
 }
 
-/// A sound the cutscene plays at a moment, heard the same everywhere.
+/// A sound the cutscene plays at a moment: heard the same everywhere, or from where its track
+/// places it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoundKey {
@@ -479,6 +656,34 @@ pub struct SoundTrack {
     pub name: String,
     #[serde(default)]
     pub keys: Vec<SoundKey>,
+    /// Where its sounds play in the world; heard the same everywhere without (version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<SoundPlace>,
+}
+
+/// A sound track's place in the world: its sounds play from an object and follow it, louder on
+/// the side of the listener (the camera the game shows) it is on, fading out with distance.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundPlace {
+    /// The scene object the sounds play from.
+    pub object: StableId,
+    /// Beyond this distance, in world units, they are silent.
+    #[serde(default = "sound_range")]
+    pub range: f32,
+}
+
+fn sound_range() -> f32 {
+    SOUND_RANGE
+}
+
+/// Checks a sound's range: more than 0, at most [`MAX_SOUND_RANGE`].
+pub fn check_sound_range(range: f32) -> Result<(), String> {
+    if range.is_finite() && range > 0.0 && range <= MAX_SOUND_RANGE {
+        Ok(())
+    } else {
+        Err(format!("a sound's range is more than 0 and at most {MAX_SOUND_RANGE}"))
+    }
 }
 
 /// A named track of messages and function calls.
@@ -502,6 +707,9 @@ pub struct Cutscene {
     pub sounds: Vec<SoundTrack>,
     #[serde(default)]
     pub events: Vec<EventTrack>,
+    /// Post-processing tracks, at most one for each value (version 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post: Vec<PostTrack>,
 }
 
 /// Which camera a cutscene shows at a moment.
@@ -528,6 +736,30 @@ impl Cutscene {
         Some(Shot { camera: cut.camera, from, blend: if from.is_some() { blend } else { 1.0 } })
     }
 
+    /// Its post-processing tracks' values at `time`.
+    pub fn post_at(&self, time: f32) -> crate::post::PostKeys {
+        let mut keys = crate::post::PostKeys::default();
+        for track in &self.post {
+            let Some(value) = value_at(&track.keys, time).and_then(|v| v.as_f64()) else { continue };
+            let slot = match track.value {
+                PostValue::Exposure => &mut keys.exposure,
+                PostValue::Bloom => &mut keys.bloom,
+                PostValue::Contrast => &mut keys.contrast,
+                PostValue::Saturation => &mut keys.saturation,
+                PostValue::Vignette => &mut keys.vignette,
+            };
+            let (low, high) = track.value.range();
+            // A curve may overshoot its keys.
+            *slot = Some((value as f32).clamp(low, high));
+        }
+        keys
+    }
+
+    /// Its post-processing track of `value`.
+    pub fn post_track(&self, value: PostValue) -> Option<&PostTrack> {
+        self.post.iter().find(|t| t.value == value)
+    }
+
     fn validate(&self, length: f32) -> Result<(), String> {
         if self.cuts.len() > MAX_KEYS {
             return Err(format!("a cutscene has at most {MAX_KEYS} camera cuts"));
@@ -551,6 +783,15 @@ impl Cutscene {
                     return Err(format!("a sound's volume is 0 to {MAX_VOLUME}"));
                 }
             }
+            if let Some(at) = &track.at {
+                check_sound_range(at.range)?;
+            }
+        }
+        for (i, track) in self.post.iter().enumerate() {
+            if self.post[..i].iter().any(|t| t.value == track.value) {
+                return Err(format!("a cutscene has one {} track at most", track.value.label()));
+            }
+            check_keys(&track.keys, length, "a post-processing track's keys", |v| track.value.check(v))?;
         }
         for track in &self.events {
             check_name(&track.name, "a track's name", true)?;
@@ -727,8 +968,14 @@ impl Timeline {
                     }
                 }
             }
-            if (part.active.is_some() || part.clips.is_some()) && !self.is_cutscene() {
-                return Err("only a cutscene's parts have On/Off and Animation tracks".to_owned());
+            if (part.active.is_some() || part.clips.is_some() || !part.lights.is_empty()) && !self.is_cutscene() {
+                return Err("only a cutscene's parts have On/Off, Animation and light tracks".to_owned());
+            }
+            for (j, track) in part.lights.iter().enumerate() {
+                if part.lights[..j].iter().any(|t| t.value == track.value) {
+                    return Err(format!("part {} has two light {} tracks", part.id, track.value.label()));
+                }
+                check_keys(&track.keys, self.length, "a light track's keys", |v| track.value.check(v))?;
             }
             if let Some(keys) = &part.active {
                 check_count(keys.len())?;
@@ -971,6 +1218,30 @@ pub fn apply(scene: &mut Scene, binding: &Binding, samples: &[Sample<'_>]) -> Ve
     problems
 }
 
+/// Writes the light tracks of `timeline`'s parts at `time` to the objects `binding` names, each to
+/// whichever light its object has. Returns what could not be set.
+pub fn apply_lights(scene: &mut Scene, binding: &Binding, timeline: &Timeline, time: f32) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut found: Vec<(StableId, Target, Value)> = Vec::new();
+    for part in timeline.parts.iter().filter(|p| !p.lights.is_empty()) {
+        let Some(object) = binding.object(part.id) else { continue };
+        let Some(component) = light_component(scene, object) else {
+            problems.push(format!("{} has no light for its light tracks", scene.name(object).unwrap_or("Object")));
+            continue;
+        };
+        for track in &part.lights {
+            let Some(value) = value_at(&track.keys, time) else { continue };
+            match track.value.field(component) {
+                Some(field) => found.push((part.id, Target::field(component, field), value)),
+                None => problems.push(format!("a {component} has no {}", track.value.label().to_lowercase())),
+            }
+        }
+    }
+    let samples: Vec<Sample<'_>> = found.iter().map(|(part, target, value)| Sample { part: *part, target, value: value.clone() }).collect();
+    problems.extend(apply(scene, binding, &samples));
+    problems
+}
+
 /// `value` in the shape of the field it goes into: a colour key of three numbers keeps the
 /// field's alpha, a whole number stays whole.
 fn fit(current: &Value, value: &Value) -> Value {
@@ -1174,12 +1445,17 @@ mod tests {
         timeline.parts.push(part);
         if let Some(cutscene) = timeline.cutscene.as_mut() {
             cutscene.cuts.push(cut(0.0, 1, 0.0));
-            cutscene
-                .sounds
-                .push(SoundTrack { name: "Music".to_owned(), keys: vec![SoundKey { time: 0.5, sound: "sounds/theme.ogg".to_owned(), volume: 0.8 }] });
+            cutscene.sounds.push(SoundTrack {
+                name: "Music".to_owned(),
+                keys: vec![SoundKey { time: 0.5, sound: "sounds/theme.ogg".to_owned(), volume: 0.8 }],
+                at: None,
+            });
             let event = EventKey { time: 2.0, target: Some(StableId::from_u128(7)), message: "open".to_owned(), function: String::new(), value: 1.0 };
             cutscene.events.push(EventTrack { name: "Story".to_owned(), keys: vec![event] });
+            cutscene.sounds[0].at = Some(SoundPlace { object: StableId::from_u128(7), range: SOUND_RANGE });
+            cutscene.post.push(PostTrack { value: PostValue::Saturation, keys: vec![Key::new(1.0, json!(0.5), Ease::Smooth)] });
         }
+        timeline.parts[0].lights = vec![light(LightValue::Color, json!([1.0, 0.5, 0.0])), light(LightValue::Intensity, json!(4.0))];
         timeline
     }
 
@@ -1202,6 +1478,15 @@ mod tests {
             ("a long name", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.events[0].name = "x".repeat(MAX_NAME + 1)))),
             ("a clip and a state", Box::new(|t| t.parts[0].clips.iter_mut().for_each(|k| k[0].state = "Idle".to_owned()))),
             ("a fade below 0", Box::new(|t| t.parts[0].clips.iter_mut().for_each(|k| k[0].fade = -1.0))),
+            ("a colour above 1", Box::new(|t| t.parts[0].lights[0].keys[0].value = json!([2.0, 0.0, 0.0]))),
+            ("an intensity that is a colour", Box::new(|t| t.parts[0].lights[1].keys[0].value = json!([1.0, 1.0, 1.0]))),
+            ("a light value twice", Box::new(|t| t.parts[0].lights.push(light(LightValue::Color, json!([1.0, 1.0, 1.0]))))),
+            ("saturation past its range", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.post[0].keys[0].value = json!(9.0)))),
+            ("a post value twice", Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.post.push(c.post[0].clone())))),
+            (
+                "a sound heard nowhere",
+                Box::new(|t| t.cutscene.iter_mut().for_each(|c| c.sounds[0].at = Some(SoundPlace { object: StableId::from_u128(7), range: 0.0 }))),
+            ),
         ];
         for (what, change) in broken {
             let mut timeline = good_cutscene();
@@ -1211,5 +1496,43 @@ mod tests {
         let mut prefab_timeline = Timeline::new("door.bprefab", 1.0);
         prefab_timeline.parts.push(Part { active: Some(Vec::new()), ..Part::new(StableId::from_u128(1)) });
         assert!(prefab_timeline.validate().is_err(), "a prefab's keyframe animation has no On/Off tracks");
+        let mut prefab_timeline = Timeline::new("door.bprefab", 1.0);
+        prefab_timeline.parts.push(Part { lights: vec![light(LightValue::Intensity, json!(1.0))], ..Part::new(StableId::from_u128(1)) });
+        assert!(prefab_timeline.validate().is_err(), "nor light tracks");
+    }
+
+    fn light(value: LightValue, at: Value) -> LightTrack {
+        LightTrack { value, keys: vec![Key::new(0.0, at, Ease::Linear)] }
+    }
+
+    #[test]
+    fn a_cutscenes_post_processing_eases_between_its_keys_within_each_effects_range() {
+        let mut cutscene = Cutscene::default();
+        let grey = vec![Key::new(0.0, json!(1.0), Ease::Linear), Key::new(4.0, json!(0.0), Ease::Linear)];
+        cutscene.post.push(PostTrack { value: PostValue::Saturation, keys: grey });
+        let overshoot = vec![Key { curve: Some([0.0, 3.0, 1.0, 3.0]), ..Key::new(0.0, json!(0.0), Ease::Curve) }, Key::new(1.0, json!(1.0), Ease::Linear)];
+        cutscene.post.push(PostTrack { value: PostValue::Vignette, keys: overshoot });
+        assert!(cutscene.post_at(0.0).saturation > cutscene.post_at(2.0).saturation, "saturation falls over time");
+        let halfway = cutscene.post_at(2.0).saturation.unwrap_or(f32::NAN);
+        assert!(halfway > 0.0 && halfway < 1.0, "{halfway}");
+        let (low, high) = PostValue::Vignette.range();
+        assert!(
+            (0..=10).map(|i| cutscene.post_at(i as f32 * 0.1).vignette.unwrap_or(f32::NAN)).all(|v| v >= low && v <= high),
+            "a curve's overshoot stays in range"
+        );
+        assert_eq!(cutscene.post_at(1.0).exposure, None, "an effect without a track is left to the scene");
+        assert!(Cutscene::default().post_at(1.0).is_empty());
+    }
+
+    #[test]
+    fn a_cutscene_of_timeline_version_3_still_reads() {
+        let mut old = good_cutscene();
+        old.parts[0].lights.clear();
+        old.cutscene.iter_mut().for_each(|c| c.post.clear());
+        old.cutscene.iter_mut().for_each(|c| c.sounds[0].at = None);
+        let text = old.to_json().replace(&format!("\"version\": {VERSION}"), "\"version\": 3");
+        assert!(text.contains("\"version\": 3") && !text.contains("lights") && !text.contains("\"at\""), "{text}");
+        let read = Timeline::from_json(&text).expect("a version 3 cutscene reads");
+        assert_eq!(read.cutscene.map(|c| c.sounds[0].at), Some(None), "its sounds are heard everywhere, as before");
     }
 }

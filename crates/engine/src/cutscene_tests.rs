@@ -366,3 +366,106 @@ fn a_render_at_the_playhead_of_a_cutscene_shows_its_cut_camera() {
     let [red, blue] = render(&mut f, "far.png").unwrap();
     assert!(blue > red, "at 3 s the cut to Far shows the blue card: {red} {blue}");
 }
+
+impl Fixture {
+    fn intensity(&self, id: StableId) -> f64 {
+        self.session.scene().component(id, "pointLight").ok().and_then(|l| l["intensity"].as_f64()).unwrap_or(f64::NAN)
+    }
+}
+
+#[test]
+fn light_and_post_processing_tracks_animate_their_values_and_the_pose_puts_them_back() {
+    let mut f = Fixture::new("light", false, &[]);
+    let lamp = f.object(json!({"name": "Lamp", "components": {"pointLight": {"color": [1, 1, 1], "intensity": 1, "range": 10}}}));
+    f.run("scene.save", json!({}));
+    f.run("timeline.open", json!({"path": f.dir.join("intro.btimeline")}));
+    assert!(
+        f.registry.execute(&mut f.session, "cutscene.track.add", &json!({"kind": "light", "part": f.hero, "value": "intensity"})).is_err(),
+        "the Hero has no light"
+    );
+    let bright = f.run("cutscene.track.add", json!({"kind": "light", "part": lamp, "value": "intensity"}))["track"].clone();
+    assert_eq!(bright, json!({"kind": "light", "part": lamp, "value": "intensity"}));
+    assert!(
+        f.registry.execute(&mut f.session, "cutscene.track.add", &json!({"kind": "light", "part": lamp, "value": "intensity"})).is_err(),
+        "one track a value"
+    );
+    f.run("cutscene.key.set", json!({"track": bright, "time": 0.0, "value": 1.0, "ease": "linear"}));
+    f.run("cutscene.key.set", json!({"track": bright, "time": 4.0, "value": 9.0}));
+    assert!(
+        f.registry.execute(&mut f.session, "cutscene.key.set", &json!({"track": bright, "time": 1.0, "value": [1, 2]})).is_err(),
+        "an intensity is a number"
+    );
+    let tint = f.run("cutscene.track.add", json!({"kind": "light", "part": lamp, "value": "color"}))["track"].clone();
+    f.run("cutscene.key.set", json!({"track": tint, "time": 0.0, "value": [1, 0, 0]}));
+    let grey = f.run("cutscene.track.add", json!({"kind": "post", "value": "saturation"}))["track"].clone();
+    f.run("cutscene.key.set", json!({"track": grey, "time": 0.0, "value": 1.0, "ease": "linear"}));
+    f.run("cutscene.key.set", json!({"track": grey, "time": 4.0, "value": 0.0}));
+    assert!(f.registry.execute(&mut f.session, "cutscene.key.set", &json!({"track": grey, "time": 1.0, "value": 3.0})).is_err(), "saturation goes to 2");
+
+    f.run("timeline.seek", json!({"time": 2.0}));
+    let halfway = f.intensity(lamp);
+    assert!(halfway > 4.0 && halfway < 6.0, "the light's intensity halfway between its keys: {halfway}");
+    let light = f.session.scene().component(lamp, "pointLight").unwrap();
+    assert_eq!(light["color"], json!([1.0, 0.0, 0.0]), "and its colour keyed");
+    let saturation = f.session.scene().post_keys().saturation.unwrap_or(f32::NAN);
+    assert!(saturation > 0.3 && saturation < 0.7, "the picture's saturation halfway: {saturation}");
+    f.run("scene.object.create", json!({"name": "Other"}));
+    assert_eq!(f.intensity(lamp), 1.0, "the pose ends with the light as it was");
+    assert!(f.session.scene().post_keys().is_empty(), "and the picture's own post-processing");
+
+    // Saved and read again, a timeline of format 4 keeps them.
+    f.run("timeline.save", json!({}));
+    let text = std::fs::read_to_string(f.dir.join("intro.btimeline")).unwrap();
+    let read = bayleaf_scene::timeline::Timeline::from_json(&text).unwrap();
+    assert_eq!(read.version, 4);
+    assert_eq!(read.part(lamp).map(|p| p.lights.len()), Some(2));
+    assert_eq!(read.cutscene.as_ref().map(|c| c.post.len()), Some(1));
+    f.run("timeline.close", json!({}));
+
+    // Played, the light brightens and the picture greys; stopped, the picture is its own again.
+    f.run("play.start", Value::Null);
+    f.run("cutscene.play", json!({"id": f.director}));
+    f.play_to(3.0);
+    assert!(f.intensity(lamp) > 5.0, "{}", f.intensity(lamp));
+    assert!(f.session.scene().post_keys().saturation.is_some_and(|s| s < 0.5));
+    f.run("cutscene.stop", json!({"id": f.director}));
+    assert!(f.session.scene().post_keys().is_empty(), "a stopped cutscene keys the picture no more");
+    f.run("play.stop", Value::Null);
+}
+
+#[test]
+fn a_sound_track_placed_at_an_object_plays_from_it_and_a_skip_stops_it() {
+    let mut f = Fixture::new("placed", false, &[]);
+    let radio = f.object(json!({"name": "Radio", "components": {"transform": {"position": [20, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}}));
+    f.run("scene.save", json!({}));
+    f.run("timeline.open", json!({"path": f.dir.join("intro.btimeline")}));
+    let music = json!({"kind": "sound", "index": 0});
+    assert!(f.registry.execute(&mut f.session, "cutscene.track.set", &json!({"track": music, "range": 12.0})).is_err(), "a range needs a place");
+    assert!(f.registry.execute(&mut f.session, "cutscene.track.set", &json!({"track": {"kind": "cuts"}, "at": radio})).is_err(), "only sounds are placed");
+    f.run("cutscene.track.set", json!({"track": music, "at": radio}));
+    f.run("cutscene.track.set", json!({"track": music, "range": 12.0, "name": "Radio Music"}));
+    let track = f.session.timeline().unwrap().timeline.cutscene.as_ref().unwrap().sounds[0].clone();
+    assert_eq!((track.name.as_str(), track.at.map(|a| (a.object, a.range))), ("Radio Music", Some((radio, 12.0))));
+    f.run("edit.undo", Value::Null);
+    let track = f.session.timeline().unwrap().timeline.cutscene.as_ref().unwrap().sounds[0].clone();
+    assert_eq!(track.at.map(|a| a.range), Some(bayleaf_scene::timeline::SOUND_RANGE), "each change an undo step");
+    f.run("cutscene.track.set", json!({"track": music, "range": 12.0}));
+    f.run("timeline.save", json!({}));
+    f.run("timeline.close", json!({}));
+
+    f.run("play.start", Value::Null);
+    f.run("cutscene.play", json!({"id": f.director}));
+    f.play_to(1.5);
+    if cfg!(feature = "audio") {
+        let playing = f.run("audio.playing", Value::Null);
+        let sound = playing["sounds"].as_array().unwrap().iter().find(|s| s["source"] == "theme.wav").cloned().expect("the placed sound plays");
+        assert_eq!(sound["object"], json!(radio), "from the Radio's place, following it");
+        f.run("cutscene.skip", json!({"id": f.director}));
+        assert_eq!(f.themes(), 0, "a skip stops the sounds it placed in the world too");
+    }
+    // Back to everywhere.
+    f.run("play.stop", Value::Null);
+    f.run("timeline.open", json!({"path": f.dir.join("intro.btimeline")}));
+    f.run("cutscene.track.set", json!({"track": music, "at": null}));
+    assert!(f.session.timeline().unwrap().timeline.cutscene.as_ref().unwrap().sounds[0].at.is_none());
+}

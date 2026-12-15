@@ -1,10 +1,14 @@
 //! Editing a cutscene's scene tracks (`cutscene.track.*`, `cutscene.key.*`): its camera cuts, its
-//! sound and event tracks, and its parts' On/Off and clip tracks. The cutscene is the timeline open
+//! sound, event and post-processing tracks, and its parts' On/Off, clip and light tracks. The
+//! cutscene is the timeline open
 //! in the editor (`timeline.new` with `cutscene`, `timeline.open`); its parts' property tracks are
 //! the `timeline.*` commands'. Each edit is an undo step of the timeline, like theirs.
 
 use bayleaf_core::StableId;
-use bayleaf_scene::timeline::{self, ActiveKey, ClipKey, Cut, EventKey, EventTrack, SoundKey, SoundTrack, Timed, Timeline};
+use bayleaf_scene::timeline::{
+    self, ActiveKey, ClipKey, Cut, Ease, EventKey, EventTrack, Key, LightTrack, LightValue, PostTrack, PostValue, SoundKey, SoundPlace, SoundTrack, Timed,
+    Timeline,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,10 +31,12 @@ pub(crate) fn drop_after(timeline: &mut Timeline, length: f32) -> usize {
         dropped += cut(&mut cutscene.cuts, length);
         dropped += cutscene.sounds.iter_mut().map(|t| cut(&mut t.keys, length)).sum::<usize>();
         dropped += cutscene.events.iter_mut().map(|t| cut(&mut t.keys, length)).sum::<usize>();
+        dropped += cutscene.post.iter_mut().map(|t| cut(&mut t.keys, length)).sum::<usize>();
     }
     for part in &mut timeline.parts {
         dropped += part.active.as_mut().map_or(0, |keys| cut(keys, length));
         dropped += part.clips.as_mut().map_or(0, |keys| cut(keys, length));
+        dropped += part.lights.iter_mut().map(|t| cut(&mut t.keys, length)).sum::<usize>();
     }
     dropped
 }
@@ -52,19 +58,25 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "cutscene.track.add",
             "Add Cutscene Track",
-            "{kind, name?, part?}: kind \"sound\" or \"event\" (a track of the cutscene, with name) or \"active\" or \"clips\" (a part's On/Off or clip track, for the scene object part, added too); returns {track}",
+            "{kind, name?, part?, value?}: kind \"sound\" or \"event\" (a track of the cutscene, with name), \"post\" (a post-processing track of value exposure, bloom, contrast, saturation or vignette), \"active\" or \"clips\" (a part's On/Off or clip track, for the scene object part, added too) or \"light\" (a part's light track of value color, intensity or range, animating whichever light the object has); returns {track}",
             track_add,
+        ),
+        spec(
+            "cutscene.track.set",
+            "Set Cutscene Track",
+            "{track, name?, at?, range?}: renames a sound or event track; a sound track's at (a scene object, or null for everywhere) places its sounds in the world, heard up to range world units away (more than 0; 30 when first placed)",
+            track_set,
         ),
         spec(
             "cutscene.track.remove",
             "Remove Cutscene Track",
-            "{track}: with its keys; track is {kind: \"sound\" or \"event\", index} or {kind: \"active\" or \"clips\", part}",
+            "{track}: with its keys; track is {kind: \"sound\" or \"event\", index}, {kind: \"post\", value}, {kind: \"active\" or \"clips\", part} or {kind: \"light\", part, value}",
             track_remove,
         ),
         spec(
             "cutscene.key.set",
             "Set Cutscene Key",
-            "{track, time?, ...}: places a key (at the playhead when time is left out) or changes the one there, keeping what is left out; track {kind: \"cuts\"} takes camera (a scene object) and blend (seconds); \"sound\" sound (a file) and volume (0 to 4); \"event\" message or function (a visual script's), target (a scene object; every object's scripts when left out) and value; \"active\" on; \"clips\" clip or state, fade and looping; returns {time}",
+            "{track, time?, ...}: places a key (at the playhead when time is left out) or changes the one there, keeping what is left out; track {kind: \"cuts\"} takes camera (a scene object) and blend (seconds); \"sound\" sound (a file) and volume (0 to 4); \"event\" message or function (a visual script's), target (a scene object; every object's scripts when left out) and value (a number); \"active\" on; \"clips\" clip or state, fade and looping; \"light\" value (a colour of three numbers 0 to 1, or an intensity or range) and ease (step, linear, smooth or curve); \"post\" value (within the effect's range) and ease; returns {time}",
             key_set,
         ),
         spec("cutscene.key.remove", "Delete Cutscene Key", "{track, time}: the key at that moment", key_remove),
@@ -91,6 +103,10 @@ pub enum TrackRef {
     Active { part: StableId },
     /// A part's clip track.
     Clips { part: StableId },
+    /// A part's light track of one value.
+    Light { part: StableId, value: LightValue },
+    /// A post-processing track of one value.
+    Post { value: PostValue },
 }
 
 fn failed(message: impl Into<String>) -> CommandError {
@@ -126,10 +142,27 @@ struct TrackAddParams {
     name: Option<String>,
     #[serde(default)]
     part: Option<StableId>,
+    #[serde(default)]
+    value: Option<String>,
 }
+
+/// `name` as a light's or a picture's value.
+fn value_named<T: serde::de::DeserializeOwned>(name: Option<&str>, which: &str) -> Result<T, CommandError> {
+    let name = name.ok_or_else(|| bad(format!("give the value the track animates: {which}")))?;
+    serde_json::from_value(json!(name)).map_err(|_| bad(format!("value is {which}")))
+}
+
+const LIGHT_VALUES: &str = "color, intensity or range";
+const POST_VALUES: &str = "exposure, bloom, contrast, saturation or vignette";
 
 fn track_add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p: TrackAddParams = parse(params)?;
+    if p.kind == "light" || p.kind == "post" {
+        return track_add_valued(session, p);
+    }
+    if p.value.is_some() {
+        return Err(bad("only a light or post-processing track names a value"));
+    }
     let part = match (p.kind.as_str(), p.part) {
         ("sound" | "event", None) => None,
         ("sound" | "event", Some(_)) => return Err(bad("a sound or event track belongs to the cutscene: leave out part")),
@@ -143,7 +176,7 @@ fn track_add(session: &mut Session, params: &Value) -> Result<Value, CommandErro
             Some(part)
         }
         ("active" | "clips", None) => return Err(bad("give the part (a scene object) the track is for")),
-        _ => return Err(bad("kind is \"sound\", \"event\", \"active\" or \"clips\"")),
+        _ => return Err(bad("kind is \"sound\", \"event\", \"post\", \"active\", \"clips\" or \"light\"")),
     };
     let name = p.name.unwrap_or_default();
     let track = change(session, |timeline| {
@@ -151,7 +184,7 @@ fn track_add(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         let cutscene = timeline.cutscene.get_or_insert_with(Default::default);
         Ok(match (p.kind.as_str(), part) {
             ("sound", _) => {
-                cutscene.sounds.push(SoundTrack { name, keys: Vec::new() });
+                cutscene.sounds.push(SoundTrack { name, keys: Vec::new(), at: None });
                 TrackRef::Sound { index: cutscene.sounds.len() - 1 }
             }
             ("event", _) => {
@@ -180,10 +213,123 @@ fn track_add(session: &mut Session, params: &Value) -> Result<Value, CommandErro
                     TrackRef::Clips { part }
                 }
             }
-            _ => return Err(bad("kind is \"sound\", \"event\", \"active\" or \"clips\"")),
+            _ => return Err(bad("kind is \"sound\", \"event\", \"post\", \"active\", \"clips\" or \"light\"")),
         })
     })?;
     Ok(json!({ "track": track }))
+}
+
+/// Adds a light track (to a part, added too) or a post-processing track: one value each.
+fn track_add_valued(session: &mut Session, p: TrackAddParams) -> Result<Value, CommandError> {
+    if p.name.is_some() {
+        return Err(bad("a light or post-processing track is named after its value: leave out name"));
+    }
+    let track = if p.kind == "light" {
+        let part = p.part.ok_or_else(|| bad("give the part (a scene object with a light) the track is for"))?;
+        if !session.scene.contains(part) {
+            return Err(bad(format!("the scene has no object {part}")));
+        }
+        if timeline::light_component(&session.scene, part).is_none() {
+            return Err(failed("the object has no light: give it a Point, Spot, Directional or 2D Light first"));
+        }
+        TrackRef::Light { part, value: value_named(p.value.as_deref(), LIGHT_VALUES)? }
+    } else {
+        if p.part.is_some() {
+            return Err(bad("a post-processing track belongs to the cutscene: leave out part"));
+        }
+        TrackRef::Post { value: value_named(p.value.as_deref(), POST_VALUES)? }
+    };
+    change(session, |timeline| {
+        match &track {
+            TrackRef::Light { part, value } => {
+                if timeline.part(*part).is_none() {
+                    if timeline.parts.len() >= timeline::MAX_PARTS {
+                        return Err(failed(format!("a timeline animates at most {} parts", timeline::MAX_PARTS)));
+                    }
+                    timeline.parts.push(timeline::Part::new(*part));
+                }
+                let Some(entry) = timeline.part_mut(*part) else { return Err(failed("the part went missing")) };
+                if entry.light(*value).is_some() {
+                    return Err(failed(format!("the part already has a light {} track", value.label())));
+                }
+                entry.lights.push(LightTrack { value: *value, keys: Vec::new() });
+            }
+            TrackRef::Post { value } => {
+                let cutscene = timeline.cutscene.get_or_insert_with(Default::default);
+                if cutscene.post_track(*value).is_some() {
+                    return Err(failed(format!("the cutscene already has a {} track", value.label())));
+                }
+                cutscene.post.push(PostTrack { value: *value, keys: Vec::new() });
+            }
+            _ => return Err(bad("kind is \"light\" or \"post\"")),
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "track": track }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackSetParams {
+    track: TrackRef,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    at: Option<Option<StableId>>,
+    #[serde(default)]
+    range: Option<f32>,
+}
+
+/// A field that is there, `null` or not, as `Some`.
+fn some_or_null<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<StableId>>, D::Error> {
+    Option::<StableId>::deserialize(deserializer).map(Some)
+}
+
+fn track_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: TrackSetParams = parse(params)?;
+    let range = number(p.range, "range")?;
+    if p.name.is_none() && p.at.is_none() && range.is_none() {
+        return Err(bad("give what to change: name, at or range"));
+    }
+    if (p.at.is_some() || range.is_some()) && !matches!(p.track, TrackRef::Sound { .. }) {
+        return Err(bad("only a sound track is placed in the world"));
+    }
+    if let Some(Some(object)) = p.at
+        && !session.scene.contains(object)
+    {
+        return Err(bad(format!("the scene has no object {object}")));
+    }
+    if let Some(range) = range {
+        timeline::check_sound_range(range).map_err(bad)?;
+    }
+    change(session, |timeline| {
+        let missing = || failed("the cutscene has no such track");
+        let cutscene = timeline.cutscene.as_mut().ok_or_else(missing)?;
+        match &p.track {
+            TrackRef::Sound { index } => {
+                let track = cutscene.sounds.get_mut(*index).ok_or_else(missing)?;
+                if let Some(name) = &p.name {
+                    track.name.clone_from(name);
+                }
+                if let Some(at) = p.at {
+                    track.at = at.map(|object| SoundPlace { object, range: track.at.map_or(timeline::SOUND_RANGE, |a| a.range) });
+                }
+                if let Some(range) = range {
+                    let at = track.at.as_mut().ok_or_else(|| bad("place the track at an object first (at)"))?;
+                    at.range = range;
+                }
+            }
+            TrackRef::Event { index } => {
+                let track = cutscene.events.get_mut(*index).ok_or_else(missing)?;
+                if let Some(name) = &p.name {
+                    track.name.clone_from(name);
+                }
+            }
+            _ => return Err(bad("only a sound or event track has a name of its own")),
+        }
+        Ok(())
+    })?;
+    Ok(json!({}))
 }
 
 #[derive(Deserialize)]
@@ -218,6 +364,16 @@ fn track_remove(session: &mut Session, params: &Value) -> Result<Value, CommandE
             TrackRef::Clips { part } => {
                 timeline.part_mut(part).and_then(|p| p.clips.take()).ok_or_else(missing)?;
             }
+            TrackRef::Light { part, value } => {
+                let lights = &mut timeline.part_mut(part).ok_or_else(missing)?.lights;
+                let at = lights.iter().position(|t| t.value == value).ok_or_else(missing)?;
+                lights.remove(at);
+            }
+            TrackRef::Post { value } => {
+                let post = &mut timeline.cutscene.as_mut().ok_or_else(missing)?.post;
+                let at = post.iter().position(|t| t.value == value).ok_or_else(missing)?;
+                post.remove(at);
+            }
         }
         Ok(())
     })?;
@@ -245,7 +401,9 @@ struct KeySetParams {
     #[serde(default)]
     function: Option<String>,
     #[serde(default)]
-    value: Option<f32>,
+    value: Option<Value>,
+    #[serde(default)]
+    ease: Option<Ease>,
     #[serde(default)]
     on: Option<bool>,
     #[serde(default)]
@@ -275,6 +433,7 @@ impl KeySetParams {
             ("state", self.state.is_some()),
             ("fade", self.fade.is_some()),
             ("looping", self.looping.is_some()),
+            ("ease", self.ease.is_some()),
         ];
         let own: &[&str] = match kind {
             TrackRef::Cuts => &["camera", "blend"],
@@ -282,6 +441,7 @@ impl KeySetParams {
             TrackRef::Event { .. } => &["target", "message", "function", "value"],
             TrackRef::Active { .. } => &["on"],
             TrackRef::Clips { .. } => &["clip", "state", "fade", "looping"],
+            TrackRef::Light { .. } | TrackRef::Post { .. } => &["value", "ease"],
         };
         given.into_iter().filter(|(name, on)| *on && !own.contains(name)).map(|(name, _)| name).collect()
     }
@@ -319,8 +479,17 @@ fn key_set(session: &mut Session, params: &Value) -> Result<Value, CommandError>
     }
     let blend = number(p.blend, "blend")?;
     let volume = number(p.volume, "volume")?;
-    let value = number(p.value, "value")?;
     let fade = number(p.fade, "fade")?;
+    // An event's value is its message's number; a light's or the picture's, what the key sets.
+    let number_value = match (&p.track, &p.value) {
+        (TrackRef::Event { .. }, Some(v)) => Some(v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad("an event's value is a finite number"))? as f32),
+        _ => None,
+    };
+    let keyed_value = match (&p.track, &p.value) {
+        (TrackRef::Light { value: which, .. }, Some(v)) => Some(which.check(v).map(|()| v.clone()).map_err(bad)?),
+        (TrackRef::Post { value: which }, Some(v)) => Some(which.check(v).map(|()| v.clone()).map_err(bad)?),
+        _ => None,
+    };
     if let Some(camera) = p.camera
         && !session.scene.contains(camera)
     {
@@ -376,7 +545,7 @@ fn key_set(session: &mut Session, params: &Value) -> Result<Value, CommandError>
                         }
                     }
                     key.target = p.target.unwrap_or(key.target);
-                    key.value = value.unwrap_or(key.value);
+                    key.value = number_value.unwrap_or(key.value);
                 })
             }
             TrackRef::Active { part } => {
@@ -404,9 +573,33 @@ fn key_set(session: &mut Session, params: &Value) -> Result<Value, CommandError>
                     key.looping = p.looping.unwrap_or(key.looping);
                 })
             }
+            TrackRef::Light { part, value } => {
+                let track = timeline.part_mut(*part).and_then(|p| p.light_mut(*value)).ok_or_else(missing)?;
+                put_value(&mut track.keys, time, keyed_value.clone(), p.ease)
+            }
+            TrackRef::Post { value } => {
+                let track = timeline.cutscene.as_mut().and_then(|c| c.post.iter_mut().find(|t| t.value == *value)).ok_or_else(missing)?;
+                put_value(&mut track.keys, time, keyed_value.clone(), p.ease)
+            }
         }
     })?;
     Ok(json!({ "time": time }))
+}
+
+/// Places a key of a light or post-processing track, or changes the one at `time`.
+fn put_value(keys: &mut Vec<Key>, time: f32, value: Option<Value>, ease: Option<Ease>) -> Result<(), CommandError> {
+    let fresh = value.clone().map(|value| Key::new(time, value, ease.unwrap_or_default()));
+    put(keys, time, fresh, |key| {
+        if let Some(value) = value {
+            key.value = value;
+        }
+        if let Some(ease) = ease {
+            key.ease = ease;
+            if ease != Ease::Curve {
+                key.curve = None;
+            }
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -431,6 +624,10 @@ fn with_keys<R>(timeline: &mut Timeline, track: &TrackRef, edit: impl KeysEdit<R
         TrackRef::Event { index } => edit.run(&mut timeline.cutscene.as_mut().and_then(|c| c.events.get_mut(*index)).ok_or_else(missing)?.keys),
         TrackRef::Active { part } => edit.run(timeline.part_mut(*part).and_then(|p| p.active.as_mut()).ok_or_else(missing)?),
         TrackRef::Clips { part } => edit.run(timeline.part_mut(*part).and_then(|p| p.clips.as_mut()).ok_or_else(missing)?),
+        TrackRef::Light { part, value } => edit.run(&mut timeline.part_mut(*part).and_then(|p| p.light_mut(*value)).ok_or_else(missing)?.keys),
+        TrackRef::Post { value } => {
+            edit.run(&mut timeline.cutscene.as_mut().and_then(|c| c.post.iter_mut().find(|t| t.value == *value)).ok_or_else(missing)?.keys)
+        }
     }
 }
 
@@ -453,7 +650,7 @@ macro_rules! retime {
         })*
     };
 }
-retime!(Cut, SoundKey, EventKey, ActiveKey, ClipKey);
+retime!(Cut, SoundKey, EventKey, ActiveKey, ClipKey, Key);
 
 struct Remove(f32);
 

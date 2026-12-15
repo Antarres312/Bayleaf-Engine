@@ -211,3 +211,37 @@ fn applying_a_copy_keeps_the_prefabs_ids() {
     assert_eq!(read_ids(), before, "a variant names the base's objects by these");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_variant_reorders_its_bases_objects_and_keeps_that_order_as_the_base_changes() {
+    let (registry, mut session, dir) = goblin("order");
+    // The base: a Sword, then a Shield.
+    run(&registry, &mut session, "prefab.open", json!({"path": "goblin.bprefab"}));
+    let top = root(&session);
+    run(&registry, &mut session, "scene.object.create", json!({"name": "Shield", "parent": top}));
+    run(&registry, &mut session, "prefab.save", json!({}));
+    run(&registry, &mut session, "prefab.close", json!({}));
+    run(&registry, &mut session, "prefab.variant.create", json!({"base": "goblin.bprefab", "path": "archer.bprefab"}));
+
+    // The archer carries its shield first.
+    run(&registry, &mut session, "prefab.open", json!({"path": "archer.bprefab"}));
+    let archer = root(&session);
+    let shield = session.scene().children(Some(archer))[1];
+    run(&registry, &mut session, "scene.object.moveUp", json!({"id": shield}));
+    assert!(crate::prefab_cmds::variant_changes(&session, shield).is_some_and(|c| c.reordered), "marked as placed otherwise than in the base");
+    run(&registry, &mut session, "prefab.save", json!({}));
+    run(&registry, &mut session, "prefab.close", json!({}));
+    let listed = run(&registry, &mut session, "prefab.variant.changes", json!({"path": "archer.bprefab"}));
+    assert_eq!(listed["changes"]["order"].as_array().map(Vec::len), Some(1), "kept as the variant's own change: {listed}");
+
+    // The base gets a helmet at its end: the archer keeps its order and gets the helmet too.
+    run(&registry, &mut session, "prefab.open", json!({"path": "goblin.bprefab"}));
+    let top = root(&session);
+    assert_eq!(child_names(&session, top), ["Sword", "Shield"], "the base keeps its own order");
+    run(&registry, &mut session, "scene.object.create", json!({"name": "Helmet", "parent": top}));
+    run(&registry, &mut session, "prefab.save", json!({}));
+    run(&registry, &mut session, "prefab.close", json!({}));
+    let placed = id_of(&run(&registry, &mut session, "scene.prefab.place", json!({"path": "archer.bprefab"})));
+    assert_eq!(child_names(&session, placed), ["Shield", "Sword", "Helmet"]);
+    std::fs::remove_dir_all(&dir).ok();
+}

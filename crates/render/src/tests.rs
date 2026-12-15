@@ -292,6 +292,30 @@ fn an_effects_area_blends_its_effects_in_as_the_eye_comes_near_and_over_lower_pr
 }
 
 #[test]
+fn a_cutscenes_post_processing_keys_go_over_the_scenes_and_its_areas_as_the_project_allows() {
+    let mut posts = Posts([("base.bpost", post_asset(json!({"bloom": {"enabled": true, "strength": 0.5, "threshold": 2.0}})))].into());
+    let mut scene = Scene::new();
+    let mut settings = scene.settings().clone();
+    settings.post_processing = "base.bpost".to_owned();
+    scene.set_settings(settings).unwrap();
+    let own = post_at(&scene, &mut posts, [0.0; 3]);
+    scene.set_post_keys(bayleaf_scene::post::PostKeys { bloom: Some(3.0), saturation: Some(0.0), vignette: Some(0.7), ..Default::default() });
+    let keyed = post_at(&scene, &mut posts, [0.0; 3]);
+    assert!(keyed.bloom > own.bloom && keyed.saturation < own.saturation && keyed.vignette > own.vignette, "{own:?} then {keyed:?}");
+    assert!((keyed.bloom_threshold - own.bloom_threshold).abs() < 1e-6, "the asset's other settings stay");
+    assert!((keyed.exposure - own.exposure).abs() < 1e-6, "a value without a track stays the picture's");
+    let options = FrameOptions {
+        effects: crate::Effects { allowed: crate::EffectsAllowed { color: false, ..crate::EffectsAllowed::ALL }, ..OPTIONS.effects },
+        ..OPTIONS
+    };
+    let camera = CameraView::look_at(Vec3::ZERO, Vec3::NEG_Z, 60.0, 1.0);
+    let barred = crate::extract_with(&scene, camera, options, &mut posts).post;
+    assert!((barred.saturation - own.saturation).abs() < 1e-6, "an effect the project turns off stays off");
+    scene.set_post_keys(bayleaf_scene::post::PostKeys::default());
+    assert!((post_at(&scene, &mut posts, [0.0; 3]).bloom - own.bloom).abs() < 1e-6, "cleared, the picture's own again");
+}
+
+#[test]
 fn a_shape_s_file_the_project_lacks_draws_as_the_engine_s_own_shape_and_says_so() {
     let dir = std::env::temp_dir().join(format!("bayleaf-shape-file-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("shapes")).unwrap();
