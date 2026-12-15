@@ -85,6 +85,8 @@ const HOST_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("sound_play", "i32", "i32"),
     ("sound_stop", "i32", "i32"),
     ("sound_play_at", "i32 i32 f32 f32 f32 f32", "i32"),
+    ("sound_group_volume", "i32 i32", "f32"),
+    ("sound_group_set_volume", "i32 i32 f32", "i32"),
     ("timeline_play", "i32", "i32"),
     ("timeline_stop", "i32", "i32"),
     ("cutscene_play", "i32", "i32"),

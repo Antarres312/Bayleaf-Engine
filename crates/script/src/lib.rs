@@ -557,6 +557,59 @@ impl GameText {
 /// The game's text, shared by every script of a play session.
 pub type SharedText = Arc<GameText>;
 
+/// Longest sound group name a script may give, in bytes; a longer one is a fault.
+pub const MAX_GROUP_NAME_BYTES: usize = 128;
+
+/// The volumes of the project's sound groups as the game's settings set them while it plays
+/// (`sound_group_volume`, `sound_group_set_volume`); shared by every script of a play session.
+#[derive(Debug, Default)]
+pub struct SoundVolumes {
+    volumes: std::sync::Mutex<Vec<(String, f32)>>,
+    /// A script changed a volume since the engine last asked ([`SoundVolumes::take_changed`]).
+    changed: std::sync::atomic::AtomicBool,
+}
+
+impl SoundVolumes {
+    /// The project's groups, by name, with the volumes they start at.
+    pub fn new(volumes: Vec<(String, f32)>) -> Self {
+        Self { volumes: std::sync::Mutex::new(volumes), changed: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(String, f32)>> {
+        self.volumes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The group's volume, 0 to 1, when the project has a group of that name.
+    pub fn volume(&self, group: &str) -> Option<f32> {
+        self.lock().iter().find(|(name, _)| name == group).map(|(_, volume)| *volume)
+    }
+
+    /// Sets the group's volume (kept between 0 and 1); false when the project has no such group.
+    pub fn set(&self, group: &str, volume: f32) -> bool {
+        let mut volumes = self.lock();
+        let Some((_, now)) = volumes.iter_mut().find(|(name, _)| name == group) else { return false };
+        let volume = volume.clamp(0.0, 1.0);
+        if *now != volume {
+            *now = volume;
+            self.changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Every group and its volume now.
+    pub fn all(&self) -> Vec<(String, f32)> {
+        self.lock().clone()
+    }
+
+    /// Whether a volume changed since the last call.
+    pub fn take_changed(&self) -> bool {
+        self.changed.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The sound groups' volumes, shared by every script of a play session.
+pub type SharedVolumes = Arc<SoundVolumes>;
+
 /// A save slot as scripts list it (`list_slots`): its name, the game's label and when it was saved
 /// (RFC 3339, UTC).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1179,6 +1232,8 @@ struct HostState<L> {
     data: SharedData,
     /// The game's text and the language it plays in, for `text_get` and `language_*`.
     text: SharedText,
+    /// The sound groups' volumes, for `sound_group_*`.
+    volumes: SharedVolumes,
     /// The save slots, for `list_slots`, `load_slot` and `delete_slot`.
     slots: SharedSlots,
     transform: [f32; 9],
@@ -1480,6 +1535,7 @@ impl<L> HostState<L> {
             state: SharedState::default(),
             data: SharedData::default(),
             text: crate::SharedText::default(),
+            volumes: crate::SharedVolumes::default(),
             slots: crate::SharedSlots::default(),
             transform,
             transform_changed: false,
