@@ -48,6 +48,16 @@ const CATALOG: Catalog = Catalog {
             settings: &[],
             unique: true,
         },
+        NodeDef {
+            kind: "plane",
+            label: "Plane",
+            category: "Values",
+            description: "",
+            inputs: &[],
+            outputs: &[],
+            settings: &[SettingDef { name: "points", label: "Points", kind: SettingKind::Points(&[[0.0, 0.0], [1.0, 0.0]]) }],
+            unique: false,
+        },
     ],
     starter: &[("out", [300.0, 0.0])],
     variant: crate::no_variant,
@@ -161,4 +171,16 @@ fn comments_keep_their_limits_and_survive_a_file_round_trip() {
     assert!(Graph::from_json(&bad.to_string(), &CATALOG).is_err(), "a file with a box below the smallest size is refused");
     graph.remove_comment(id).unwrap();
     assert!(graph.remove_comment(id).is_err());
+}
+
+#[test]
+fn points_of_a_plane_are_pairs_of_finite_numbers_up_to_the_limit_and_survive_a_round_trip() {
+    let mut g = Graph::new(&CATALOG);
+    let plane = g.add_node(&CATALOG, "plane", [0.0, 0.0]).unwrap();
+    assert!(g.set_value(&CATALOG, plane, "points", json!([[0, 0], [1.5, -2]])).is_ok());
+    for bad in [json!([[0, 0, 0]]), json!([[0, "x"]]), json!([[1e40, 0]]), json!("points"), json!(vec![[0.0, 0.0]; MAX_POINTS + 1])] {
+        assert!(g.set_value(&CATALOG, plane, "points", bad.clone()).is_err(), "{bad} was taken");
+    }
+    let again = Graph::from_json(&g.to_json(), &CATALOG).unwrap();
+    assert_eq!(again.value(plane, "points").and_then(as_points), Some(vec![[0.0, 0.0], [1.5, -2.0]]));
 }

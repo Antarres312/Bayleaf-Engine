@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 62
+      "version": 66
     },
     {
       "ids": [
@@ -367,6 +367,21 @@
       {
         "label": "Follow Joint",
         "name": "followJoint",
+        "removable": true
+      },
+      {
+        "label": "Inverse Kinematics",
+        "name": "inverseKinematics",
+        "removable": true
+      },
+      {
+        "label": "Skeleton Bodies",
+        "name": "skeletonBodies",
+        "removable": true
+      },
+      {
+        "label": "Bone Body",
+        "name": "boneBody",
         "removable": true
       },
       {
@@ -571,7 +586,7 @@
             "parent": null
           }
         ],
-        "version": 62
+        "version": 66
       }
     }
   ]

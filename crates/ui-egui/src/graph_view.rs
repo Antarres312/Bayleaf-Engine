@@ -1919,7 +1919,7 @@ fn setting_row(
     }
     match setting.kind {
         // Kept by the node, not shown.
-        SettingKind::Names => {}
+        SettingKind::Names | SettingKind::Points(_) => {}
         SettingKind::Float(default) => {
             let mut v = bayleaf_engine::graph::as_f32(&value_or(node, setting.name, json!(default))).unwrap_or(default);
             let response = ui.put(field, egui::DragValue::new(&mut v).speed(0.01).max_decimals(3)).wrap_drag();

@@ -1160,3 +1160,83 @@ fn a_bridge_of_hinged_planks_hangs_still() {
         assert!(steepest < 25.0, "no plank flips or kicks: one turned {steepest:.0} degrees");
     }
 }
+
+#[test]
+fn a_body_whose_kind_changes_in_play_follows_its_transform_then_falls_then_follows_again() {
+    let mut scene = Scene::new();
+    let held = object(
+        &mut scene,
+        "Held",
+        json!({"rigidBody": {"kind": "kinematic", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}}),
+        [0.0, 5.0, 0.0],
+        [1.0; 3],
+    );
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, held) - 5.0).abs() < 1e-6, "kinematic: it stays where its transform is");
+    scene.set_component(held, "rigidBody", json!({"kind": "dynamic", "mass": 1, "gravityScale": 1, "lockRotation": false})).unwrap();
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    let fallen = y(&scene, held);
+    assert!(fallen < 4.0, "made dynamic, it falls: y = {fallen}");
+    scene.set_component(held, "rigidBody", json!({"kind": "kinematic", "mass": 1, "gravityScale": 1, "lockRotation": false})).unwrap();
+    scene.set(held, Transform { position: [3.0, 6.0, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }).unwrap();
+    for _ in 0..30 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, held) - 6.0).abs() < 1e-6, "kinematic again, it stays where it is put");
+    let ray = physics.raycast([3.0, 10.0, 0.0].into(), [0.0, -1.0, 0.0].into(), 20.0, super::Filter::ALL).expect("its body is there");
+    assert!((ray.point.y - 6.5).abs() < 0.05, "and its body with it: {}", ray.point.y);
+}
+
+#[test]
+fn a_limited_ball_joint_holds_its_turn_and_a_joint_takes_the_one_of_its_name_beside_it_first() {
+    let mut scene = Scene::new();
+    // Two hanging boxes on balls to the world, one let swing up to 10 degrees, one free.
+    let hang = |scene: &mut Scene, name: &str, x: f32, limited: bool| {
+        let mut ball = joint("ball", "", [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
+        ball["limited"] = json!(limited);
+        ball["lower"] = json!(-10);
+        ball["upper"] = json!(10);
+        let id = jointed(scene, name, ball, [x, 3.0, 0.0]);
+        scene.set(id, Transform { position: [f64::from(x), 3.0, 0.0], rotation: [0.0, 0.0, 60.0], scale: [1.0; 3] }).unwrap();
+        id
+    };
+    let (stiff, loose) = (hang(&mut scene, "Stiff", 0.0, true), hang(&mut scene, "Loose", 5.0, false));
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..90 {
+        physics.step(&mut scene, STEP);
+    }
+    let turn = |id: StableId| scene.get::<Transform>(id).unwrap().rotation[2].abs();
+    assert!(turn(stiff) > 40.0, "the limit holds the stiff box near the turn it was joined in: {}", turn(stiff));
+    assert!(turn(loose) < turn(stiff) - 10.0, "the free one swings down further: {}", turn(loose));
+
+    // Two pairs named alike: each follower holds on to the leader under its own parent.
+    let mut scene = Scene::new();
+    let mut followers = Vec::new();
+    for (i, x) in [0.0f32, 10.0].into_iter().enumerate() {
+        let group = scene.create_object(None, &format!("Group {i}")).unwrap();
+        let leader = object(
+            &mut scene,
+            "Leader",
+            json!({"rigidBody": {"kind": "static", "mass": 1, "gravityScale": 1, "lockRotation": false}, "collider": {"shape": "box", "size": [1, 1, 1], "friction": 0.5, "restitution": 0, "trigger": false}}),
+            [x, 5.0, 0.0],
+            [1.0; 3],
+        );
+        scene.reparent(leader, Some(group), None).unwrap();
+        let follower = jointed(&mut scene, "Follower", joint("ball", "Leader", [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), [x + 1.0, 5.0, 0.0]);
+        scene.reparent(follower, Some(group), None).unwrap();
+        followers.push((follower, x));
+    }
+    let mut physics = Physics::build(&scene, GRAVITY, Precision::Single);
+    for _ in 0..60 {
+        physics.step(&mut scene, STEP);
+    }
+    for (follower, x) in followers {
+        let anchor = world_point(&scene, follower, [-1.0, 0.0, 0.0]);
+        assert!((anchor.x - f64::from(x)).abs() < 0.1 && (anchor.y - 5.0).abs() < 0.1, "held by its own leader at x = {x}: {anchor}");
+    }
+}

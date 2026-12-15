@@ -40,6 +40,10 @@ fn motion(m: &Motion) -> String {
             let parts: Vec<String> = items.iter().map(|(m, at)| format!("{} at {}", motion(m), num(*at))).collect();
             format!("( mix by {} {} )", number(by), parts.join(" "))
         }
+        Motion::Plane { items, x, y } => {
+            let parts: Vec<String> = items.iter().map(|(m, at)| format!("{} at ({}, {})", motion(m), num(at[0]), num(at[1]))).collect();
+            format!("( plane by {} and {} {} )", number(x), number(y), parts.join(" "))
+        }
         Motion::Layer { base, top, joint, weight } => {
             format!("( layer joint {joint:?} weight {} base {} top {} )", number(weight), motion(base), motion(top))
         }

@@ -90,6 +90,13 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"id": road, "indices": [usize::MAX, 0], "offset": f64::MAX, "distance": -1}),
         json!({"id": road, "indices": "all", "offset": 1e300}),
         json!({"id": road, "collider": "sideways"}),
+        json!({"id": real, "model": "../../outside.glb"}),
+        json!({"id": real, "model": "C:/Windows/model.glb"}),
+        json!({"id": real, "mass": f64::NAN, "thickness": 1e30}),
+        json!({"id": real, "mass": -1, "thickness": 0}),
+        json!({"id": real, "joint": "x".repeat(10_000), "weight": f64::INFINITY, "target": 5}),
+        json!({"id": real, "joint": "Hand.L", "weight": 2, "target": "x".repeat(10_000)}),
+        json!({"id": real, "limp": "yes"}),
     ];
     for id in ids.iter().filter(|id| !matches!(**id, "scene.new" | "edit.undo" | "edit.redo")) {
         for bad in &hostile_objects {

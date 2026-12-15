@@ -45,6 +45,9 @@ mod raw {
         pub fn animation_flag(handle: i32, ptr: *const u8, len: usize, value: i32) -> i32;
         pub fn animation_trigger(handle: i32, ptr: *const u8, len: usize) -> i32;
         pub fn animation_state(handle: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn limb_weight(handle: i32, ptr: *const u8, len: usize, weight: f32) -> i32;
+        pub fn limb_target(handle: i32, ptr: *const u8, len: usize, target: i32) -> i32;
+        pub fn limp_set(handle: i32, limp: i32) -> i32;
         pub fn joint_transform(handle: i32, ptr: *const u8, len: usize, out: *mut f32) -> i32;
         pub fn tree_number(handle: i32, ptr: *const u8, len: usize) -> f64;
         pub fn tree_vector(handle: i32, ptr: *const u8, len: usize, out: *mut f32) -> i32;
@@ -493,6 +496,17 @@ mod raw {
     pub unsafe fn animation_trigger(handle: i32, ptr: *const u8, n: usize) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
         around_text("animation_trigger", unsafe { bytes(ptr, n) }, &[I32(handle)], &[])
+    }
+    pub unsafe fn limb_weight(handle: i32, ptr: *const u8, n: usize, weight: f32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("limb_weight", unsafe { bytes(ptr, n) }, &[I32(handle)], &[F32(weight)])
+    }
+    pub unsafe fn limb_target(handle: i32, ptr: *const u8, n: usize, target: i32) -> i32 {
+        // SAFETY: the safe wrappers pass a live slice.
+        around_text("limb_target", unsafe { bytes(ptr, n) }, &[I32(handle)], &[I32(target)])
+    }
+    pub unsafe fn limp_set(handle: i32, limp: i32) -> i32 {
+        plain("limp_set", &[I32(handle), I32(limp)])
     }
     pub unsafe fn animation_state(handle: i32, out: *mut u8, cap: usize) -> i32 {
         let (full, data) = run(|x| {
@@ -1489,6 +1503,24 @@ pub(crate) fn animation_trigger(handle: i32, name: &str) -> bool {
     crate::batch::sync();
     // SAFETY: the pointer and length describe `name`; the host only reads.
     unsafe { raw::animation_trigger(handle, name.as_ptr(), name.len()) != 0 }
+}
+
+pub(crate) fn limb_weight(handle: i32, joint: &str, weight: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `joint`; the host only reads.
+    unsafe { raw::limb_weight(handle, joint.as_ptr(), joint.len(), weight) != 0 }
+}
+
+pub(crate) fn limb_target(handle: i32, joint: &str, target: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: the pointer and length describe `joint`; the host only reads.
+    unsafe { raw::limb_target(handle, joint.as_ptr(), joint.len(), target) != 0 }
+}
+
+pub(crate) fn limp_set(handle: i32, limp: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: the host reads only the two numbers.
+    unsafe { raw::limp_set(handle, i32::from(limp)) != 0 }
 }
 
 pub(crate) fn animation_state(handle: i32) -> Option<String> {

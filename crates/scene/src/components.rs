@@ -2368,7 +2368,15 @@ pub struct ModelAnimation {
     /// it (version 26).
     #[serde(default)]
     pub events: Vec<ClipMark>,
+    /// Other models (glTF files relative to the project folder) whose clips this model plays too,
+    /// by its joints' names: models made on the same skeleton share their clips (version 66). A
+    /// clip of a name the model has itself stays its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips_from: Vec<String>,
 }
+
+/// Most models one Model Animation takes clips from.
+pub const MAX_CLIPS_FROM: usize = 16;
 
 /// A moment of a clip that becomes a script event (a footstep).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2396,6 +2404,7 @@ impl Default for ModelAnimation {
             root_motion: false,
             root_joint: String::new(),
             events: Vec::new(),
+            clips_from: Vec::new(),
         }
     }
 }
@@ -2429,6 +2438,140 @@ impl SceneComponent for ModelAnimation {
         }
         if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
             return Err("speed must be between 0 and 10".to_owned());
+        }
+        if self.clips_from.len() > MAX_CLIPS_FROM || self.clips_from.iter().any(|m| m.is_empty() || m.len() > 1024 || m.chars().any(char::is_control)) {
+            return Err(format!("clipsFrom holds at most {MAX_CLIPS_FROM} model files, each a path of 1 to 1024 bytes"));
+        }
+        Ok(())
+    }
+}
+
+/// What a limb of an Inverse Kinematics reaches for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimbGoal {
+    /// The ground under it, found by physics: a foot set on uneven ground and laid along it.
+    #[default]
+    Ground,
+    /// An object, by name: a hand on a rail.
+    Object,
+}
+
+/// One limb of an Inverse Kinematics: its end joint and the two joints above it, which bend so the
+/// end reaches its goal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct Limb {
+    /// The joint at the end of the limb (a foot, a hand), by name.
+    pub joint: String,
+    pub goal: LimbGoal,
+    /// The object the end reaches for when the goal is an object, by name (the first with that name).
+    pub target: String,
+    /// The way the middle joint (a knee, an elbow) points, in the object's own space.
+    pub pole: [f32; 3],
+    /// From 0 (as animated) to 1 (reaching).
+    pub weight: f32,
+}
+
+impl Default for Limb {
+    fn default() -> Self {
+        Self { joint: String::new(), goal: LimbGoal::Ground, target: String::new(), pole: [0.0, 0.0, 1.0], weight: 1.0 }
+    }
+}
+
+/// Most limbs one Inverse Kinematics bends.
+pub const MAX_LIMBS: usize = 8;
+
+/// Bends limbs of the object's animated model after its animation poses it, in play mode (version
+/// 66): feet onto uneven ground below them (laid along it, the hips lowered so the lower foot
+/// reaches), hands onto objects. Each limb's weight blends it in and out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct InverseKinematics {
+    pub limbs: Vec<Limb>,
+    /// The joint lowered so each foot on the ground reaches it (the hips), by name; empty for none.
+    pub hips: String,
+    /// How far above and below a foot the ground is looked for, in world units.
+    pub ground_search: f32,
+}
+
+impl Default for InverseKinematics {
+    fn default() -> Self {
+        Self { limbs: Vec::new(), hips: String::new(), ground_search: 0.5 }
+    }
+}
+
+impl SceneComponent for InverseKinematics {
+    const NAME: &'static str = "inverseKinematics";
+    const LABEL: &'static str = "Inverse Kinematics";
+    const MENU: &'static str = "Rendering/Inverse Kinematics";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.limbs.len() > MAX_LIMBS {
+            return Err(format!("at most {MAX_LIMBS} limbs"));
+        }
+        if self.hips.len() > 256 {
+            return Err("hips is longer than 256 bytes".to_owned());
+        }
+        if !(self.ground_search.is_finite() && (0.0..=100.0).contains(&self.ground_search)) {
+            return Err("groundSearch must be from 0 to 100".to_owned());
+        }
+        for limb in &self.limbs {
+            if limb.joint.len() > 256 || limb.target.chars().count() > 256 {
+                return Err("each limb's joint and target are at most 256 bytes".to_owned());
+            }
+            if !limb.pole.iter().all(|p| p.is_finite() && p.abs() <= 1.0e6) {
+                return Err("each limb's pole must be finite numbers of at most a million".to_owned());
+            }
+            if !(limb.weight.is_finite() && (0.0..=1.0).contains(&limb.weight)) {
+                return Err("each limb's weight must be from 0 to 1".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "goal" { &["ground", "object"] } else { &[] }
+    }
+}
+
+/// Bodies for the skeleton of the object's model (version 66): each a child object with a Bone
+/// Body, a Rigid Body, a capsule Collider and a Joint to its parent bone's body, as
+/// `skeleton.bodies.make` makes them. In play mode, while not limp they are kinematic and follow
+/// the animation, pushing what they meet; limp, they fall and swing on their joints, and the model
+/// follows them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkeletonBodies {
+    pub limp: bool,
+}
+
+impl SceneComponent for SkeletonBodies {
+    const NAME: &'static str = "skeletonBodies";
+    const LABEL: &'static str = "Skeleton Bodies";
+    const MENU: &'static str = "Physics 3D/Skeleton Bodies";
+    const REMOVABLE: bool = true;
+}
+
+/// Marks the object as the body of a joint of its parent's model, for the parent's Skeleton
+/// Bodies (version 66).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoneBody {
+    /// The joint, by its name in the parent's model.
+    pub joint: String,
+}
+
+impl SceneComponent for BoneBody {
+    const NAME: &'static str = "boneBody";
+    const LABEL: &'static str = "Bone Body";
+    const MENU: &'static str = "Physics 3D/Bone Body";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.joint.len() > 256 {
+            return Err("joint is longer than 256 bytes".to_owned());
         }
         Ok(())
     }

@@ -68,3 +68,86 @@ pub fn skinned_arm(dir: &Path) -> std::io::Result<PathBuf> {
     std::fs::write(&path, gltf.to_string())?;
     Ok(path)
 }
+
+/// Writes `<name>.gltf` and `<name>.bin` into `dir`, a small figure of joints for tests and examples
+/// (our own work; see `ATTRIBUTION.md`), and gives the path of `<name>.gltf`. Its joints, from its
+/// root `Figure`: `Hips`, standing `2 * leg + 0.1` up; two legs of `UpperLeg`, `LowerLeg` and
+/// `Foot` (`.L` at X 0.2, `.R` at X -0.2), each bone `leg` long, straight down, so the feet stand
+/// 0.1 above the ground; `Spine`, 0.5 above the hips; and a left arm of `UpperArm.L`, `LowerArm.L`
+/// and `Hand.L`, each 0.3 further along X. One triangle follows the hips. Its one animation,
+/// `clip`, a second long, turns `UpperLeg.L` a twelfth of a turn about X and lifts `Hips` by 0.1.
+pub fn skinned_figure(dir: &Path, name: &str, leg: f32, clip: &str) -> std::io::Result<PathBuf> {
+    let mut bin: Vec<u8> = Vec::new();
+    let f32s = |values: &[f32], bin: &mut Vec<u8>| values.iter().for_each(|v| bin.extend(v.to_le_bytes()));
+    let hips = 2.0 * leg + 0.1;
+    // Positions 0..36: a small triangle at the hips.
+    f32s(&[-0.1, hips, 0.0, 0.1, hips, 0.0, 0.0, hips + 0.1, 0.0], &mut bin);
+    // Indices 36..42, then two bytes to keep what follows in step.
+    for i in [0u16, 1, 2] {
+        bin.extend(i.to_le_bytes());
+    }
+    bin.extend([0u8, 0]);
+    // Joints 44..56: every vertex follows the skin's first joint, Hips.
+    for _ in 0..3 {
+        bin.extend([0u8, 0, 0, 0]);
+    }
+    // Weights 56..104.
+    for _ in 0..3 {
+        f32s(&[1.0, 0.0, 0.0, 0.0], &mut bin);
+    }
+    // Key times 104..112, the leg's turns 112..144 and the hips' places 144..168.
+    f32s(&[0.0, 1.0], &mut bin);
+    let (sin, cos) = (std::f32::consts::PI / 12.0).sin_cos();
+    f32s(&[0.0, 0.0, 0.0, 1.0, sin, 0.0, 0.0, cos], &mut bin);
+    f32s(&[0.0, hips, 0.0, 0.0, hips + 0.1, 0.0], &mut bin);
+    std::fs::write(dir.join(format!("{name}.bin")), &bin)?;
+    let view = |offset: usize, length: usize| serde_json::json!({ "buffer": 0, "byteOffset": offset, "byteLength": length });
+    let node = |name: &str, at: [f32; 3], children: &[usize]| serde_json::json!({ "name": name, "translation": at, "children": children });
+    let mut root = node("Figure", [0.0; 3], &[1]);
+    root["mesh"] = 0.into();
+    root["skin"] = 0.into();
+    let end = |name: &str, at: [f32; 3]| serde_json::json!({ "name": name, "translation": at });
+    let gltf = serde_json::json!({
+        "asset": { "version": "2.0", "generator": "Bayleaf Engine test fixture" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [
+            root,
+            node("Hips", [0.0, hips, 0.0], &[2, 5, 8]),
+            node("UpperLeg.L", [0.2, 0.0, 0.0], &[3]),
+            node("LowerLeg.L", [0.0, -leg, 0.0], &[4]),
+            end("Foot.L", [0.0, -leg, 0.0]),
+            node("UpperLeg.R", [-0.2, 0.0, 0.0], &[6]),
+            node("LowerLeg.R", [0.0, -leg, 0.0], &[7]),
+            end("Foot.R", [0.0, -leg, 0.0]),
+            node("Spine", [0.0, 0.5, 0.0], &[9]),
+            node("UpperArm.L", [0.3, 0.0, 0.0], &[10]),
+            node("LowerArm.L", [0.3, 0.0, 0.0], &[11]),
+            end("Hand.L", [0.3, 0.0, 0.0])
+        ],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3 }, "indices": 1 }] }],
+        "skins": [{ "joints": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }],
+        "animations": [{
+            "name": clip,
+            "channels": [
+                { "sampler": 0, "target": { "node": 2, "path": "rotation" } },
+                { "sampler": 1, "target": { "node": 1, "path": "translation" } }
+            ],
+            "samplers": [{ "input": 4, "output": 5 }, { "input": 4, "output": 6 }]
+        }],
+        "buffers": [{ "uri": format!("{name}.bin"), "byteLength": bin.len() }],
+        "bufferViews": [view(0, 36), view(36, 6), view(44, 12), view(56, 48), view(104, 8), view(112, 32), view(144, 24)],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-0.1, hips, 0.0], "max": [0.1, hips + 0.1, 0.0] },
+            { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" },
+            { "bufferView": 2, "componentType": 5121, "count": 3, "type": "VEC4" },
+            { "bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4" },
+            { "bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1] },
+            { "bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC4" },
+            { "bufferView": 6, "componentType": 5126, "count": 2, "type": "VEC3" }
+        ]
+    });
+    let path = dir.join(format!("{name}.gltf"));
+    std::fs::write(&path, gltf.to_string())?;
+    Ok(path)
+}
