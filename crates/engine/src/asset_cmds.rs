@@ -228,8 +228,12 @@ fn asset_move(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let mut moved = Vec::new();
     for step in plan {
         move_one(session, &step, workspace.as_deref()).map_err(|e| {
-            let what =
-                crate::msg!("cannot move {from}: {e}; {n} moved before it, and the files naming them were not mended", from = step.from.display(), e = e, n = moved.len());
+            let what = crate::msg!(
+                "cannot move {from}: {e}; {n} moved before it, and the files naming them were not mended",
+                from = step.from.display(),
+                e = e,
+                n = moved.len()
+            );
             CommandError::Said(what)
         })?;
         moved.push(step.to);

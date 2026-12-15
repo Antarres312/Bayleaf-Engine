@@ -55,12 +55,19 @@ fn scenes_and_prefabs_name_files_from_their_objects_components() {
              "terrain": {"heights": "land/hills.bterrain"}, "textLabel": {"text": "Hi", "font": "fonts/title.ttf"},
              "scripts": [{"path": "scripts/spin.bscript", "properties": {"next": "levels/two.bscene"}}]}}]}"#,
     );
-    write(&dir, "goblin.bprefab", r#"{"format": "bayleaf.prefab", "version": 74, "objects": [{"id": "fedcba9876543210fedcba9876543210", "parent": null, "components": {"name": "art/wood.bmaterial", "sprite": {"image": "art/goblin.png"}}}]}"#);
+    write(
+        &dir,
+        "goblin.bprefab",
+        r#"{"format": "bayleaf.prefab", "version": 74, "objects": [{"id": "fedcba9876543210fedcba9876543210", "parent": null, "components": {"name": "art/wood.bmaterial", "sprite": {"image": "art/goblin.png"}}}]}"#,
+    );
     write(&dir, "archer.bprefab", r#"{"format": "bayleaf.prefab", "version": 74, "base": "goblin.bprefab"}"#);
 
     let found = run(&registry, &mut session, "asset.usages", json!({"path": "art/wood.bmaterial"}));
     let usage = &found["usages"][0];
-    assert_eq!((usage["file"].as_str(), usage["where"].as_str(), usage["kind"].as_str()), (Some("levels/one.bscene"), Some("Crate > mesh.material"), Some("Scene")));
+    assert_eq!(
+        (usage["file"].as_str(), usage["where"].as_str(), usage["kind"].as_str()),
+        (Some("levels/one.bscene"), Some("Crate > mesh.material"), Some("Scene"))
+    );
     assert_eq!(usage["object"], "0123456789abcdef0123456789abcdef", "the object naming it, to select: {found}");
     assert_eq!(found["usages"].as_array().map(Vec::len), Some(1), "an object's name is not a file: {found}");
     for (file, place) in [
@@ -81,13 +88,22 @@ fn scenes_and_prefabs_name_files_from_their_objects_components() {
 fn graphs_name_files_from_their_nodes() {
     let dir = std::env::temp_dir().join(format!("bayleaf-usages-graphs-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
-    let node = |kind: &str, key: &str, file: &str| format!(r#"{{"format": "bayleaf.graph", "version": 13, "domain": "x", "nodes": [{{"id": 7, "kind": "{kind}", "position": [0, 0], "values": {{"{key}": "{file}"}}}}]}}"#);
+    let node = |kind: &str, key: &str, file: &str| {
+        format!(
+            r#"{{"format": "bayleaf.graph", "version": 13, "domain": "x", "nodes": [{{"id": 7, "kind": "{kind}", "position": [0, 0], "values": {{"{key}": "{file}"}}}}]}}"#
+        )
+    };
     write(&dir, "rock.bmaterial", &node("texture", "image", "art/rock.png"));
     write(&dir, "door.bscript", &node("dataFile", "data", "data/door.bdata"));
     write(&dir, "walk.banim", &node("clip", "keyframes", "anim/walk.btimeline"));
     write(&dir, "guard.bbehaviour", &node("playSound", "sound", "sounds/alarm.wav"));
     let index = index_of(&dir);
-    for (file, by) in [("art/rock.png", "rock.bmaterial"), ("data/door.bdata", "door.bscript"), ("anim/walk.btimeline", "walk.banim"), ("sounds/alarm.wav", "guard.bbehaviour")] {
+    for (file, by) in [
+        ("art/rock.png", "rock.bmaterial"),
+        ("data/door.bdata", "door.bscript"),
+        ("anim/walk.btimeline", "walk.banim"),
+        ("sounds/alarm.wav", "guard.bbehaviour"),
+    ] {
         let found = index.usages_of(file);
         assert_eq!(found.len(), 1, "{file}: {found:?}");
         assert_eq!(found[0].file, by);
@@ -150,7 +166,11 @@ fn project_settings_name_fonts_stand_ins_input_maps_and_tagged_files() {
 fn models_name_the_files_beside_them() {
     let dir = std::env::temp_dir().join(format!("bayleaf-usages-models-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
-    write(&dir, "models/crate.gltf", r#"{"asset": {"version": "2.0"}, "buffers": [{"uri": "crate.bin", "byteLength": 1}], "images": [{"uri": "maps/wood%20grain.png"}, {"uri": "data:image/png;base64,AA"}]}"#);
+    write(
+        &dir,
+        "models/crate.gltf",
+        r#"{"asset": {"version": "2.0"}, "buffers": [{"uri": "crate.bin", "byteLength": 1}], "images": [{"uri": "maps/wood%20grain.png"}, {"uri": "data:image/png;base64,AA"}]}"#,
+    );
     write(&dir, "models/box.obj", "mtllib box.mtl\nv 0 0 0\n");
     write(&dir, "models/box.mtl", "newmtl a\nmap_Kd -s 1 1 1 maps/box.png\n");
     let index = index_of(&dir);
@@ -230,7 +250,14 @@ fn usages_and_unused_stay_inside_the_read_roots() {
 fn writing_strings_anew_keeps_the_rest_of_the_text_as_it_was() {
     let text = "{\r\n  \"name\": \"a.png\",\r\n  \"image\" :  \"a.png\",\r\n  \"list\": [ \"a.png\", 1, true ],\r\n  \"a.png\": {\"say\": \"\\\"quoted\\\" \\u00e9\"}\r\n}\r\n";
     let new = rewrite_json(text, |s, under| (s == "a.png" && under != Some("name")).then(|| "b/ä.png".to_owned())).unwrap();
-    assert_eq!(new, text.replacen("\"image\" :  \"a.png\"", "\"image\" :  \"b/ä.png\"", 1).replacen("[ \"a.png\"", "[ \"b/ä.png\"", 1).replacen("\"a.png\": {", "\"b/ä.png\": {", 1));
+    assert_eq!(
+        new,
+        text.replacen("\"image\" :  \"a.png\"", "\"image\" :  \"b/ä.png\"", 1).replacen("[ \"a.png\"", "[ \"b/ä.png\"", 1).replacen(
+            "\"a.png\": {",
+            "\"b/ä.png\": {",
+            1
+        )
+    );
     assert_eq!(rewrite_json(text, |_, _| None), None, "nothing to change");
     assert_eq!(rewrite_json("{\"a\": \"unfinished", |_, _| Some(String::new())), None, "not JSON enough to read");
 }
@@ -255,7 +282,10 @@ fn renaming_a_prefab_mends_the_scenes_and_variants_naming_it() {
     }
     assert_eq!(read(&dir, "chars/archer.bprefab"), variant_before.replace("chars/goblin.bprefab", "chars/Orc.bprefab"), "only the name changes");
     // The open scene names it anew too, and the variant still reads.
-    assert_eq!(session.scene().component(bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap(), "prefab").unwrap()["source"], "chars/Orc.bprefab");
+    assert_eq!(
+        session.scene().component(bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap(), "prefab").unwrap()["source"],
+        "chars/Orc.bprefab"
+    );
     assert!(!session.is_dirty(), "mending in memory changes nothing that is not saved");
     run(&registry, &mut session, "scene.prefab.place", json!({"path": "chars/archer.bprefab"}));
     std::fs::remove_dir_all(&dir).ok();
