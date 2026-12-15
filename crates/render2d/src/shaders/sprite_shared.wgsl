@@ -37,6 +37,12 @@ struct VertexOut {
     // x, y: as the instance's; z, w: the sprite's width and height in the world.
     @location(7) @interpolate(flat) slicing: vec4<f32>,
     @location(8) @interpolate(flat) rect: vec4<f32>,
+    // For material graphs: where the point is in the sprite's own space, and its origin, rotation
+    // and scale (see SurfaceIn in material.wgsl).
+    @location(9) local: vec3<f32>,
+    @location(10) @interpolate(flat) object: vec3<f32>,
+    @location(11) @interpolate(flat) rotation: vec3<f32>,
+    @location(12) @interpolate(flat) scale: vec3<f32>,
 };
 
 @vertex
@@ -58,6 +64,10 @@ fn vs_main(v: VertexIn, i: InstanceIn) -> VertexOut {
     out.slices = i.slices;
     out.slicing = vec4<f32>(i.slicing.xy, length(i.model_0.xyz), length(i.model_1.xyz));
     out.rect = i.uv_rect;
+    out.local = v.position;
+    out.object = model[3].xyz;
+    out.rotation = bl_object_rotation(model);
+    out.scale = bl_object_scale(model);
     return out;
 }
 

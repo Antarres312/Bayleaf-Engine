@@ -203,6 +203,31 @@ pub const CATALOG: Catalog = Catalog {
         node("time", "Time", "Inputs", "Seconds since the view started; animates the material.", &[], &[pin("seconds", "Seconds", Float)]),
         node("position", "World Position", "Inputs", "Where the pixel is in the world.", &[], &[pin("position", "Position", Vec3)]),
         node(
+            "localPosition",
+            "Local Position",
+            "Inputs",
+            "Where the pixel is in the object's own space: from the object's origin, before its rotation and scale, so a pattern stays on the object as it moves.",
+            &[],
+            &[pin("position", "Position", Vec3)],
+        ),
+        node("objectPosition", "Object Position", "Inputs", "Where the object's origin is in the world.", &[], &[pin("position", "Position", Vec3)]),
+        node(
+            "objectRotation",
+            "Object Rotation",
+            "Inputs",
+            "How the object is turned in the world, in degrees about X, Y and Z, as its Transform gives it.",
+            &[],
+            &[pin("rotation", "Rotation", Vec3)],
+        ),
+        node(
+            "objectScale",
+            "Object Scale",
+            "Inputs",
+            "How much the object is scaled in the world along its own axes; on a sprite, its width and height in the world.",
+            &[],
+            &[pin("scale", "Scale", Vec3)],
+        ),
+        node(
             "uv",
             "Texture Coordinates",
             "Inputs",
@@ -638,6 +663,11 @@ impl Compiler<'_> {
             // Measured from the world's centre: the surface's positions start from the view's origin,
             // which moves with the eye, so a pattern from them would slide along with the camera.
             "position" => ("(s.position + globals.origin.xyz)".to_owned(), Ty::V),
+            "localPosition" => ("s.local".to_owned(), Ty::V),
+            // From the world's centre, as World Position.
+            "objectPosition" => ("(s.object + globals.origin.xyz)".to_owned(), Ty::V),
+            "objectRotation" => ("s.rotation".to_owned(), Ty::V),
+            "objectScale" => ("s.scale".to_owned(), Ty::V),
             "uv" => ("vec3<f32>(s.uv, 0.0)".to_owned(), Ty::V),
             "texture" => {
                 let sample = format!("n{node}_sample");

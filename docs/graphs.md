@@ -103,6 +103,12 @@ surface keeps its own normal. Meshes are lit along the turned normal; a sprite w
 takes the light of 2D lights by it, as a sprite's own normal map turns it (the frame comes from how
 the surface and its texture coordinates change across the screen, so no tangents are stored).
 
+**Local Position** is where the pixel is in the object's own space, from its origin and before its
+rotation and scale, so a pattern made from it stays on the object as it moves, turns and grows;
+**Object Position**, **Object Rotation** (degrees about X, Y and Z, as the Transform gives them) and
+**Object Scale** read the object itself (on a sprite, Object Scale is its width and height in the
+world).
+
 Patterns are made from a position (the surface's place in the world unless one is linked) or texture
 coordinates: **Checker**, **Noise**, **Fractal Noise** (noise in layers: Smooth, Ridged or Billowy, with
 Detail, Roughness and Lacunarity), **Voronoi** (cells round scattered points: Distance, Edge and a

@@ -39,6 +39,13 @@ struct SurfaceIn {
     other_light: vec3<f32>,
     // Where the pixel is on the screen, 0 to 1 from the top left.
     screen: vec2<f32>,
+    // Where the pixel is in the object's own space (from its origin, before its rotation and scale).
+    local: vec3<f32>,
+    // The object's origin (from the view's origin, as `position`), its rotation in degrees about X,
+    // Y and Z, and its scale.
+    object: vec3<f32>,
+    rotation: vec3<f32>,
+    scale: vec3<f32>,
 };
 
 // Bends normal n by a tangent-space normal map value. The tangent frame comes from how position

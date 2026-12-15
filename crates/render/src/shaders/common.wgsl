@@ -296,3 +296,28 @@ fn bl_sky(dir: vec3<f32>) -> vec3<f32> {
     }
     return mix(globals.sky_horizon.rgb, globals.sky_ground.rgb, pow(-dir.y, 0.4));
 }
+
+// How much a model matrix scales along the object's own axes.
+fn bl_object_scale(model: mat4x4<f32>) -> vec3<f32> {
+    return vec3<f32>(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
+}
+
+// How a model matrix turns, in degrees about X, Y and Z, turned in that order as a Transform keeps
+// its rotation (the matrix is Rx * Ry * Rz times the scale).
+fn bl_object_rotation(model: mat4x4<f32>) -> vec3<f32> {
+    let s = max(bl_object_scale(model), vec3<f32>(1e-12));
+    let x = model[0].xyz / s.x;
+    let y = model[1].xyz / s.y;
+    let z = model[2].xyz / s.z;
+    // Row 0 of the third column is sin(Y).
+    let sin_y = clamp(z.x, -1.0, 1.0);
+    let turn_y = asin(sin_y);
+    var turn_x = atan2(-z.y, z.z);
+    var turn_z = atan2(-y.x, x.x);
+    if (abs(sin_y) > 0.99999) {
+        // Y a quarter turn: X and Z turn about the same axis, so Z takes none of it.
+        turn_x = atan2(y.z, y.y);
+        turn_z = 0.0;
+    }
+    return degrees(vec3<f32>(turn_x, turn_y, turn_z));
+}
