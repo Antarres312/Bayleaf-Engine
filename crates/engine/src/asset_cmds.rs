@@ -52,7 +52,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Rename Asset",
             menu: "",
             shortcut: "",
-            params: "{path, name}: renames a file or folder of the project (relative to the project folder or absolute); a file keeps its extension when the name leaves it out; a Rust script's folder renames its crate, its built module and its workspace entry too. Never over another file. Returns {path}",
+            params: "{path, name}: renames a file or folder of the project (relative to the project folder or absolute); a file keeps its extension when the name leaves it out; a Rust script's folder renames its crate, its built module and its workspace entry too. Never over another file. Every project file naming it (or a file in the folder) is mended to name the new path, the open scene and graphs too; a file naming it outside the write roots refuses the rename before anything changes. Records no undo step. Returns {path, mended, notMended?, notRead?}, as asset.move does",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -63,7 +63,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Move Assets",
             menu: "",
             shortcut: "",
-            params: "{paths, folder}: moves files and folders of the project (each relative to the project folder or absolute) into the folder, keeping their names, in one call. All are checked first: when one cannot move (it is the project folder or the project file, holds the folder, is already in it, or a file of its name is there) none moves. A Rust script's folder takes its built module and its workspace entry along; a folder's colour and badge, a file's import settings, and the open scene and graph follow. Files that name a moved file are not changed. Records no undo step, as asset.rename does not. Returns {paths}: where each went, in order",
+            params: "{paths, folder}: moves files and folders of the project (each relative to the project folder or absolute) into the folder, keeping their names, in one call. All are checked first: when one cannot move (it is the project folder or the project file, holds the folder, is already in it, or a file of its name is there, or a file naming one is outside the write roots) none moves. A Rust script's folder takes its built module and its workspace entry along; a folder's colour and badge, a file's import settings, and the open scene and graphs follow. Every project file naming a moved file (or a file in a moved folder) is mended to name its new path, the open scene and graphs too. Records no undo step, as asset.rename does not. Returns {paths, mended, notMended?, notRead?}: where each went, in order; the files mended; names a model keeps beside it that could not be mended ({file, named, why}); and how many files outside the read roots were not looked at",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,
@@ -144,10 +144,10 @@ fn follow_moved(session: &mut Session, from: &Path, to: &Path) {
     if let Some(scene) = session.scene_path.clone().and_then(|s| follow(&s)) {
         session.set_scene_path(Some(scene));
     }
-    if let Some(doc) = session.graph.as_mut()
-        && let Some(moved) = doc.path.as_deref().and_then(follow)
-    {
-        doc.path = Some(moved);
+    for doc in session.graph.iter_mut().chain(session.other_graphs.iter_mut()) {
+        if let Some(moved) = doc.path.as_deref().and_then(follow) {
+            doc.path = Some(moved);
+        }
     }
 }
 
@@ -221,15 +221,26 @@ fn asset_move(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         }
         plan.push(Planned { from, to, module });
     }
+    // The files naming what moves are found, and checked for writing, before anything moves.
+    let pairs: Vec<(PathBuf, PathBuf)> =
+        plan.iter().flat_map(|step| std::iter::once((step.from.clone(), step.to.clone())).chain(step.module.clone())).collect();
+    let mending = crate::usages::plan(session, &pairs)?;
     let mut moved = Vec::new();
     for step in plan {
         move_one(session, &step, workspace.as_deref()).map_err(|e| {
-            let what = crate::msg!("cannot move {from}: {e}; {n} moved before it", from = step.from.display(), e = e, n = moved.len());
+            let what = crate::msg!(
+                "cannot move {from}: {e}; {n} moved before it, and the files naming them were not mended",
+                from = step.from.display(),
+                e = e,
+                n = moved.len()
+            );
             CommandError::Said(what)
         })?;
         moved.push(step.to);
     }
-    Ok(json!({ "paths": moved }))
+    let mut result = json!({ "paths": moved });
+    crate::usages::mend(session, &mending).into_result(&mut result);
+    Ok(result)
 }
 
 /// Moves one checked file or folder, with what goes along with it.
@@ -362,11 +373,16 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
     // A styled folder's colour and badge go along to its new name.
     let styled = crate::folder_styles::before_change(session, &path);
     let name = p.name.trim();
+    let mut mending = None;
     let renamed = if path.join("Cargo.toml").is_file() {
         // A Rust script: its crate, module and workspace entry follow the folder.
         let parent = path.parent().unwrap_or(&path);
         if let Some(new_name) = crate::code_scripts::crate_name(name) {
-            session.allowed(&parent.join(&new_name), Access::Write)?;
+            let new_dir = session.allowed(&parent.join(&new_name), Access::Write)?;
+            // The files naming its module are found, and checked for writing, before it is renamed.
+            let module = path.with_extension("wasm");
+            let pairs = [(path.clone(), new_dir.clone()), (module, new_dir.with_extension("wasm"))];
+            mending = Some(crate::usages::plan(session, &pairs)?);
         }
         let renamed = crate::code_scripts::rename_script(&path, name).map_err(CommandError::BadParams)?;
         if let Some(manifest) = session.project_dir().map(|p| p.join(crate::code_scripts::WORKSPACE_MANIFEST)).filter(|m| m.is_file()) {
@@ -391,6 +407,8 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
             return Err(CommandError::Said(crate::msg!("{renamed} already exists; pick another name", renamed = renamed.display())));
         }
         let renamed = session.allowed(&renamed, Access::Write)?;
+        // The files naming it are found, and checked for writing, before it is renamed.
+        mending = Some(crate::usages::plan(session, &[(path.clone(), renamed.clone())])?);
         std::fs::rename(&path, &renamed).map_err(|e| CommandError::Said(crate::msg!("cannot rename {path}: {e}", path = path.display(), e = e)))?;
         // Its import settings go with it.
         let settings = bayleaf_render::assets::import::settings_path(&path);
@@ -408,7 +426,9 @@ fn asset_rename(session: &mut Session, params: &Value) -> Result<Value, CommandE
     }
     // The open scene and graph follow their files.
     follow_moved(session, &path, &renamed);
-    Ok(json!({ "path": renamed }))
+    let mut result = json!({ "path": renamed });
+    crate::usages::mend(session, &mending.unwrap_or_default()).into_result(&mut result);
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -438,7 +458,7 @@ const MAX_LISTED: usize = 5000;
 const NOT_LISTED: &[&str] = &["target", "node_modules"];
 
 /// What a file or folder is, as the Project panel names it.
-fn asset_kind(path: &Path) -> &'static str {
+pub(crate) fn asset_kind(path: &Path) -> &'static str {
     if path.is_dir() {
         return if path.join("Cargo.toml").is_file() { "Rust Script" } else { "Folder" };
     }

@@ -8999,6 +8999,111 @@ fn a_tree_value_becomes_a_map_by_text_with_its_own_nodes() {
     harness.check_accessibility();
 }
 
+/// A project with a material whose Image node (node 4) names art/stone.png, and an image nothing names.
+fn usages_project(name: &str) -> (Harness<'static, Editor>, std::path::PathBuf) {
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-usages-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    for image in ["stone.png", "lonely.png"] {
+        std::fs::write(dir.join("art").join(image), include_bytes!("../../../assets/brand/bayleaf-logo.png")).unwrap();
+    }
+    let material = r#"{"format": "bayleaf.graph", "version": 1, "domain": "material", "nodes": [
+        {"id": 1, "kind": "output", "position": [400.0, 0.0]},
+        {"id": 4, "kind": "texture", "position": [0.0, 0.0], "values": {"image": "art/stone.png"}}], "links": []}"#;
+    std::fs::write(dir.join("materials").join("stone.bmaterial"), material).unwrap();
+    harness.state_mut().usages.forget();
+    harness.state_mut().project.current = dir.join("art");
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(2);
+    (harness, dir)
+}
+
+#[test]
+fn the_inspector_says_what_names_a_file_and_opens_its_graph_at_the_node() {
+    let (mut harness, dir) = usages_project("inspector");
+    harness.get_by_label("stone, Image").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Used by 1 file").is_some(), "the Inspector counts the files naming it");
+    let usage = "materials/stone.bmaterial: node 4 (texture) > image";
+    harness.get_by_label(usage).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    let open = harness.state().session.graph().and_then(|g| g.path.clone()).unwrap_or_default();
+    assert!(open.ends_with("stone.bmaterial"), "the usage opens the material: {}", open.display());
+    let node = harness.query_all_by_label_contains("Image node 4").next().expect("the node is drawn");
+    assert!(node.is_focused(), "the node naming the file takes the keyboard, in view");
+    harness.check_accessibility();
+
+    // A file nothing names says so.
+    harness.state_mut().inspect_file(dir.join("art").join("lonely.png"));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("No other file names it").is_some());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn find_usages_lists_the_files_naming_a_file_and_opens_the_scene_with_the_object_selected() {
+    let (mut harness, dir) = usages_project("find");
+    harness.state_mut().project.current = dir.join("materials");
+    harness.run_steps(2);
+    harness.get_by_label("ground, Material").click_secondary();
+    harness.run();
+    harness.get_by_label("Find Usages…").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Usages of ground.bmaterial").is_some(), "the window says whose usages it lists");
+    harness.check_accessibility();
+    harness.get_by_label("scenes/main.bscene: Ground > mesh.material").click();
+    harness.run_steps(2);
+    let editor = harness.state();
+    let selected = editor.selected.and_then(|id| editor.session.scene().name(id).map(str::to_owned));
+    assert_eq!(selected.as_deref(), Some("Ground"), "the object naming the material is selected");
+    assert!(harness.query_by_label("Usages of ground.bmaterial").is_none(), "and the window closed");
+
+    // Escape closes it as well, choosing nothing.
+    harness.state_mut().usages.finding = Some(dir.join("materials").join("ground.bmaterial"));
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.state().usages.finding.is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn moving_a_file_in_the_project_panel_mends_what_names_it_and_says_so() {
+    let (mut harness, dir) = usages_project("mend");
+    harness.state_mut().dispatch("asset.create", &json!({ "kind": "folder", "folder": "art", "name": "rocks" }), None);
+    harness.run_steps(2);
+    crate::project::move_files(harness.state_mut(), vec![dir.join("art").join("stone.png")], &dir.join("art").join("rocks"));
+    harness.run_steps(2);
+    let material = std::fs::read_to_string(dir.join("materials").join("stone.bmaterial")).unwrap();
+    assert!(material.contains("\"art/rocks/stone.png\""), "the material names the image where it went: {material}");
+    assert!(harness.state().status.contains("1 file naming it was mended."), "the status bar says so: {}", harness.state().status);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn unused_files_shows_only_the_files_nothing_names_and_is_reached_by_keyboard() {
+    let (mut harness, dir) = usages_project("unused");
+    assert!(harness.query_by_label("stone, Image").is_some() && harness.query_by_label("lonely, Image").is_some());
+    harness.get_by_label("Unused Files").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("lonely, Image").is_some(), "an image nothing names shows");
+    assert!(harness.query_by_label("stone, Image").is_none(), "one a material names does not");
+    assert!(harness.query_by_label("ground, Material").is_none(), "nor the material the scene names, from another folder");
+    harness.check_accessibility();
+    harness.get_by_label("Unused Files").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("stone, Image").is_some(), "off again, the folder shows all its files");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A game interface's image drawn as in a mirror (marked `mirrorInRtl`, while the game plays in a
 /// language read from right to left) reads its picture from the right; otherwise from the left.
 #[test]

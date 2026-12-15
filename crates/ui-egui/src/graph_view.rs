@@ -509,6 +509,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         view.editing_comment = None;
     }
     view.selected.retain(|id| doc.graph.node(*id).is_some());
+    // A node asked for by opening a usage of a file it names is selected and brought into view.
+    if let Some(node) = crate::usages_view::node_to_show(editor, doc.path.as_deref()).filter(|id| doc.graph.node(*id).is_some()) {
+        view.selected = vec![node];
+        view.focus_node = Some(node);
+    }
     view.search = if doc.graph.nodes.iter().any(|n| SEARCH_KINDS.contains(&n.kind.as_str()) || COMPONENT_KINDS.contains(&n.kind.as_str())) {
         SearchChoices::gather(editor)
     } else {

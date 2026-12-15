@@ -1,0 +1,101 @@
+{
+  "results": [
+    {
+      "name": "u",
+      "path": "$out/u",
+      "scene": "$out/u/scenes/main.bscene"
+    },
+    {
+      "path": "materials/ground.bmaterial",
+      "truncated": false,
+      "usages": [
+        {
+          "file": "scenes/main.bscene",
+          "kind": "Scene",
+          "named": "materials/ground.bmaterial",
+          "object": "<id 0>",
+          "where": "Ground > mesh.material"
+        }
+      ]
+    },
+    {
+      "path": "scripts",
+      "truncated": false,
+      "usages": [
+        {
+          "file": "scenes/main.bscene",
+          "kind": "Scene",
+          "named": "scripts/spin.bscript",
+          "object": "<id 1>",
+          "where": "Cube > scripts[0].module"
+        }
+      ]
+    },
+    {
+      "truncated": false,
+      "unused": [
+        "shapes/Quad.glb",
+        "shapes/Sphere.glb"
+      ]
+    },
+    {
+      "path": "$out/u/surfaces"
+    },
+    {
+      "mended": [
+        "scenes/main.bscene"
+      ],
+      "paths": [
+        "$out/u/surfaces/ground.bmaterial"
+      ]
+    },
+    {
+      "mended": [
+        "scenes/main.bscene"
+      ],
+      "path": "$out/u/scripts/turn.bscript"
+    },
+    {
+      "path": "surfaces/ground.bmaterial",
+      "truncated": false,
+      "usages": [
+        {
+          "file": "scenes/main.bscene",
+          "kind": "Scene",
+          "named": "surfaces/ground.bmaterial",
+          "object": "<id 0>",
+          "where": "Ground > mesh.material"
+        }
+      ]
+    },
+    {
+      "path": "scripts/turn.bscript",
+      "truncated": false,
+      "usages": [
+        {
+          "file": "scenes/main.bscene",
+          "kind": "Scene",
+          "named": "scripts/turn.bscript",
+          "object": "<id 1>",
+          "where": "Cube > scripts[0].module"
+        }
+      ]
+    },
+    {
+      "path": "materials/ground.bmaterial",
+      "truncated": false,
+      "usages": []
+    },
+    {
+      "missing": [],
+      "path": "scenes/main.bscene",
+      "uses": [
+        "scenes/daylight.blight",
+        "scripts/turn.bscript",
+        "shapes/Cube.glb",
+        "shapes/Plane.glb",
+        "surfaces/ground.bmaterial"
+      ]
+    }
+  ]
+}
