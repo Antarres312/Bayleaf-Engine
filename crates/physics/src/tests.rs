@@ -754,6 +754,89 @@ fn a_character_2d_jumps_up_through_a_one_way_ledge_and_stands_on_it() {
 }
 
 #[test]
+fn a_character_2d_drops_down_through_a_one_way_ledge_when_asked_and_not_through_a_plain_one() {
+    for precision in [Precision::Single, Precision::Double] {
+        for one_way in [true, false] {
+            let mut scene = Scene::new();
+            floor_2d(&mut scene, 0.0);
+            ledge_2d(&mut scene, one_way, 0.0);
+            let body = json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}});
+            let walker = object(&mut scene, "Walker 2D", body, [0.0, 2.6, 0.0], [1.0; 3]);
+            let mut physics = Physics::build(&scene, GRAVITY, precision);
+            for _ in 0..60 {
+                physics.step(&mut scene, STEP);
+            }
+            assert!((y(&scene, walker) - 2.5).abs() < 0.1, "it stands on the ledge first: y = {}", y(&scene, walker));
+            assert!(physics.drop_through(walker, 0.25));
+            for _ in 0..120 {
+                physics.step(&mut scene, STEP);
+            }
+            if one_way {
+                assert!((y(&scene, walker) - 0.5).abs() < 0.1, "it dropped through onto the floor: y = {}", y(&scene, walker));
+            } else {
+                assert!((y(&scene, walker) - 2.5).abs() < 0.1, "a plain ledge holds it: y = {}", y(&scene, walker));
+            }
+        }
+        // Without asking, it stays on the one-way ledge.
+        let mut scene = Scene::new();
+        floor_2d(&mut scene, 0.0);
+        let ledge = ledge_2d(&mut scene, true, 0.0);
+        let walker = object(
+            &mut scene,
+            "Walker 2D",
+            json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}}),
+            [0.0, 2.6, 0.0],
+            [1.0; 3],
+        );
+        let mut physics = Physics::build(&scene, GRAVITY, precision);
+        for _ in 0..180 {
+            physics.step(&mut scene, STEP);
+        }
+        assert!((y(&scene, walker) - 2.5).abs() < 0.1, "y = {}", y(&scene, walker));
+        assert!(!physics.drop_through(ledge, 0.25), "only a character drops through");
+    }
+}
+
+#[test]
+fn a_tile_maps_one_way_tiles_let_bodies_up_through_hold_them_on_top_and_let_a_character_drop_through() {
+    use bayleaf_scene::tiles::{OneWayTile, TileSet};
+    let tiles = TileSet { solid: vec![0, 1], one_way: vec![OneWayTile { tile: 1, angle: 0.0 }], ..TileSet::cut("tiles.png", 32, 16, [16, 16]).unwrap() };
+    let mut scene = Scene::new();
+    // A solid floor row at y = -1 to 0, and a one-way row at y = 2 to 3, both from x = -4 to 4.
+    let cells: Vec<[i32; 3]> = [(-1, 0), (2, 1)].into_iter().flat_map(|(y, tile)| (-4..4).map(move |x| [x, y, tile])).collect();
+    object(
+        &mut scene,
+        "Ground",
+        json!({"tileMap": {"tileSet": "tiles/ground.btileset", "cellSize": [1, 1], "color": [1, 1, 1, 1], "cells": cells}}),
+        [0.0; 3],
+        [1.0; 3],
+    );
+    let ball = body_2d(&mut scene, "Ball", json!({"shape": "circle", "size": [0.5, 0.5]}), 0.25, 0.0);
+    let walker = object(
+        &mut scene,
+        "Walker 2D",
+        json!({"characterBody2d": {"height": 1.0, "radius": 0.25, "maxSlope": 45, "stepHeight": 0.2}}),
+        [2.0, 3.6, 0.0],
+        [1.0; 3],
+    );
+    let only_2d = super::Worlds { three: false, two: true };
+    let sets: super::TileSets = [("tiles/ground.btileset".to_owned(), std::sync::Arc::new(tiles))].into();
+    let mut physics = Physics::build_with(&scene, GRAVITY, Precision::Single, only_2d, super::Extras { tile_sets: sets, ..Default::default() });
+    physics.step(&mut scene, STEP);
+    assert!(physics.set_velocity(ball, [0.0, 12.0, 0.0]));
+    for _ in 0..180 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, ball) - 3.25).abs() < 0.05, "it went up through the one-way tiles and rests on them: y = {}", y(&scene, ball));
+    assert!((y(&scene, walker) - 3.5).abs() < 0.1, "the character stands on them: y = {}", y(&scene, walker));
+    assert!(physics.drop_through(walker, 0.25));
+    for _ in 0..120 {
+        physics.step(&mut scene, STEP);
+    }
+    assert!((y(&scene, walker) - 0.5).abs() < 0.1, "and drops through them onto the solid row: y = {}", y(&scene, walker));
+}
+
+#[test]
 fn polygons_and_offset_shapes_rest_where_their_outlines_touch_the_floor() {
     let mut scene = Scene::new();
     floor_2d(&mut scene, 0.0);

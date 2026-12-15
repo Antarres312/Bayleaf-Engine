@@ -1203,6 +1203,16 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[OBJECT_NAME],
             unique: false,
         },
+        NodeDef {
+            kind: "dropThrough",
+            label: "Drop Through",
+            category: "Physics",
+            description: "Lets a 2D character (the linked object, else the first one named in Object Name, else this object) drop down through the one-way colliders and tiles it stands on, for some seconds (at most 5).",
+            inputs: &[RUN, TARGET, number("seconds", "Seconds", Float, 0.25)],
+            outputs: &[THEN],
+            settings: &[OBJECT_NAME],
+            unique: false,
+        },
         node("onGround", "On Ground", "Physics", "True while this object's character stands on something.", &[], &[pin("grounded", "On Ground", Bool)]),
         node(
             "characterVelocity",
@@ -3146,11 +3156,14 @@ impl Compiler<'_> {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $nav_stop {handle}))");
             }
-            "walk" | "jump" => {
+            "walk" | "jump" | "dropThrough" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 if n.kind == "walk" {
                     let [x, y, z] = vec3(self, "velocity")?;
                     let _ = writeln!(code, "{indent}(drop (call $character_walk {handle} {x} {y} {z}))");
+                } else if n.kind == "dropThrough" {
+                    let seconds = self.input(next, "seconds").and_then(|v| as_float(next, v))?;
+                    let _ = writeln!(code, "{indent}(drop (call $character_drop_through {handle} {seconds}))");
                 } else {
                     let speed = self.input(next, "speed").and_then(|v| as_float(next, v))?;
                     let _ = writeln!(code, "{indent}(drop (call $character_jump {handle} {speed}))");
@@ -4302,6 +4315,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "ui_text" (func $ui_text_get (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "character_walk" (func $character_walk (param i32 f32 f32 f32) (result i32)))
   (import "bayleaf" "character_jump" (func $character_jump (param i32 f32) (result i32)))
+  (import "bayleaf" "character_drop_through" (func $character_drop_through (param i32 f32) (result i32)))
   (import "bayleaf" "character_grounded" (func $character_grounded (param i32) (result i32)))
   (import "bayleaf" "character_velocity" (func $character_velocity (param i32 i32) (result i32)))
   (import "bayleaf" "character_set_velocity" (func $character_set_velocity (param i32 f32 f32 f32) (result i32)))

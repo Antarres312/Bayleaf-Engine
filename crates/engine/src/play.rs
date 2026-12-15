@@ -1179,6 +1179,15 @@ fn apply_requests(session: &mut Session) {
                     None
                 };
             }),
+            Request::DropThrough { by, object, seconds } => physics_request(session, by, object, "has no Character 2D to drop through", |_p| {
+                #[cfg(any(feature = "physics", feature = "physics2d"))]
+                return _p.physics.as_mut().map(|p| p.drop_through(object, seconds));
+                #[cfg(not(any(feature = "physics", feature = "physics2d")))]
+                return {
+                    let _ = seconds;
+                    None
+                };
+            }),
             Request::MoveTo { by, object, to } => crate::navigation::request(session, by, object, Some(to)),
             Request::StopMoving { by, object } => crate::navigation::request(session, by, object, None),
             Request::PointerLock { on, .. } => {

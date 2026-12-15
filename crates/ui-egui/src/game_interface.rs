@@ -385,6 +385,19 @@ struct Drawing<'a> {
     interactive: bool,
 }
 
+/// An image element's picture filling `inner`: cut in nine when its style gives slices, whole
+/// otherwise.
+fn draw_image(painter: &egui::Painter, texture: &egui::TextureHandle, inner: egui::Rect, style: &bayleaf_interface::Style) {
+    let tint = color32(Color([255, 255, 255, 255]), style.opacity);
+    let size = texture.size_vec2();
+    let into = bayleaf_interface::Rect { x: inner.left(), y: inner.top(), w: inner.width(), h: inner.height() };
+    for (place, shows) in bayleaf_interface::nine_slices(into, [size.x, size.y], style.slices, style.slice_size) {
+        let place = egui::Rect::from_min_size(egui::pos2(place.x, place.y), egui::vec2(place.w, place.h));
+        let uv = egui::Rect::from_min_size(egui::pos2(shows.x, shows.y), egui::vec2(shows.w, shows.h));
+        painter.image(texture.id(), place, uv, tint);
+    }
+}
+
 fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_>, cache: &mut GameInterfaces, inputs: &mut Vec<(StableId, String, Input)>) {
     let Drawing { painter, area, object, base, interactive } = *drawing;
     let style = &item.style;
@@ -519,8 +532,7 @@ fn draw(ui: &mut egui::Ui, drawing: &Drawing<'_>, index: usize, item: &Placed<'_
         }
         Kind::Image => {
             if let Some((_, Some(texture))) = cache.images.get(&base.join(&element.image)) {
-                let tint = color32(Color([255, 255, 255, 255]), style.opacity);
-                painter.image(texture.id(), inner, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+                draw_image(&painter, texture, inner, style);
             }
         }
         Kind::TextField => {

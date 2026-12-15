@@ -4524,6 +4524,42 @@
         },
         {
           "category": "Physics",
+          "description": "Lets a 2D character (the linked object, else the first one named in Object Name, else this object) drop down through the one-way colliders and tiles it stands on, for some seconds (at most 5).",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Seconds",
+              "name": "seconds",
+              "type": "float"
+            }
+          ],
+          "kind": "dropThrough",
+          "label": "Drop Through",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Object Name",
+              "name": "object"
+            }
+          ]
+        },
+        {
+          "category": "Physics",
           "description": "True while this object's character stands on something.",
           "inputs": [],
           "kind": "onGround",
