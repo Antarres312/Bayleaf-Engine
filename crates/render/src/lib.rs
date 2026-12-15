@@ -21,6 +21,7 @@ pub mod path;
 mod post;
 pub mod sky_light;
 pub mod splat;
+pub mod text;
 mod timing;
 pub use post::PostSettings;
 mod mesh;

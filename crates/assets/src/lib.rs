@@ -18,6 +18,7 @@ pub mod collision;
 mod data_uri;
 pub mod detail;
 pub mod fixtures;
+pub mod font;
 pub mod import;
 pub mod morph;
 mod neutral;
@@ -1466,7 +1467,19 @@ pub struct AssetCache {
     shaded: HashMap<(u64, shading::Normals), (u64, Arc<MeshData>)>,
     /// Meshes with their morphs mixed, by the copy's id (one for each object), with its version.
     morphed: HashMap<u64, (u64, Arc<MeshData>)>,
+    /// Fonts' faces, each with its atlas, by the font file.
+    fonts: Cached<SharedFace>,
+    /// Each font page's picture, by face and page, with the page's version.
+    font_pages: HashMap<(u64, usize), (u64, Arc<Image>)>,
+    /// The face text draws in when nothing names one: the program's own (see
+    /// [`AssetCache::set_fallback_font`]).
+    fallback: Option<SharedFace>,
+    /// A fallback face was asked for (and baked, or found not to bake): it is not tried again.
+    fallback_tried: bool,
 }
+
+/// A font's face, shared by what draws with it; its glyphs grow as text needs them.
+pub type SharedFace = Arc<std::sync::Mutex<font::FontFace>>;
 
 impl AssetCache {
     pub fn new() -> Self {
@@ -1475,6 +1488,47 @@ impl AssetCache {
 
     pub fn image(&mut self, path: &Path) -> Result<Arc<Image>, String> {
         cached(&mut self.images, path, |p| load_image(p).map(Arc::new))
+    }
+
+    /// The face of the font at `path`, with its atlas: kept beside it, else in `base`'s
+    /// [`font::CACHE_FOLDER`], else baked now and kept there (see [`font::atlas_for`]).
+    pub fn font(&mut self, path: &Path, base: &Path) -> Result<SharedFace, String> {
+        let cache = base.join(font::CACHE_FOLDER);
+        cached(&mut self.fonts, path, |p| font::load_face(p, base, Some(&cache)).map(|face| Arc::new(std::sync::Mutex::new(face))))
+    }
+
+    /// Whether the program's own face was given (see [`AssetCache::set_fallback_font`]).
+    pub fn fallback_tried(&self) -> bool {
+        self.fallback_tried
+    }
+
+    /// The program's own face, for text that names no font: `bytes` (a `.ttf` or `.otf`) baked
+    /// with the default settings; only the first time, as it does not change while the program runs.
+    pub fn set_fallback_font(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if std::mem::replace(&mut self.fallback_tried, true) {
+            return Ok(());
+        }
+        let atlas = font::bake(bytes, &import::FontImport::default())?;
+        self.fallback = Some(Arc::new(std::sync::Mutex::new(font::FontFace::new(Arc::new(bytes.to_vec()), atlas)?)));
+        Ok(())
+    }
+
+    /// The program's own face, when it gave one.
+    pub fn fallback_font(&self) -> Option<SharedFace> {
+        self.fallback.clone()
+    }
+
+    /// Page `page` of `face` as an image, made again only when glyphs were added to it.
+    pub fn font_page(&mut self, face: &font::FontFace, page: usize) -> Option<Arc<Image>> {
+        let version = face.pages().get(page)?.version;
+        if let Some((seen, image)) = self.font_pages.get(&(face.id, page))
+            && *seen == version
+        {
+            return Some(image.clone());
+        }
+        let image = Arc::new(face.page_image(page)?);
+        self.font_pages.insert((face.id, page), (version, image.clone()));
+        Some(image)
     }
 
     pub fn model(&mut self, path: &Path) -> Result<Arc<MeshData>, String> {

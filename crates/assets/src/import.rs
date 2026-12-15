@@ -1,7 +1,8 @@
 //! Import settings: a small JSON file beside a model or image brought into a project
 //! (`robot.glb.bimport` beside `robot.glb`), saying how to read it: a model's scale and which way
 //! is up, whether an image gets smaller copies for far away, holds colour or plain numbers, and is
-//! kept block-compressed on the GPU, and whether a sound is played straight from its file. The
+//! kept block-compressed on the GPU, whether a sound is played straight from its file, and which
+//! characters of a font are baked ahead into its atlas, how large and of what kind. The
 //! loaders apply them, and read the
 //! file again when the settings change. A file without settings is read with the defaults.
 
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 pub const SETTINGS_EXTENSION: &str = "bimport";
 pub const FORMAT: &str = "bayleaf.import";
 /// Version 2 added an image's sharp pixels (`image.sharp`); version 3 a model placed as objects
-/// (`model.objects`).
-pub const VERSION: u32 = 3;
+/// (`model.objects`); version 4 a font's atlas (`font`).
+pub const VERSION: u32 = 4;
 /// Largest settings file read, in bytes.
 const MAX_SETTINGS_BYTES: u64 = 64 << 10;
 
@@ -32,6 +33,71 @@ pub struct ImportSettings {
     /// For a sound (`.wav`, `.ogg`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<SoundImport>,
+    /// For a font (`.ttf`, `.otf`; version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<FontImport>,
+}
+
+/// How a font's atlas is baked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FontImport {
+    /// The ranges of characters baked ahead.
+    #[serde(default = "default_ranges")]
+    pub ranges: Vec<crate::font::CharRange>,
+    /// More characters baked ahead (a title's letters, a language's own), as text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// The atlas's side in pixels: 256, 512, 1024, 2048 or 4096.
+    #[serde(default = "default_atlas_size")]
+    pub atlas_size: u32,
+    /// What the atlas holds.
+    #[serde(default)]
+    pub atlas: AtlasKind,
+}
+
+fn default_ranges() -> Vec<crate::font::CharRange> {
+    vec![crate::font::CharRange::Latin]
+}
+
+fn default_atlas_size() -> u32 {
+    1024
+}
+
+/// Most characters of a font's own text baked ahead.
+pub const MAX_FONT_TEXT: usize = 4096;
+
+impl Default for FontImport {
+    fn default() -> Self {
+        Self { ranges: default_ranges(), text: String::new(), atlas_size: default_atlas_size(), atlas: AtlasKind::Distance }
+    }
+}
+
+impl FontImport {
+    pub fn validate(&self) -> Result<(), String> {
+        if !crate::font::ATLAS_SIZES.contains(&self.atlas_size) {
+            return Err(format!("a font's atlas size is one of {:?} pixels", crate::font::ATLAS_SIZES));
+        }
+        if self.text.chars().count() > MAX_FONT_TEXT {
+            return Err(format!("a font's own characters are at most {MAX_FONT_TEXT}"));
+        }
+        if self.ranges.is_empty() && self.text.is_empty() {
+            return Err("a font's atlas bakes at least one range or some characters".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// What a font's atlas holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AtlasKind {
+    /// How far each pixel is from the glyph's edge: sharp at any size, with outlines.
+    #[default]
+    Distance,
+    /// How much of each pixel the glyph covers: crisp at the size it was drawn (pixel fonts), soft
+    /// when much larger.
+    Coverage,
 }
 
 /// How a sound is played.
@@ -147,6 +213,8 @@ pub struct ImportDefaults {
     pub model: ModelImport,
     #[serde(default)]
     pub sound: SoundImport,
+    #[serde(default)]
+    pub font: FontImport,
 }
 
 impl ImportDefaults {
@@ -159,12 +227,14 @@ impl ImportDefaults {
             model: (kind == Imported::Model).then(|| self.model.clone()),
             image: (kind == Imported::Image).then(|| self.image.clone()),
             sound: (kind == Imported::Sound).then(|| self.sound.clone()),
+            font: (kind == Imported::Font).then(|| self.font.clone()),
         })
     }
 
     /// Checks every value, as a file's own settings are checked.
     pub fn validate(&self) -> Result<(), String> {
-        ImportSettings { format: FORMAT.to_owned(), version: VERSION, model: Some(self.model.clone()), image: None, sound: None }.validate()
+        ImportSettings { format: FORMAT.to_owned(), version: VERSION, model: Some(self.model.clone()), image: None, sound: None, font: Some(self.font.clone()) }
+            .validate()
     }
 }
 
@@ -174,6 +244,7 @@ pub enum Imported {
     Model,
     Image,
     Sound,
+    Font,
 }
 
 impl Imported {
@@ -183,6 +254,7 @@ impl Imported {
             e if crate::MODEL_EXTENSIONS.contains(&e) => Some(Imported::Model),
             e if crate::IMAGE_EXTENSIONS.contains(&e) => Some(Imported::Image),
             e if SOUND_EXTENSIONS.contains(&e) => Some(Imported::Sound),
+            e if crate::font::FONT_EXTENSIONS.contains(&e) => Some(Imported::Font),
             _ => None,
         }
     }
@@ -224,6 +296,9 @@ impl ImportSettings {
             && !(model.detail_size.is_finite() && (0.0..=1.0).contains(&model.detail_size))
         {
             return Err("a model's detail size must be a share of the screen from 0 to 1 (0 for the default)".to_owned());
+        }
+        if let Some(font) = &self.font {
+            font.validate()?;
         }
         Ok(())
     }

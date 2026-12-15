@@ -8232,6 +8232,38 @@ fn the_interface_panel_adds_on_screen_controls_and_says_when_they_show() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn the_game_text_panel_picks_the_games_font_and_a_languages_own_through_the_command() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+    let mut harness = harness();
+    let (dir, _) = game_text(&mut harness, "game-fonts", &["pl"], &[("menu.start", "en", "Start")]);
+    // Only the files' names matter to the choice.
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    std::fs::write(dir.join("fonts/Body.ttf"), b"not read here").unwrap();
+    std::fs::write(dir.join("fonts/Polish.otf"), b"not read here").unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    let picker = |label: &'static str| By::new().predicate(move |n| n.role() == Role::ComboBox && n.label().as_deref() == Some(label));
+    harness.query_all(picker("Game Font")).next().expect("the game's font is picked from the project's fonts").click();
+    harness.run();
+    harness.get_by_label("fonts/Body.ttf").click();
+    harness.run_steps(2);
+    harness.query_all(picker("Polski (pl)")).next().expect("a language's own font").click();
+    harness.run();
+    harness.get_by_label("fonts/Polish.otf").click();
+    harness.run_steps(2);
+    let text = bayleaf_engine::project_cmds::settings_of(&harness.state().session).text;
+    assert_eq!(text.font, "fonts/Body.ttf", "{}", harness.state().status);
+    assert_eq!(text.fonts.get("pl").map(String::as_str), Some("fonts/Polish.otf"));
+    assert_eq!(text.font_for("en"), Some("fonts/Body.ttf"), "English draws in the game's font");
+    harness.check_accessibility();
+    // A language that goes takes its font with it.
+    harness.state_mut().dispatch("text.language.remove", &json!({ "language": "pl" }), None).unwrap();
+    assert!(bayleaf_engine::project_cmds::settings_of(&harness.state().session).text.fonts.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The Game Text panel's pictures and sounds per language: a picture is added and given a Polish
 /// stand-in by choosing among the project's pictures, a stand-in that is not there says so in
 /// words, and Remove takes the stand-ins away.
@@ -8387,6 +8419,28 @@ fn shift_click_selects_a_range_as_shown_and_ctrl_click_adds_or_takes_out_in_both
         harness.run();
         assert_eq!(selected_images(&harness), ["b"], "a plain click selects only it");
     }
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_font_file_is_a_font_in_the_project_panel_and_its_import_settings_change_by_keyboard() {
+    let (mut harness, dir) = project_harness("font-file");
+    let file = dir.join("Title.ttf");
+    std::fs::write(&file, b"not a real font").unwrap();
+    harness.state_mut().project.rescan_soon();
+    harness.run_steps(3);
+    harness.get_by_label("Title, Font").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Bake Atlas Now").is_some(), "the Inspector offers to bake its atlas");
+    // Cyrillic letters baked ahead, chosen by keyboard.
+    harness.get_by_label("Cyrillic").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    let settings = bayleaf_render::assets::import::ImportSettings::read_for(&file).unwrap().and_then(|s| s.font).unwrap_or_default();
+    assert!(settings.ranges.contains(&bayleaf_render::assets::font::CharRange::Cyrillic), "{}", harness.state().status);
+    assert!(settings.ranges.contains(&bayleaf_render::assets::font::CharRange::Latin), "the others stay");
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }

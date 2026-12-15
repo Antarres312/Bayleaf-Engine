@@ -501,7 +501,12 @@ a number, and a file already in the project stays where it is. The files must be
 roots. Models and images get import settings beside them (`robot.glb.bimport`), read with
 `asset.importSettings.get` and written with `asset.importSettings.set` (`{path, settings: {model?:
 {scale, upAxis: "y" | "z", objects?, detailSize?}, image?: {mipmaps, colorSpace: "color" | "data", compression: "none" | "bc1" |
-"bc3", sharp}, sound?: {stream}}}`); scenes using the file read it again. A sharp image shows its pixels
+"bc3", sharp}, sound?: {stream}, font?: {ranges: ["digits" | "latin" | "latinExtended" | "greek" | "cyrillic"], text?,
+atlasSize: 256 to 4096, atlas: "distance" | "coverage"}}}`, import settings version 4); scenes using the file read it again.
+Fonts (`.ttf`, `.otf`; see [fonts](fonts.md)) have their own commands: `asset.font.list` (each font's names,
+weight, slant, glyphs and whether its maker lets a game carry it), `asset.font.rebuild` (`{path}`: bakes
+its atlas into the project's `.build/fonts` now) and `asset.font.covers` (`{path, text}`: the characters it
+lacks); `scene.file.place` puts one in the scene as a Text Label. A sharp image shows its pixels
 sharp when drawn larger, for pixel art. A glTF model whose nodes are named for levels of
 detail (`Rock_LOD0`, `Rock_LOD1`, …; a node without such a name is in every level) draws a simpler
 level when it covers less of the screen's height than `detailSize` (0.4 unless given), and each
@@ -717,9 +722,11 @@ Game text (the game's own words, not the editor's) lives in text tables (`.btext
 `bayleaf.text` version 1: `{texts: {key: {language: text}}}`); `asset.create` with kind `gameText`
 makes one with a key in the default language. The project's languages and its default language
 are its settings (`settings.text: {languages, defaultLanguage}`, project format 18); `text.language.add`,
-`text.language.remove` (not the default; tables keep their texts in it), `text.language.setDefault`
+`text.language.remove` (not the default; tables keep their texts in it, and its own font goes), `text.language.setDefault`
 (`{language}`) and `text.language.rename` (`{language, to}`, also in every table of the project;
-refused, changing nothing, while a table does not read or a key has texts in both codes) change them. `text.table.get` (`{path}`) reads a table with the keys missing a project language,
+refused, changing nothing, while a table does not read or a key has texts in both codes) change them.
+`text.font.set` (`{language?, font}`) sets the font the game's text draws in, or a language's own
+(`settings.text.font`, `settings.text.fonts`, project format 24; `""` for none). `text.table.get` (`{path}`) reads a table with the keys missing a project language,
 `text.table.set` (`{path, table}`) writes one, `text.set` (`{path, key, language, text}`) one text
 (an empty text removes it; the language must be the project's), and `text.key.add`,
 `text.key.rename` (`{path, key, to}`) and `text.key.remove` change keys. `text.check` lists, over

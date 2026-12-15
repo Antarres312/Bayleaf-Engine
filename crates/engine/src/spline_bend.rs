@@ -315,6 +315,7 @@ pub(crate) fn draw(session: &Session, scene: &Scene, id: StableId, world: Mat4, 
             skin: None,
             sprite: None,
             fade: None,
+            text: None,
         };
         bayleaf_render::push_parts(items, item, Some(&detail));
     }

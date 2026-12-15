@@ -581,6 +581,7 @@ fn viewport(view: &mut SceneView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &
     let time = if editor.session.is_playing() { editor.session.play_time() as f32 } else { started.elapsed().as_secs_f32() };
     let base = editor.session.script_dir();
     let allow = |path: &std::path::Path| Ok(path.to_path_buf());
+    crate::game_fonts::give_fallback(ui.ctx(), &mut view.assets);
     let mut assets = bayleaf_render::FileAssets { base, materials: &mut view.materials, cache: &mut view.assets, allow: &allow, warnings: Vec::new() };
     // The ground grid lies on the XZ plane, edge on in 2D.
     let options = FrameOptions { show_grid: view.show_grid && !view.orbit.flat, selected: editor.selected, time, shadows, effects };

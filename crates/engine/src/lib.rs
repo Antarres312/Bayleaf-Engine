@@ -19,6 +19,7 @@ mod data_cmds;
 mod enum_cmds;
 pub mod export;
 pub mod folder_styles;
+pub mod font_cmds;
 mod frame_target;
 pub mod game_text;
 mod graph_cmds;
@@ -327,6 +328,8 @@ pub struct Session {
     /// What the views drew of Spread Along Splines and Bend Along Splines.
     #[cfg(feature = "splines")]
     splines: spline_play::Splines,
+    /// Project Settings > Game Text as last read, for the fonts game text draws in.
+    text_settings: font_cmds::TextSettingsCache,
 }
 
 /// Paints the game's interfaces for `scene.render`. They are drawn by the editor's layer, which
@@ -966,6 +969,7 @@ impl CommandRegistry {
         commands.extend(folder_styles::commands());
         commands.extend(asset_cmds::commands());
         commands.extend(import::commands());
+        commands.extend(font_cmds::commands());
         commands.extend(interface::commands());
         commands.extend(input_cmds::commands());
         commands.extend(timeline_cmds::commands());
@@ -1139,6 +1143,8 @@ mod parity_tests;
 
 #[cfg(test)]
 mod cutscene_tests;
+#[cfg(test)]
+mod font_tests;
 
 #[cfg(test)]
 mod prefab_variant_tests;

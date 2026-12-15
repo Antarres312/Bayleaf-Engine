@@ -666,3 +666,91 @@ fn a_sprite_s_material_is_drawn_unless_it_reads_3d_lights_which_is_said_and_left
     assert!(warnings.iter().any(|w| w.contains("lit.bmaterial") && w.contains("Main Light")), "{warnings:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A face from craft-fonts (`CRAFT_FONTS_DIR`), or `None` with a note when there is no checkout.
+fn craft_font(relative: &str) -> Option<std::path::PathBuf> {
+    let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()) else {
+        eprintln!("skipped: set CRAFT_FONTS_DIR to a craft-fonts checkout to test with a real font");
+        return None;
+    };
+    let path = std::path::PathBuf::from(dir).join("fonts").join(relative);
+    path.is_file().then_some(path)
+}
+
+/// The glyphs a Text Label `label` on an object at `position` gives, seen by `camera`, with the
+/// project folder `dir`; and the frame's warnings.
+fn label_glyphs(dir: &std::path::Path, label: serde_json::Value, position: [f32; 3], camera: CameraView) -> (Vec<crate::DrawItem>, Vec<String>) {
+    let mut scene = Scene::new();
+    object(&mut scene, "textLabel", label, position, [0.0, 0.0, 0.0]);
+    let (mut materials, mut cache) = (crate::MaterialLibrary::new(), bayleaf_assets::AssetCache::new());
+    let allow = |p: &std::path::Path| Ok(p.to_path_buf());
+    let mut assets = crate::FileAssets { base: dir.to_path_buf(), materials: &mut materials, cache: &mut cache, allow: &allow, warnings: Vec::new() };
+    let options = FrameOptions { show_grid: false, selected: None, time: 0.0, shadows: ShadowSettings::DEFAULT, effects: Effects::DEFAULT };
+    let frame = crate::extract_with(&scene, camera, options, &mut assets);
+    (frame.items.into_iter().filter(|i| i.text.is_some()).collect(), assets.warnings)
+}
+
+#[test]
+fn a_text_label_is_a_quad_for_each_letter_from_its_font_s_atlas() {
+    let Some(face) = craft_font("source-sans-3/SourceSans3-Regular.ttf") else { return };
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-label-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    std::fs::copy(&face, dir.join("fonts/Body.ttf")).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, 60.0, 1.0);
+    let label = |text: &str, extra: serde_json::Value| {
+        let mut value = json!({"text": text, "size": 1, "color": [1, 1, 1, 1], "font": "fonts/Body.ttf"});
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+    };
+    let (short, warnings) = label_glyphs(&dir, label("Hi", json!({})), [0.0; 3], camera);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(short.len(), 2, "a quad for each letter");
+    assert!(short.iter().all(|g| g.textures.first().is_some_and(Option::is_some) && g.is_transparent()), "each shows the atlas, blended");
+    let (long, _) = label_glyphs(&dir, label("Hello there", json!({})), [0.0; 3], camera);
+    assert_eq!(long.len(), 10, "spaces draw nothing");
+    let across = |glyphs: &[crate::DrawItem]| {
+        let xs: Vec<f32> = glyphs.iter().map(|g| g.model.w_axis.x).collect();
+        xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+    };
+    assert!(across(&long) > across(&short), "longer text is wider");
+    // Centred on the object, and moved with it.
+    let middle = |glyphs: &[crate::DrawItem]| glyphs.iter().map(|g| g.model.w_axis.truncate()).sum::<Vec3>() / glyphs.len() as f32;
+    assert!(middle(&long).x.abs() < 0.5, "centred: {}", middle(&long));
+    let (moved, _) = label_glyphs(&dir, label("Hello there", json!({})), [3.0, 1.0, 0.0], camera);
+    assert!((middle(&moved) - middle(&long) - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-3);
+    // Twice the size, twice as wide; left-aligned text starts at the object.
+    let (big, _) = label_glyphs(&dir, label("Hello there", json!({"size": 2})), [0.0; 3], camera);
+    assert!((across(&big) / across(&long) - 2.0).abs() < 0.05);
+    let (left, _) = label_glyphs(&dir, label("Hello there", json!({"align": "left"})), [0.0; 3], camera);
+    assert!(left.iter().all(|g| g.model.w_axis.x > -0.01), "starts at the object");
+    // A narrow wrap breaks the line: two rows.
+    let (wrapped, _) = label_glyphs(&dir, label("Hello there", json!({"wrap": 3})), [0.0; 3], camera);
+    let rows: std::collections::BTreeSet<i32> = wrapped.iter().map(|g| (g.model.w_axis.y * 4.0).round() as i32).collect();
+    assert!(rows.len() >= 2 && across(&wrapped) < across(&long), "{rows:?}");
+    // The outline goes to the shader in the atlas's distance.
+    let (outlined, _) = label_glyphs(&dir, label("Hi", json!({"outline": 0.05, "outlineColor": [1, 0, 0, 1]})), [0.0; 3], camera);
+    let look = outlined[0].text.unwrap();
+    assert!(look.distance && look.outline > 0.0 && look.outline_color.x == 1.0, "{look:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_text_label_facing_the_camera_turns_to_it_and_one_without_a_font_says_so() {
+    let dir = std::env::temp_dir().join(format!("bayleaf-text-facing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // No font, and no built-in one given: nothing is drawn, and the frame says why.
+    let camera = CameraView::look_at(Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO, 60.0, 1.0);
+    let (none, warnings) = label_glyphs(&dir, json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1]}), [0.0; 3], camera);
+    assert!(none.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("Text Label draws nothing")), "{warnings:?}");
+    let Some(face) = craft_font("source-sans-3/SourceSans3-Regular.ttf") else { return };
+    std::fs::copy(&face, dir.join("Body.ttf")).unwrap();
+    let normal = |face_camera: bool| {
+        let (glyphs, _) =
+            label_glyphs(&dir, json!({"text": "H", "size": 1, "color": [1, 1, 1, 1], "font": "Body.ttf", "faceCamera": face_camera}), [0.0; 3], camera);
+        glyphs[0].model.transform_vector3(Vec3::Z).normalize()
+    };
+    assert!(normal(false).dot(Vec3::Z) > 0.99, "fixed: in the object's XY plane");
+    assert!(normal(true).dot(Vec3::X) > 0.99, "facing the camera on the X axis: {}", normal(true));
+    std::fs::remove_dir_all(&dir).ok();
+}

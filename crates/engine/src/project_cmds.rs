@@ -33,9 +33,11 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// and badges (`folders`, see `crate::folder_styles`); version 22 the sound groups, their volumes,
 /// effects and ducking (`settings.sound`, see `crate::sound_groups`; older projects have Master
 /// with Music, Effects and Voices in it); version 23 the pictures and sounds read in place of others
-/// per language (`settings.text.files`, see `crate::language_files`).
+/// per language (`settings.text.files`, see `crate::language_files`); version 24 the game's fonts:
+/// the one its text draws in and one for each language that needs its own (`settings.text.font`,
+/// `settings.text.fonts`).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 23;
+pub(crate) const PROJECT_VERSION: u32 = 24;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -103,6 +105,15 @@ pub struct TextSettings {
     pub languages: Vec<String>,
     /// One of `languages`.
     pub default_language: String,
+    /// The font file (`.ttf`, `.otf`, relative to the project folder) game text draws in when an
+    /// interface style or Text Label names none; empty for the built-in face.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// A font for each language that needs its own (a CJK face for `ja`, `ko` or `zh`), by
+    /// language code: used in place of `font` while the game plays in that language, and to draw
+    /// the language's name in a language menu.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fonts: std::collections::BTreeMap<String, String>,
     /// Pictures and sounds read in place of others in some languages (`crate::language_files`): by
     /// file, its stand-in per language, paths relative to the project folder.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -111,7 +122,13 @@ pub struct TextSettings {
 
 impl Default for TextSettings {
     fn default() -> Self {
-        Self { languages: vec!["en".to_owned()], default_language: "en".to_owned(), files: crate::language_files::LanguageFiles::new() }
+        Self {
+            languages: vec!["en".to_owned()],
+            default_language: "en".to_owned(),
+            font: String::new(),
+            fonts: Default::default(),
+            files: crate::language_files::LanguageFiles::new(),
+        }
     }
 }
 
@@ -124,8 +141,38 @@ impl TextSettings {
         if !self.languages.contains(&self.default_language) {
             return Err(format!("the default language {:?} is not one of the languages", self.default_language));
         }
+        check_font("font", &self.font)?;
+        for (language, font) in &self.fonts {
+            if !self.languages.contains(language) {
+                return Err(format!("fonts: {language:?} is not one of the languages"));
+            }
+            check_font(&format!("fonts.{language}"), font)?;
+        }
         crate::language_files::check(&self.files).map_err(|e| format!("files: {e}"))
     }
+
+    /// The font game text draws in while the game plays in `language`: the language's own, else
+    /// the game's; `None` for the built-in face.
+    pub fn font_for(&self, language: &str) -> Option<&str> {
+        let own = self.fonts.iter().find(|(code, _)| code.eq_ignore_ascii_case(language)).map(|(_, font)| font.as_str());
+        own.or_else(|| self.fonts.iter().find(|(code, _)| code.eq_ignore_ascii_case(bayleaf_scene::text::primary(language))).map(|(_, f)| f.as_str()))
+            .filter(|f| !f.is_empty())
+            .or_else(|| Some(self.font.as_str()).filter(|f| !f.is_empty()))
+    }
+}
+
+/// A font setting: empty, or a relative path to a `.ttf` or `.otf` file inside the project.
+fn check_font(field: &str, path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    let named = std::path::Path::new(path);
+    // Relative on every system: no drive, no root, no step up.
+    let inside = !path.contains(':') && !path.starts_with(['/', '\\']) && !path.split(['/', '\\']).any(|part| part == "..") && named.is_relative();
+    if path.len() > 512 || !inside || !bayleaf_render::assets::font::is_font(named) {
+        return Err(format!("{field}: a font is a .ttf or .otf file inside the project, named relative to it"));
+    }
+    Ok(())
 }
 
 /// How the editor and the game draw every scene of the project.
@@ -589,7 +636,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Project Settings",
             menu: "",
             shortcut: "",
-            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, files?: {file: {language: stand-in}}}: the languages of the game's text tables, and the pictures and sounds read in place of others per language (see text.file.list)), or the defaults and project: false outside a project",
+            params: "none; returns {project, settings}: the open project's settings (physics: {enabled, gravity, precision: \"single\" | \"double\"}, input: {map: the project's Input Map, a .binput file (see input.asset)}, layers: {names: {\"3\" to \"31\": name}, apart: [[a, b]] pairs of layers whose objects do not meet}, text: {languages: [code], defaultLanguage: code, files?: {file: {language: stand-in}}, font?: the font file game text draws in, fonts?: {code: font file}}: the languages of the game's text tables, the pictures and sounds read in place of others per language (see text.file.list), and the game's font and each language's own (see text.font.set)), or the defaults and project: false outside a project",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: always,

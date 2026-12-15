@@ -182,6 +182,8 @@ enum Kind {
     Image,
     /// A sound file an Audio Source plays.
     Sound,
+    /// A font file (`.ttf`, `.otf`) game text draws in.
+    Font,
     /// A keyframe animation (`.btimeline`) made for a prefab.
     KeyframeAnimation,
     /// A tile set (`.btileset`): an image cut into tiles that tile maps paint with.
@@ -217,6 +219,7 @@ impl Kind {
             Some("png" | "jpg" | "jpeg" | "exr" | "webp" | "ktx2") => Kind::Image,
             Some(ext) if bayleaf_engine::render::assets::MODEL_EXTENSIONS.contains(&ext) => Kind::Model,
             Some(ext) if bayleaf_engine::scene::components::SOUND_EXTENSIONS.contains(&ext) => Kind::Sound,
+            Some(ext) if bayleaf_engine::render::assets::font::FONT_EXTENSIONS.contains(&ext) => Kind::Font,
             _ => Kind::Other,
         }
     }
@@ -245,6 +248,7 @@ impl Kind {
             Kind::GameText => "Game Text",
             Kind::Image => "Image",
             Kind::Sound => "Sound",
+            Kind::Font => "Font",
             Kind::KeyframeAnimation => "Keyframe Animation",
             Kind::TileSet => "Tile Set",
             Kind::HeightMap => "Height Map",
@@ -486,6 +490,11 @@ impl ProjectView {
     /// Every sound file in the project.
     pub(crate) fn sound_files(&self) -> Vec<String> {
         self.files_of(&[Kind::Sound])
+    }
+
+    /// Every font file in the project.
+    pub(crate) fn font_files(&self) -> Vec<String> {
+        self.files_of(&[Kind::Font])
     }
 
     /// Every PNG and JPEG image in the project (the image formats the engine reads).
@@ -2488,7 +2497,7 @@ fn default_action(entry: &Entry) -> Option<Action> {
         Kind::KeyframeAnimation => Some(Action::OpenKeyframes(path)),
         // A Rust script: its source, in the code editor.
         Kind::ScriptSource | Kind::Script => source_file(entry).map(Action::OpenExternal),
-        Kind::Model | Kind::Image | Kind::Sound | Kind::Other => Some(Action::OpenExternal(path)),
+        Kind::Model | Kind::Image | Kind::Sound | Kind::Font | Kind::Other => Some(Action::OpenExternal(path)),
     }
 }
 
@@ -2648,6 +2657,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
         | Kind::GameText
         | Kind::Image
         | Kind::Sound
+        | Kind::Font
         | Kind::TileSet
         | Kind::HeightMap
         | Kind::Other => {
@@ -2668,7 +2678,7 @@ fn paint_icon(painter: &egui::Painter, rect: egui::Rect, kind: Kind, t: &Tokens)
                 Kind::TileSet => t.pin_int,
                 Kind::HeightMap => t.axis_x,
                 Kind::DataFile => t.pin_number,
-                Kind::Sound | Kind::GameText => t.pin_text,
+                Kind::Sound | Kind::GameText | Kind::Font => t.pin_text,
                 _ => t.text_muted,
             };
             let page = crate::folder_icon::round_corners(&page, s * 0.06);
@@ -2771,6 +2781,11 @@ fn page_drawing(painter: &egui::Painter, kind: Kind, s: f32, inner: egui::Rect, 
                 let half = inner.height() * height * 0.5;
                 painter.line_segment([egui::pos2(x, inner.center().y - half), egui::pos2(x, inner.center().y + half)], stroke(accent));
             }
+        }
+        Kind::Font => {
+            // A capital and a small letter, as a font's sample shows them.
+            let size = (glyph.height() * 0.8).max(6.0);
+            painter.text(glyph.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(size), accent);
         }
         Kind::Other if s >= 24.0 => {
             for i in 0..3 {

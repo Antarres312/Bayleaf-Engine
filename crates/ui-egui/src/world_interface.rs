@@ -337,6 +337,7 @@ pub(crate) fn panel_item(object: StableId, model: bayleaf_core::math::Mat4, pict
         skin: None,
         sprite: None,
         fade: None,
+        text: None,
     }
 }
 

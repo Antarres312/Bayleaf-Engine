@@ -231,6 +231,24 @@ impl bayleaf_render::AssetSource for Posed<'_> {
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.assets.tile_set(path)
     }
+    fn font(&mut self, path: &str) -> Option<bayleaf_render::assets::SharedFace> {
+        self.assets.font(path)
+    }
+    fn fallback_font(&mut self) -> Option<bayleaf_render::assets::SharedFace> {
+        self.assets.fallback_font()
+    }
+    fn font_page(&mut self, face: &bayleaf_render::assets::font::FontFace, page: usize) -> Option<Arc<bayleaf_render::assets::Image>> {
+        self.assets.font_page(face, page)
+    }
+    fn game_font(&mut self) -> Option<String> {
+        self.session.game_font()
+    }
+    fn label_text(&mut self, object: StableId, label: &bayleaf_scene::components::TextLabel) -> String {
+        crate::font_cmds::label_text(self.session, object, label)
+    }
+    fn warn(&mut self, message: String) {
+        self.assets.warn(message);
+    }
     fn pose(&mut self, object: StableId) -> Option<Arc<Vec<Mat4>>> {
         self.poses.get(&object).cloned()
     }

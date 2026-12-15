@@ -21,6 +21,7 @@ mod file_drop;
 mod file_inspector;
 mod fonts;
 mod frame_readout;
+pub mod game_fonts;
 pub mod game_interface;
 mod game_view;
 pub use game_view::picture_rect;

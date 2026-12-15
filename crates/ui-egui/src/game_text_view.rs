@@ -208,18 +208,40 @@ impl GameTextView {
 
 /// What a click in the grid asks for, done after the grid is drawn.
 enum Change {
-    Text { key: String, language: String, text: String },
-    RenameKey { key: String, to: String },
-    RemoveKey { key: String, index: usize },
+    Text {
+        key: String,
+        language: String,
+        text: String,
+    },
+    RenameKey {
+        key: String,
+        to: String,
+    },
+    RemoveKey {
+        key: String,
+        index: usize,
+    },
     AddKey(String),
     AddLanguage(String),
-    RenameLanguage { language: String, to: String },
+    RenameLanguage {
+        language: String,
+        to: String,
+    },
     RemoveLanguage(String),
     SetDefault(String),
+    /// The game's font (no language), or a language's own.
+    SetFont {
+        language: Option<String>,
+        font: String,
+    },
     Export(char),
     Import,
     AddFile(String),
-    StandIn { file: String, language: String, stand_in: String },
+    StandIn {
+        file: String,
+        language: String,
+        stand_in: String,
+    },
     RemoveFile(String),
 }
 
@@ -242,6 +264,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
     languages(ui, t, &settings, in_project, &mut view, &mut changes);
     ui.add_space(theme::SECTION_GAP);
     if in_project {
+        fonts(ui, t, &settings, &editor.project.font_files(), &mut changes);
+        ui.add_space(theme::SECTION_GAP);
         let base = editor.session.script_dir();
         let choices = LanguageFileChoices { pictures: editor.project.image_files(), sounds: editor.project.sound_files() };
         files_per_language(ui, t, &base, &settings, &choices, &mut changes);
@@ -301,6 +325,13 @@ fn apply(editor: &mut Editor, settings: &TextSettings, view: &mut GameTextView, 
             }
             (Change::RemoveLanguage(code), _) => editor.dispatch("text.language.remove", &json!({ "language": code }), None),
             (Change::SetDefault(code), _) => editor.dispatch("text.language.setDefault", &json!({ "language": code }), None),
+            (Change::SetFont { language, font }, _) => {
+                let params = match language {
+                    Some(language) => json!({ "language": language, "font": font }),
+                    None => json!({ "font": font }),
+                };
+                editor.dispatch("text.font.set", &params, None)
+            }
             (Change::AddFile(file), _) => editor.dispatch("text.file.add", &json!({ "file": file }), None),
             (Change::StandIn { file, language, stand_in }, _) => {
                 editor.dispatch("text.file.set", &json!({ "file": file, "language": language, "standIn": stand_in }), None)
@@ -337,6 +368,49 @@ fn apply(editor: &mut Editor, settings: &TextSettings, view: &mut GameTextView, 
             view.stale();
         }
     }
+}
+
+/// The fonts the game's text draws in: the game's own, and one for each language that needs a
+/// face the game's lacks (a CJK face for Japanese, Korean or Chinese). A language's font also
+/// writes its name in a language menu.
+fn fonts(ui: &mut egui::Ui, t: &Tokens, settings: &TextSettings, files: &[String], changes: &mut Vec<Change>) {
+    theme::headed(t, "Fonts").show(ui, |ui| {
+        if files.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(tl("No font files (TTF, OTF) in the project folder: the game's text draws in the built-in face.")).color(t.text_muted),
+                )
+                .wrap(),
+            );
+            return;
+        }
+        let mut pick = |ui: &mut egui::Ui, salt: &str, label: &str, chosen: &str, none: &str, language: Option<&String>| {
+            crate::value_editor::row(ui, t, label, |ui, label, width| {
+                let shown = if chosen.is_empty() { tl(none).to_owned() } else { chosen.to_owned() };
+                craft_ui::ComboBox::from_id_salt(("game font", salt))
+                    .selected_text(shown)
+                    .width(width)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(chosen.is_empty(), tl(none)).clicked() && !chosen.is_empty() {
+                            changes.push(Change::SetFont { language: language.cloned(), font: String::new() });
+                        }
+                        for file in files {
+                            if ui.selectable_label(chosen == file, file.as_str()).clicked() && chosen != file {
+                                changes.push(Change::SetFont { language: language.cloned(), font: file.clone() });
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label);
+            });
+        };
+        pick(ui, "", "Game Font", &settings.font, "Built-in", None);
+        for code in &settings.languages {
+            let own = settings.fonts.get(code).map_or("", String::as_str);
+            let label = bayleaf_engine::scene::text::own_name(code).map_or_else(|| code.clone(), |name| format!("{name} ({code})"));
+            pick(ui, code, &label, own, "Same as the game's", Some(code));
+        }
+    });
 }
 
 /// The project's languages: each code, the default marked in words, and a field to add one.

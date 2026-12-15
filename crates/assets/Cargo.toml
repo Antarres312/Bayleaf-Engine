@@ -21,6 +21,8 @@ zune-core = { workspace = true }
 zune-jpeg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+skrifa = { workspace = true }
+read-fonts = { workspace = true }
 
 [lints]
 workspace = true

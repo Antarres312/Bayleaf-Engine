@@ -127,6 +127,12 @@ fn render_components_validate_their_ranges() {
         ("directionalLight", json!({"color": [1, 1, 1], "intensity": -1})),
         ("sprite", json!({"color": [1, 1, 1, 1], "size": [0, 1]})),
         ("sprite", json!({"color": [1, 1, 1, 1], "size": [1, 1], "material": "glow.png"})),
+        ("textLabel", json!({"text": "Hi", "size": 0, "color": [1, 1, 1, 1]})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "font": "title.png"})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "outline": 0.5})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "key": "no spaces"})),
+        ("textLabel", json!({"text": "Hi", "size": 1, "color": [1, 1, 1, 1], "align": "justify"})),
+        ("textLabel", json!({"text": "x".repeat(5000), "size": 1, "color": [1, 1, 1, 1]})),
     ] {
         scene.add_component(a, component).ok();
         assert!(scene.set_component(a, component, bad.clone()).is_err(), "{component} accepted {bad}");

@@ -27,6 +27,13 @@
           "shadowResolution": 2048
         },
         "import": {
+          "font": {
+            "atlas": "distance",
+            "atlasSize": 1024,
+            "ranges": [
+              "latin"
+            ]
+          },
           "image": {
             "colorSpace": "color",
             "compression": "none",
@@ -195,6 +202,13 @@
           "shadowResolution": 2048
         },
         "import": {
+          "font": {
+            "atlas": "distance",
+            "atlasSize": 1024,
+            "ranges": [
+              "latin"
+            ]
+          },
           "image": {
             "colorSpace": "color",
             "compression": "none",
@@ -474,7 +488,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 69
+        "version": 70
       }
     },
     {
@@ -673,6 +687,13 @@
           "shadowResolution": 1024
         },
         "import": {
+          "font": {
+            "atlas": "distance",
+            "atlasSize": 1024,
+            "ranges": [
+              "latin"
+            ]
+          },
           "image": {
             "colorSpace": "color",
             "compression": "none",
@@ -829,6 +850,13 @@
           "shadowResolution": 1024
         },
         "import": {
+          "font": {
+            "atlas": "distance",
+            "atlasSize": 1024,
+            "ranges": [
+              "latin"
+            ]
+          },
           "image": {
             "colorSpace": "color",
             "compression": "none",
@@ -1380,7 +1408,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 69
+        "version": 70
       }
     },
     {
@@ -1616,7 +1644,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 69
+        "version": 70
       }
     }
   ]

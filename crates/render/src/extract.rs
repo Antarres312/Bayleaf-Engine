@@ -87,6 +87,32 @@ pub trait AssetSource {
     /// placed by `world` (the object in the frame's coordinates) and seen by `camera`. Without the
     /// terrain or splines module (the engine's features of those names), nothing.
     fn module_items(&mut self, _scene: &Scene, _object: StableId, _world: Mat4, _camera: &CameraView, _items: &mut Vec<DrawItem>) {}
+    /// The face of the font file at `path` (`.ttf`, `.otf`), with its atlas.
+    fn font(&mut self, _path: &str) -> Option<bayleaf_assets::SharedFace> {
+        None
+    }
+    /// The program's own face, for text that names no font when the game has none either.
+    fn fallback_font(&mut self) -> Option<bayleaf_assets::SharedFace> {
+        None
+    }
+    /// Page `page` of `face`'s atlas as an image. A source with a cache keeps it while the page
+    /// stays the same; this one makes it each time.
+    fn font_page(&mut self, face: &bayleaf_assets::font::FontFace, page: usize) -> Option<Arc<Image>> {
+        face.page_image(page).map(Arc::new)
+    }
+    /// The font file the game's text draws in now (Project Settings > Game Text, for the language
+    /// it plays in); `None` for the program's own.
+    fn game_font(&mut self) -> Option<String> {
+        None
+    }
+    /// What a Text Label of `object` shows now: its game text key's text in the language the game
+    /// plays in, with `{name}` filled in from the game's values. This one shows its text as
+    /// written (its key when it has no text).
+    fn label_text(&mut self, _object: StableId, label: &bayleaf_scene::components::TextLabel) -> String {
+        if label.text.is_empty() { label.key.clone() } else { label.text.clone() }
+    }
+    /// Something the frame could not draw as asked. A source that keeps warnings keeps it.
+    fn warn(&mut self, _message: String) {}
 }
 
 /// Reads materials, images and models from files, relative to `base`, through caches that
@@ -163,6 +189,21 @@ impl AssetSource for FileAssets<'_> {
     }
     fn tile_set(&mut self, path: &str) -> Option<Arc<bayleaf_scene::tiles::TileSet>> {
         self.load(path, |s, full| s.materials.tile_set(full))
+    }
+    fn font(&mut self, path: &str) -> Option<bayleaf_assets::SharedFace> {
+        let base = self.base.clone();
+        self.load(path, |s, full| s.cache.font(full, &base))
+    }
+    fn fallback_font(&mut self) -> Option<bayleaf_assets::SharedFace> {
+        self.cache.fallback_font()
+    }
+    fn font_page(&mut self, face: &bayleaf_assets::font::FontFace, page: usize) -> Option<Arc<Image>> {
+        self.cache.font_page(face, page)
+    }
+    fn warn(&mut self, message: String) {
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
     }
 }
 
@@ -397,6 +438,9 @@ pub struct DrawItem {
     /// From how far from the eye it starts to fade, and where it is gone (dithered away, so it
     /// stays opaque); `None` never fades.
     pub fade: Option<[f32; 2]>,
+    /// A glyph of text in the world (a Text Label's): drawn by the text path from its font's atlas
+    /// in texture slot 0; `None` for everything else.
+    pub text: Option<crate::text::TextLook>,
 }
 
 /// What a model's own material adds to an item: light given off, ambient occlusion (its image in
@@ -487,6 +531,7 @@ fn tile_items(id: StableId, map: &TileMap, world: Mat4, time: f32, assets: &mut 
         skin: None,
         sprite: None,
         fade: None,
+        text: None,
     };
     for (index, layer) in map.tile_layers.iter().enumerate().filter(|(_, l)| l.visible) {
         let color = Vec4::from(map.color) * Vec4::from(layer.color);
@@ -1173,6 +1218,7 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                 skin,
                 sprite: None,
                 fade: None,
+                text: None,
             };
             push_parts(&mut items, item, model.as_ref());
         }
@@ -1226,8 +1272,10 @@ pub fn extract_with(scene: &Scene, camera: CameraView, options: FrameOptions, as
                     slices: sprite.slices.cut().then_some(sprite.slices),
                 }),
                 fade: None,
+                text: None,
             });
         }
+        crate::text::label_items(scene, id, world, &camera, assets, &mut items);
         if let Some(map) = scene.get::<TileMap>(id) {
             tile_items(id, map, world, options.time, assets, &mut items);
         }
@@ -1428,6 +1476,7 @@ pub fn material_preview(material: Arc<CompiledMaterial>, textures: Vec<Option<Ar
         skin: None,
         sprite: None,
         fade: None,
+        text: None,
     };
     Frame {
         camera: CameraView::look_at(Vec3::new(0.0, 0.3, 1.9), Vec3::ZERO, 36.0, aspect),

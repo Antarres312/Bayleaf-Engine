@@ -170,7 +170,7 @@
           "parent": "<id 0>"
         }
       ],
-      "version": 69
+      "version": 70
     },
     {
       "ids": [
@@ -262,6 +262,11 @@
       {
         "label": "Sprite Animation",
         "name": "spriteAnimation",
+        "removable": true
+      },
+      {
+        "label": "Text Label",
+        "name": "textLabel",
         "removable": true
       },
       {
@@ -606,7 +611,7 @@
             "parent": null
           }
         ],
-        "version": 69
+        "version": 70
       }
     }
   ]

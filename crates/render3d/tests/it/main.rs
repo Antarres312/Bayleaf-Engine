@@ -2104,3 +2104,43 @@ fn every_material_node_works_in_the_sprite_shader() {
     renderer.render(&gpu.device, &gpu.queue, &target, &frame);
     assert!(!renderer.refused(&material), "{:?}", renderer.material_error());
 }
+
+#[test]
+fn a_text_label_draws_its_letters_and_an_outline_widens_them() {
+    let Some(gpu) = gpu() else { return };
+    let Some(fonts) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()) else {
+        eprintln!("skipped: set CRAFT_FONTS_DIR to a craft-fonts checkout to draw text");
+        return;
+    };
+    let face = std::path::PathBuf::from(fonts).join("fonts/source-sans-3/SourceSans3-Regular.ttf");
+    if !face.is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bayleaf-render-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&face, dir.join("Body.ttf")).unwrap();
+    let camera = CameraView::look_at(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 50.0, 1.0);
+    let lit = |outline: f32| {
+        let mut scene = Scene::new();
+        let label = json!({"text": "HI", "size": 1.2, "color": [1, 1, 1, 1], "font": "Body.ttf", "outline": outline, "outlineColor": [1, 0, 0, 1]});
+        object(&mut scene, "textLabel", label, [0.0; 3], [0.0; 3]);
+        let image = render_with_files(&gpu, &scene, &dir, &mut bayleaf_render::MaterialLibrary::new(), camera);
+        let (mut white, mut red) = (0, 0);
+        for y in 0..64 {
+            for x in 0..64 {
+                let [r, g, b, _] = image.pixel(x, y).unwrap();
+                if r > 200 && g > 200 && b > 200 {
+                    white += 1;
+                } else if r > 150 && g < 80 && b < 80 {
+                    red += 1;
+                }
+            }
+        }
+        (white, red)
+    };
+    let (white, red) = lit(0.0);
+    assert!(white > 20 && red == 0, "the letters, in their colour: {white} white, {red} red");
+    let (_, outlined) = lit(0.08);
+    assert!(outlined > 10, "an outline round them: {outlined} red pixels");
+    std::fs::remove_dir_all(&dir).ok();
+}

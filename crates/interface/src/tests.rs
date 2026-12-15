@@ -4,7 +4,8 @@ use super::*;
 struct Monospace;
 
 impl TextMeasure for Monospace {
-    fn text(&self, text: &str, font_size: f32, wrap: Option<f32>) -> [f32; 2] {
+    fn text(&self, text: &str, style: &Style, wrap: Option<f32>) -> [f32; 2] {
+        let font_size = style.font_size;
         let per = font_size * 0.5;
         let chars = text.chars().count() as f32;
         let line = font_size * 1.25;
@@ -366,7 +367,7 @@ fn wrapped_text_in_a_fixed_size_box_keeps_the_height_of_its_lines() {
     };
     let tall_enough = |all: &[Placed<'_>], name: &str| {
         let p = placed(all, name);
-        let needs = Monospace.text(&p.element.text, p.style.font_size, Some(p.rect.w))[1];
+        let needs = Monospace.text(&p.element.text, &p.style, Some(p.rect.w))[1];
         assert!(p.rect.h >= needs - 0.01, "{name} is as tall as its lines at its width: {} against {needs}", p.rect.h);
     };
     // A small sign: a title that wraps over a line of text, in a box too short for both.
@@ -481,6 +482,43 @@ fn a_style_picking_an_on_screen_control_is_written_as_version_4() {
         serde_json::from_str(r#"{"format": "bayleaf.style", "version": 3, "rules": [{"kind": "stick", "set": {"width": "120px"}}]}"#).unwrap();
     assert!(sheet.validate().is_ok());
     assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 4);
+}
+
+#[test]
+fn a_style_chooses_a_font_file_its_weight_and_slant() {
+    let sheet = StyleSheet::from_text(
+        r#"{"format": "bayleaf.style", "version": 5, "rules": [{"kind": "text", "set": {"fontFamily": "fonts\\Title.TTF", "fontWeight": "bold", "italic": "true"}}, {"name": "Plain", "set": {"fontFamily": "default", "fontWeight": "300"}}]}"#,
+    )
+    .unwrap();
+    let mut title = Element::new(Kind::Text);
+    title.name = "Title".to_owned();
+    let style = Style::of(&title, std::slice::from_ref(&sheet));
+    assert_eq!((style.font_family.as_str(), style.font_weight, style.italic), ("fonts/Title.TTF", 700, true));
+    let mut plain = Element::new(Kind::Text);
+    plain.name = "Plain".to_owned();
+    let style = Style::of(&plain, std::slice::from_ref(&sheet));
+    assert_eq!((style.font_family.as_str(), style.font_weight), ("", 300), "default is the game's font");
+    for (property, value) in
+        [("fontFamily", "../outside.ttf"), ("fontFamily", "C:/Windows/Fonts/arial.ttf"), ("fontFamily", "title.png"), ("fontWeight", "950"), ("italic", "yes")]
+    {
+        assert!(Style::defaults(Kind::Text).apply(property, value).is_err(), "{property}: {value}");
+    }
+}
+
+#[test]
+fn choosing_a_font_writes_version_5_and_older_files_still_read() {
+    let older: StyleSheet =
+        serde_json::from_str(r#"{"format": "bayleaf.style", "version": 4, "rules": [{"kind": "text", "set": {"fontSize": "20px"}}]}"#).unwrap();
+    assert_eq!(StyleSheet::from_text(&older.to_text()).unwrap().version, 4, "nothing new in it");
+    let mut sheet = older.clone();
+    sheet.rules[0].set.insert("fontFamily".to_owned(), "fonts/Title.ttf".to_owned());
+    assert_eq!(StyleSheet::from_text(&sheet.to_text()).unwrap().version, 5, "an editor without fonts says the file is newer");
+    let mut layout = Layout::starter();
+    layout.version = 4;
+    let mut text = Element::new(Kind::Text);
+    text.style.insert("italic".to_owned(), "true".to_owned());
+    layout.root.children.push(text);
+    assert_eq!(Layout::from_text(&layout.to_text()).unwrap().version, 5);
 }
 
 /// A counted text's bind names its key and the game value that counts it; a bind with either part
