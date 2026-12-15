@@ -863,13 +863,16 @@ dependencies = [
  "egui_dock",
  "egui_kittest",
  "gilrs",
+ "js-sys",
  "png",
  "pollster 1.0.3",
  "rfd",
  "ron",
  "serde",
  "serde_json",
+ "wasm-bindgen",
  "wat",
+ "web-sys",
 ]
 
 [[package]]

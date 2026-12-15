@@ -537,19 +537,21 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
         Ok(maps) => host.with_input(|set| set.project = maps.map(bayleaf_script::actions::InputState::new)),
         Err(problem) => problems.push(crate::msg!("The project's Input Map: {problem}", problem = problem)),
     }
-    // The bindings the player chose in earlier plays.
+    // The bindings the player chose in earlier plays: the project's now, objects' own as they come.
+    let mut assets = InputAssets::default();
     match crate::input_cmds::read_player_bindings(session) {
-        Ok(saved) if !saved.is_empty() => {
-            let not_given =
-                host.with_input(|set| set.project.as_mut().map(|state| crate::input_cmds::apply_player_bindings(state, &saved)).unwrap_or_default());
-            for problem in not_given {
-                problems.push(crate::msg!("The player's bindings: {problem}", problem = problem));
+        Ok(saved) => {
+            if !saved.project.is_empty() {
+                let not_given = host
+                    .with_input(|set| set.project.as_mut().map(|state| crate::input_cmds::apply_player_bindings(state, &saved.project)).unwrap_or_default());
+                for problem in not_given {
+                    problems.push(crate::msg!("The player's bindings: {problem}", problem = problem));
+                }
             }
+            assets.kept = saved.maps;
         }
-        Ok(_) => {}
         Err(problem) => problems.push(crate::msg!("The player's bindings: {problem}", problem = problem)),
     }
-    let mut assets = InputAssets::new();
     problems.extend(sync_object_input(session, &host, &mut assets));
     // Data files read as they were saved; play never writes them.
     let (data, data_problems) = crate::data_cmds::load_all(session);
@@ -1786,8 +1788,27 @@ fn cast_shape(_: &mut Session, shape: (CastShapeKind, [f64; 3]), p: &CastShapePa
     Err(CommandError::Said(crate::msg!("this build has no physics")))
 }
 
-/// Input Map assets read in a play session, by path: their maps, or why they could not be read.
-type InputAssets = std::collections::HashMap<String, Result<std::sync::Arc<bayleaf_script::actions::InputMaps>, String>>;
+/// Input Map assets read in a play session, by path: their maps, or why they could not be read;
+/// and the bindings a player chose for objects' own, by the asset's path, as last kept.
+#[derive(Default)]
+pub(crate) struct InputAssets {
+    maps: std::collections::HashMap<String, Result<std::sync::Arc<bayleaf_script::actions::InputMaps>, String>>,
+    kept: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+}
+
+/// What the player's bindings now are, for the objects with these Input Maps that come later in
+/// this play.
+pub(crate) fn remember_bindings(session: &mut Session, changes: &crate::input_cmds::BindingChanges) {
+    let Some(play) = session.play.as_mut() else { return };
+    for (asset, overrides) in changes {
+        let Some(asset) = asset else { continue };
+        if overrides.is_empty() {
+            play.input_assets.kept.remove(asset);
+        } else {
+            play.input_assets.kept.insert(asset.clone(), overrides.clone());
+        }
+    }
+}
 
 /// The project's Input Map: the asset Project Settings names, actions still in an old project
 /// file, or for a scene outside any project the usual controls. `None` when the project has none.
@@ -1818,11 +1839,12 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
         .collect();
     host.with_input(|set| {
         set.objects.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
+        set.assets.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
         for (id, component) in wanted {
             if set.objects.contains_key(&id) {
                 continue;
             }
-            let maps = assets.entry(component.asset.clone()).or_insert_with(|| {
+            let maps = assets.maps.entry(component.asset.clone()).or_insert_with(|| {
                 let loaded = crate::input_cmds::load_maps(session, std::path::Path::new(&component.asset));
                 if let Err(problem) = &loaded {
                     problems.push(crate::msg!("Input Map {asset}: {problem}", asset = component.asset, problem = problem));
@@ -1841,7 +1863,14 @@ fn sync_object_input(session: &Session, host: &ScriptHost, assets: &mut InputAss
                     state = state.active()
                 ));
             }
+            // The bindings a player chose for objects with this Input Map.
+            if let Some(saved) = assets.kept.get(&component.asset) {
+                for problem in crate::input_cmds::apply_player_bindings(&mut state, saved) {
+                    problems.push(crate::msg!("The player's bindings for {asset}: {problem}", asset = component.asset, problem = problem));
+                }
+            }
             set.objects.insert(id, state);
+            set.assets.insert(id, component.asset);
         }
     });
     problems

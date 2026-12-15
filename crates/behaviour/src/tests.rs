@@ -6,7 +6,7 @@ use bayleaf_graph::{Graph, Link, PinRef, Shape, VariableType};
 use serde_json::{Value, json};
 
 use crate::catalog::shaped_item_value;
-use crate::{Action, Answer, CATALOG, Find, HearingSpec, ListChange, MAX_ITEMS, Runner, SightSpec, Status, Steer, Tree, Val, World, compile};
+use crate::{Action, Answer, CATALOG, Find, HearingSpec, ListChange, MAX_ITEMS, MapChange, Runner, SightSpec, Status, Steer, Tree, Val, World, compile};
 
 const ME: StableId = StableId::from_u128(1);
 const OTHER: StableId = StableId::from_u128(2);
@@ -171,6 +171,13 @@ impl Build {
         self.graph.set_variable(name, None, Some(items), &[]).unwrap();
     }
 
+    /// Declares a map value of `ty` by text keys, starting with `entries`.
+    fn map(&mut self, name: &str, ty: VariableType, entries: Value) {
+        self.graph.add_variable(name, ty, None).unwrap();
+        self.graph.retype_variable(name, ty, Shape::Map, VariableType::Text).unwrap();
+        self.graph.set_variable(name, None, Some(entries), &[]).unwrap();
+    }
+
     fn tree(&self) -> Arc<Tree> {
         Arc::new(compile(&self.graph).unwrap_or_else(|p| panic!("{p:?}")))
     }
@@ -200,6 +207,10 @@ fn every_node() -> Build {
     b.value("tally", VariableType::WholeNumber, None);
     b.list("names", VariableType::Text, json!([]));
     b.list("spots", VariableType::Vector, json!([]));
+    b.map("scores", VariableType::WholeNumber, json!({ "start": 1 }));
+    b.map("spare", VariableType::Text, json!({}));
+    b.list("keys", VariableType::Text, json!([]));
+    b.value("scored", VariableType::WholeNumber, None);
     let root = b.node("root", json!({}));
     let top = b.node("selector", json!({}));
     b.under(root, &[top]);
@@ -295,7 +306,22 @@ fn every_node() -> Build {
     b.under(checked, &[forget]);
     let drop_spot = b.named("listRemove", "spots", json!({ "index": 0 }));
     let clear = b.named("listClear", "names", json!({}));
-    b.under(lists, &[add_name, add_spot, set_mood, tally, checked, drop_spot, clear]);
+    // Maps: score the crumb by the names counted, note the keys and how many, then take it out again.
+    let score = b.named("mapSet", "scores", json!({ "key": "crumb" }));
+    b.link(length, "length", score, "value");
+    let counted = b.named("mapCount", "scores", json!({}));
+    let scored = b.named("setValue", "scored", json!({}));
+    b.link(counted, "count", scored, "value");
+    let keys = b.named("mapKeys", "scores", json!({}));
+    let keep_keys = b.named("setValue", "keys", json!({}));
+    b.link(keys, "keys", keep_keys, "value");
+    let held = b.named("mapValue", "scores", json!({ "key": "crumb" }));
+    let has_score = b.node("condition", json!({}));
+    b.link(held, "found", has_score, "when");
+    let unscore = b.named("mapRemove", "scores", json!({ "key": "crumb" }));
+    b.under(has_score, &[unscore]);
+    let clear_spare = b.named("mapClear", "spare", json!({}));
+    b.under(lists, &[add_name, add_spot, set_mood, tally, score, scored, keep_keys, has_score, clear_spare, checked, drop_spot, clear]);
     let wander = b.node("sequence", json!({}));
     b.under(wander, &[cool, spawn, count, lists, send]);
     b.under(top, &[chase, heard, wander]);
@@ -323,6 +349,10 @@ fn a_tree_with_every_node_kind_compiles_and_runs() {
     assert_eq!(runner.value("names"), Some(Val::List(Arc::new(Vec::new()))), "the name was found, taken out and the list cleared");
     assert_eq!(runner.value("spots"), Some(Val::List(Arc::new(Vec::new()))), "the place was added and taken out again");
     assert_eq!(runner.value("crumbFile"), Some(Val::Text("crumb.bprefab".into())), "a file value starts at its path");
+    let text = |items: &[&str]| Some(Val::List(Arc::new(items.iter().map(|t| Val::Text((*t).into())).collect())));
+    assert_eq!(runner.value("keys"), text(&["crumb", "start"]), "Map Keys gives the keys in order, the crumb's set by Set Map Value");
+    assert_eq!(runner.value("scored"), Some(Val::Whole(2)), "Map Count counted both keys");
+    assert_eq!(runner.value("scores").map(|v| v.to_json()), Some(json!({ "start": 1 })), "Map Value found the crumb's, and it was taken out");
 
     // A sound to the east: it goes there, raises the alarm and shouts once.
     world.heard = Some((None, [6.0, 0.0, 0.0]));
@@ -592,7 +622,7 @@ fn values_keep_their_types_and_refuse_what_does_not_fit() {
 fn broken_trees_name_their_problems_on_their_nodes() {
     let mut b = Build::new();
     b.value("label", VariableType::Text, None);
-    b.graph.retype_variable("label", VariableType::Text, Shape::Map, VariableType::Text).unwrap();
+    b.graph.retype_variable("label", VariableType::Text, Shape::Map, VariableType::WholeNumber).unwrap();
     let root = b.node("root", json!({}));
     let (one, two) = (b.node("sequence", json!({})), b.node("selector", json!({})));
     b.under(root, &[one, two]);
@@ -609,7 +639,7 @@ fn broken_trees_name_their_problems_on_their_nodes() {
     assert!(on(invert), "a decorator without a child");
     assert!(on(set), "an undeclared value");
     assert!(on(weighted), "a weight that is no number, also off the Root's tree");
-    assert!(problems.iter().any(|p| p.node.is_none() && p.message.contains("label")), "a map tree value");
+    assert!(problems.iter().any(|p| p.node.is_none() && p.message.contains("label")), "a map tree value by whole numbers");
     // A tree link goes only into a Parent input, and a node has one parent.
     let wait = b.node("wait", json!({}));
     assert!(b.graph.connect(&CATALOG, Link { from: PinRef::new(one, "children"), to: PinRef::new(wait, "seconds") }).is_err());
@@ -854,4 +884,105 @@ fn list_nodes_name_a_list_of_their_type() {
     let item = b.named("listItem", "many", json!({}));
     let def = CATALOG.def_of(b.graph.node(item).unwrap()).unwrap();
     assert_eq!(def.output("value").unwrap().ty, bayleaf_graph::PinType::Text);
+}
+
+#[test]
+fn maps_keep_values_by_text_key_and_refuse_what_does_not_fit() {
+    let mut b = Build::new();
+    b.map("ammo", VariableType::WholeNumber, json!({ "pistol": 6 }));
+    b.list("hits", VariableType::WholeNumber, json!([]));
+    let mut runner = idle(b);
+    let ammo = |runner: &Runner| runner.value("ammo").map(|v| v.to_json());
+    assert_eq!(ammo(&runner), Some(json!({ "pistol": 6 })), "a map starts with its values");
+    runner.change_map("ammo", MapChange::Set("rifle".to_owned(), Val::Number(29.6))).unwrap();
+    runner.change_map("ammo", MapChange::Set("pistol".to_owned(), Val::Whole(2))).unwrap();
+    assert_eq!(ammo(&runner), Some(json!({ "pistol": 2, "rifle": 30 })), "a value takes the map's type and replaces what the key held");
+    assert!(runner.change_map("ammo", MapChange::Remove("bow".to_owned())).is_err(), "a key the map does not hold");
+    assert!(runner.change_map("ammo", MapChange::Set("bow".to_owned(), Val::Text("x".into()))).is_err(), "text is no whole number");
+    assert!(runner.change_map("ammo", MapChange::Set("k".repeat(crate::MAX_TEXT + 1), Val::Whole(1))).is_err(), "a key is short text");
+    assert!(runner.change_map("hits", MapChange::Clear).is_err(), "a list is not a map");
+    runner.change_map("ammo", MapChange::Remove("pistol".to_owned())).unwrap();
+    assert_eq!(ammo(&runner), Some(json!({ "rifle": 30 })));
+    assert!(runner.set_value("ammo", Val::List(Arc::new(Vec::new()))).is_err(), "a map is set only to a map");
+    let whole = Val::Map(Arc::new([("a".to_owned(), Val::Number(1.4))].into_iter().collect()));
+    runner.set_value("ammo", whole).unwrap();
+    assert_eq!(ammo(&runner), Some(json!({ "a": 1 })), "a whole map is set, each value as the map's type holds it");
+    runner.change_map("ammo", MapChange::Clear).unwrap();
+    for n in 0..MAX_ITEMS {
+        runner.change_map("ammo", MapChange::Set(n.to_string(), Val::Whole(1))).unwrap();
+    }
+    assert!(runner.change_map("ammo", MapChange::Set("one more".to_owned(), Val::Whole(1))).is_err(), "a map holds at most {MAX_ITEMS} keys");
+    runner.change_map("ammo", MapChange::Set("0".to_owned(), Val::Whole(5))).unwrap();
+    assert_eq!(runner.report()["types"]["ammo"], json!("map:text:whole"));
+}
+
+#[test]
+fn map_nodes_name_a_map_by_text_of_their_type() {
+    let mut b = Build::new();
+    b.list("many", VariableType::Text, json!([]));
+    b.add_by_number();
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, &[sequence]);
+    let on_list = b.named("mapClear", "many", json!({}));
+    b.under(sequence, &[on_list]);
+    let problems = compile(&b.graph).unwrap_err();
+    assert!(problems.iter().any(|p| p.node == Some(on_list) && p.message.contains("not a map")), "{problems:?}");
+    assert!(problems.iter().any(|p| p.node.is_none() && p.message.contains("text keys")), "a map by numbers is refused: {problems:?}");
+    // A map of vectors: its Map Value gives a vector, Set Map Value takes one, a Tree Value the map.
+    b.map("spots", VariableType::Vector, json!({}));
+    let item = b.named("mapValue", "spots", json!({}));
+    let def = CATALOG.def_of(b.graph.node(item).unwrap()).unwrap();
+    assert_eq!(def.output("value").unwrap().ty, bayleaf_graph::PinType::Vec3);
+    let get = b.named("value", "spots", json!({}));
+    let def = CATALOG.def_of(b.graph.node(get).unwrap()).unwrap();
+    assert_eq!(def.output("value").unwrap().ty, bayleaf_graph::PinType::Map(VariableType::Text, VariableType::Vector));
+}
+
+impl Build {
+    /// Declares `byNumber`, a map by whole numbers: not what a tree holds.
+    fn add_by_number(&mut self) {
+        self.graph.add_variable("byNumber", VariableType::Number, None).unwrap();
+        self.graph.retype_variable("byNumber", VariableType::Number, Shape::Map, VariableType::WholeNumber).unwrap();
+    }
+}
+
+#[test]
+fn spawn_and_play_sound_take_their_file_from_a_linked_value() {
+    let mut b = Build::new();
+    b.value("crumbFile", VariableType::Prefab, Some(json!("crumb.bprefab")));
+    b.value("chime", VariableType::Sound, Some(json!("chime.ogg")));
+    let root = b.node("root", json!({}));
+    let sequence = b.node("sequence", json!({}));
+    b.under(root, &[sequence]);
+    // No prefab chosen on the node itself: the linked value says which.
+    let spawn = b.node("spawn", json!({}));
+    let crumb = b.named("value", "crumbFile", json!({}));
+    b.link(crumb, "value", spawn, "prefabValue");
+    let sound = b.node("playSound", json!({ "sound": "other.ogg" }));
+    let chime = b.named("value", "chime", json!({}));
+    b.link(chime, "value", sound, "soundValue");
+    let empty = b.named("setValue", "crumbFile", json!({ "value": "" }));
+    let again = b.node("spawn", json!({}));
+    b.link(crumb, "value", again, "prefabValue");
+    b.under(sequence, &[spawn, sound, empty, again]);
+    let mut runner = Runner::new(b.tree(), 1);
+    let mut world = Fake::with_me();
+    runner.tick(ME, &mut world, 0.0);
+    assert!(world.acts.iter().any(|a| matches!(a, Action::Spawn { prefab, .. } if prefab == "crumb.bprefab")), "{:?}", world.acts);
+    assert!(
+        world.acts.iter().any(|a| matches!(a, Action::Sound { sound, .. } if sound == "chime.ogg")),
+        "the value plays in place of the node's file: {:?}",
+        world.acts
+    );
+    assert_eq!(world.acts.iter().filter(|a| matches!(a, Action::Spawn { .. })).count(), 1, "an empty prefab value spawns nothing");
+    assert!(runner.take_messages().iter().any(|m| m.contains("Prefab Value")), "and says why");
+
+    // Unlinked and with no prefab of its own, Spawn names its problem.
+    let mut b = Build::new();
+    let root = b.node("root", json!({}));
+    let spawn = b.node("spawn", json!({}));
+    b.under(root, &[spawn]);
+    let problems = compile(&b.graph).unwrap_err();
+    assert!(problems.iter().any(|p| p.node == Some(spawn) && p.message.contains("Prefab Value")), "{problems:?}");
 }

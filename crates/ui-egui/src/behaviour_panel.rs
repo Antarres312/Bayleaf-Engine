@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use bayleaf_core::StableId;
-use bayleaf_engine::behaviour_tree::catalog::{LIST_KINDS, VALUE_KINDS, VALUE_SHAPES, VALUE_TYPES};
+use bayleaf_engine::behaviour_tree::catalog::{LIST_KINDS, MAP_KINDS, VALUE_KINDS, VALUE_SHAPES, VALUE_TYPES};
 use bayleaf_engine::graph::{Graph, Shape, VariableType};
 use serde_json::{Value, json};
 
@@ -72,7 +72,7 @@ fn values(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
             crate::hint::info(
                 ui,
                 tl("Tree Values"),
-                tl("Numbers, whole numbers, true/false, vectors, objects, text and files, or lists of them, that the tree keeps per object. Senses keep what they find in them, and scripts read and set them."),
+                tl("Numbers, whole numbers, true/false, vectors, objects, text and files, or lists of them or maps of them by text, that the tree keeps per object. Senses keep what they find in them, and scripts read and set them."),
             );
         }
         for variable in &graph.variables {
@@ -81,7 +81,8 @@ fn values(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                     ui.set_width(ui.available_width());
                     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let holds = crate::script_panel::Holds::of(variable.ty, variable.shape, VariableType::Text);
-                        if let Some(new) = crate::script_panel::holds_button_of(ui, t, holds, &variable.name, &VALUE_TYPES, &VALUE_SHAPES) {
+                        let keys = [VariableType::Text];
+                        if let Some(new) = crate::script_panel::holds_button_of(ui, t, holds, &variable.name, (&VALUE_TYPES, &VALUE_SHAPES, &keys)) {
                             editor.dispatch("graph.variable.set", &json!({ "name": variable.name, "type": new.ty, "shape": new.shape }), None);
                         }
                         let text = panel.renaming.entry(variable.name.clone()).or_insert_with(|| variable.name.clone());
@@ -100,11 +101,9 @@ fn values(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                     ui.horizontal(|ui| {
                         crate::script_panel::row_label(ui, t, "Starts at");
                         let files = crate::script_panel::files_for(editor, variable.ty);
-                        let start = if variable.shape == Shape::List {
-                            crate::script_panel::list_editor(ui, variable.ty, &variable.start, &variable.name, &files)
-                        } else {
-                            crate::script_panel::start_editor(ui, variable.ty, &variable.start, &variable.name, &files)
-                        };
+                        let holds = crate::script_panel::Holds::of(variable.ty, variable.shape, VariableType::Text);
+                        let typing = format!("tree value start {}", variable.name);
+                        let start = crate::script_panel::shaped_editor(ui, &mut panel.renaming, &typing, holds, &variable.start, &variable.name, &files);
                         if let Some(start) = start {
                             let key = format!("tree value start {} {}", variable.name, editor.gesture);
                             editor.dispatch("graph.variable.set", &json!({ "name": variable.name, "start": start }), Some(&key));
@@ -122,8 +121,10 @@ fn values(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                         if write.clicked() {
                             place(editor, set, at, &variable.name);
                         }
-                        if variable.shape == Shape::List {
-                            list_menu(editor, ui, at, &variable.name);
+                        match variable.shape {
+                            Shape::List => node_menu(editor, ui, at, &variable.name, &LIST_KINDS),
+                            Shape::Map => node_menu(editor, ui, at, &variable.name, &MAP_KINDS),
+                            Shape::Single => {}
                         }
                         let remove = ui.small_button(tl("Remove")).on_hover_text(tl("Its nodes stay, and say they name no value"));
                         ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(tf("Remove tree value {name}", &[("name", &variable.name.to_string())])));
@@ -164,11 +165,11 @@ fn stem(label: &str) -> String {
     if out.is_empty() { "value".to_owned() } else { out }
 }
 
-/// A menu of the nodes that work on the list value `name`: Place Node.
-fn list_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &str) {
+/// A menu of the nodes of `kinds` that work on the list or map value `name`: Place Node.
+fn node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &str, kinds: &[&str]) {
     use bayleaf_engine::behaviour_tree::CATALOG;
     let nodes = ui.menu_button(tl("Place Node"), |ui| {
-        for def in CATALOG.nodes.iter().filter(|d| LIST_KINDS.contains(&d.kind)) {
+        for def in CATALOG.nodes.iter().filter(|d| kinds.contains(&d.kind)) {
             if ui.button(tl(def.label)).on_hover_text(tl(def.description)).clicked() {
                 place(editor, def.kind, at, name);
                 ui.close();
@@ -257,12 +258,16 @@ fn live(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, file: Option<&Path>,
 
 /// A value as the panel shows it, by its type (as `behaviour.get` gives it: `text`,
 /// `list:prefab`): an object by its name, a vector by its numbers, text as it is, a file by its
-/// path, a list's items one after another.
+/// path, a list's items one after another, a map's keys each with its value.
 pub(crate) fn shown(editor: &Editor, value: &Value, ty: Option<&str>) -> String {
     let typed = ty.and_then(VariableType::from_shaped_code);
     match (typed, value) {
         (Some((_, Shape::List, _)), Value::Array(items)) if items.is_empty() => tl("empty").to_owned(),
         (Some((ty, Shape::List, _)), Value::Array(items)) => items.iter().map(|item| one(editor, item, Some(ty))).collect::<Vec<_>>().join("; "),
+        (Some((_, Shape::Map, _)), Value::Object(entries)) if entries.is_empty() => tl("empty").to_owned(),
+        (Some((ty, Shape::Map, _)), Value::Object(entries)) => {
+            entries.iter().map(|(key, item)| format!("{key}: {}", one(editor, item, Some(ty)))).collect::<Vec<_>>().join("; ")
+        }
         (typed, value) => one(editor, value, typed.map(|(ty, _, _)| ty)),
     }
 }

@@ -88,9 +88,15 @@ fn variables(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                         row_label(ui, t, "Starts at");
                         let key = format!("variable {}", variable.name);
                         let files = files_for(editor, variable.ty);
-                        if let Some(start) =
-                            shaped_editor(ui, panel, &key, Holds::of(variable.ty, variable.shape, variable.key), &variable.start, &variable.name, &files)
-                        {
+                        if let Some(start) = shaped_editor(
+                            ui,
+                            &mut panel.renaming,
+                            &key,
+                            Holds::of(variable.ty, variable.shape, variable.key),
+                            &variable.start,
+                            &variable.name,
+                            &files,
+                        ) {
                             let key = format!("variable start {} {}", variable.name, editor.gesture);
                             editor.dispatch("graph.variable.set", &json!({ "name": variable.name, "start": start }), Some(&key));
                         }
@@ -252,7 +258,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                         }
                         let key = format!("property {}", property.name);
                         let label = crate::i18n::tf("Name of property {name}", &[("name", &property.name)]);
-                        if let Some(typed) = name_field(ui, panel, &key, &property.name, &label) {
+                        if let Some(typed) = name_field(ui, &mut panel.renaming, &key, &property.name, &label) {
                             editor.dispatch("graph.property.set", &json!({ "name": property.name, "rename": typed }), None);
                         }
                     });
@@ -268,7 +274,7 @@ fn properties(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph,
                             ui.label(egui::RichText::new(tl(note)).color(t.text_muted));
                         } else if let Some(value) = shaped_editor(
                             ui,
-                            panel,
+                            &mut panel.renaming,
                             &key,
                             Holds::of(property.ty, property.shape, property.key),
                             &property.default,
@@ -363,7 +369,9 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let key = format!("function {}", function.name);
-                    if let Some(typed) = name_field(ui, panel, &key, &function.name, &crate::i18n::tf("Name of function {name}", &[("name", &function.name)])) {
+                    if let Some(typed) =
+                        name_field(ui, &mut panel.renaming, &key, &function.name, &crate::i18n::tf("Name of function {name}", &[("name", &function.name)]))
+                    {
                         editor.dispatch("graph.function.set", &json!({ "name": function.name, "rename": typed }), None);
                     }
                     for (side, params) in [("inputs", &function.inputs), ("outputs", &function.outputs)] {
@@ -394,7 +402,7 @@ fn functions(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, 
                                         }
                                         let key = format!("function {} {side} {index}", function.name);
                                         let label = crate::i18n::tf("Name of {name} of {function}", &[("name", &param.name), ("function", &function.name)]);
-                                        if let Some(typed) = name_field(ui, panel, &key, &param.name, &label) {
+                                        if let Some(typed) = name_field(ui, &mut panel.renaming, &key, &param.name, &label) {
                                             let mut renamed = params.clone();
                                             renamed[index].name = typed;
                                             changed = Some(renamed);
@@ -523,7 +531,9 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                 egui::Frame::new().fill(t.panel).corner_radius(theme::SECTION_RADIUS).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let key = format!("event {}", event.name);
-                    if let Some(typed) = name_field(ui, panel, &key, &event.name, &crate::i18n::tf("Name of event {name}", &[("name", &event.name)])) {
+                    if let Some(typed) =
+                        name_field(ui, &mut panel.renaming, &key, &event.name, &crate::i18n::tf("Name of event {name}", &[("name", &event.name)]))
+                    {
                         editor.dispatch("graph.event.set", &json!({ "name": event.name, "rename": typed }), None);
                     }
                     ui.label(egui::RichText::new(tl("Values")).small().color(t.text_muted));
@@ -547,7 +557,7 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
                                 }
                                 let key = format!("event {} value {index}", event.name);
                                 let label = crate::i18n::tf("Name of {name} of {event}", &[("name", &param.name), ("event", &event.name)]);
-                                if let Some(typed) = name_field(ui, panel, &key, &param.name, &label) {
+                                if let Some(typed) = name_field(ui, &mut panel.renaming, &key, &param.name, &label) {
                                     let mut renamed = event.params.clone();
                                     renamed[index].name = typed;
                                     changed = Some(renamed);
@@ -680,11 +690,18 @@ fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &
 /// that changes the type, the kind (one value, a list or a map) and a map's keys' type (a menu of
 /// its own), and stays open while choices are made. What it holds then, when something new is picked.
 fn holds_button(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Option<Holds> {
-    holds_button_of(ui, t, holds, name, &VariableType::ALL, &Shape::ALL)
+    holds_button_of(ui, t, holds, name, (&VariableType::ALL, &Shape::ALL, &VariableType::KEYS))
 }
 
-/// [`holds_button`] offering only the `types` and `shapes` given (a behaviour tree's values).
-pub(crate) fn holds_button_of(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str, types: &[VariableType], shapes: &[Shape]) -> Option<Holds> {
+/// [`holds_button`] offering only the types, shapes and map keys' types given (a behaviour tree's
+/// values); with one keys' type it offers no choice of it.
+pub(crate) fn holds_button_of(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    holds: Holds,
+    name: &str,
+    (types, shapes, keys): (&[VariableType], &[Shape], &[VariableType]),
+) -> Option<Holds> {
     let mut picked = None;
     let what = match holds.shape {
         Shape::Single => tl(holds.ty.label()),
@@ -723,10 +740,10 @@ pub(crate) fn holds_button_of(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name:
             }
         }
         // A map's keys' type, in a menu of its own so the menu stays short.
-        if holds.shape == Shape::Map {
+        if holds.shape == Shape::Map && keys.len() > 1 {
             ui.separator();
             ui.menu_button(crate::i18n::tf("Keys: {type}", &[("type", tl(holds.key.label()))]), |ui| {
-                for other in VariableType::KEYS {
+                for &other in keys {
                     if ui.selectable_label(other == holds.key, tl(other.label())).clicked() {
                         picked = Some(Holds { key: other, ..holds });
                     }
@@ -762,7 +779,15 @@ pub(crate) fn row_label(ui: &mut egui::Ui, t: &Tokens, label: &str) {
 /// each with a button that takes it out, and one that adds another. A map's key is typed as text
 /// (`3`, `true`, `1,2,3`) and kept only when it is a key of the map's keys' type. `key` keeps a map
 /// key's typing apart from other fields. The new value when it changed.
-fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: Holds, value: &Value, name: &str, files: &[String]) -> Option<Value> {
+pub(crate) fn shaped_editor(
+    ui: &mut egui::Ui,
+    renaming: &mut HashMap<String, String>,
+    key: &str,
+    holds: Holds,
+    value: &Value,
+    name: &str,
+    files: &[String],
+) -> Option<Value> {
     use bayleaf_engine::graph::MAX_ITEMS;
     let ty = holds.ty;
     match holds.shape {
@@ -779,7 +804,7 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
                         let label = crate::i18n::tf("{name} under {key}", &[("name", name), ("key", k)]);
                         let key_label = crate::i18n::tf("Key {index} of {name}", &[("index", &i.to_string()), ("name", name)]);
                         ui.allocate_ui(egui::vec2(KEY_WIDTH, ROW_HEIGHT), |ui| {
-                            if let Some(typed) = name_field(ui, panel, &format!("{key} key {i}"), k, &key_label) {
+                            if let Some(typed) = name_field(ui, renaming, &format!("{key} key {i}"), k, &key_label) {
                                 renamed = Some((k.clone(), typed));
                             }
                         });
@@ -883,13 +908,13 @@ fn fitted(ui: &mut egui::Ui, after: f32, body: impl FnOnce(&mut egui::Ui)) {
 
 /// A name typed in place: what is typed stays until the field is left, then it is returned if it
 /// changed. `key` keeps the typing apart from other fields.
-fn name_field(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, current: &str, label: &str) -> Option<String> {
-    let text = panel.renaming.entry(key.to_owned()).or_insert_with(|| current.to_owned());
+fn name_field(ui: &mut egui::Ui, renaming: &mut HashMap<String, String>, key: &str, current: &str, label: &str) -> Option<String> {
+    let text = renaming.entry(key.to_owned()).or_insert_with(|| current.to_owned());
     let field = ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT - 4.0], egui::TextEdit::singleline(text));
     ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(label));
     if field.lost_focus() {
         let typed = text.trim().to_owned();
-        panel.renaming.remove(key);
+        renaming.remove(key);
         return (typed != current && !typed.is_empty()).then_some(typed);
     }
     if !field.has_focus() {

@@ -8716,3 +8716,79 @@ fn with_a_gpu_a_cut_sprites_border_line_is_dragged_with_the_bounds_tool_as_one_u
     harness.run();
     assert_eq!(shown(&harness).slices.left, 50.0, "the drag is one undo step");
 }
+
+#[test]
+fn skeleton_bodies_in_the_inspector_change_each_joint_s_limits_by_keyboard() {
+    let mut harness = harness();
+    let editor = harness.state_mut();
+    let figure =
+        editor.dispatch("scene.object.create", &json!({ "name": "Figure", "components": { "skeletonBodies": { "limp": false } } }), None).unwrap()["id"]
+            .clone();
+    let joint = |lower: f64, upper: f64| json!({ "kind": "ball", "connected": "Hips Body", "anchor": [0, 0, 0], "axis": [0, 1, 0], "limited": true, "lower": lower, "upper": upper, "motorSpeed": 0, "motorForce": 0 });
+    for (name, bone, limit) in [("Spine Body", "Spine", 20.0), ("Neck Body", "Neck", 30.0)] {
+        let components = json!({ "boneBody": { "joint": bone }, "joint": joint(-limit, limit) });
+        editor.dispatch("scene.object.create", &json!({ "name": name, "parent": figure, "components": components }), None).unwrap();
+    }
+    let figure = bayleaf_core::StableId::parse_hex(figure.as_str().unwrap()).unwrap();
+    editor.select_only(Some(figure));
+    harness.run_steps(2);
+    let steps = harness.state().session.history().len();
+    let upper = |harness: &Harness<'static, Editor>, body: usize| {
+        let scene = harness.state().session.scene();
+        let child = scene.children(Some(figure))[body];
+        scene.get::<bayleaf_engine::scene::components::Joint>(child).unwrap().upper
+    };
+
+    // Each joint's own field, named by its joint and the column.
+    harness.get_by_label("Spine Upper").focus();
+    harness.run();
+    for _ in 0..3 {
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(upper(&harness, 0) > 20.0, "the spine turns further: {}", upper(&harness, 0));
+    assert_eq!(upper(&harness, 1), 30.0, "the neck keeps its own");
+    assert_eq!(harness.state().session.history().len(), steps + 1, "the steps of one edit undo together");
+    harness.check_accessibility();
+}
+
+/// A tree value turns into a map by text from its type button, with no choice of its keys' type;
+/// its start gets keys, and Place Node puts a map node naming it.
+#[test]
+fn a_tree_value_becomes_a_map_by_text_with_its_own_nodes() {
+    let mut harness = graph_harness("behaviour");
+    harness.get_by_label("Add Value").click();
+    harness.run();
+    harness.get_by_label("Whole Number").click();
+    harness.run();
+    harness.get_by_label("Type of wholeNumber: Whole Number").click();
+    harness.run();
+    harness.query_all_by_label("Map").last().unwrap().click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Keys:").is_none(), "a tree's maps have text keys, so the menu offers no other");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let declared = graph(&harness).variables[0].clone();
+    assert_eq!(
+        (declared.shape, declared.key),
+        (bayleaf_engine::graph::Shape::Map, bayleaf_engine::graph::VariableType::Text),
+        "the type button makes it a map by text"
+    );
+    assert!(harness.query_by_label("Type of wholeNumber: Map from Text to Whole Number").is_some(), "the button says what it holds now");
+    harness.get_by_label("Add a key to wholeNumber").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables[0].start.as_object().map(|m| m.len()), Some(1), "the start takes a key");
+    harness.get_by_label("Place a node for wholeNumber").click();
+    harness.run();
+    harness.get_by_label("Set Map Value").click();
+    harness.run();
+    let set = graph(&harness).nodes.iter().find(|n| n.kind == "mapSet").cloned();
+    assert_eq!(
+        set.map(|n| (n.values["name"].clone(), n.values["item"].clone())),
+        Some((json!("wholeNumber"), json!(["map:text:whole"]))),
+        "Place Node puts a map node of it"
+    );
+    harness.check_accessibility();
+}

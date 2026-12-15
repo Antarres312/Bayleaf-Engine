@@ -92,6 +92,16 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
         let mut args = String::new();
         for param in &function.inputs {
             let key = tree_key(c, &param.name);
+            // A list or map is copied from the tree into one of the script's own, named after it.
+            if !param.shape.is_single() {
+                let (at, len) = c.text(format!("tree:{}", param.name).as_bytes());
+                let map = i32::from(param.shape == Shape::Map);
+                let _ = write!(
+                    args,
+                    " (block (result i64) (drop (call $tree_load {key} (i32.const {at}) (i32.const {len}) (i32.const {map}))) (call $mk (i32.const {at}) (i32.const {len})))"
+                );
+                continue;
+            }
             let read = match param.ty {
                 VariableType::WholeNumber => format!(" (i32.trunc_sat_f64_s (call $tree_number {key}))"),
                 VariableType::TrueFalse => format!(" (f64.ne (call $tree_number {key}) (f64.const 0))"),
@@ -129,6 +139,12 @@ fn answer_calls(c: &mut Compiler<'_>, functions: &str, message: &mut String) {
         for (param, parts) in function.outputs.iter().zip(&kept) {
             let key = tree_key(c, &param.name);
             let get = |j: usize| parts.get(j).map_or_else(String::new, |g| format!("(global.get {g})"));
+            if !param.shape.is_single() {
+                // The list or map it gives back, by its name, becomes the tree's.
+                let map = i32::from(param.shape == Shape::Map);
+                let _ = writeln!(after, "        (drop (call $tree_store {key} (call $tp {0}) (call $tl {0}) (i32.const {map})))", get(0));
+                continue;
+            }
             let set = match param.ty {
                 VariableType::WholeNumber => format!("(call $tree_set_number {key} (f64.convert_i32_s {}))", get(0)),
                 VariableType::TrueFalse => format!("(call $tree_set_number {key} (f64.convert_i32_u {}))", get(0)),
@@ -157,10 +173,10 @@ fn tree_key(c: &mut Compiler<'_>, name: &str) -> String {
 }
 
 /// Whether a script function answers a behaviour tree's Run Function: one whose inputs and outputs
-/// are each one value a tree holds (a number, whole number, true/false, vector, colour, object,
-/// text or file).
+/// are each what a tree holds: one value (a number, whole number, true/false, vector, colour,
+/// object, text or file), a list of them, or a map of them by text.
 fn answers_call(function: &bayleaf_graph::Function) -> bool {
-    function.inputs.iter().chain(&function.outputs).all(|p| p.shape.is_single())
+    function.inputs.iter().chain(&function.outputs).all(|p| p.shape != Shape::Map || p.key == VariableType::Text)
 }
 
 fn takes_messages(kind: &str) -> bool {
@@ -4640,6 +4656,8 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "tree_set_object" (func $tree_set_object (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "tree_text" (func $tree_text (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "tree_set_text" (func $tree_set_text (param i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_load" (func $tree_load (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "bayleaf" "tree_store" (func $tree_store (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_send" (func $event_send (param i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_number" (func $event_number (param i32) (result f32)))
   (import "bayleaf" "event_whole" (func $event_whole (param i32) (result i32)))

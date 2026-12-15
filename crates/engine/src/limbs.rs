@@ -20,8 +20,55 @@ use crate::{CommandError, CommandSpec, Mutates, Prompt, Session, always, parse};
 const MAX_NAME: usize = 256;
 /// A bone shorter than this share of the model's longest one gets no body (fingers, toes).
 const SHORTEST_BONE: f32 = 0.1;
-/// How far a limp skeleton's ball joints turn each way, in degrees.
+/// How far a limp skeleton's ball joints turn each way, in degrees, at a joint its name says
+/// nothing of.
 const BALL_LIMIT: f32 = 40.0;
+/// The most a body's joint may turn each way, in degrees.
+const MOST_LIMIT: f32 = 180.0;
+
+/// How far a body's ball joint turns each way, in degrees, as its joint's name says what it is:
+/// the spine little, the neck and the wrists and ankles a little more, knees and elbows more, the
+/// hips and shoulders most; [`BALL_LIMIT`] when the name says nothing. A starting point, changed
+/// per joint in the Inspector or by `skeleton.bodies.limit.set`.
+fn limit_by_name(joint: &str) -> f32 {
+    let name: String = joint.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    if any(&["head", "neck"]) {
+        30.0
+    } else if any(&["spine", "chest", "torso", "pelvis"]) {
+        20.0
+    } else if any(&["hand", "wrist", "foot", "ankle", "toe", "finger", "thumb"]) {
+        30.0
+    } else if any(&["forearm", "lowerarm", "elbow", "lowerleg", "shin", "calf", "knee"]) {
+        50.0
+    } else if any(&["upperarm", "shoulder", "clavicle", "arm"]) {
+        80.0
+    } else if any(&["upperleg", "thigh", "leg"]) {
+        60.0
+    } else {
+        BALL_LIMIT
+    }
+}
+
+/// What a body's joint keeps of its own: whether it is limited, and how far it turns.
+#[derive(Clone, Copy)]
+struct Limits {
+    limited: bool,
+    lower: f32,
+    upper: f32,
+}
+
+/// The limits of the joints of object `id`'s skeleton bodies, by their joint's name.
+fn kept_limits(scene: &Scene, id: StableId) -> std::collections::HashMap<String, Limits> {
+    scene
+        .children(Some(id))
+        .iter()
+        .filter_map(|c| {
+            let joint = scene.get::<Joint>(*c)?;
+            Some((scene.get::<BoneBody>(*c)?.joint.clone(), Limits { limited: joint.limited, lower: joint.lower, upper: joint.upper }))
+        })
+        .collect()
+}
 
 /// The first object other than `skip` called `name`, parents before children.
 fn named(scene: &Scene, name: &str, skip: StableId) -> Option<StableId> {
@@ -250,10 +297,16 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             ..spec(
                 "skeleton.bodies.make",
                 "Make Skeleton Bodies",
-                "{id, mass?: kilograms (70), thickness?: each body's width as a share of its bone's length (0.3)}: makes a body for each bone of the object's model, a child object with a Bone Body, a kinematic Rigid Body, a capsule Collider along the bone and a ball Joint to its parent bone's body (turning up to 40 degrees each way), in place of the bodies it had; gives the object Skeleton Bodies. Bones shorter than a tenth of the longest get none. One undo step. Returns {ids, count}",
+                "{id, mass?: kilograms (70), thickness?: each body's width as a share of its bone's length (0.3)}: makes a body for each bone of the object's model, a child object with a Bone Body, a kinematic Rigid Body, a capsule Collider along the bone and a ball Joint to its parent bone's body, in place of the bodies it had; gives the object Skeleton Bodies. Each joint keeps the limits its body had; a new one turns as far each way as its name suggests (spine 20 degrees, neck, head, hands and feet 30, knees and elbows 50, thighs 60, shoulders and arms 80, others 40). Bones shorter than a tenth of the longest get none. One undo step. Returns {ids, count}",
                 make,
             )
         },
+        spec(
+            "skeleton.bodies.limit.set",
+            "Set Skeleton Body Limits",
+            "{id, joint, lower?: degrees, upper?: degrees, limited?: true/false}: how far the joint of the object's skeleton body for `joint` turns (-180 to 180 degrees, lower at most upper), and whether it stops there. Returns {joint, limited, lower, upper}",
+            limit_set,
+        ),
         CommandSpec {
             enabled: crate::play::playing,
             ..spec(
@@ -320,6 +373,8 @@ fn make_bodies(
     mass: f32,
     thickness: f32,
 ) -> Result<Vec<StableId>, CommandError> {
+    // Joints keep the limits their bodies had.
+    let kept = kept_limits(&session.scene, id);
     let old: Vec<StableId> = session.scene.children(Some(id)).iter().filter(|c| session.scene.get::<BoneBody>(**c).is_some()).copied().collect();
     for body in old {
         session.scene.delete_object(body)?;
@@ -347,12 +402,14 @@ fn make_bodies(
             above = skeleton.nodes.get(a).and_then(|n| n.parent);
         }
         if let Some(parent) = above {
+            let by_name = limit_by_name(&joint);
+            let limits = kept.get(&joint).copied().unwrap_or(Limits { limited: true, lower: -by_name, upper: by_name });
             let held = Joint {
                 kind: JointKind::Ball,
                 connected: format!("{} Body", name_of(parent)),
-                limited: true,
-                lower: -BALL_LIMIT,
-                upper: BALL_LIMIT,
+                limited: limits.limited,
+                lower: limits.lower,
+                upper: limits.upper,
                 ..Joint::default()
             };
             session.scene.set(body, held)?;
@@ -387,6 +444,59 @@ pub(crate) fn set_limp(session: &mut Session, id: StableId, limp: bool) -> Resul
         return Err(CommandError::Said(crate::msg!("object {id} has no Skeleton Bodies", id = id)));
     }
     session.scene.set(id, SkeletonBodies { limp }).map_err(CommandError::from)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitParams {
+    id: StableId,
+    joint: String,
+    #[serde(default)]
+    lower: Option<f32>,
+    #[serde(default)]
+    upper: Option<f32>,
+    #[serde(default)]
+    limited: Option<bool>,
+}
+
+fn limit_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: LimitParams = parse(params)?;
+    if p.joint.len() > MAX_NAME {
+        return Err(CommandError::BadParams(format!("joint is at most {MAX_NAME} bytes")));
+    }
+    if [p.lower, p.upper].iter().flatten().any(|d| !(d.is_finite() && (-MOST_LIMIT..=MOST_LIMIT).contains(d))) {
+        return Err(CommandError::BadParams(format!("lower and upper are degrees from -{MOST_LIMIT} to {MOST_LIMIT}")));
+    }
+    if !session.scene.contains(p.id) {
+        return Err(CommandError::Said(crate::msg!("there is no object {id}", id = p.id)));
+    }
+    let scene = &session.scene;
+    let bodies: Vec<StableId> = scene.children(Some(p.id)).iter().filter(|c| scene.get::<BoneBody>(**c).is_some()).copied().collect();
+    let body = bodies.iter().copied().find(|b| scene.get::<BoneBody>(*b).is_some_and(|bone| bone.joint == p.joint) && scene.get::<Joint>(*b).is_some());
+    let Some(body) = body else {
+        let mut joined: Vec<String> =
+            bodies.iter().filter(|b| scene.get::<Joint>(**b).is_some()).filter_map(|b| scene.get::<BoneBody>(*b).map(|bone| bone.joint.clone())).collect();
+        joined.sort();
+        return Err(CommandError::Said(crate::msg!(
+            "object {id} has no skeleton body joined at \"{joint}\"; the joined bodies are {names}",
+            id = p.id,
+            joint = p.joint,
+            names = if joined.is_empty() { "none".to_owned() } else { joined.join(", ") }
+        )));
+    };
+    let mut joint = scene.get::<Joint>(body).cloned().unwrap_or_default();
+    let (lower, upper) = (p.lower.unwrap_or(joint.lower), p.upper.unwrap_or(joint.upper));
+    if lower > upper {
+        return Err(CommandError::BadParams(format!("lower ({lower}) is more than upper ({upper})")));
+    }
+    joint.lower = lower;
+    joint.upper = upper;
+    if let Some(limited) = p.limited {
+        joint.limited = limited;
+    }
+    let out = json!({ "joint": p.joint, "limited": joint.limited, "lower": joint.lower, "upper": joint.upper });
+    session.scene.set(body, joint)?;
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -556,6 +666,42 @@ mod tests {
         assert!((hips.y - 0.8).abs() < 0.02, "the hips went down as far as the right foot needed: {hips}");
         let knee = joint(&registry, &mut session, &id, "LowerLeg.L");
         assert!(knee.z > 0.05, "the left knee bends forward, to its pole: {knee}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn each_skeleton_body_joint_keeps_its_own_limits_through_a_remake() {
+        let (registry, mut session, id, dir) = figure_scene("limits", json!({}));
+        registry.execute(&mut session, "skeleton.bodies.make", &json!({"id": id})).unwrap();
+        let figure = bayleaf_core::StableId::parse_hex(&id).unwrap();
+        let limit = |session: &Session, joint: &str| {
+            let scene = session.scene();
+            let body = scene.children(Some(figure)).iter().copied().find(|b| scene.get::<bayleaf_scene::components::BoneBody>(*b).unwrap().joint == joint);
+            let held = scene.get::<bayleaf_scene::components::Joint>(body.unwrap()).unwrap();
+            (held.limited, held.lower, held.upper)
+        };
+        // Made new, each joint turns as far as its kind of bone does.
+        let (spine, knee, shoulder) = (limit(&session, "Spine"), limit(&session, "LowerLeg.L"), limit(&session, "UpperArm.L"));
+        assert!(spine.2 < knee.2 && knee.2 < shoulder.2, "the spine turns least, the shoulder most: {spine:?} {knee:?} {shoulder:?}");
+        assert!(spine.0 && spine.1 == -spine.2);
+
+        let set = registry.execute(&mut session, "skeleton.bodies.limit.set", &json!({"id": id, "joint": "LowerLeg.L", "lower": -5, "upper": 120})).unwrap();
+        assert_eq!((set["lower"].as_f64(), set["upper"].as_f64()), (Some(-5.0), Some(120.0)), "{set}");
+        assert_eq!(limit(&session, "LowerLeg.L"), (true, -5.0, 120.0));
+        assert_eq!(limit(&session, "LowerLeg.R"), knee, "the other knee keeps its own");
+        // Made again, the bodies keep the limits their joints had.
+        registry.execute(&mut session, "skeleton.bodies.make", &json!({"id": id})).unwrap();
+        assert_eq!(limit(&session, "LowerLeg.L"), (true, -5.0, 120.0));
+        registry.execute(&mut session, "skeleton.bodies.limit.set", &json!({"id": id, "joint": "Spine", "limited": false})).unwrap();
+        assert!(!limit(&session, "Spine").0);
+        registry.execute(&mut session, "edit.undo", &Value::Null).unwrap();
+        assert!(limit(&session, "Spine").0, "a change of limits is an undo step");
+
+        let mut wrong = |params: Value| registry.execute(&mut session, "skeleton.bodies.limit.set", &params).unwrap_err().to_string();
+        let unknown = wrong(json!({"id": id, "joint": "Tail", "upper": 10}));
+        assert!(unknown.contains("Spine"), "an unknown joint is refused, naming the joined ones: {unknown}");
+        assert!(wrong(json!({"id": id, "joint": "Spine", "lower": 30, "upper": 10})).contains("more than upper"));
+        assert!(wrong(json!({"id": id, "joint": "Spine", "upper": 500})).contains("180"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
