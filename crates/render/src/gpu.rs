@@ -907,6 +907,11 @@ impl Renderer {
         let needed = crate::image_stream::levels_needed(&frame.items, &frame.camera, height, &self.streamed);
         self.stream_images(device, queue, &needed);
         let mut keys = vec![([0u64; TEXTURE_SLOTS], 0u8)];
+        // Merged meshes no item draws any more (their shapes moved, or see-through ones were joined
+        // in another order) are let go.
+        let merged: std::collections::HashSet<u64> =
+            frame.items.iter().filter_map(|i| i.mesh.as_ref().map(|m| m.id)).filter(|id| crate::merge::is_merged(*id)).collect();
+        self.meshes.models.retain(|id, _| !crate::merge::is_merged(*id) || merged.contains(id));
         for item in &frame.items {
             for image in item.textures.iter().flatten() {
                 if self.textures.contains_key(&image.id) {

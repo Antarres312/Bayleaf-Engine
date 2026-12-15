@@ -2175,3 +2175,42 @@ fn shapes_behind_a_wall_are_left_out_and_the_picture_stays_the_same() {
     assert!(some.triangles < all.triangles, "fewer triangles are drawn: {} against {}", some.triangles, all.triangles);
     assert!(hid.pixels == shown.pixels, "and the picture is the same: nothing that shows was left out");
 }
+
+#[test]
+fn see_through_still_shapes_draw_merged_in_fewer_calls_and_look_the_same_from_any_side() {
+    let Some(gpu) = gpu() else { return };
+    let scene_with = |still: bool| {
+        let mut scene = Scene::new();
+        mesh(&mut scene, "cube", [11.5, -0.5, 0.0]);
+        for i in 0..6u8 {
+            let (x, z) = (10.0 + f32::from(i % 3) * 1.5, f32::from(i / 3) * 1.5 - 0.75);
+            let id = mesh(&mut scene, "cube", [x, 0.6, z]);
+            let value = json!({"model": "shapes/Cube.glb", "color": [0.3, 0.6, 1.0, 0.45], "metallic": 0, "roughness": 0.5, "still": still});
+            scene.set_component(id, "mesh", value).unwrap();
+        }
+        object(&mut scene, "directionalLight", json!({"color": [1, 1, 1], "intensity": 3}), [0.0; 3], [-50.0, 30.0, 0.0]);
+        scene
+    };
+    let mut renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let mut apart_renderer = bayleaf_render::Renderer::new(&gpu.device, PATHS);
+    let target = bayleaf_render::RenderTarget::new(&gpu.device, 96, 96);
+    let (merged_scene, apart_scene) = (scene_with(true), scene_with(false));
+    let mut bytes = Vec::new();
+    for eye in [Vec3::new(11.5, 4.0, 7.0), Vec3::new(11.5, 4.0, -7.0), Vec3::new(18.0, 3.0, 0.5), Vec3::new(11.5, 4.0, 7.0)] {
+        let camera = CameraView::look_at(eye, Vec3::new(11.5, 0.3, 0.0), 50.0, 1.0);
+        let draw = |renderer: &mut bayleaf_render::Renderer, scene: &Scene| {
+            renderer.render(&gpu.device, &gpu.queue, &target, &extract(scene, camera, OPTIONS));
+            (gpu.read_back(&target).unwrap(), renderer.stats())
+        };
+        let (apart, apart_stats) = draw(&mut apart_renderer, &apart_scene);
+        let (merged, merged_stats) = draw(&mut renderer, &merged_scene);
+        assert!(merged_stats.draw_calls < apart_stats.draw_calls, "merged in fewer calls from {eye}");
+        let differing = (0..96)
+            .flat_map(|y| (0..96).map(move |x| (x, y)))
+            .filter(|(x, y)| brightness(apart.pixel(*x, *y).unwrap()).abs_diff(brightness(merged.pixel(*x, *y).unwrap())) > 24)
+            .count();
+        assert!(differing < 96 * 96 / 100, "the same picture from {eye}: {differing} pixels differ");
+        bytes.push(merged_stats.mesh_bytes);
+    }
+    assert!(bytes[3] <= bytes[0], "meshes joined in another order are let go: {bytes:?}");
+}
