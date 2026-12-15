@@ -1016,6 +1016,24 @@ fn graph_nodes_copy_paste_and_duplicate_with_their_links_and_ctrl_click_selects_
     assert_eq!(pasted.links.len(), 2, "with a link between the copies");
 }
 
+/// A press outside the graph takes the keyboard from a focused node: after selecting an object
+/// in the hierarchy, the clipboard keys copy the object, not the graph's nodes.
+#[test]
+fn pressing_an_object_after_a_graph_node_makes_copy_take_the_object() {
+    let mut harness = graph_harness("script");
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Crate" }), None);
+    harness.run();
+    harness.get_by_label_contains("On Start node 1").focus();
+    harness.run();
+    assert!(harness.state().graph_view.focused, "the node has the keyboard");
+    harness.get_by_label("Crate").click();
+    harness.run();
+    harness.event(egui::Event::Copy);
+    harness.run();
+    let text = harness.state().clipboard.clone().expect("something is copied");
+    assert!(!text.contains(bayleaf_engine::graph::FRAGMENT_FORMAT) && text.contains("Crate"), "the object is copied: {text}");
+}
+
 #[test]
 fn ctrl_plus_and_minus_zoom_the_graph_and_not_the_whole_editor() {
     let mut harness = graph_harness("script");
