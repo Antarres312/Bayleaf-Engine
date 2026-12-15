@@ -117,6 +117,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
         editor.project.script_files().into_iter().map(|module| (module.clone(), editor.script_info.menu(&script_dir.join(&module)))).collect();
     let file_fields = file_fields(editor, id, &script_dir);
     let player_problems = player_problems(ui, editor, id);
+    // The project's sound groups, which Audio Sources and Sound Areas pick from.
+    let sound_groups = crate::project_settings::current(editor).sound.names();
     // A Bend Along Spline cut short at its vertex limit says so on its card.
     let bend_note = bayleaf_engine::spline_cmds::bend_note(&editor.session, id);
     // A mesh drawing a model by its own material may turn that material into a graph to edit.
@@ -312,10 +314,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let mut edited = value.clone();
                 // File fields are picked from the project's files below, not typed.
                 let fields: Vec<&FileField> = file_fields.iter().filter(|f| f.component == *name).collect();
-                let current: Vec<String> = fields
-                    .iter()
-                    .map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field)).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
-                    .collect();
+                // Each file field's value as stored, put back as it was when another field changes.
+                let taken: Vec<Option<Value>> = fields.iter().map(|f| edited.as_object_mut().and_then(|o| o.remove(f.field))).collect();
+                let current: Vec<String> = taken.iter().map(|v| v.as_ref().and_then(Value::as_str).map(str::to_owned).unwrap_or_default()).collect();
                 // A mesh's morph weights have rows of their own, one for each of its model's morphs.
                 let morphs = if *name == "mesh" { edited.as_object_mut().and_then(|o| o.remove("morphs")) } else { None };
                 let kept = kept_from_editing(name, &mut edited);
@@ -323,7 +324,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                 let clips = if *name == "spriteAnimation" { edited.as_object_mut().map(|o| (o.remove("clips"), o.remove("clip"))) } else { None };
                 let mut keyed = None;
                 let link = (kind.name == "transform").then_some(&mut link_scale);
-                let outcome = value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), recorded_part.map(|_| &mut keyed), link);
+                let groups: &[String] = &sound_groups;
+                let kind_name = kind.name;
+                let named = move |field: &str| (field == "group" && matches!(kind_name, "audioSource" | "soundArea")).then_some(groups);
+                let outcome =
+                    value_editor::edit_fields(ui, &mut edited, kind.name, &|field| kind.options(field), &named, recorded_part.map(|_| &mut keyed), link);
                 if let (Some(part), Some(field)) = (recorded_part, keyed) {
                     pending = Some(Pending::Command("timeline.key.set", json!({ "part": part, "track": { "component": kind.name, "field": field } })));
                 }
@@ -343,9 +348,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui) {
                                 }
                             }
                         }
-                        for (field, path) in fields.iter().zip(&current).filter(|(_, p)| !p.is_empty()) {
-                            object.insert(field.field.to_owned(), Value::String(path.clone()));
-                        }
+                        object.extend(fields.iter().zip(&taken).filter_map(|(field, value)| Some((field.field.to_owned(), value.clone()?))));
                     }
                     pending = Some(Pending::Set { component: kind.name, value: edited.clone() });
                 }

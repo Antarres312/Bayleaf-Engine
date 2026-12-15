@@ -43,7 +43,8 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`); version 66 animation,
 /// further: clips shared from other models (`modelAnimation.clipsFrom`), the Inverse Kinematics
 /// (`inverseKinematics`), and bodies for a model's skeleton (`skeletonBodies`, `boneBody`);
-/// version 67 sound further (placeholder); version 68 input further (placeholder); version 69
+/// version 67 sound groups and areas: the group an Audio Source plays into (`audioSource.group`,
+/// Effects in older scenes) and the Sound Area (`soundArea`); version 68 not used; version 69
 /// prefab variants: a prefab file (`.bprefab`, written in this format) may name the `base` it is
 /// made from and keep only its `changes` instead of `objects`.
 /// Older files still load.

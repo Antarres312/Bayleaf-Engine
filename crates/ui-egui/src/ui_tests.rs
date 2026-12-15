@@ -8016,3 +8016,106 @@ fn the_interface_panels_add_menu_adds_a_language_menu() {
     harness.check_accessibility();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The sound groups in Project Settings > Sound, read by their group's name.
+fn sound_groups(harness: &mut Harness<'static, Editor>) -> serde_json::Value {
+    harness.state_mut().dispatch("sound.groups", &json!({}), None).unwrap()["groups"].clone()
+}
+
+#[test]
+fn sound_groups_are_muted_turned_down_added_and_removed_in_project_settings_through_the_command() {
+    use egui::accesskit::Role;
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-sound-groups-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().show_panel(crate::Panel::ProjectSettings);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Sound").click();
+    harness.run_steps(2);
+    for group in ["Master", "Music", "Effects", "Voices"] {
+        assert!(harness.query_by_label(&format!("Volume of {group}")).is_some(), "{group} has a card whose controls name it");
+    }
+    harness.get_by_label("Muted of Music").click();
+    harness.run();
+    assert_eq!(sound_groups(&mut harness)[1]["muted"], true, "the click went through project.settings.set into the file");
+
+    // A slider moves by the keyboard.
+    harness.get_by_role_and_label(Role::Slider, "Volume of Effects").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    let volume = sound_groups(&mut harness)[2]["volume"].as_f64().unwrap();
+    assert!(volume < 1.0, "{volume}");
+
+    // The buttons below the cards, by the keyboard: they may be scrolled out of view.
+    harness.get_by_label("Add Group").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(sound_groups(&mut harness).as_array().unwrap().len(), 5);
+    // Its card, folded at first, unfolds from the keyboard.
+    harness.get_by_label("Group 1").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Remove Group of Group 1").is_some(), "the new group has a card");
+    harness.get_by_label("Remove Group of Group 1").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(sound_groups(&mut harness).as_array().unwrap().len(), 4);
+    assert!(harness.query_by_label("Remove Group of Master").is_none(), "Master cannot be removed");
+    harness.check_accessibility();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_audio_source_and_a_sound_area_pick_their_group_from_the_projects_groups() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+    let mut harness = harness();
+    let dir = std::env::temp_dir().join(format!("bayleaf-ui-sound-group-picker-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    harness.state_mut().dispatch("project.new", &json!({ "path": dir }), None);
+    harness.state_mut().dispatch("sound.group.add", &json!({ "name": "Rain" }), None).unwrap();
+    for component in ["audioSource", "soundArea"] {
+        let id = harness.state_mut().dispatch("scene.object.create", &json!({ "name": component }), None).unwrap()["id"].clone();
+        harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": component }), None).unwrap();
+        if component == "audioSource" {
+            // A source with a clip: its card keeps the clip as it changes other fields.
+            let source = json!({ "clip": "hum.wav", "volume": 1, "looping": false, "playOnStart": false, "spatial": false, "range": 30 });
+            harness.state_mut().dispatch("scene.component.set", &json!({ "id": id, "component": component, "value": source }), None).unwrap();
+        }
+        let id = bayleaf_core::StableId::parse_hex(id.as_str().unwrap()).unwrap();
+        harness.state_mut().select_only(Some(id));
+        harness.run_steps(2);
+        let picker = By::new().predicate(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Group"));
+        assert_eq!(harness.query_all(picker).count(), 1, "{component}'s group is picked, not typed");
+        harness.query_all(By::new().predicate(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Group"))).next().unwrap().click();
+        harness.run();
+        harness.get_by_label("Rain").click();
+        harness.run_steps(2);
+        let group = harness.state().session.scene().component(id, component).unwrap()["group"].clone();
+        assert_eq!(group, "Rain", "{component}: the choice went through scene.component.set ({})", harness.state().status);
+        harness.check_accessibility();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_audio_source_without_a_clip_still_changes_its_other_fields_in_the_inspector() {
+    let mut harness = harness();
+    let id = harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Speaker" }), None).unwrap()["id"].clone();
+    harness.state_mut().dispatch("scene.component.add", &json!({ "id": id, "component": "audioSource" }), None).unwrap();
+    let id = bayleaf_core::StableId::parse_hex(id.as_str().unwrap()).unwrap();
+    assert_eq!(harness.state().session.scene().component(id, "audioSource").unwrap()["clip"], "", "a new source has no clip");
+    harness.state_mut().select_only(Some(id));
+    harness.run_steps(2);
+    harness.get_by_label("Looping").click();
+    harness.run_steps(2);
+    let source = harness.state().session.scene().component(id, "audioSource").unwrap();
+    assert_eq!(source["looping"], true, "the change went through ({})", harness.state().status);
+    assert_eq!(source["clip"], "", "the empty clip is kept");
+    harness.check_accessibility();
+}

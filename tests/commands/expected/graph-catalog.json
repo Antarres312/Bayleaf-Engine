@@ -3964,6 +3964,27 @@
         },
         {
           "category": "Game",
+          "description": "The volume of the project's sound group named Group (Music, Effects, Voices or one of its own), 0 to 1, as the game's settings set it; 0 when the project has no such group.",
+          "inputs": [
+            {
+              "label": "Group",
+              "name": "group",
+              "type": "text"
+            }
+          ],
+          "kind": "groupVolume",
+          "label": "Group Volume",
+          "outputs": [
+            {
+              "label": "Volume",
+              "name": "volume",
+              "type": "float"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
           "description": "Saves the game to the slot named Slot after this step, with Label to show in a list of saves (and a small picture of the game when With Picture is on): the objects with a Saved Object keep what it says, and the game's and players' values. A slot of that name is saved over. A name that cannot be a slot's (1 to 64 letters, digits, spaces, - _ and ., starting with a letter or digit) saves nothing.",
           "inputs": [
             {
@@ -3989,6 +4010,37 @@
           ],
           "kind": "saveGame",
           "label": "Save Game",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
+          "description": "Sets the volume of the sound group named Group, 0 to 1, as a settings menu does: its sounds and the groups in it follow at once, and the game keeps it for its next plays. A group the project does not have changes nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Group",
+              "name": "group",
+              "type": "text"
+            },
+            {
+              "label": "Volume",
+              "name": "volume",
+              "type": "float"
+            }
+          ],
+          "kind": "setGroupVolume",
+          "label": "Set Group Volume",
           "outputs": [
             {
               "label": "Then",

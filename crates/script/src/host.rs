@@ -284,6 +284,8 @@ pub struct ScriptHost {
     data: SharedData,
     /// The game's text and its language, set before scripts load.
     text: crate::SharedText,
+    /// The sound groups' volumes, set before scripts load.
+    volumes: crate::SharedVolumes,
     /// The game's save slots, as scripts list them.
     slots: crate::SharedSlots,
     /// A loaded script reads or sets component fields, so each step takes their values along.
@@ -347,6 +349,7 @@ impl ScriptHost {
             state: SharedState::default(),
             data: SharedData::default(),
             text: crate::SharedText::default(),
+            volumes: crate::SharedVolumes::default(),
             slots: crate::SharedSlots::default(),
             reads_fields: false,
             property_writes: Vec::new(),
@@ -685,6 +688,7 @@ impl ScriptHost {
         state.input_maps = Arc::clone(&self.input_maps);
         state.data = Arc::clone(&self.data);
         state.text = Arc::clone(&self.text);
+        state.volumes = Arc::clone(&self.volumes);
         state.slots = Arc::clone(&self.slots);
         state.fuel = self.fuel;
         // The world view comes before each call (init, start, every step), so a script just loaded
@@ -1235,6 +1239,17 @@ impl ScriptHost {
     /// The game's text and the language it plays in now.
     pub fn game_text(&self) -> crate::SharedText {
         Arc::clone(&self.text)
+    }
+
+    /// The sound groups' volumes, as scripts read and set them (`sound_group_*`). Scripts loaded
+    /// after this share it; play sets it once, before any loads.
+    pub fn set_sound_volumes(&mut self, volumes: crate::SharedVolumes) {
+        self.volumes = volumes;
+    }
+
+    /// The sound groups' volumes now.
+    pub fn sound_volumes(&self) -> crate::SharedVolumes {
+        Arc::clone(&self.volumes)
     }
 
     /// The game's save slots as scripts list them; the engine sets the list in it, and every
@@ -3212,6 +3227,18 @@ fn make_linker(engine: &Engine) -> Linker<HostState> {
         linker.func_wrap("bayleaf", "language_set", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<i32, Error> {
             let code = read_text(&mut caller, ptr, len, bayleaf_scene::text::MAX_LANGUAGE).map_err(|m| fault(&mut caller, format!("language_set: {m}")))?;
             Ok(i32::from(caller.data().text.set_language(&code)))
+        })?;
+        linker.func_wrap("bayleaf", "sound_group_volume", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> Result<f32, Error> {
+            let group = read_text(&mut caller, ptr, len, crate::MAX_GROUP_NAME_BYTES).map_err(|m| fault(&mut caller, format!("sound_group_volume: {m}")))?;
+            Ok(caller.data().volumes.volume(&group).unwrap_or(-1.0))
+        })?;
+        linker.func_wrap("bayleaf", "sound_group_set_volume", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32, volume: f32| -> Result<i32, Error> {
+            let group =
+                read_text(&mut caller, ptr, len, crate::MAX_GROUP_NAME_BYTES).map_err(|m| fault(&mut caller, format!("sound_group_set_volume: {m}")))?;
+            if !volume.is_finite() {
+                return Err(fault(&mut caller, "sound_group_set_volume: give a finite volume".to_owned()));
+            }
+            Ok(i32::from(caller.data().volumes.set(&group, volume)))
         })?;
         linker.func_wrap(
             "bayleaf",

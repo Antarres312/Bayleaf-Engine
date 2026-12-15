@@ -501,6 +501,7 @@
       "components": {
         "audioSource": {
           "clip": "sounds/hum.ogg",
+          "group": "Music",
           "looping": true,
           "playOnStart": true,
           "range": 30.0,
@@ -727,6 +728,30 @@
           ],
           "spawned": false,
           "staysRemoved": true
+        },
+        "soundArea": {
+          "echo": {
+            "delay": 0.4000000059604645,
+            "feedback": 0.5,
+            "mix": 0.3499999940395355,
+            "on": true
+          },
+          "fadeDistance": 3.0,
+          "group": "Effects",
+          "highPass": {
+            "cutoff": 200.0,
+            "on": false
+          },
+          "lowPass": {
+            "cutoff": 900.0,
+            "on": true
+          },
+          "size": [
+            12.0,
+            6.0,
+            12.0
+          ],
+          "volume": 0.699999988079071
         },
         "spline": {
           "closed": true,

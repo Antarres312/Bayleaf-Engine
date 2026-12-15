@@ -2,7 +2,7 @@
   "results": [
     {
       "name": "Bayleaf Engine",
-      "version": "0.4.0"
+      "version": "0.5.0"
     },
     {
       "id": "<id 0>"
@@ -397,6 +397,11 @@
       {
         "label": "Audio Source",
         "name": "audioSource",
+        "removable": true
+      },
+      {
+        "label": "Sound Area",
+        "name": "soundArea",
         "removable": true
       },
       {
