@@ -582,6 +582,17 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
                 view.marks = crate::behaviour_panel::show(editor, ui, &doc.graph, doc.path.as_deref(), [center.x, center.y], &mut view.tree_panel);
             });
     }
+    // The points of the selected Mix on a Plane, beside animation states.
+    if let Some(plane) =
+        crate::plane_panel::selected_plane(&doc.graph, &view.selected).filter(|_| catalog.domain == bayleaf_engine::anim::states::CATALOG.domain)
+    {
+        egui::Panel::left(ui.make_persistent_id("plane panel"))
+            .resizable(true)
+            .default_size(230.0)
+            .min_size(160.0)
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(6, 2)))
+            .show(ui, |ui| crate::plane_panel::show(editor, ui, &doc.graph, plane));
+    }
     let canvas_rect = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.backdrop))
         .show(ui, |ui| {

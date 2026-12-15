@@ -7647,3 +7647,49 @@ fn with_a_gpu_styled_folders_are_drawn_in_their_colours_with_their_badges() {
     keep_for_review(&picture(&mut harness), "folders-list");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_selected_mix_on_a_plane_shows_its_points_and_a_typed_point_is_one_undo_step() {
+    let mut harness = graph_harness("animation");
+    let editor = harness.state_mut();
+    let plane = editor.dispatch("graph.node.add", &json!({ "kind": "mixPlane", "position": [300, 40] }), None).unwrap()["node"].as_u64().unwrap();
+    for (i, clip) in ["Walk", "Run"].into_iter().enumerate() {
+        let node = editor.dispatch("graph.node.add", &json!({ "kind": "clip", "position": [0, 100 * i] }), None).unwrap()["node"].clone();
+        editor.dispatch("graph.node.set", &json!({ "node": node, "name": "clip", "value": clip }), None).unwrap();
+        let to = format!("m{}", i + 1);
+        editor.dispatch("graph.link.add", &json!({ "from": { "node": node, "pin": "motion" }, "to": { "node": plane, "pin": to } }), None).unwrap();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Motion 1 X").is_none(), "nothing selected, no points");
+    harness.get_by_label_contains(&format!("Mix on a Plane node {plane}")).click();
+    harness.run();
+    assert!(harness.query_by_label("Motion 3 X").is_none(), "only the linked motions have points");
+    assert!(harness.query_by_label_contains("Points on the plane: Motion 1 at").is_some(), "the picture says where the points are");
+    let steps = harness.state().session.history().len();
+    harness.get_by_label("Motion 2 Y").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let points = graph(&harness).value(plane as u32, "points").and_then(bayleaf_engine::graph::as_points).expect("the points were set");
+    let start = bayleaf_engine::anim::states::PLANE_POINTS[1];
+    assert!(points[1][1] > start[1] + 0.15, "two steps up from the keyboard: {points:?}");
+    assert_eq!(points[0], bayleaf_engine::anim::states::PLANE_POINTS[0], "the other points stay");
+    assert_eq!(harness.state().session.history().len(), steps + 1, "the steps merge into one undo step");
+    harness.check_accessibility();
+}
+
+#[test]
+fn skeleton_bodies_in_the_inspector_offer_to_make_the_bodies() {
+    let mut harness = harness();
+    harness.state_mut().dispatch("scene.object.create", &json!({ "name": "Figure", "components": { "skeletonBodies": { "limp": false } } }), None);
+    harness.run();
+    let make = harness.get_by_label("Make Bodies");
+    make.click();
+    harness.run_steps(2);
+    // The button goes through Make Skeleton Bodies, whose outcome the status bar reports.
+    let status = harness.state().status.clone();
+    assert!(status.starts_with("Make Skeleton Bodies:"), "{status}");
+    harness.check_accessibility();
+}

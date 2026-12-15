@@ -45,6 +45,7 @@ mod new_project_window;
 mod number;
 mod packs_view;
 pub mod personalization;
+mod plane_panel;
 pub mod pointer_lock;
 mod profiler_view;
 mod project;

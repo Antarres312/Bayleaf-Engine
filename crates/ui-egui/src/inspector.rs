@@ -1713,6 +1713,11 @@ fn bake_button(ui: &mut egui::Ui, component: &str, params: Value) -> Option<Pend
             ),
             "spline.spread.makeObjects",
         ),
+        "skeletonBodies" => (
+            tl("Make Bodies"),
+            tl("Makes a body for each bone of the model, joined to the one above it, in place of the bodies it had. One undo step"),
+            "skeleton.bodies.make",
+        ),
         _ => return None,
     };
     ui.add(egui::Button::new(label)).on_hover_text(hover).clicked().then_some(Pending::Command(command, params))
