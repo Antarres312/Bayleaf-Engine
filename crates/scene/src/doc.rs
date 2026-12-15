@@ -39,9 +39,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// 2D further: a Shadow Caster 2D's opacity (`shadowCaster2d.opacity`, also on Tile Maps, which cast
 /// from their solid tiles), a Light 2D's size for soft shadows (`light2d.size`) and staggered
 /// isometric Tile Maps (`tileMap.grid` `isometricStaggered`); version 64 save games: the Saved
-/// Object (`savedObject`), which marks what a save keeps of an object.
+/// Object (`savedObject`), which marks what a save keeps of an object; version 65 cutscenes: the
+/// Cutscene Player (`cutscenePlayer`) and the Frame Target (`frameTarget`).
 /// Older files still load.
-pub const VERSION: u32 = 64;
+pub const VERSION: u32 = 65;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

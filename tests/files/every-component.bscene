@@ -84,6 +84,8 @@
         "modelAnimation": {"animation": "Walk", "playing": true, "looping": false, "speed": 1.25, "states": "anim/hero.banim", "rootMotion": true, "rootJoint": "hips",
           "events": [{"clip": "Walk", "time": 0.5, "event": "step"}]},
         "keyframeAnimation": {"animation": "anim/door.btimeline", "playOnStart": false, "speed": 0.5},
+        "cutscenePlayer": {"cutscene": "cutscenes/intro.btimeline", "playOnStart": false, "end": "hold", "speed": 1.5, "skippable": true, "skipAction": "Skip"},
+        "frameTarget": {"target": "Hero", "offset": [0, 1.6, 0], "framing": [-0.33, 0.25], "damping": 0.4},
         "followJoint": {"joint": "hand_r"},
         "audioSource": {"clip": "sounds/hum.ogg", "volume": 0.8, "looping": true, "playOnStart": true, "spatial": false, "range": 30},
         "interface": {"layout": "ui/hud.bui", "visible": true, "order": -5, "space": "world", "size": [2, 1], "pointsPerUnit": 200, "faceCamera": true},

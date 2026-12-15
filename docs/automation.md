@@ -37,6 +37,10 @@ from a readable folder), `save.slot.save` (`{name, label?, picture?}`) and `save
 (`{name, keepScene?}`) save and load the playing game, and `save.slot.delete` (`{name}`) deletes one.
 Saving and deleting need `saves/slots` inside a write root; a slot name that is not 1 to 64 letters,
 digits, spaces, `-`, `_` and `.` (so no `/`, `\` or `..`) is refused before any file is touched.
+While playing, `cutscene.play`, `cutscene.stop`, `cutscene.pause`, `cutscene.seek`, `cutscene.skip` and
+`cutscene.status` drive a Cutscene Player; its cutscene file must be inside the readable folders, or it
+does not play and the command says why. The `cutscene.track.*` and `cutscene.key.*` edits change the open
+cutscene in memory; `timeline.save` writes it, inside the write roots.
 
 The limits apply only to the agent's requests: in the editor, your own commands are not limited.
 

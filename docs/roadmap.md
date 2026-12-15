@@ -730,7 +730,19 @@ What a larger 3D scene needs to stay fast and look finished.
   Still to come: more value types (text, files) and lists.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
-  target.
+  target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made
+  for a scene, with camera cuts that blend, sound and event tracks, and the parts' property, On/Off
+  and clip tracks; the Cutscene Player (once, loop or hold, speed, skippable by an input action) and
+  the Frame Target (scene version 65); `cutscene.*` commands to edit and to play, the `cutscene_*`
+  host functions with the Rust SDK's `Object::play_cutscene` and the others, and the Play, Stop,
+  Pause and Move Cutscene To nodes and Cutscene Playing; the scripts of the player object hear
+  `cutsceneStarted` and `cutsceneFinished`; the Keyframes panel edits a cutscene's tracks and its
+  playhead shows the cut's camera, also to `scene.render`; Follow Spline goes to a keyed Start, so a
+  camera rides a path. Decisions: played through, each key happens once as the playhead passes it;
+  moved forward, a cutscene sends the messages it passes over and plays none of the sounds; moved
+  back, nothing. On/Off only stops drawing: scripts, physics and sounds of an object that is off go
+  on. Still to come: a Scene view that looks through the cut camera, sounds placed in the world,
+  and tracks for lights and post-processing as their own kinds.)
 - **Animation, further.** Inverse kinematics (feet on uneven ground, hands on a target), ragdolls
   from a model's skeleton and the Joint component, clips shared by models with the same skeleton,
   mixes by two parameters (walk direction and speed).

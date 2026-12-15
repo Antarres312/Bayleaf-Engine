@@ -65,6 +65,11 @@ mod raw {
         pub fn sound_stop(handle: i32) -> i32;
         pub fn timeline_play(handle: i32) -> i32;
         pub fn timeline_stop(handle: i32) -> i32;
+        pub fn cutscene_play(handle: i32) -> i32;
+        pub fn cutscene_stop(handle: i32) -> i32;
+        pub fn cutscene_pause(handle: i32, paused: i32) -> i32;
+        pub fn cutscene_seek(handle: i32, seconds: f32) -> i32;
+        pub fn cutscene_playing(handle: i32) -> i32;
         pub fn sound_play_at(path_ptr: *const u8, path_len: usize, x: f32, y: f32, z: f32, volume: f32) -> i32;
         pub fn scene_unload(path_ptr: *const u8, path_len: usize) -> i32;
         pub fn object_of(reference: i32) -> i32;
@@ -656,6 +661,21 @@ mod raw {
     }
     pub unsafe fn timeline_stop(handle: i32) -> i32 {
         plain("timeline_stop", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_play(handle: i32) -> i32 {
+        plain("cutscene_play", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_stop(handle: i32) -> i32 {
+        plain("cutscene_stop", &[I32(handle)])
+    }
+    pub unsafe fn cutscene_pause(handle: i32, paused: i32) -> i32 {
+        plain("cutscene_pause", &[I32(handle), I32(paused)])
+    }
+    pub unsafe fn cutscene_seek(handle: i32, seconds: f32) -> i32 {
+        plain("cutscene_seek", &[I32(handle), F32(seconds)])
+    }
+    pub unsafe fn cutscene_playing(handle: i32) -> i32 {
+        plain("cutscene_playing", &[I32(handle)])
     }
     pub unsafe fn sound_play_at(ptr: *const u8, n: usize, x: f32, y: f32, z: f32, volume: f32) -> i32 {
         // SAFETY: the safe wrappers pass a live slice.
@@ -1666,6 +1686,36 @@ pub(crate) fn timeline_stop(handle: i32) -> bool {
     crate::batch::sync();
     // SAFETY: a plain number in and out.
     unsafe { raw::timeline_stop(handle) != 0 }
+}
+
+pub(crate) fn cutscene_play(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_play(handle) != 0 }
+}
+
+pub(crate) fn cutscene_stop(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_stop(handle) != 0 }
+}
+
+pub(crate) fn cutscene_pause(handle: i32, paused: bool) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::cutscene_pause(handle, i32::from(paused)) != 0 }
+}
+
+pub(crate) fn cutscene_seek(handle: i32, seconds: f32) -> bool {
+    crate::batch::sync();
+    // SAFETY: plain numbers in and out.
+    unsafe { raw::cutscene_seek(handle, seconds) != 0 }
+}
+
+pub(crate) fn cutscene_playing(handle: i32) -> bool {
+    crate::batch::sync();
+    // SAFETY: a plain number in and out.
+    unsafe { raw::cutscene_playing(handle) != 0 }
 }
 
 pub(crate) fn sound_play_at(path: &str, position: [f32; 3], volume: f32) -> bool {

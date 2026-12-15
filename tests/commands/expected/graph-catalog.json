@@ -3455,6 +3455,141 @@
         },
         {
           "category": "Actions",
+          "description": "Plays the cutscene of the linked object's Cutscene Player (else this object's) from its start, after this step. Its scripts hear cutsceneStarted.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "playCutscene",
+          "label": "Play Cutscene",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Stops the cutscene of the linked object's Cutscene Player (else this object's) where it is, after this step; the scene's own camera shows again.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "stopCutscene",
+          "label": "Stop Cutscene",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Pauses the cutscene of the linked object's Cutscene Player (else this object's) where it is, or with Paused off goes on with it, after this step.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Paused",
+              "name": "paused",
+              "type": "bool"
+            }
+          ],
+          "kind": "pauseCutscene",
+          "label": "Pause Cutscene",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "Moves the cutscene of the linked object's Cutscene Player (else this object's) to Seconds from its start, after this step. Going forward sends the messages it passes, in order, and plays none of its sounds.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            },
+            {
+              "label": "Seconds",
+              "name": "seconds",
+              "type": "float"
+            }
+          ],
+          "kind": "seekCutscene",
+          "label": "Move Cutscene To",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
+          "description": "True while the cutscene of the linked object's Cutscene Player (else this object's) plays, as of the last step: not once it was stopped, paused, or reached its end.",
+          "inputs": [
+            {
+              "label": "Object",
+              "name": "target",
+              "type": "object"
+            }
+          ],
+          "kind": "cutscenePlaying",
+          "label": "Cutscene Playing",
+          "outputs": [
+            {
+              "label": "Playing",
+              "name": "playing",
+              "type": "bool"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Actions",
           "description": "Plays a sound file once from a world position, after this step, heard from the first camera. A sound linked into File (a Sound variable or property, say) comes before the one chosen here.",
           "inputs": [
             {

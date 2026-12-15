@@ -207,6 +207,11 @@ impl ScriptHost {
         each!(&mut self.0, host => host.set_grounded(grounded))
     }
 
+    /// The Cutscene Players whose cutscene plays, as scripts see them (`cutscene_playing`).
+    pub fn set_cutscenes(&mut self, playing: impl IntoIterator<Item = StableId>) {
+        each!(&mut self.0, host => host.set_cutscenes(playing))
+    }
+
     /// The interface elements as they show, as scripts read them (`ui_value`, `ui_text`).
     /// The project's data files as scripts read them (`data_*`): set before scripts load.
     pub fn set_data(&mut self, data: std::collections::HashMap<String, crate::DataValues>) {

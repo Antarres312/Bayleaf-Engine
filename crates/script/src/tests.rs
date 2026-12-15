@@ -1258,3 +1258,52 @@ fn batched_mover_text() -> String {
                 (br $next)))))"#
     )
 }
+
+#[test]
+fn scripts_ask_a_cutscene_to_play_pause_move_and_stop_and_read_whether_it_plays() {
+    let text = r#"(module
+        (import "bayleaf" "self_handle" (func $me (result i32)))
+        (import "bayleaf" "transform_get" (func $get (param i32)))
+        (import "bayleaf" "transform_set" (func $set (param i32)))
+        (import "bayleaf" "cutscene_play" (func $play (param i32) (result i32)))
+        (import "bayleaf" "cutscene_pause" (func $pause (param i32 i32) (result i32)))
+        (import "bayleaf" "cutscene_seek" (func $seek (param i32 f32) (result i32)))
+        (import "bayleaf" "cutscene_stop" (func $stop (param i32) (result i32)))
+        (import "bayleaf" "cutscene_playing" (func $playing (param i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "bayleaf_abi") (result i32) i32.const 1)
+        (func (export "bayleaf_update") (param $dt f32)
+          (drop (call $play (call $me)))
+          (drop (call $pause (call $me) (i32.const 1)))
+          (drop (call $seek (call $me) (f32.const 2.5)))
+          (drop (call $stop (call $me)))
+          ;; Whether it plays goes into x.
+          (call $get (i32.const 0))
+          (f32.store (i32.const 0) (f32.convert_i32_u (call $playing (call $me))))
+          (call $set (i32.const 0)))
+        (func (export "bayleaf_message") (param $value f32)
+          (drop (call $seek (call $me) (f32.div (f32.const 0) (f32.const 0))))))"#;
+    let bytes = wat::parse_str(text).unwrap();
+    let (mut scene, director, script) = setup(&[]);
+    let mut host = super::test_host();
+    load(&mut host, &mut scene, director, &script, &bytes).unwrap();
+    let input = Arc::new(Input::default());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    use crate::CutsceneAction::{Pause, Play, Seek, Stop};
+    let asked: Vec<crate::CutsceneAction> = host
+        .take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            crate::Request::Cutscene { by, object, action } if by == director && object == director => Some(action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [Play, Pause(true), Seek(2.5), Stop], "each call is asked of the play loop, in order");
+    assert_eq!(scene.get::<Transform>(director).unwrap().position[0], 0.0, "nothing plays yet");
+    host.set_cutscenes([director]);
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert_eq!(scene.get::<Transform>(director).unwrap().position[0], 1.0, "the script reads that it plays");
+    assert!(host.take_faults().is_empty());
+    host.send(&mut scene, director, "skip", 0.0, 0.0, &input);
+    assert!(!host.take_faults().is_empty(), "moving a cutscene to a moment that is not a number stops the script");
+}

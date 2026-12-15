@@ -522,7 +522,7 @@
         "settings": {
           "lighting": "scenes/daylight.blight"
         },
-        "version": 64
+        "version": 65
       }
     }
   ]

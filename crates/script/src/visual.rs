@@ -881,6 +881,38 @@ pub const CATALOG: Catalog = Catalog {
             "Stops the Keyframe Animation of the linked object (else this object) where it is, after this step.",
             &[RUN, TARGET],
         ),
+        action(
+            "playCutscene",
+            "Play Cutscene",
+            "Plays the cutscene of the linked object's Cutscene Player (else this object's) from its start, after this step. Its scripts hear cutsceneStarted.",
+            &[RUN, TARGET],
+        ),
+        action(
+            "stopCutscene",
+            "Stop Cutscene",
+            "Stops the cutscene of the linked object's Cutscene Player (else this object's) where it is, after this step; the scene's own camera shows again.",
+            &[RUN, TARGET],
+        ),
+        action(
+            "pauseCutscene",
+            "Pause Cutscene",
+            "Pauses the cutscene of the linked object's Cutscene Player (else this object's) where it is, or with Paused off goes on with it, after this step.",
+            &[RUN, TARGET, PinDef::with("paused", "Paused", Bool, PinDefault::Bool(true))],
+        ),
+        action(
+            "seekCutscene",
+            "Move Cutscene To",
+            "Moves the cutscene of the linked object's Cutscene Player (else this object's) to Seconds from its start, after this step. Going forward sends the messages it passes, in order, and plays none of its sounds.",
+            &[RUN, TARGET, number("seconds", "Seconds", Float, 0.0)],
+        ),
+        node(
+            "cutscenePlaying",
+            "Cutscene Playing",
+            "Actions",
+            "True while the cutscene of the linked object's Cutscene Player (else this object's) plays, as of the last step: not once it was stopped, paused, or reached its end.",
+            &[TARGET],
+            &[pin("playing", "Playing", Bool)],
+        ),
         NodeDef {
             kind: "playSoundAt",
             label: "Play Sound At",
@@ -2824,6 +2856,19 @@ impl Compiler<'_> {
     }
 
     /// A Set Layer node: the layer it names, by its bit's place.
+    /// Play, Stop, Pause and Move Cutscene To: a call on the linked object's Cutscene Player, else this one's.
+    fn cutscene(&mut self, next: u32, kind: &str, indent: &str, code: &mut String) -> Result<(), Problem> {
+        let handle = self.target(next, Ok("(call $self_handle)"))?;
+        let call = match kind {
+            "pauseCutscene" => format!("$cutscene_pause {handle} {}", self.input(next, "paused").and_then(|v| as_bool(next, v))?),
+            "seekCutscene" => format!("$cutscene_seek {handle} {}", self.input(next, "seconds").and_then(|v| as_float(next, v))?),
+            "playCutscene" => format!("$cutscene_play {handle}"),
+            _ => format!("$cutscene_stop {handle}"),
+        };
+        let _ = writeln!(code, "{indent}(drop (call {call}))");
+        Ok(())
+    }
+
     fn set_layer(&mut self, next: u32, indent: &str, code: &mut String) -> Result<(), Problem> {
         let handle = self.target(next, Ok("(call $self_handle)"))?;
         let name = self.setting_text(next, "layer", "Default");
@@ -3061,6 +3106,7 @@ impl Compiler<'_> {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 let _ = writeln!(code, "{indent}(drop (call $timeline_{} {handle}))", if n.kind == "playKeyframes" { "play" } else { "stop" });
             }
+            "playCutscene" | "stopCutscene" | "pauseCutscene" | "seekCutscene" => self.cutscene(next, n.kind.as_str(), &indent, &mut code)?,
             "playSoundAt" => {
                 let fits = |path: &str| {
                     let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -3700,6 +3746,7 @@ impl Compiler<'_> {
             }
             "nameOf" => Val::T(format!("(call $name {})", self.target(node, Ok("(call $self_handle)"))?)),
             "animationState" | "jointPosition" => self.animation_output(node, n.kind.as_str(), pin)?,
+            "cutscenePlaying" => Val::B(format!("(call $cutscene_playing {})", self.target(node, Ok("(call $self_handle)"))?)),
             "interfaceValue" | "interfaceText" => {
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
                 let (at, len) = self.named(node, "element", "name the element")?;
@@ -4316,6 +4363,11 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "sound_stop" (func $sound_stop (param i32) (result i32)))
   (import "bayleaf" "timeline_play" (func $timeline_play (param i32) (result i32)))
   (import "bayleaf" "timeline_stop" (func $timeline_stop (param i32) (result i32)))
+  (import "bayleaf" "cutscene_play" (func $cutscene_play (param i32) (result i32)))
+  (import "bayleaf" "cutscene_stop" (func $cutscene_stop (param i32) (result i32)))
+  (import "bayleaf" "cutscene_pause" (func $cutscene_pause (param i32 i32) (result i32)))
+  (import "bayleaf" "cutscene_seek" (func $cutscene_seek (param i32 f32) (result i32)))
+  (import "bayleaf" "cutscene_playing" (func $cutscene_playing (param i32) (result i32)))
   (import "bayleaf" "sound_play_at" (func $sound_play_at (param i32 i32 f32 f32 f32 f32) (result i32)))
   (import "bayleaf" "scene_unload" (func $scene_unload (param i32 i32) (result i32)))
   (import "bayleaf" "object_ref" (func $object_ref (param i32) (result i32)))

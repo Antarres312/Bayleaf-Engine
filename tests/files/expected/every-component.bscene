@@ -1,6 +1,6 @@
 {
   "format": "bayleaf.scene",
-  "version": 64,
+  "version": 65,
   "settings": {
     "lighting": "scenes/daylight.blight",
     "postProcessing": "post/warm.bpost"
@@ -524,6 +524,14 @@
           ],
           "spline": "Effects"
         },
+        "cutscenePlayer": {
+          "cutscene": "cutscenes/intro.btimeline",
+          "end": "hold",
+          "playOnStart": false,
+          "skipAction": "Skip",
+          "skippable": true,
+          "speed": 1.5
+        },
         "followJoint": {
           "joint": "hand_r"
         },
@@ -533,6 +541,19 @@
           "speed": -3.5,
           "spline": "Effects",
           "start": 2.0
+        },
+        "frameTarget": {
+          "damping": 0.4000000059604645,
+          "framing": [
+            -0.33000001311302185,
+            0.25
+          ],
+          "offset": [
+            0.0,
+            1.600000023841858,
+            0.0
+          ],
+          "target": "Hero"
         },
         "interface": {
           "faceCamera": true,

@@ -59,6 +59,10 @@ registered in `ComponentRegistry::builtin`. A test checks that every name in a m
 - the command engine, automation and the MCP server
 - the drawing base: the GPU device, textures, the frame, the game interface's drawing, and
   pictures for headless checks (`scene.render`)
+- keyframe animations and cutscenes (`docs/keyframe-animation.md`): the Keyframe Animation, the
+  Cutscene Player and the Frame Target. A cutscene's sounds need Sound (`audio`), and a camera that
+  follows a path uses Follow Spline (`splines`); without them a cutscene still cuts, poses and sends
+  its messages, and says what it cannot play
 
 The core builds, runs and passes its tests with no module on (Principle 2 in `docs/vision.md`).
 

@@ -2507,6 +2507,126 @@ impl SceneComponent for KeyframeAnimation {
     }
 }
 
+/// What a Cutscene Player does at the cutscene's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CutsceneEnd {
+    /// It stops, and the scene's own camera shows again.
+    #[default]
+    Once,
+    /// It starts over.
+    Loop,
+    /// It stays at its last moment, on its last camera, until stopped.
+    Hold,
+}
+
+impl CutsceneEnd {
+    pub const NAMES: &'static [&'static str] = &["once", "loop", "hold"];
+}
+
+/// Plays a cutscene (a `.btimeline` file made for a scene) in play mode: from the start, or when a
+/// script says. Its camera cuts choose the camera the game shows, its tracks move and turn on and
+/// off the scene's objects, play sounds and send messages. The object's scripts hear
+/// `cutsceneStarted` and `cutsceneFinished` (value 1 when it was skipped) (version 65).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CutscenePlayer {
+    /// The `.btimeline` file, relative to the project folder; empty for none.
+    pub cutscene: String,
+    /// Starts when play mode starts, or when the object is spawned; otherwise when a script says.
+    pub play_on_start: bool,
+    /// What happens at its end.
+    pub end: CutsceneEnd,
+    /// 1 as made; 0.5 half as fast.
+    pub speed: f32,
+    /// The player may skip it to its end.
+    pub skippable: bool,
+    /// The input action that skips it, by name (`Skip`, or `Menu/Skip`); empty for none, when only
+    /// scripts and `cutscene.skip` skip it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skip_action: String,
+}
+
+impl Default for CutscenePlayer {
+    fn default() -> Self {
+        Self { cutscene: String::new(), play_on_start: true, end: CutsceneEnd::Once, speed: 1.0, skippable: true, skip_action: String::new() }
+    }
+}
+
+impl SceneComponent for CutscenePlayer {
+    const NAME: &'static str = "cutscenePlayer";
+    const LABEL: &'static str = "Cutscene Player";
+    const MENU: &'static str = "Rendering/Cutscene Player";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.cutscene.len() > 1024 || self.cutscene.contains('\0') {
+            return Err("cutscene is a path of at most 1024 bytes, without NUL".to_owned());
+        }
+        if !(self.cutscene.is_empty() || self.cutscene.ends_with(&format!(".{}", crate::timeline::EXTENSION))) {
+            return Err(format!("cutscene is a .{} file", crate::timeline::EXTENSION));
+        }
+        if !(self.speed.is_finite() && (0.0..=10.0).contains(&self.speed)) {
+            return Err("speed must be between 0 and 10".to_owned());
+        }
+        if self.skip_action.len() > 128 || self.skip_action.chars().any(char::is_control) {
+            return Err("skipAction is an action's name of at most 128 bytes".to_owned());
+        }
+        Ok(())
+    }
+
+    fn options(field: &str) -> &'static [&'static str] {
+        if field == "end" { CutsceneEnd::NAMES } else { &[] }
+    }
+}
+
+/// Turns its object (a camera, most often) to keep a target in frame in play mode: it looks along
+/// its −Z axis at the target's place plus `offset`, so that a camera shows that point at `framing`
+/// on the screen, catching up over `damping` seconds. In a cutscene's pose it turns at once
+/// (version 65).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrameTarget {
+    /// The object it keeps in frame, by name (the first with that name); empty for none.
+    pub target: String,
+    /// Added to the target's place, in world units: to look at a head rather than the feet.
+    pub offset: [f32; 3],
+    /// Where on a camera's picture the point shows, from -1 to 1 across and up (0, 0 the middle);
+    /// a third of the way in is `[-0.33, 0.33]`.
+    pub framing: [f32; 2],
+    /// Seconds it takes to catch up most of the way when the target moves; 0 at once.
+    pub damping: f32,
+}
+
+impl Default for FrameTarget {
+    fn default() -> Self {
+        Self { target: String::new(), offset: [0.0; 3], framing: [0.0; 2], damping: 0.3 }
+    }
+}
+
+impl SceneComponent for FrameTarget {
+    const NAME: &'static str = "frameTarget";
+    const LABEL: &'static str = "Frame Target";
+    const MENU: &'static str = "Rendering/Frame Target";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.target.len() > 256 {
+            return Err("target is an object's name of at most 256 bytes".to_owned());
+        }
+        if !self.offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+            return Err("offset must be finite and at most 1000000 from 0".to_owned());
+        }
+        if !self.framing.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)) {
+            return Err("framing must be between -1 and 1".to_owned());
+        }
+        if !(self.damping.is_finite() && (0.0..=10.0).contains(&self.damping)) {
+            return Err("damping must be between 0 and 10 seconds".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// Follows a joint of its parent's model (a sword in the hand): the object stands where the joint
 /// is, as the parent's animation moves it, and its own Transform is measured from the joint. The
 /// parent needs a Mesh whose model has a joint of that name; otherwise the object stays where its

@@ -70,6 +70,34 @@ fn the_first_camera_object_is_the_scene_camera() {
 }
 
 #[test]
+fn a_cutscene_s_live_camera_shows_blending_from_the_one_before_and_objects_turned_off_are_not_drawn() {
+    let mut scene = Scene::new();
+    let lens = json!({"projection": "perspective", "fov": 60, "size": 5, "near": 0.1, "far": 100});
+    let first = object(&mut scene, "camera", lens.clone(), [0.0, 0.0, 0.0], [0.0; 3]);
+    let second = object(&mut scene, "camera", lens, [10.0, 0.0, 0.0], [0.0; 3]);
+    let eye = |scene: &Scene| scene_camera(scene, Viewport::shape(1.0)).unwrap().eye();
+    assert_eq!(crate::camera_object(&scene), Some(first));
+    scene.set_live_camera(Some(bayleaf_scene::LiveCamera { camera: second, from: None, blend: 1.0 }));
+    assert_eq!(crate::camera_object(&scene), Some(second), "the live camera is the one the game shows");
+    assert!((eye(&scene).x - 10.0).abs() < 1e-5);
+    scene.set_live_camera(Some(bayleaf_scene::LiveCamera { camera: second, from: Some(first), blend: 0.25 }));
+    let x = eye(&scene).x;
+    assert!(x > 1.0 && x < 4.0, "a quarter of the way from the first camera: {x}");
+
+    let shown = mesh(&mut scene, "cube", [0.0, 0.0, -3.0]);
+    let parent = mesh(&mut scene, "cube", [3.0, 0.0, -3.0]);
+    let child = scene.create_object(Some(parent), "Child").unwrap();
+    scene.add_component(child, "mesh").unwrap();
+    let drawn = |scene: &Scene| extract(scene, CameraView::framing(DVec3::ZERO, 5.0, 1.0), OPTIONS).items.len();
+    let all = drawn(&scene);
+    scene.set_off(parent, true);
+    assert_eq!(drawn(&scene), all - 2, "an object turned off is not drawn, nor what is under it");
+    assert!(scene.contains(shown) && scene.is_shown(shown));
+    scene.set_off(parent, false);
+    assert_eq!(drawn(&scene), all);
+}
+
+#[test]
 fn a_camera_with_pixels_per_unit_shows_whole_screen_pixels_and_moves_by_them() {
     use bayleaf_core::math::DMat4;
     use bayleaf_scene::components::{Camera, Projection};
