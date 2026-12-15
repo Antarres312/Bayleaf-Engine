@@ -628,14 +628,14 @@ fn events(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, at:
 
 /// What a variable, property, input or event value holds: its type, shape and a map's keys' type.
 #[derive(Clone, Copy, PartialEq)]
-struct Holds {
-    ty: VariableType,
-    shape: Shape,
-    key: VariableType,
+pub(crate) struct Holds {
+    pub(crate) ty: VariableType,
+    pub(crate) shape: Shape,
+    pub(crate) key: VariableType,
 }
 
 impl Holds {
-    fn of(ty: VariableType, shape: Shape, key: VariableType) -> Self {
+    pub(crate) fn of(ty: VariableType, shape: Shape, key: VariableType) -> Self {
         Self { ty, shape, key }
     }
 
@@ -680,6 +680,11 @@ fn place_node_menu(editor: &mut Editor, ui: &mut egui::Ui, at: [f32; 2], name: &
 /// that changes the type, the kind (one value, a list or a map) and a map's keys' type (a menu of
 /// its own), and stays open while choices are made. What it holds then, when something new is picked.
 fn holds_button(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Option<Holds> {
+    holds_button_of(ui, t, holds, name, &VariableType::ALL, &Shape::ALL)
+}
+
+/// [`holds_button`] offering only the `types` and `shapes` given (a behaviour tree's values).
+pub(crate) fn holds_button_of(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str, types: &[VariableType], shapes: &[Shape]) -> Option<Holds> {
     let mut picked = None;
     let what = match holds.shape {
         Shape::Single => tl(holds.ty.label()),
@@ -705,14 +710,14 @@ fn holds_button(ui: &mut egui::Ui, t: &Tokens, holds: Holds, name: &str) -> Opti
             ui.label(egui::RichText::new(tl(text)).small().color(t.text_muted));
         };
         heading(ui, "Type");
-        for other in VariableType::ALL {
+        for &other in types {
             if ui.selectable_label(other == holds.ty, tl(other.label())).clicked() {
                 picked = Some(Holds { ty: other, ..holds });
             }
         }
         ui.separator();
         heading(ui, "Kind");
-        for other in Shape::ALL {
+        for &other in shapes {
             if ui.selectable_label(other == holds.shape, tl(other.label())).on_hover_text(tl(shape_hint(other))).clicked() {
                 picked = Some(Holds { shape: other, ..holds });
             }
@@ -762,42 +767,7 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
     let ty = holds.ty;
     match holds.shape {
         Shape::Single => start_editor(ui, ty, value, name, files),
-        Shape::List => {
-            let mut items = value.as_array().cloned().unwrap_or_default();
-            let mut changed = false;
-            let mut gone = None;
-            ui.vertical(|ui| {
-                for (i, item) in items.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        let label = crate::i18n::tf("{name} item {index}", &[("name", name), ("index", &i.to_string())]);
-                        // The field in the room × leaves: a field as wide as the row with × after
-                        // it would widen the panel a little more every frame.
-                        fitted(ui, BUTTON_ROOM, |ui| {
-                            if let Some(new) = start_editor(ui, ty, item, &label, files) {
-                                *item = new;
-                                changed = true;
-                            }
-                        });
-                        let remove = ui.small_button("×").on_hover_text(tl("Remove"));
-                        ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(crate::i18n::tf("Remove {item}", &[("item", &label)])));
-                        if remove.clicked() {
-                            gone = Some(i);
-                        }
-                    });
-                }
-                let add = ui.add_enabled(items.len() < MAX_ITEMS, egui::Button::new(tl("Add Item")).small());
-                ui.ctx().accesskit_node_builder(add.id, |node| node.set_label(crate::i18n::tf("Add an item to {name}", &[("name", name)])));
-                if add.clicked() {
-                    items.push(ty.zero());
-                    changed = true;
-                }
-            });
-            if let Some(i) = gone {
-                items.remove(i);
-                changed = true;
-            }
-            changed.then_some(Value::Array(items))
-        }
+        Shape::List => list_editor(ui, ty, value, name, files),
         Shape::Map => {
             let mut entries = value.as_object().cloned().unwrap_or_default();
             let mut changed = false;
@@ -851,6 +821,46 @@ fn shaped_editor(ui: &mut egui::Ui, panel: &mut ScriptPanel, key: &str, holds: H
             changed.then_some(Value::Object(entries))
         }
     }
+}
+
+/// A list of `ty`'s items, each with a button that takes it out, and one that adds another. The new
+/// list when it changed.
+pub(crate) fn list_editor(ui: &mut egui::Ui, ty: VariableType, value: &Value, name: &str, files: &[String]) -> Option<Value> {
+    use bayleaf_engine::graph::MAX_ITEMS;
+    let mut items = value.as_array().cloned().unwrap_or_default();
+    let mut changed = false;
+    let mut gone = None;
+    ui.vertical(|ui| {
+        for (i, item) in items.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let label = crate::i18n::tf("{name} item {index}", &[("name", name), ("index", &i.to_string())]);
+                // The field in the room × leaves: a field as wide as the row with × after
+                // it would widen the panel a little more every frame.
+                fitted(ui, BUTTON_ROOM, |ui| {
+                    if let Some(new) = start_editor(ui, ty, item, &label, files) {
+                        *item = new;
+                        changed = true;
+                    }
+                });
+                let remove = ui.small_button("×").on_hover_text(tl("Remove"));
+                ui.ctx().accesskit_node_builder(remove.id, |node| node.set_label(crate::i18n::tf("Remove {item}", &[("item", &label)])));
+                if remove.clicked() {
+                    gone = Some(i);
+                }
+            });
+        }
+        let add = ui.add_enabled(items.len() < MAX_ITEMS, egui::Button::new(tl("Add Item")).small());
+        ui.ctx().accesskit_node_builder(add.id, |node| node.set_label(crate::i18n::tf("Add an item to {name}", &[("name", name)])));
+        if add.clicked() {
+            items.push(ty.zero());
+            changed = true;
+        }
+    });
+    if let Some(i) = gone {
+        items.remove(i);
+        changed = true;
+    }
+    changed.then_some(Value::Array(items))
 }
 
 /// How wide a map key's field is in the panel.

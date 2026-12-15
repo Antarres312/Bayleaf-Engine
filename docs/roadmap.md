@@ -743,8 +743,15 @@ What a larger 3D scene needs to stay fast and look finished.
   path around walls (by the object's Navigation Agent when it has one, else walking the path's
   corners), finding a new way when its target moves far enough, and goes straight without it. Sight
   without physics has no walls. The Inspector's Behaviour Tree card shows the object's tree values
-  while it plays.
-  Still to come: more value types (text, files) and lists.)
+  while it plays. Tree values also hold text, files (a prefab, sound, material or data file) and
+  lists of any of their types; the list nodes (Add to List, Remove from List, Remove Value from
+  List, Clear List, List Item, List Length, List Contains) and Compare Text work on them, the panel
+  and the Inspector show them by type, agents set them through `behaviour.value.set`, and scripts
+  read and change them through `tree_text`, `tree_set_text` and the `tree_list_*` calls (a list
+  changes in place, and is copied for scripts only after it changed). A visual script function's text
+  and file inputs and outputs answer Run Function.
+  Still to come: maps as tree values; lists through a visual script function's inputs and outputs;
+  Spawn and Play Sound taking their prefab or sound from a file value.)
 - **Cinematics.** A timeline for a whole scene: camera cuts and moves, objects' animations, sounds and
   script events on tracks, played by a script or at start; cameras that follow a path or frame a
   target. (Done, as cutscenes (`docs/keyframe-animation.md`): a `.btimeline` (timeline format 3) made

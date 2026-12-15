@@ -178,13 +178,32 @@ pub struct AnimatedView {
 }
 
 /// A behaviour tree value as scripts read and set it: whole numbers and true or false read as
-/// numbers (true is 1), and a number set on them is rounded or tested against zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// numbers (true is 1), and a number set on them is rounded or tested against zero. Text and lists
+/// are shared, so handing them to scripts each step copies nothing.
+#[derive(Clone, Debug, PartialEq)]
 pub enum TreeValue {
     Number(f64),
     Vector([f32; 3]),
     /// An object, or none.
     Object(Option<StableId>),
+    /// Text, or a file of the project by its path (empty for none).
+    Text(Arc<str>),
+    /// A list: its items as `tree_list_get` gives them, each of the list's type (never a list).
+    List(Arc<[EventArg]>),
+}
+
+/// How a script changes a list tree value (`tree_list_put`, `tree_list_remove`, `tree_list_clear`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeListChange {
+    /// At the end.
+    Add(EventArg),
+    /// At the index, the items from there on moving along.
+    Insert(usize, EventArg),
+    /// In place of the item at the index.
+    Replace(usize, EventArg),
+    /// The item at the index out.
+    Remove(usize),
+    Clear,
 }
 
 /// What a script asks of an object's behaviour tree (`tree_*` host functions), done after the step.
@@ -192,6 +211,8 @@ pub enum TreeValue {
 pub enum BehaviourRequest {
     /// Set a tree value.
     Set { name: String, value: TreeValue },
+    /// Change a list tree value.
+    List { name: String, change: TreeListChange },
     /// Finish the Run Function task the tree waits on, as succeeded or failed.
     Finish { succeeded: bool },
 }
@@ -205,8 +226,8 @@ pub struct BehaviourView {
 
 impl BehaviourView {
     /// The value `name` of the tree on `object`, when it has one.
-    pub fn value(&self, object: StableId, name: &str) -> Option<TreeValue> {
-        self.objects.get(&object)?.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    pub fn value(&self, object: StableId, name: &str) -> Option<&TreeValue> {
+        self.objects.get(&object)?.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 }
 

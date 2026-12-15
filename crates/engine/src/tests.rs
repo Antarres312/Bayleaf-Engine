@@ -5488,6 +5488,116 @@ fn a_script_finishes_the_run_function_that_called_it_from_inside_the_call() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Text, file and list tree values: scripts read them and change them through the tree calls,
+/// agents set them through `behaviour.value.set`, each only with what fits, and `behaviour.get`
+/// gives them with their types.
+#[test]
+fn text_file_and_list_tree_values_are_read_and_set_by_scripts_and_agents() {
+    use bayleaf_graph::{Shape, VariableType};
+    let mut b = TreeBuild::new();
+    b.graph.add_variable("label", VariableType::Text, Some(json!("guard"))).unwrap();
+    b.value("crumb", VariableType::Prefab);
+    b.value("stops", VariableType::Text);
+    b.graph.retype_variable("stops", VariableType::Text, Shape::List, VariableType::Text).unwrap();
+    b.graph.set_variable("stops", None, Some(json!(["a"])), &[]).unwrap();
+    let root = b.node("root", json!({}));
+    let wait = b.node("wait", json!({"seconds": 100.0}));
+    b.under(root, "child", &[wait]);
+    let dir = behaviour_dir("lists", &b);
+    // Each step it keeps how many items `stops` has and how long `label` is; with one item it
+    // adds "x", and with two it sets `label` to "x".
+    let lister = wat::parse_str(
+        r#"(module
+            (import "bayleaf" "self_handle" (func $me (result i32)))
+            (import "bayleaf" "tree_text" (func $text (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_set_text" (func $set_text (param i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_list_len" (func $len (param i32 i32 i32) (result i32)))
+            (import "bayleaf" "tree_list_put" (func $put (param i32 i32 i32 i32 i32 i32) (result i32)))
+            (import "bayleaf" "state_set" (func $keep (param i32 i32 i32 i32 f64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "stops") (data (i32.const 110) "label") (data (i32.const 120) "x")
+            (data (i32.const 130) "stopCount") (data (i32.const 150) "labelLength")
+            ;; The slot of "x": kind 4 (text), where it is, its length.
+            (data (i32.const 200) "\04\00\00\00\78\00\00\00\01\00\00\00\00\00\00\00")
+            (func (export "bayleaf_abi") (result i32) i32.const 1)
+            (func (export "bayleaf_update") (param f32) (local $n i32)
+              (local.set $n (call $len (call $me) (i32.const 100) (i32.const 5)))
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 130) (i32.const 9) (f64.convert_i32_s (local.get $n))))
+              (drop (call $keep (i32.const 0) (i32.const 0) (i32.const 150) (i32.const 11)
+                (f64.convert_i32_s (call $text (call $me) (i32.const 110) (i32.const 5) (i32.const 0) (i32.const 0)))))
+              (if (i32.eq (local.get $n) (i32.const 1))
+                (then (drop (call $put (call $me) (i32.const 100) (i32.const 5) (i32.const 0) (i32.const 0) (i32.const 200)))))
+              (if (i32.eq (local.get $n) (i32.const 2))
+                (then (drop (call $set_text (call $me) (i32.const 110) (i32.const 5) (i32.const 120) (i32.const 1)))))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("lister.wasm"), lister).unwrap();
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let tree = json!({"tree": "tree.bbehaviour", "rate": 10});
+    let guard = create(&registry, &mut session, json!({"name": "Guard", "components": {"behaviourTree": tree, "scripts": [{"module": "lister.wasm"}]}}));
+    registry.execute(&mut session, "scene.saveAs", &json!({"path": dir.join("guard.bscene")})).unwrap();
+    registry.execute(&mut session, "play.start", &Value::Null).unwrap();
+    registry.execute(&mut session, "play.step", &json!({"seconds": 0.1, "steps": 6})).unwrap();
+    let report = |session: &mut Session| registry.execute(session, "behaviour.get", &json!({"id": guard})).unwrap();
+    let got = report(&mut session);
+    assert_eq!(got["values"]["stops"], json!(["a", "x"]), "the script added once, then read the list it changed: {got}");
+    assert_eq!(got["values"]["label"], json!("x"), "{got}");
+    assert_eq!(got["types"]["stops"], json!("list:text"), "{got}");
+    assert_eq!(got["types"]["crumb"], json!("prefab"), "{got}");
+    let game = registry.execute(&mut session, "game.state", &Value::Null).unwrap();
+    assert_eq!(game["game"]["stopCount"], json!(2.0), "{game}");
+    assert_eq!(game["game"]["labelLength"], json!(1.0), "the script read the text it set: {game}");
+    let refused: Vec<&str> = session.console().iter().map(|l| l.text.as_str()).filter(|t| t.contains("cannot change the behaviour tree")).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+
+    let set =
+        |session: &mut Session, name: &str, value: Value| registry.execute(session, "behaviour.value.set", &json!({"id": guard, "name": name, "value": value}));
+    set(&mut session, "label", json!("hello")).unwrap();
+    set(&mut session, "crumb", json!("props/crate.bprefab")).unwrap();
+    set(&mut session, "stops", json!(["p", "q"])).unwrap();
+    let got = report(&mut session);
+    assert_eq!(
+        (&got["values"]["label"], &got["values"]["crumb"], &got["values"]["stops"]),
+        (&json!("hello"), &json!("props/crate.bprefab"), &json!(["p", "q"]))
+    );
+    assert!(set(&mut session, "label", json!(5)).is_err(), "a text value holds text");
+    assert!(set(&mut session, "crumb", json!("props/crate.png")).is_err(), "a prefab value holds a prefab file");
+    assert!(set(&mut session, "stops", json!("p")).is_err(), "a list takes an array");
+    assert!(set(&mut session, "stops", json!([1])).is_err(), "a list of text holds text");
+    set(&mut session, "crumb", Value::Null).unwrap();
+    assert_eq!(report(&mut session)["values"]["crumb"], json!(""), "null is no file");
+    registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A behaviour tree's values may be text, files and lists, not maps; a list node named a value
+/// keeps the list's item type as the value changes type.
+#[test]
+fn tree_value_commands_take_text_files_and_lists_and_their_nodes_follow() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params);
+    run(&mut session, "graph.new", json!({"domain": "behaviour"})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "stops", "type": "text", "shape": "list", "start": ["a"]})).unwrap();
+    run(&mut session, "graph.variable.add", json!({"name": "crumb", "type": "prefab"})).unwrap();
+    assert!(run(&mut session, "graph.variable.add", json!({"name": "map", "type": "text", "shape": "map"})).is_err(), "no maps");
+    let node = run(&mut session, "graph.node.add", json!({"kind": "listAdd"})).unwrap()["node"].as_u64().unwrap();
+    run(&mut session, "graph.node.set", json!({"node": node, "name": "name", "value": "stops"})).unwrap();
+    let item = |session: &mut Session| {
+        let graph = run(session, "graph.get", Value::Null).unwrap();
+        graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(node)).unwrap()["values"]["item"].clone()
+    };
+    assert_eq!(item(&mut session), json!(["list:text"]), "the node names a list of text");
+    run(&mut session, "graph.variable.set", json!({"name": "stops", "type": "vector"})).unwrap();
+    assert_eq!(item(&mut session), json!(["list:vector"]), "it follows the list's new item type");
+    run(&mut session, "graph.variable.set", json!({"name": "stops", "rename": "spots"})).unwrap();
+    let graph = run(&mut session, "graph.get", Value::Null).unwrap();
+    let named = graph["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(node)).unwrap()["values"]["name"].clone();
+    assert_eq!(named, json!("spots"), "and a rename");
+    assert!(run(&mut session, "graph.variable.set", json!({"name": "spots", "shape": "map"})).is_err());
+}
+
 #[test]
 fn loading_a_scene_in_the_playing_scene_s_place_starts_its_behaviour_trees_over() {
     let mut b = TreeBuild::new();

@@ -8274,3 +8274,67 @@ fn the_game_text_panel_gives_a_picture_a_stand_in_per_language() {
     assert!(files(&harness).is_empty(), "{}", harness.state().status);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A tree value turns into a list from its type button; its start gets items, Place Node puts a
+/// list node naming it, and while playing the panel and the Inspector show its items.
+#[test]
+fn a_tree_value_becomes_a_list_with_its_own_nodes_and_shows_its_items_while_playing() {
+    let base = std::env::temp_dir().join(format!("bayleaf-ui-tree-lists-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::create_dir_all(&base).unwrap();
+    let mut harness = graph_harness("behaviour");
+    harness.get_by_label("Add Value").click();
+    harness.run();
+    harness.get_by_label("Text").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables.first().map(|v| (v.name.as_str(), v.ty)), Some(("text", bayleaf_engine::graph::VariableType::Text)));
+    harness.get_by_label("Type of text: Text").click();
+    harness.run();
+    // The type menu's List (the graph's palette names a node List too), drawn last as a popup.
+    harness.query_all_by_label("List").last().unwrap().click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(graph(&harness).variables[0].shape, bayleaf_engine::graph::Shape::List, "the type button makes it a list");
+    harness.get_by_label("Add an item to text").click();
+    harness.run();
+    assert_eq!(graph(&harness).variables[0].start, json!([""]), "the start takes an item");
+    harness.get_by_label("Place a node for text").click();
+    harness.run();
+    harness.get_by_label("Add to List").click();
+    harness.run();
+    let add = graph(&harness).nodes.iter().find(|n| n.kind == "listAdd").cloned();
+    assert_eq!(
+        add.map(|n| (n.values["name"].clone(), n.values["item"].clone())),
+        Some((json!("text"), json!(["list:text"]))),
+        "Place Node puts a list node of it"
+    );
+    harness.check_accessibility();
+
+    // Under the Root, the starting Selector and a long Wait, so the tree runs and keeps its values.
+    let find = |kind: &str| graph(&harness).nodes.iter().find(|n| n.kind == kind).map(|n| n.id).unwrap();
+    let (root, selector) = (find("root"), find("selector"));
+    let editor = harness.state_mut();
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": root, "pin": "child" }, "to": { "node": selector, "pin": "parent" } }), None);
+    let wait = editor.dispatch("graph.node.add", &json!({ "kind": "wait", "position": [260, 200] }), None).unwrap()["node"].clone();
+    editor.dispatch("graph.node.set", &json!({ "node": wait, "name": "seconds", "value": 100.0 }), None);
+    editor.dispatch("graph.link.add", &json!({ "from": { "node": selector, "pin": "children" }, "to": { "node": wait, "pin": "parent" } }), None);
+    editor.dispatch("graph.variable.set", &json!({ "name": "text", "start": ["door", "gate"] }), None);
+    editor.dispatch("graph.save", &json!({ "path": base.join("guard.bbehaviour") }), None);
+    editor.dispatch("scene.object.create", &json!({ "name": "Guard", "components": { "behaviourTree": { "tree": "guard.bbehaviour", "rate": 10 } } }), None);
+    editor.dispatch("scene.saveAs", &json!({ "path": base.join("guard.bscene") }), None);
+    harness.state_mut().dispatch("play.start", &serde_json::Value::Null, None);
+    harness.state_mut().dispatch("play.step", &serde_json::Value::Null, None);
+    harness.run_steps(1);
+    let open = harness.state().session.graph().map_or(0, |g| g.id);
+    harness.state_mut().show_panel(crate::Panel::Graph(open));
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("door; gate").next().is_some(), "the panel shows the list's items as text, not as numbers");
+    harness.state_mut().show_panel(crate::Panel::Inspector);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("door; gate").next().is_some(), "and so does the Inspector");
+    harness.check_accessibility();
+    harness.state_mut().dispatch("play.stop", &serde_json::Value::Null, None);
+    harness.run();
+    std::fs::remove_dir_all(&base).ok();
+}

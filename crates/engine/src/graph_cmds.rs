@@ -215,25 +215,42 @@ fn is_behaviour(catalog: &Catalog) -> bool {
     catalog.domain == bayleaf_behaviour::CATALOG.domain
 }
 
-/// A tree value holds one number, whole number, true/false, vector or object.
+/// A tree value holds one number, whole number, true/false, vector, object, text or file, or a
+/// list of them.
 fn check_tree_value(ty: bayleaf_graph::VariableType, shape: Option<bayleaf_graph::Shape>) -> Result<(), CommandError> {
-    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !s.is_single()) {
-        return Err(CommandError::Said(crate::msg!("a tree value holds one number, whole number, true/false, vector or object")));
+    if !bayleaf_behaviour::catalog::VALUE_TYPES.contains(&ty) || shape.is_some_and(|s| !bayleaf_behaviour::catalog::VALUE_SHAPES.contains(&s)) {
+        return Err(CommandError::Said(crate::msg!(
+            "a tree value holds one number, whole number, true/false, vector, object, text or file, or a list of them"
+        )));
     }
     Ok(())
 }
 
-/// After a tree value `name` changed type: its Tree Value and Set Value nodes take the new type.
-fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableType) -> Result<(), CommandError> {
+/// The behaviour tree node kinds that name a tree value by their `name` setting.
+fn tree_value_kinds() -> Vec<&'static str> {
+    bayleaf_behaviour::catalog::VALUE_KINDS.into_iter().chain(bayleaf_behaviour::catalog::LIST_KINDS).collect()
+}
+
+/// The `item` a behaviour tree node of `kind` naming a value of `ty` and `shape` keeps: a list
+/// node always works on a list (and names a single value only by mistake, which the tree says).
+fn tree_item(kind: &str, ty: bayleaf_graph::VariableType, shape: bayleaf_graph::Shape) -> Value {
+    let shape = if bayleaf_behaviour::catalog::LIST_KINDS.contains(&kind) { bayleaf_graph::Shape::List } else { shape };
+    bayleaf_behaviour::catalog::shaped_item_value(ty, shape)
+}
+
+/// After a tree value `name` changed type or shape: its Tree Value, Set Value and list nodes take
+/// the new type.
+fn follow_tree_value(graph: &mut Graph, name: &str, ty: bayleaf_graph::VariableType, shape: bayleaf_graph::Shape) -> Result<(), CommandError> {
     let catalog = &bayleaf_behaviour::CATALOG;
-    let named: Vec<u32> = graph
+    let kinds = tree_value_kinds();
+    let named: Vec<(u32, String)> = graph
         .nodes
         .iter()
-        .filter(|n| bayleaf_behaviour::catalog::VALUE_KINDS.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
-        .map(|n| n.id)
+        .filter(|n| kinds.contains(&n.kind.as_str()) && n.values.get("name").and_then(Value::as_str) == Some(name))
+        .map(|n| (n.id, n.kind.clone()))
         .collect();
-    for id in named {
-        graph.set_value(catalog, id, "item", bayleaf_behaviour::catalog::item_value(ty)).map_err(failed)?;
+    for (id, kind) in named {
+        graph.set_value(catalog, id, "item", tree_item(&kind, ty, shape)).map_err(failed)?;
         graph.drop_unfit_links(catalog, id);
     }
     Ok(())
@@ -340,11 +357,11 @@ fn variable_set(session: &mut Session, params: &Value) -> Result<Value, CommandE
     let mut trial = graph.clone();
     if is_behaviour(catalog) {
         check_tree_value(new.0, Some(new.1))?;
-        if new.0 != ty {
+        if new.0 != ty || new.1 != shape {
             trial.retype_variable(&p.name, new.0, new.1, new.2).map_err(failed)?;
-            follow_tree_value(&mut trial, &p.name, new.0)?;
+            follow_tree_value(&mut trial, &p.name, new.0, new.1)?;
         }
-        trial.set_variable(&p.name, p.rename.as_deref(), p.start, &bayleaf_behaviour::catalog::VALUE_KINDS).map_err(failed)?;
+        trial.set_variable(&p.name, p.rename.as_deref(), p.start, &tree_value_kinds()).map_err(failed)?;
         // The senses and Spawn keep what they find in values they name: those follow a rename too.
         if let Some(new) = p.rename.as_deref() {
             for node in &mut trial.nodes {
@@ -795,12 +812,15 @@ fn node_add(session: &mut Session, params: &Value) -> Result<Value, CommandError
 /// it names is declared with (its Value pin follows), dropping links that no longer fit.
 fn follow_name(graph: &mut Graph, catalog: &bayleaf_graph::Catalog, id: u32) -> Result<(), CommandError> {
     if is_behaviour(catalog) {
-        let Some(node) = graph.nodes.iter().find(|n| n.id == id && bayleaf_behaviour::catalog::VALUE_KINDS.contains(&n.kind.as_str())) else {
+        let Some(node) = graph.nodes.iter().find(|n| n.id == id && tree_value_kinds().contains(&n.kind.as_str())) else {
             return Ok(());
         };
-        let Some(ty) = node.values.get("name").and_then(Value::as_str).and_then(|name| graph.variable(name)).map(|v| v.ty) else { return Ok(()) };
-        if bayleaf_behaviour::catalog::item_type(node) != ty {
-            graph.set_value(catalog, id, "item", bayleaf_behaviour::catalog::item_value(ty)).map_err(failed)?;
+        let Some((ty, shape)) = node.values.get("name").and_then(Value::as_str).and_then(|name| graph.variable(name)).map(|v| (v.ty, v.shape)) else {
+            return Ok(());
+        };
+        let item = tree_item(&node.kind, ty, shape);
+        if node.values.get("item") != Some(&item) {
+            graph.set_value(catalog, id, "item", item).map_err(failed)?;
             graph.drop_unfit_links(catalog, id);
         }
         return Ok(());

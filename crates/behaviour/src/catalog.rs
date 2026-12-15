@@ -5,7 +5,7 @@
 //! children run in the order they sit on the canvas, top to bottom (left to right where two are
 //! level). Data nodes (values, comparisons and the senses) feed the tasks' and conditions' inputs.
 
-use bayleaf_graph::{Catalog, Node, NodeDef, PinDef, PinDefault, PinType, SettingDef, SettingKind, VariableType};
+use bayleaf_graph::{Catalog, Node, NodeDef, PinDef, PinDefault, PinType, SettingDef, SettingKind, Shape, VariableType};
 
 const fn pin(name: &'static str, label: &'static str, ty: PinType) -> PinDef {
     PinDef::new(name, label, ty)
@@ -31,6 +31,10 @@ pub const FIND: &[&str] = &["Tag", "Name", "Component"];
 pub const STOPS: &[&str] = &["Nothing", "This Branch", "Lower Branches", "Both"];
 /// The tests of Compare.
 pub const TESTS: &[&str] = &["Greater", "Less", "At Least", "At Most", "Equal", "Not Equal"];
+/// The tests of Compare Text.
+pub const TEXT_TESTS: &[&str] = &["Same", "Not Same", "Contains", "Starts With", "Ends With"];
+/// Whether Compare Text tells upper and lower case apart.
+pub const CASES: &[&str] = &["Matters", "Ignored"];
 const NAME_ITEM: &[SettingDef] = &[setting("name", "Name", SettingKind::Text("")), setting("item", "Type", SettingKind::Names)];
 const SENSE_OUT: &[PinDef] = &[pin("found", "Found", PinType::Bool), pin("object", "Object", PinType::Object), pin("at", "At", PinType::Vec3)];
 
@@ -38,9 +42,32 @@ const SENSE_OUT: &[PinDef] = &[pin("found", "Found", PinType::Bool), pin("object
 /// Tree Value and Set Value.
 pub const VALUE_KINDS: [&str; 2] = ["value", "setValue"];
 
-/// The types a tree value may have.
-pub const VALUE_TYPES: [VariableType; 5] =
-    [VariableType::Number, VariableType::WholeNumber, VariableType::TrueFalse, VariableType::Vector, VariableType::Object];
+/// The node kinds that work on a list tree value by their `name` (and hold its type in `item`).
+pub const LIST_KINDS: [&str; 7] = ["listAdd", "listRemove", "listRemoveValue", "listClear", "listItem", "listLength", "listContains"];
+
+/// The types a tree value (or each item of a list tree value) may have.
+pub const VALUE_TYPES: [VariableType; 10] = [
+    VariableType::Number,
+    VariableType::WholeNumber,
+    VariableType::TrueFalse,
+    VariableType::Vector,
+    VariableType::Object,
+    VariableType::Text,
+    VariableType::Prefab,
+    VariableType::Sound,
+    VariableType::Material,
+    VariableType::Data,
+];
+
+/// What a tree value may be: one value, or a list.
+pub const VALUE_SHAPES: [Shape; 2] = [Shape::Single, Shape::List];
+
+/// A list node: it names a list tree value and holds what it holds.
+const fn list_node(kind: &'static str, label: &'static str, description: &'static str, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
+    NodeDef { kind, label, category: "Lists", description, inputs, outputs, settings: NAME_ITEM, unique: false }
+}
+
+const INDEX: PinDef = PinDef::with("index", "Index", PinType::Int, PinDefault::Int(0));
 
 /// The node kinds of behaviour trees.
 pub const CATALOG: Catalog = Catalog {
@@ -390,6 +417,16 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "compareText",
+            label: "Compare Text",
+            category: "Values",
+            description: "Whether A is the same text as B, not the same, contains B, starts with B or ends with B. With Case at Ignored, upper and lower case letters count as the same.",
+            inputs: &[PinDef::with("a", "A", PinType::Text, PinDefault::Text("")), PinDef::with("b", "B", PinType::Text, PinDefault::Text(""))],
+            outputs: RESULT,
+            settings: &[setting("test", "Test", SettingKind::Choice(TEXT_TESTS)), setting("case", "Case", SettingKind::Choice(CASES))],
+            unique: false,
+        },
+        NodeDef {
             kind: "and",
             label: "And",
             category: "Values",
@@ -419,75 +456,127 @@ pub const CATALOG: Catalog = Catalog {
             settings: &[],
             unique: false,
         },
+        // Lists.
+        list_node(
+            "listAdd",
+            "Add to List",
+            "Puts Value at the end of the list value named in Name, and succeeds. Fails when the list is full (1,024 items).",
+            &[PARENT, number("value", "Value", 0.0)],
+            &[],
+        ),
+        list_node(
+            "listRemove",
+            "Remove from List",
+            "Takes the item at Index (from 0) out of the list value named in Name, the items after it moving back, and succeeds. Fails past the end.",
+            &[PARENT, INDEX],
+            &[],
+        ),
+        list_node(
+            "listRemoveValue",
+            "Remove Value from List",
+            "Takes the first item equal to Value out of the list value named in Name, and succeeds. Fails when the list holds no such item.",
+            &[PARENT, number("value", "Value", 0.0)],
+            &[],
+        ),
+        list_node("listClear", "Clear List", "Takes every item out of the list value named in Name, and succeeds.", PARENT_IN, &[]),
+        list_node(
+            "listItem",
+            "List Item",
+            "The item at Index (from 0) of the list value named in Name. Past the end, Found is false and the value is empty.",
+            &[INDEX],
+            &[pin("value", "Value", PinType::Float), pin("found", "Found", PinType::Bool)],
+        ),
+        list_node("listLength", "List Length", "How many items the list value named in Name holds.", &[], &[pin("length", "Length", PinType::Int)]),
+        list_node(
+            "listContains",
+            "List Contains",
+            "Whether the list value named in Name holds Value, and the index of the first such item (-1 when it holds none).",
+            &[number("value", "Value", 0.0)],
+            &[pin("result", "Result", PinType::Bool), pin("index", "Index", PinType::Int)],
+        ),
     ],
 };
 
-/// The type a Tree Value or Set Value node holds (its `item`); a number when it says none.
+/// The type a Tree Value, Set Value or list node holds (its `item`; of each item, for a list); a
+/// number when it says none.
 pub fn item_type(node: &Node) -> VariableType {
-    node.values.get("item").and_then(|v| v.as_array()?.first()?.as_str().and_then(VariableType::from_code)).unwrap_or(VariableType::Number)
+    item_of(node).0
 }
 
-/// The `item` value of a node holding `ty`.
+/// The type and shape a Tree Value, Set Value or list node holds (its `item`: `number`,
+/// `list:text`); one number when it says none.
+pub fn item_of(node: &Node) -> (VariableType, Shape) {
+    node.values
+        .get("item")
+        .and_then(|v| v.as_array()?.first()?.as_str().and_then(VariableType::from_shaped_code))
+        .filter(|(_, shape, _)| *shape != Shape::Map)
+        .map_or((VariableType::Number, Shape::Single), |(ty, shape, _)| (ty, shape))
+}
+
+/// The `item` value of a node holding one value of `ty`.
 pub fn item_value(ty: VariableType) -> serde_json::Value {
-    serde_json::json!([ty.code()])
+    shaped_item_value(ty, Shape::Single)
 }
 
-const fn value_out(ty: PinType) -> [PinDef; 1] {
-    [pin("value", "Value", ty)]
+/// The `item` value of a node holding a value of `ty` in `shape` (a list node's, the list's).
+pub fn shaped_item_value(ty: VariableType, shape: Shape) -> serde_json::Value {
+    serde_json::json!([ty.shaped_code(shape, VariableType::Text)])
 }
 
-const fn value_in(ty: PinType, default: PinDefault) -> [PinDef; 2] {
-    [PARENT, PinDef::with("value", "Value", ty, default)]
+/// A pin of one value of `ty` (as pins carry it: a file as text), with its type's default when
+/// it is an input.
+fn typed_pin(base: &PinDef, ty: VariableType, input: bool) -> PinDef {
+    let (pin, default) = match ty.stored() {
+        VariableType::WholeNumber => (PinType::Int, PinDefault::Int(0)),
+        VariableType::TrueFalse => (PinType::Bool, PinDefault::Bool(false)),
+        VariableType::Vector | VariableType::Color => (PinType::Vec3, PinDefault::Vec3([0.0; 3])),
+        VariableType::Object => (PinType::Object, PinDefault::None),
+        VariableType::Text => (PinType::Text, PinDefault::Text("")),
+        _ => (PinType::Float, PinDefault::Float(0.0)),
+    };
+    PinDef { ty: pin, default: if input { default } else { PinDefault::None }, ..*base }
 }
 
-const GET_WHOLE: [PinDef; 1] = value_out(PinType::Int);
-const GET_BOOL: [PinDef; 1] = value_out(PinType::Bool);
-const GET_VECTOR: [PinDef; 1] = value_out(PinType::Vec3);
-const GET_OBJECT: &[PinDef] = &[pin("value", "Value", PinType::Object), pin("found", "Found", PinType::Bool)];
-const SET_WHOLE: [PinDef; 2] = value_in(PinType::Int, PinDefault::Int(0));
-const SET_BOOL: [PinDef; 2] = value_in(PinType::Bool, PinDefault::Bool(false));
-const SET_VECTOR: [PinDef; 2] = value_in(PinType::Vec3, PinDefault::Vec3([0.0; 3]));
-const SET_OBJECT: [PinDef; 2] = value_in(PinType::Object, PinDefault::None);
+/// Variants made so far, by node kind, the type pins carry and the shape.
+type Variants = Vec<(String, VariableType, Shape, &'static NodeDef)>;
+static VARIANTS: std::sync::Mutex<Variants> = std::sync::Mutex::new(Vec::new());
 
-const fn with_pins(base: &NodeDef, inputs: &'static [PinDef], outputs: &'static [PinDef]) -> NodeDef {
-    NodeDef { inputs, outputs, ..*base }
-}
-
-const fn find_def(kind: &str) -> usize {
-    let mut i = 0;
-    while i < CATALOG.nodes.len() {
-        let k = CATALOG.nodes[i].kind.as_bytes();
-        let want = kind.as_bytes();
-        if k.len() == want.len() {
-            let mut j = 0;
-            while j < k.len() && k[j] == want[j] {
-                j += 1;
-            }
-            if j == k.len() {
-                return i;
-            }
-        }
-        i += 1;
-    }
-    0
-}
-
-const GET: &NodeDef = &CATALOG.nodes[find_def("value")];
-const SET: &NodeDef = &CATALOG.nodes[find_def("setValue")];
-
-/// Tree Value and Set Value of each type but a number (the catalog's own), in the order of
-/// [`VALUE_TYPES`] after the number.
-static TYPED: [[NodeDef; 2]; 4] = [
-    [with_pins(GET, &[], &GET_WHOLE), with_pins(SET, &SET_WHOLE, &[])],
-    [with_pins(GET, &[], &GET_BOOL), with_pins(SET, &SET_BOOL, &[])],
-    [with_pins(GET, &[], &GET_VECTOR), with_pins(SET, &SET_VECTOR, &[])],
-    [with_pins(GET, &[], GET_OBJECT), with_pins(SET, &SET_OBJECT, &[])],
-];
-
-/// A Tree Value or Set Value node's pins take the type it holds.
+/// A Tree Value, Set Value or list node's pins take the type it holds: a Value pin of that type,
+/// or a list's for a Tree Value or Set Value of a list; a Tree Value of one object also says
+/// whether it holds one (Found). The catalog's own pins are a number's.
 fn variant(node: &Node) -> Option<&'static NodeDef> {
-    let at = VALUE_KINDS.iter().position(|k| *k == node.kind)?;
-    let ty = item_type(node);
-    let index = VALUE_TYPES.iter().position(|t| *t == ty)?.checked_sub(1)?;
-    TYPED.get(index).map(|pair| &pair[at])
+    let is_value = VALUE_KINDS.contains(&node.kind.as_str());
+    if !is_value && !LIST_KINDS.contains(&node.kind.as_str()) {
+        return None;
+    }
+    let (ty, shape) = item_of(node);
+    let ty = ty.stored();
+    // A list node's Value is one item.
+    let shape = if is_value { shape } else { Shape::Single };
+    if ty == VariableType::Number && shape == Shape::Single {
+        return None;
+    }
+    let mut made = VARIANTS.lock().ok()?;
+    if let Some((_, _, _, def)) = made.iter().find(|(kind, t, s, _)| *kind == node.kind && *t == ty && *s == shape) {
+        return Some(def);
+    }
+    let base = CATALOG.get(&node.kind)?;
+    let retyped = |pins: &[PinDef], input: bool| -> Vec<PinDef> {
+        pins.iter()
+            .map(|p| match p.name {
+                "value" if shape == Shape::List => PinDef { ty: PinType::List(ty), default: PinDefault::None, ..*p },
+                "value" => typed_pin(p, ty, input),
+                _ => *p,
+            })
+            .collect()
+    };
+    let mut outputs = retyped(base.outputs, false);
+    if node.kind == "value" && ty == VariableType::Object && shape == Shape::Single {
+        outputs.push(pin("found", "Found", PinType::Bool));
+    }
+    let def = NodeDef { inputs: Box::leak(retyped(base.inputs, true).into_boxed_slice()), outputs: Box::leak(outputs.into_boxed_slice()), ..*base };
+    // At most one per kind, type and shape, so the leak is bounded.
+    let def: &'static NodeDef = Box::leak(Box::new(def));
+    made.push((node.kind.clone(), ty, shape, def));
+    Some(def)
 }
