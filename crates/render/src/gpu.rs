@@ -877,33 +877,7 @@ impl Renderer {
         let clusters = self.cluster_textures.update(queue, &frame.lights, &frame.camera);
         globals.clusters = clusters.params;
         globals.depth_row = clusters.depth_row;
-        if let Some(sky) = &frame.sky_image {
-            if self.sky_texture.id != Some(sky.image.id) {
-                self.sky_texture = SkyTexture::new(device, Some(queue), Some(&sky.image));
-                self.regroup(device);
-            }
-            globals.sky_view = [1.0, sky.turn, sky.strength, self.sky_texture.top_level];
-            for (out, c) in globals.sky_harmonics.iter_mut().zip(self.sky_texture.harmonics) {
-                *out = c.map(|v| v * sky.strength * sky.ambient);
-            }
-        }
-        if !frame.baked_lights.is_empty() {
-            let areas: Vec<_> = frame.baked_lights.iter().map(|b| b.baked.clone()).collect();
-            let same =
-                self.baked_textures.source.len() == areas.len() && self.baked_textures.source.iter().zip(&areas).all(|(a, b)| std::sync::Arc::ptr_eq(a, b));
-            if !same {
-                self.baked_textures = BakedTextures::new(device, Some(queue), &areas);
-                self.regroup(device);
-            }
-            for (i, baked) in frame.baked_lights.iter().take(MAX_BAKED_AREAS).enumerate() {
-                globals.baked_box[i] = baked.to_box.to_cols_array_2d();
-                let [x, y, z] = baked.baked.counts;
-                globals.baked_view[i] = [self.baked_textures.first_layer[i] as f32, x as f32, y as f32, z as f32];
-            }
-            let [w, h, d] = self.baked_textures.size;
-            globals.baked_images = [w as f32, h as f32, d as f32, frame.baked_lights.len().min(MAX_BAKED_AREAS) as f32];
-            globals.baked_maps = self.baked_textures.map_shares;
-        }
+        self.surroundings_globals(device, queue, frame, &mut globals);
         self.reflection_globals(frame, &mut globals);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.upload_assets(device, queue, frame, target.size().1, shown);
@@ -1044,6 +1018,38 @@ impl Renderer {
         queue.submit([encoder.finish()]);
         if let Some(timer) = self.timer.as_mut().and_then(Option::as_mut) {
             timer.after_submit();
+        }
+    }
+
+    /// The globals of the light from the surroundings: the sky image and the Baked Light Areas,
+    /// whose textures are made anew when the frame's differ.
+    fn surroundings_globals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, globals: &mut Globals) {
+        if let Some(sky) = &frame.sky_image {
+            if self.sky_texture.id != Some(sky.image.id) {
+                self.sky_texture = SkyTexture::new(device, Some(queue), Some(&sky.image));
+                self.regroup(device);
+            }
+            globals.sky_view = [1.0, sky.turn, sky.strength, self.sky_texture.top_level];
+            for (out, c) in globals.sky_harmonics.iter_mut().zip(self.sky_texture.harmonics) {
+                *out = c.map(|v| v * sky.strength * sky.ambient);
+            }
+        }
+        if !frame.baked_lights.is_empty() {
+            let areas: Vec<_> = frame.baked_lights.iter().map(|b| b.baked.clone()).collect();
+            let same =
+                self.baked_textures.source.len() == areas.len() && self.baked_textures.source.iter().zip(&areas).all(|(a, b)| std::sync::Arc::ptr_eq(a, b));
+            if !same {
+                self.baked_textures = BakedTextures::new(device, Some(queue), &areas);
+                self.regroup(device);
+            }
+            for (i, baked) in frame.baked_lights.iter().take(MAX_BAKED_AREAS).enumerate() {
+                globals.baked_box[i] = baked.to_box.to_cols_array_2d();
+                let [x, y, z] = baked.baked.counts;
+                globals.baked_view[i] = [self.baked_textures.first_layer[i] as f32, x as f32, y as f32, z as f32];
+            }
+            let [w, h, d] = self.baked_textures.size;
+            globals.baked_images = [w as f32, h as f32, d as f32, frame.baked_lights.len().min(MAX_BAKED_AREAS) as f32];
+            globals.baked_maps = self.baked_textures.map_shares;
         }
     }
 
