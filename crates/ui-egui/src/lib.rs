@@ -24,6 +24,7 @@ mod fonts;
 pub mod frame_readout;
 pub mod game_fonts;
 pub mod game_interface;
+mod game_size;
 mod game_view;
 pub use game_view::picture_rect;
 mod area_select;
@@ -710,7 +711,8 @@ impl Editor {
         let readout = frame_readout::Remembered { shown: self.session.profiler().is_watching(), rows: self.game_view.readout.rows };
         let view = &self.scene_view;
         let scene_view = view_palette::Remembered { shown: view.palette_shown, mode: view.mode, overlays: view.overlays };
-        dock::to_text(&self.dock, readout, scene_view)
+        let views = dock::Views { readout, scene_view, game_view: self.game_view.sizes.kept.clone() };
+        dock::to_text(&self.dock, views)
     }
 
     /// Plays sounds out loud in play mode (the app does; tests stay silent).
@@ -722,8 +724,9 @@ impl Editor {
     /// layout when the data is from another version or broken.
     pub fn restore_layout(&mut self, text: &str) -> bool {
         match dock::from_text(text) {
-            Some((dock, readout, scene_view)) => {
+            Some((dock, dock::Views { readout, scene_view, game_view })) => {
                 self.dock = dock;
+                self.game_view.sizes.restore(game_view);
                 self.scene_view.palette_shown = scene_view.shown;
                 self.scene_view.mode = scene_view.mode;
                 self.scene_view.overlays = scene_view.overlays;

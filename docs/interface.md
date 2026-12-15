@@ -160,6 +160,12 @@ status bar and stays to be fixed.
 draw over those with a lower one. The Game view shows interfaces while the game plays, and as a
 preview before; the player draws them over the game.
 
+The Game view's Size menu shows the game at an aspect ratio or a resolution of its own. At a
+resolution the interface lays out on a screen that many points wide and high (a point a pixel, as
+`scene.render` draws it), then shrinks or grows with the picture, so `%` lengths, wrapping and what
+fits are as a player at that size sees them; the pointer and fingers reach its controls through the
+same scaling. To check a size without a window, give `scene.render` its `width` and `height`.
+
 ## In the world
 
 With `space: world` an Interface stands in the scene instead of over the screen: a flat panel at

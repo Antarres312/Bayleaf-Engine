@@ -1,6 +1,6 @@
 //! How a script's properties show in the Inspector, as the script declares it in `bayleaf_describe`
-//! (`inspector`, see `docs/script-abi.md`): groups and foldouts, labels and hints, ranges and
-//! sliders, lists of choices, read-only values, buttons that send the object a message, notes, and
+//! (`inspector`, see `docs/script-abi.md`): groups and foldouts, labels and hints, ranges (which
+//! typing may go past where they are overridable) and sliders, lists of choices, read-only values, buttons that send the object a message, notes, and
 //! items shown only while another property has a given value. It is data: no script code runs in
 //! the editor, and the editor draws it with its own widgets.
 
@@ -46,6 +46,8 @@ pub struct PropertyLayout {
     pub range: Option<(f64, f64)>,
     /// Shown as a slider across `range`.
     pub slider: bool,
+    /// Dragging (and a slider) keep to `range`, but a value typed in may go past it.
+    pub overridable: bool,
     /// Shown, not changed here.
     pub read_only: bool,
     /// A whole number chosen by its place in this list (0 first), or a text chosen from it.
@@ -109,6 +111,7 @@ struct Raw {
     hint: Option<String>,
     range: Option<[f64; 2]>,
     slider: Option<bool>,
+    overridable: Option<bool>,
     read_only: Option<bool>,
     choices: Option<Vec<String>>,
     choices_from: Option<String>,
@@ -180,6 +183,7 @@ impl Checker<'_> {
                 ("hint", raw.hint.is_some()),
                 ("range", raw.range.is_some()),
                 ("slider", raw.slider.is_some()),
+                ("overridable", raw.overridable.is_some()),
                 ("readOnly", raw.read_only.is_some()),
                 ("choices", raw.choices.is_some()),
                 ("choicesFrom", raw.choices_from.is_some()),
@@ -199,7 +203,7 @@ impl Checker<'_> {
         let show_if = self.condition(raw.show_if.clone())?;
         let hint = raw.hint.clone().unwrap_or_default();
         if let Some(name) = raw.property.clone() {
-            only(&["label", "hint", "range", "slider", "readOnly", "choices", "choicesFrom"])?;
+            only(&["label", "hint", "range", "slider", "overridable", "readOnly", "choices", "choicesFrom"])?;
             return self.property(name, raw, hint, show_if).map(InspectorItem::Property);
         }
         if let Some(title) = raw.group {
@@ -243,6 +247,10 @@ impl Checker<'_> {
         if slider && range.is_none() {
             return Err(format!("{name:?}: a slider needs a range"));
         }
+        let overridable = raw.overridable.unwrap_or(false);
+        if overridable && range.is_none() {
+            return Err(format!("{name:?}: overridable needs a range to go past"));
+        }
         let choices = raw.choices.unwrap_or_default();
         if !choices.is_empty() {
             if !matches!(ty, PropertyType::WholeNumber | PropertyType::Text) {
@@ -271,6 +279,7 @@ impl Checker<'_> {
             hint,
             range,
             slider,
+            overridable,
             read_only: raw.read_only.unwrap_or(false),
             choices,
             choices_from,

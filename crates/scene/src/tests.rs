@@ -360,6 +360,9 @@ fn an_inspector_layout_is_checked_against_the_declared_properties() {
     let InspectorItem::Group { closed: true, items: inner, .. } = &items[0] else { panic!("a closed group first: {items:?}") };
     let InspectorItem::Property(speed) = &inner[0] else { panic!("{inner:?}") };
     assert_eq!((speed.range, speed.slider), (Some((0.0, 20.0)), true));
+    assert!(!speed.overridable, "a range holds typed values unless it says otherwise");
+    let past = serde_json::json!([{"property": "speed", "range": [0, 20], "overridable": true}]);
+    assert!(matches!(&parse(&past, &declared).unwrap()[0], InspectorItem::Property(p) if p.overridable), "overridable goes with a range");
     assert!(speed.show_if.as_ref().unwrap().holds(&PropertyValue::Number(1.0)));
     assert!(!speed.show_if.as_ref().unwrap().holds(&PropertyValue::Number(0.0)));
 
@@ -369,6 +372,8 @@ fn an_inspector_layout_is_checked_against_the_declared_properties() {
         (serde_json::json!([{"property": "label", "range": [0, 1]}]), "a range is for numbers"),
         (serde_json::json!([{"property": "speed", "range": [5, 1]}]), "lower first"),
         (serde_json::json!([{"property": "speed", "slider": true}]), "needs a range"),
+        (serde_json::json!([{"property": "speed", "overridable": true}]), "needs a range"),
+        (serde_json::json!([{"note": "x", "overridable": true}]), "does not go with"),
         (serde_json::json!([{"property": "speed", "choices": ["a"]}]), "choices are for"),
         (serde_json::json!([{"button": "Go"}]), "needs the message"),
         (serde_json::json!([{"note": "x", "group": "y"}]), "exactly one"),
@@ -564,6 +569,13 @@ fn shapes_refuse_fields_that_cannot_be_read_and_lay_groups_out_together() {
     let mut ranged = DataField::new("name", PropertyType::Text, PropertyShape::Single);
     ranged.range = Some([0.0, 1.0]);
     assert!(DataShape { fields: vec![ranged], ..DataShape::default() }.validate().is_err(), "a range on text");
+    let loose = DataField { overridable: true, ..field("a") };
+    assert!(DataShape { fields: vec![loose.clone()], ..DataShape::default() }.validate().is_err(), "overridable without a range");
+    let past = DataField { range: Some([0.0, 1.0]), ..loose };
+    let shape = DataShape { fields: vec![past], ..DataShape::default() };
+    assert!(shape.validate().is_ok(), "overridable goes with a range");
+    assert!(matches!(&shape.layout()[0], InspectorItem::Property(p) if p.overridable), "and reaches the Inspector");
+    assert_eq!(DataShape::from_text(&shape.to_text()).unwrap(), shape, "and is kept in the file");
     let mut unknown = field("a");
     unknown.code = "lists:number".to_owned();
     assert!(DataShape { fields: vec![unknown], ..DataShape::default() }.validate().is_err(), "a type code that names nothing");

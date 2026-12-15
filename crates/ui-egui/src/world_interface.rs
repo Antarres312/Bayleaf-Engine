@@ -319,9 +319,9 @@ impl WorldInterfaces {
                 let one = vec![(id, component.clone())];
                 // Only the panel that has the keyboard follows the gamepad.
                 blocks_here = if has_keyboard {
-                    crate::game_interface::show_list(ui, screen, session, cache, interactive, one)
+                    crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one)
                 } else {
-                    cache.without_pad(|cache| crate::game_interface::show_list(ui, screen, session, cache, interactive, one))
+                    cache.without_pad(|cache| crate::game_interface::show_list(ui, screen, 1.0, session, cache, interactive, one))
                 };
             });
             panel.taking = cache.taking.take().unwrap_or_default();

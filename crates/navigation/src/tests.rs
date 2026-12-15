@@ -511,6 +511,36 @@ fn crate_at(centre: DVec3, velocity: DVec3, cuts: bool) -> crate::Obstacle {
     crate::Obstacle { centre, half: DVec3::new(3.0, 1.0, 0.5), rotation: bayleaf_core::math::DQuat::IDENTITY, round: false, velocity, cuts }
 }
 
+/// A tilted obstacle held above the ground cuts the ground under where its shape is, not where its
+/// own turned axes would put a box: its centre's height is not taken for a sideways offset.
+#[test]
+fn a_tilted_raised_obstacle_cuts_the_ground_under_its_shape() {
+    use bayleaf_core::math::DQuat;
+    let grid = baked(floor_20(), &settings());
+    // A cube 1 on a side, its centre 1.4 above the floor at (3, 3), turned 55 degrees about X: its
+    // lowest corner comes within an agent's height of the floor.
+    let centre = DVec3::new(3.0, 1.4, 3.0);
+    let cube = crate::Obstacle {
+        centre,
+        half: DVec3::splat(0.5),
+        rotation: DQuat::from_rotation_x(55f64.to_radians()),
+        round: false,
+        velocity: DVec3::ZERO,
+        cuts: true,
+    };
+    let cut = crate::obstacle::blocked(&grid, &[cube]);
+    assert!(!cut.is_empty(), "it is low enough to be in the way");
+    let points: Vec<DVec3> = cut.iter().map(|&c| grid.position(c)).collect();
+    let middle = points.iter().copied().sum::<DVec3>() / points.len() as f64;
+    assert!((middle.x - 3.0).abs() < 0.3 && (middle.z - 3.0).abs() < 0.3, "the cut is centred under it: {middle}");
+    // Its shadow is no wider than the cube turned (at most its diagonal across), grown by the agent.
+    let far = points.iter().map(|p| DVec2::new(p.x - 3.0, p.z - 3.0).length()).fold(0.0, f64::max);
+    assert!(far < 0.5 * 2f64.sqrt() * 1.3 + grid.agent.radius + grid.cell, "{far}");
+    // Raised past an agent's height, it is not in the way at all.
+    let high = crate::Obstacle { centre: DVec3::new(3.0, 3.5, 3.0), ..cube };
+    assert!(crate::obstacle::blocked(&grid, &[high]).is_empty());
+}
+
 #[test]
 fn an_obstacle_that_cuts_paths_is_gone_round_where_it_is_now_without_baking_again() {
     let grid = baked(floor_20(), &settings());

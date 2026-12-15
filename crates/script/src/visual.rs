@@ -5681,6 +5681,9 @@ pub fn inspector_layout(graph: &Graph) -> Option<serde_json::Value> {
         if o.slider {
             item["slider"] = serde_json::json!(true);
         }
+        if o.overridable {
+            item["overridable"] = serde_json::json!(true);
+        }
         if o.read_only {
             item["readOnly"] = serde_json::json!(true);
         }

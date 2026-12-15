@@ -555,7 +555,8 @@ What a larger 3D scene needs to stay fast and look finished.
   keep-right rule when head-on). Navigation Links join two points for a jump (crossed in an arc) or a
   door (walked through, closed when not Open), one way or both. Scripts: `nav_move_to`, `nav_stop`,
   `nav_status`, `nav_path` and the nodes Find Path, Move To, Stop Moving and Arrived; the commands
-  `navigation.path` and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
+  `navigation.path`, `navigation.overlay` (what the Scene view's overlay draws, the cells obstacles
+  cut included) and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
   path on the baked ground (`navigation::route`): an object with a Navigation Agent is taken by its
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
@@ -1021,6 +1022,23 @@ What a larger 3D scene needs to stay fast and look finished.
   view", which is not built yet.)
 - **Game view sizes.** The Game view at chosen resolutions and aspect ratios, to check interfaces and
   cameras.
+  (Done: the Game view toolbar's Size menu offers Free (the whole view, as before), aspect ratios
+  (16:9, 16:10, 4:3, 3:2, 21:9, square and 9:16 upright) and resolutions (1280 × 720 to 3840 × 2160,
+  a handheld's 1280 × 800, 800 × 600, and phones and tablets upright and lying), and sizes of one's
+  own, named or not, as a resolution or an aspect ratio up to 8192 on a side, added and removed in
+  the same menu. An aspect ratio takes the largest box of its shape in the view; a resolution draws
+  the game at exactly its pixels and shows it as large as fits, or at 200%, 100%, 50% or 25% of its
+  pixels where that fits (the Scale menu), with bars around it, smoothed when not shown one to one.
+  Beside them the game's size in pixels and the scale it shows at; a change is said to screen
+  readers. Cameras draw at the chosen size (the Scene view's camera outlines follow it), interfaces
+  lay out at it, a point a pixel as `scene.render` lays them out, and shrink or grow with the
+  picture, and the pointer, fingers and on-screen controls reach the game through the scaling. The
+  chosen size, its scale and one's own sizes are kept with the editor's layout, as the person's way
+  of looking at the game whatever project is open. Agents check a size with `scene.render`'s
+  `width` and `height` (2048 on a side returned inline, 8192 written to a file). Not built: a
+  resolution larger than the view cannot be scrolled or shown past fitting; a resolution stands for
+  a screen at 100% display scaling, where a player at 150% lays its interface out at two thirds of
+  its pixels.)
 - **A framework for graph nodes, with the Inspector.** Node kinds registered while the editor runs
   instead of each domain's fixed catalog, described as data (pins, settings with types, ranges,
   choices and file kinds, category, search words, version and upgrade) with their compile step as

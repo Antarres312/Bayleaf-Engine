@@ -138,19 +138,32 @@ struct SavedLayout {
     /// layouts saved before it.
     #[serde(default)]
     scene_view: crate::view_palette::Remembered,
+    /// The Game view's sizes: the one chosen, its scale and the person's own; missing in layouts
+    /// saved before them.
+    #[serde(default)]
+    game_view: crate::game_size::Remembered,
+}
+
+/// What the layout keeps of the views besides where the panels are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Views {
+    pub readout: crate::frame_readout::Remembered,
+    pub scene_view: crate::view_palette::Remembered,
+    pub game_view: crate::game_size::Remembered,
 }
 
 /// Version 2 added the Project and Console panels, version 3 the Graph panel; older saved layouts
 /// fall back to the default.
 const LAYOUT_VERSION: u32 = 3;
 
-pub(crate) fn to_text(dock: &DockState<Panel>, readout: crate::frame_readout::Remembered, scene_view: crate::view_palette::Remembered) -> Option<String> {
-    ron::to_string(&SavedLayout { version: LAYOUT_VERSION, dock: dock.clone(), readout, scene_view }).ok()
+pub(crate) fn to_text(dock: &DockState<Panel>, views: Views) -> Option<String> {
+    let Views { readout, scene_view, game_view } = views;
+    ron::to_string(&SavedLayout { version: LAYOUT_VERSION, dock: dock.clone(), readout, scene_view, game_view }).ok()
 }
 
 /// Restores a saved layout. Unknown versions and broken data give `None`; the panel set is
 /// completed so a hidden scene view can never get lost.
-pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, crate::frame_readout::Remembered, crate::view_palette::Remembered)> {
+pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, Views)> {
     let saved: SavedLayout = ron::from_str(text).ok()?;
     if saved.version != LAYOUT_VERSION {
         return None;
@@ -161,7 +174,7 @@ pub(crate) fn from_text(text: &str) -> Option<(DockState<Panel>, crate::frame_re
     if dock.find_tab(&Panel::Scene).is_none() {
         dock.push_to_first_leaf(Panel::Scene);
     }
-    Some((dock, saved.readout, saved.scene_view))
+    Some((dock, Views { readout: saved.readout, scene_view: saved.scene_view, game_view: saved.game_view }))
 }
 
 pub(crate) fn is_open(dock: &DockState<Panel>, panel: Panel) -> bool {
@@ -354,7 +367,7 @@ fn name_dividers(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Panel, from_text, is_open, set_open, to_text};
+    use super::{Layout, Panel, Views, from_text, is_open, set_open, to_text};
 
     #[test]
     fn every_layout_contains_every_panel_once_but_game_text_opens_when_asked() {
@@ -373,7 +386,7 @@ mod tests {
         set_open(&mut dock, Panel::GameText, true);
         let scene = dock.find_tab(&Panel::Scene).map(|path| path.node_path());
         assert_eq!(dock.find_tab(&Panel::GameText).map(|path| path.node_path()), scene, "a tab beside the scene view");
-        let (restored, _, _) = from_text(&to_text(&dock, Default::default(), Default::default()).unwrap()).unwrap();
+        let (restored, _) = from_text(&to_text(&dock, Views::default()).unwrap()).unwrap();
         assert!(is_open(&restored, Panel::GameText), "a layout saved with it open keeps it");
     }
 
@@ -393,10 +406,17 @@ mod tests {
         let dock = Layout::WideScene.build();
         let readout = crate::frame_readout::Remembered { shown: true, rows: crate::frame_readout::Rows { gpu: true, ..Default::default() } };
         let palette = crate::view_palette::Remembered { shown: false, mode: bayleaf_render::DrawMode::Wireframe, ..Default::default() };
-        let (restored, remembered, scene_view) = from_text(&to_text(&dock, readout, palette).unwrap()).unwrap();
+        let game_view = crate::game_size::Remembered {
+            size: crate::game_size::Size::Aspect { width: 4, height: 3 },
+            own: vec![crate::game_size::OwnSize { name: "Kiosk".to_owned(), size: crate::game_size::Size::Pixels { width: 1080, height: 1920 } }],
+            ..Default::default()
+        };
+        let views = Views { readout, scene_view: palette, game_view: game_view.clone() };
+        let (restored, back) = from_text(&to_text(&dock, views).unwrap()).unwrap();
         assert_eq!(restored.iter_all_tabs().count(), dock.iter_all_tabs().count());
-        assert_eq!(remembered, readout, "the Frame Readout comes back with the layout");
-        assert_eq!(scene_view, palette, "so does the Scene view's view palette");
+        assert_eq!(back.readout, readout, "the Frame Readout comes back with the layout");
+        assert_eq!(back.scene_view, palette, "so does the Scene view's view palette");
+        assert_eq!(back.game_view, game_view, "and the Game view's size and the person's own sizes");
         assert!(from_text("{not json").is_none());
         assert!(from_text("(version: 99, dock: ())").is_none());
     }

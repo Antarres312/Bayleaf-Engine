@@ -26,7 +26,7 @@ object with exactly one of these keys:
 
 | Item | Options |
 |---|---|
-| `{"property": "speed"}` | `label`, `hint` (said on hover and to screen readers), `range: [low, high]` (numbers), `slider: true` (needs a range), `readOnly: true`, `choices: ["Walk", "Run"]` (a whole number by place, 0 first, or a text), or `choicesFrom: "data/difficulty.benum"` (an enum of the project, whose names are the choices; not with `choices`; of an enum of flags, a whole number holds the sum of the names' bits, 1 for the first, 2, 4 and on, and a text their names joined by `, `) |
+| `{"property": "speed"}` | `label`, `hint` (said on hover and to screen readers), `range: [low, high]` (numbers; the field shows a bar filled to where the value sits in it), `slider: true` (needs a range), `overridable: true` (needs a range: dragging and the slider keep to it, but a value typed in may go past it, and the field says so), `readOnly: true`, `choices: ["Walk", "Run"]` (a whole number by place, 0 first, or a text), or `choicesFrom: "data/difficulty.benum"` (an enum of the project, whose names are the choices; not with `choices`; of an enum of flags, a whole number holds the sum of the names' bits, 1 for the first, 2, 4 and on, and a text their names joined by `, `) |
 | `{"group": "Movement", "items": [...]}` | `closed: true` starts it folded; groups nest 4 deep |
 | `{"button": "Jump now", "message": "jump"}` | `hint`; while the game plays it sends the object's scripts the message (value 0), as `play.message` does |
 | `{"note": "Keep it low"}` | `warning: true` marks it as a warning |
@@ -36,6 +36,7 @@ placed at most once; those the layout does not place follow it, one row each. Ea
 property, labels and names have 1 to 64 characters, hints and notes up to 512, a layout up to 256
 items. A layout that breaks these rules stops the module loading, with the reason. In Rust,
 `Script::INSPECTOR` lists `Layout` items (`Layout::property("speed").slider(0.0, 20.0)`,
+`Layout::property("health").range(0.0, 100.0).overridable()`,
 `Layout::foldout`, `Layout::button`, `Layout::warning`, `.when("mode", Is::Whole(1))`); visual
 scripts set each property's options in their panel.
 
@@ -210,7 +211,9 @@ scripts set each property's options in their panel.
 A data file (`.bdata`) holds values that scripts and scenes share instead of copying them into
 every object: an enemy type's settings, a weapon's numbers, a level's list of waves. Its shape
 (`.bshape`) declares the fields, each with a name, a type (the property types below, lists and maps
-of them) and a default; the file keeps the values that differ from the defaults. The `data_*`
+of them) and a default, and how the Inspector shows it (a label, a hint, a group, a range, a slider,
+and `overridable` as in a script's layout, shape version 4); the file keeps the values that differ
+from the defaults. The `data_*`
 imports name a data file by its path from the project folder (`data/goblin.bdata`; `\` reads as
 `/`) and a field by its name. Every data file of the project is read when play starts, as it was
 saved; a field the file does not set, or sets to a value that no longer fits it, reads as the

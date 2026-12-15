@@ -994,6 +994,7 @@ fn inspector_options(
                 if ui.checkbox(&mut on, "").labelled_by(label).changed() {
                     options.range = on.then_some([0.0, 10.0]);
                     options.slider &= on;
+                    options.overridable &= on;
                 }
                 if let Some(range) = options.range.as_mut() {
                     ui.add(egui::DragValue::new(&mut range[0]).speed(0.1).prefix(tl("from "))).wrap_drag().labelled_by(label);
@@ -1003,6 +1004,11 @@ fn inspector_options(
             if options.range.is_some() {
                 row(ui, t, "Slider", |ui, label, _| {
                     ui.checkbox(&mut options.slider, "").labelled_by(label);
+                });
+                row(ui, t, "Overridable", |ui, label, _| {
+                    ui.checkbox(&mut options.overridable, "")
+                        .labelled_by(label)
+                        .on_hover_text(tl("Dragging and the slider keep to the range, but a value typed in may go past it"));
                 });
             }
         }
