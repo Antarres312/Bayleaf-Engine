@@ -555,7 +555,8 @@ What a larger 3D scene needs to stay fast and look finished.
   keep-right rule when head-on). Navigation Links join two points for a jump (crossed in an arc) or a
   door (walked through, closed when not Open), one way or both. Scripts: `nav_move_to`, `nav_stop`,
   `nav_status`, `nav_path` and the nodes Find Path, Move To, Stop Moving and Arrived; the commands
-  `navigation.path` and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
+  `navigation.path`, `navigation.overlay` (what the Scene view's overlay draws, the cells obstacles
+  cut included) and `navigation.agent.moveTo`/`stop`/`get`. A behaviour tree's Move To follows a
   path on the baked ground (`navigation::route`): an object with a Navigation Agent is taken by its
   agent at Move To's speed, any other walks the path's corners itself (a Character by physics, without
   crossing links); it finds a new way when its target moves a quarter of the distance left, and goes
