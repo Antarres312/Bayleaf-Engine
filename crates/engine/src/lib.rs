@@ -41,6 +41,7 @@ pub mod packs;
 mod placing;
 mod play;
 mod play_lighting;
+mod reflection_cmds;
 pub use placing::view_camera;
 pub mod player;
 pub mod prefab_cmds;
@@ -974,6 +975,7 @@ impl CommandRegistry {
         commands.extend(export::commands());
         commands.extend(lighting_cmds::commands());
         commands.extend(bake_cmds::commands());
+        commands.extend(reflection_cmds::commands());
         commands.extend(navigation::commands());
         commands.extend(data_cmds::commands());
         commands.extend(game_text::commands());
@@ -1121,7 +1123,11 @@ impl CommandRegistry {
                         }
                         timeline_cmds::after_change(session);
                     }
-                    _ => session.dirty = true,
+                    _ => {
+                        session.dirty = true;
+                        // The scene was edited: Reflection Volumes draw what it is now.
+                        session.scene.capture_reflections(None);
+                    }
                 }
                 Ok(result)
             }

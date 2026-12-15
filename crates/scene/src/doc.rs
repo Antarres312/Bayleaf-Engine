@@ -51,9 +51,10 @@ pub const FORMAT: &str = "bayleaf.scene";
 /// depth among sprites (`tileMap.tileLayers[].depth`, `{layer, order}`); version 74 a prefab variant's
 /// own order of a parent's children (`changes.order`); version 75 light maps: a Baked Light Area's
 /// light map detail (`bakedLightArea.lightMapDetail`, 0 in older scenes); version 76 not used
-/// here; version 77 Scene view cameras kept under names (`settings.views`).
+/// here; version 77 Scene view cameras kept under names (`settings.views`); versions 78 and 79 not used
+/// here; version 80 the Reflection Volume (`reflectionVolume`).
 /// Older files still load.
-pub const VERSION: u32 = 77;
+pub const VERSION: u32 = 80;
 pub const EXTENSION: &str = "bscene";
 
 /// Whole scene as plain data. Also used for undo snapshots.

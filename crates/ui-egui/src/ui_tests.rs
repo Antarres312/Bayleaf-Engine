@@ -9738,3 +9738,28 @@ fn a_map_dragged_from_the_script_panel_makes_set_map_value_with_a_get_map_linked
     assert!(harness.query_by_label_contains(&format!("Map of node {}", get.id)).is_some(), "its Get Map names the map");
     harness.check_accessibility();
 }
+
+#[test]
+fn a_reflection_volume_s_card_captures_it_now_and_warns_when_it_draws_every_frame() {
+    let mut harness = harness();
+    let made = harness
+        .state_mut()
+        .dispatch("scene.object.create", &json!({ "name": "Room", "components": { "reflectionVolume": {"size": [8, 4, 8]} } }), None)
+        .unwrap();
+    let id = bayleaf_core::StableId::parse_hex(made["id"].as_str().unwrap()).unwrap();
+    harness.state_mut().select_only(Some(id));
+    harness.run();
+    let warning = "Every Frame draws the scene six times more each frame for this volume: keep it for volumes where things move, and their resolution low.";
+    assert!(harness.query_by_label(warning).is_none(), "a volume drawn once costs nothing each frame");
+    let before = harness.state().session.scene().reflection_captures(id);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Capture Now").scroll_to_me();
+    harness.run();
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Capture Now").click();
+    harness.run();
+    assert_ne!(harness.state().session.scene().reflection_captures(id), before, "the button asks the volume to draw again");
+    let volume = json!({"size": [8, 4, 8], "blendDistance": 1, "intensity": 1, "resolution": 128, "update": "everyFrame"});
+    harness.state_mut().dispatch("scene.component.set", &json!({ "id": made["id"], "component": "reflectionVolume", "value": volume }), None).unwrap();
+    harness.run();
+    assert!(harness.query_by_label(warning).is_some(), "drawing it every frame is said to be costly");
+    harness.check_accessibility();
+}

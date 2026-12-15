@@ -6897,3 +6897,107 @@ fn a_visual_script_reads_and_sets_tree_values_and_finishes_the_task_that_called_
     registry.execute(&mut session, "play.stop", &Value::Null).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn capturing_reflections_asks_the_scene_s_volumes_and_an_edit_asks_them_too() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let plain = create(&registry, &mut session, json!({"name": "Plain"}));
+    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({})).is_err(), "no volume to capture");
+    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
+    let id = bayleaf_core::StableId::parse_hex(&volume).unwrap();
+    let asked = |session: &Session| session.scene.reflection_captures(id);
+    let before = asked(&session);
+    let result = registry.execute(&mut session, "render.reflections.capture", &json!({"id": volume})).unwrap();
+    assert_eq!(result["volumes"], json!([volume]));
+    assert_ne!(asked(&session), before, "the volume is asked to draw again");
+    assert!(registry.execute(&mut session, "render.reflections.capture", &json!({"id": plain})).is_err(), "an object without a volume");
+    let before = asked(&session);
+    registry.execute(&mut session, "scene.object.moveUp", &json!({"id": volume})).unwrap();
+    assert_ne!(asked(&session), before, "an edit asks the volumes to draw the changed scene");
+}
+
+/// Everything about reflections by command alone, as an agent does it: a Reflection Volume made,
+/// changed and captured; Screen Reflections set in a post-processing asset and turned off and on
+/// for the project; and the result seen through `scene.render`.
+#[test]
+fn reflections_are_made_set_captured_and_seen_by_command_alone() {
+    let registry = CommandRegistry::with_builtins();
+    let mut session = Session::default();
+    let base = std::env::temp_dir().join(format!("bayleaf-reflections-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let project = base.join("Shiny");
+    let run = |session: &mut Session, id: &str, params: Value| registry.execute(session, id, &params).unwrap();
+    run(&mut session, "project.new", json!({"path": project}));
+    run(&mut session, "scene.new", json!({}));
+
+    // Screen Reflections in a post-processing asset the scene uses; out-of-range settings are refused.
+    let made = run(&mut session, "asset.create", json!({"kind": "postProcessing", "folder": project, "name": "shiny"}));
+    let path = made["path"].as_str().unwrap().to_owned();
+    let mut post = run(&mut session, "post.get", json!({"path": path}))["post"].clone();
+    assert_eq!(post["reflections"]["enabled"], false, "off in a new asset");
+    post["reflections"] = json!({"enabled": true, "intensity": 1, "maxDistance": 20, "steps": 64});
+    run(&mut session, "post.set", json!({"path": path, "post": post}));
+    for (field, value) in [("steps", json!(2)), ("steps", json!(4000)), ("intensity", json!(1.5)), ("maxDistance", json!(-1))] {
+        let mut bad = post.clone();
+        bad["reflections"][field] = value.clone();
+        assert!(registry.execute(&mut session, "post.set", &json!({"path": path, "post": bad})).is_err(), "{field} {value} is refused");
+    }
+    assert_eq!(run(&mut session, "post.get", json!({"path": path}))["post"]["reflections"]["steps"], 64, "the refused ones changed nothing");
+    run(&mut session, "scene.settings.set", json!({"postProcessing": "shiny.bpost"}));
+    let effects = |session: &mut Session, on: bool| {
+        run(session, "project.settings.set", json!({"settings": {"graphics": {"effects": {"reflections": on}}}}));
+        assert_eq!(run(session, "project.settings", json!({}))["settings"]["graphics"]["effects"]["reflections"], on);
+    };
+
+    // A mirror floor, a red cube above it lit from behind the camera, and the camera.
+    let transform = |position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]| json!({"position": position, "rotation": rotation, "scale": scale});
+    let floor = json!({"model": "shapes/Plane.glb", "color": [1, 1, 1, 1], "metallic": 1, "roughness": 0.05});
+    create(&registry, &mut session, json!({"name": "Floor", "components": {"mesh": floor, "transform": transform([0.0; 3], [0.0; 3], [20.0, 1.0, 20.0])}}));
+    let cube = json!({"model": "shapes/Cube.glb", "color": [1, 0, 0, 1], "metallic": 0, "roughness": 0.9});
+    create(&registry, &mut session, json!({"name": "Cube", "components": {"mesh": cube, "transform": transform([0.0, 1.5, 0.0], [0.0; 3], [2.0; 3])}}));
+    let sun = json!({"color": [1, 1, 1], "intensity": 3});
+    create(
+        &registry,
+        &mut session,
+        json!({"name": "Sun", "components": {"directionalLight": sun, "transform": transform([0.0; 3], [-20.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+    let lens = json!({"projection": "perspective", "fov": 50, "size": 5, "near": 0.1, "far": 100});
+    let camera = create(
+        &registry,
+        &mut session,
+        json!({"name": "Camera", "components": {"camera": lens, "transform": transform([0.0, 2.0, 7.0], [-12.0, 0.0, 0.0], [1.0; 3])}}),
+    );
+
+    let render = |session: &mut Session, name: &str| -> Option<Vec<[u8; 3]>> {
+        let png = base.join(name);
+        registry.execute(session, "scene.render", &json!({"path": png, "width": 64, "height": 64, "camera": camera})).ok()?;
+        let image = bayleaf_render::assets::load_image(&png).ok()?;
+        Some(image.rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect())
+    };
+    let red = |pixels: &[[u8; 3]]| pixels.iter().filter(|[r, g, b]| u32::from(*r) > u32::from(*g) + 60 && u32::from(*r) > u32::from(*b) + 60).count();
+    effects(&mut session, false);
+    let Some(plain) = render(&mut session, "plain.png") else {
+        assert!(std::env::var_os("BAYLEAF_GPU_REQUIRED").is_none(), "scene.render drew nothing");
+        return; // no GPU here
+    };
+    effects(&mut session, true);
+    let screen = render(&mut session, "screen.png").unwrap();
+    assert!(red(&screen) > red(&plain) + 20, "with Screen Reflections the floor shows the red cube: {} red pixels, {} before", red(&screen), red(&plain));
+
+    // A Reflection Volume: made, changed (an impossible resolution refused), captured, seen.
+    effects(&mut session, false);
+    let volume = create(&registry, &mut session, json!({"name": "Room", "components": {"reflectionVolume": null}}));
+    let room = json!({"size": [16, 8, 16], "blendDistance": 1, "intensity": 1, "resolution": 64, "update": "once"});
+    run(&mut session, "scene.component.set", json!({"id": volume, "component": "reflectionVolume", "value": room}));
+    run(&mut session, "scene.component.set", json!({"id": volume, "component": "transform", "value": transform([0.0, 3.0, 4.0], [0.0; 3], [1.0; 3])}));
+    let mut bad = room.clone();
+    bad["resolution"] = json!(5);
+    assert!(registry.execute(&mut session, "scene.component.set", &json!({"id": volume, "component": "reflectionVolume", "value": bad})).is_err());
+    let captured = run(&mut session, "render.reflections.capture", json!({"id": volume}));
+    assert_eq!(captured["volumes"], json!([volume]));
+    let volumed = render(&mut session, "volume.png").unwrap();
+    let changed = plain.iter().zip(&volumed).filter(|(a, b)| a != b).count();
+    assert!(changed > 100, "the volume's pictures change what the floor reflects: {changed} pixels");
+    std::fs::remove_dir_all(&base).ok();
+}

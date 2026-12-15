@@ -252,11 +252,14 @@ pub struct EffectsAllowed {
     pub occlusion: bool,
     #[serde(default = "yes")]
     pub antialiasing: bool,
+    /// Screen reflections (projects written before them read as on).
+    #[serde(default = "yes")]
+    pub reflections: bool,
 }
 
 impl Default for EffectsAllowed {
     fn default() -> Self {
-        Self { tone_mapping: true, bloom: true, color: true, vignette: true, depth_fog: true, occlusion: true, antialiasing: true }
+        Self { tone_mapping: true, bloom: true, color: true, vignette: true, depth_fog: true, occlusion: true, antialiasing: true, reflections: true }
     }
 }
 
@@ -271,6 +274,7 @@ impl EffectsAllowed {
             depth_fog: self.depth_fog,
             occlusion: self.occlusion,
             antialiasing: self.antialiasing,
+            reflections: self.reflections,
         }
     }
 }

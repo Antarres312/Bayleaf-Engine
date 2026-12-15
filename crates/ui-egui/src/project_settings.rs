@@ -432,6 +432,7 @@ fn graphics_section(ui: &mut egui::Ui, t: &theme::Tokens, settings: &mut Project
                 (&mut effects.depth_fog, "Depth Fog"),
                 (&mut effects.occlusion, "Ambient Occlusion"),
                 (&mut effects.antialiasing, "Antialiasing"),
+                (&mut effects.reflections, "Screen Reflections"),
             ] {
                 ui.checkbox(on, tl(label));
             }
