@@ -581,6 +581,7 @@ impl Editor {
         let mut keys = if self.session.is_playing() && !ctx.text_edit_focused() { ctx.input(held_keys) } else { Default::default() };
         self.game_view.pointer_lock.begin_frame(ctx, &mut self.session, &mut keys);
         if !self.session.is_playing() {
+            self.gamepads.stop_vibrating();
             // Outside play mode only the animation previews move.
             if self.session.animation_previewing() {
                 self.session.animate(ctx.input(|i| i.stable_dt).min(0.1));
@@ -595,8 +596,13 @@ impl Editor {
         let pad = self.gamepads.read();
         self.game_interfaces.set_pad(pad.as_ref());
         self.session.set_pad(pad);
+        self.session.set_pad_vibrates(self.gamepads.can_vibrate());
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.session.tick(dt);
+        // A vibration the game asked for, where the gamepad can.
+        if let Some(asked) = self.session.take_vibration() {
+            self.gamepads.vibrate(asked.strong, asked.weak, asked.seconds);
+        }
         // The Game view sets the pointer again while it is shown; hidden, the game sees none.
         self.session.set_pointer(None, 0);
         if !self.session.is_paused() {

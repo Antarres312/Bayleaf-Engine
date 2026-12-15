@@ -112,6 +112,10 @@ async fn begin() -> Result<(), String> {
 
     log::info!("game opened; starting the renderer");
     let options = eframe::WebOptions { wgpu_options: bayleaf_ui_egui::wgpu_configuration(), ..Default::default() };
+    // A phone or tablet shows the game's on-screen controls from the start, before a finger touches.
+    if web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0) {
+        session.set_touch_device(true);
+    }
     let player = super::Player::new(session, failure, false, None);
     let element: web_sys::Element = canvas.clone().into();
     eframe::WebRunner::new()

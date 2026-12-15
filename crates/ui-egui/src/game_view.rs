@@ -181,6 +181,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     editor.world_game.expose(ui);
     // The game's interfaces over it: answering the player while it plays, a preview before. Where
     // an element takes the pointer, its clicks are the interface's, not the game's.
+    // Fingers on the view: the game's, or holding an on-screen control.
+    let finger_pointer = playing && crate::game_interface::feed_touches(ui, response.rect, &mut editor.session, &mut editor.game_interfaces);
     // The screen's interface follows the gamepad unless a world panel has it.
     let over_screen = if editor.world_game.has_keyboard() {
         editor.game_interfaces.without_pad(|cache| crate::game_interface::show(ui, response.rect, &mut editor.session, cache, playing))
@@ -194,7 +196,8 @@ fn viewport(view: &mut GameView, editor: &mut Editor, ui: &mut egui::Ui, gpu: &e
     }
     let t = theme::tokens(ui);
     if playing {
-        let pointer = response.hover_pos().map(|p| {
+        // A finger is no pointer when the Input Map says touch does not stand in for the mouse.
+        let pointer = response.hover_pos().filter(|_| !finger_pointer).map(|p| {
             let local = (p - response.rect.min) / response.rect.size();
             [local.x * 2.0 - 1.0, 1.0 - local.y * 2.0]
         });

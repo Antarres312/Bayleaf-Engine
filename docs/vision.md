@@ -183,7 +183,8 @@ No crate below L6 may use egui, eframe, winit or rfd.
 7. **M6 Gameplay framework** as opt-in modules (`gameplay` feature of `bayleaf-engine`). Started:
    input actions in the project settings (named actions bound to keys, mouse, gamepad buttons and
    sticks; `action` in the ABI, Action and On Action Pressed nodes, the Input Actions panel); since
-   then Input Map assets (`.binput`, version 2): a list of maps, each with its actions (a trigger,
+   then Input Map assets (`.binput`, version 3; version 3 adds touch settings and the `touch:` and
+   `screen:` bindings, and versions 1 and 2 still read): a list of maps, each with its actions (a trigger,
    held or value, with bindings), of which one map is active at a time, and which code and visual
    scripts name `map/action`; Project Settings names the project's asset (project format 3;
    older projects move their actions into one when opened), and an Input Map component gives an
