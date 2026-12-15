@@ -30,9 +30,11 @@ pub const PROJECT_EXTENSION: &str = "bproject";
 /// version 19 the game's languages for its text tables (`settings.text`); version 20 the basic
 /// shapes as model files the project holds (`shapes/Cube.glb`, `Sphere.glb`, `Plane.glb`,
 /// `Quad.glb`), which meshes name as their models; version 21 the Project panel's folder colours
-/// and badges (`folders`, see `crate::folder_styles`).
+/// and badges (`folders`, see `crate::folder_styles`); version 22 the sound groups, their volumes,
+/// effects and ducking (`settings.sound`, see `crate::sound_groups`; older projects have Master
+/// with Music, Effects and Voices in it).
 /// Older files still open; opening one moves its actions and writes the shapes' files it lacks.
-pub(crate) const PROJECT_VERSION: u32 = 21;
+pub(crate) const PROJECT_VERSION: u32 = 22;
 /// The first project version whose projects hold the basic shapes' files.
 const SHAPES_SINCE: u32 = 20;
 /// The modules a list written before they existed gains, as what they hold was always on then:
@@ -86,6 +88,9 @@ pub struct ProjectSettings {
     /// The languages the game's text tables are written in (`crate::game_text`).
     #[serde(default)]
     pub text: TextSettings,
+    /// The groups sounds play into (`crate::sound_groups`).
+    #[serde(default)]
+    pub sound: crate::sound_groups::SoundSettings,
 }
 
 /// The game's languages: the ones its text tables are written in, and the one a key without text in
@@ -439,6 +444,7 @@ impl ProjectSettings {
         self.import.validate().map_err(|e| CommandError::BadParams(format!("import: {e}")))?;
         self.layers.check().map_err(|e| CommandError::BadParams(format!("layers: {e}")))?;
         self.text.check().map_err(|e| CommandError::BadParams(format!("text: {e}")))?;
+        self.sound.check().map_err(|e| CommandError::BadParams(format!("sound: {e}")))?;
         let icon = &self.game.icon;
         if !(icon.is_empty() || (icon.len() <= 512 && icon.to_ascii_lowercase().ends_with(".png"))) {
             return Err(CommandError::BadParams("game.icon must be the path of a .png file".to_owned()));

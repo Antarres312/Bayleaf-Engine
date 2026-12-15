@@ -17,7 +17,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Sounds Playing",
             menu: "",
             shortcut: "",
-            params: "none; returns {heard, sounds: [{id, source, object, seconds, looping, volume}]}: the sounds playing now (heard is false where play is silent)",
+            params: "none; returns {heard, sounds: [{id, source, object, seconds, looping, volume, group}], groups: [{name, volume, level}]}: the sounds playing now (heard is false where play is silent), and each sound group's own volume and how loud it is heard now (with the groups it is in, mute, Sound Areas and ducking)",
             prompt: Prompt::None,
             mutates: Mutates::No,
             enabled: |s| playing(s),
@@ -71,29 +71,85 @@ fn stop_command(session: &mut Session, params: &Value) -> Result<Value, CommandE
     Ok(json!({ "stopped": stopped }))
 }
 
-pub(crate) use imp::{play_at, play_object, start_sources, stop_object, update};
+pub(crate) use imp::{play_at, play_object, set_group_volumes, start_sources, stop_object, update};
 
 #[cfg(feature = "audio")]
 mod imp {
     use std::collections::HashMap;
 
-    use bayleaf_audio::{Audio, Listener, Place};
+    use bayleaf_audio::{AreaEffect, Audio, Echo, Effects, Filter, GroupSpec, Listener, Place, Start};
     use bayleaf_core::StableId;
     use bayleaf_core::math::DVec3;
-    use bayleaf_scene::components::{AudioSource, Camera};
+    use bayleaf_scene::components::{AudioSource, Camera, EFFECTS_GROUP, SoundArea, SoundEcho, SoundFilter};
     use serde_json::{Value, json};
 
     use crate::Session;
+    use crate::sound_groups::SoundGroup;
 
     /// Sound for a new play session: heard when the session turns sound on, the project uses the
-    /// Sound module and there is a device.
+    /// Sound module and there is a device. Its groups are the project's, at the volumes the
+    /// game's settings left them.
     pub(crate) fn open(session: &Session) -> (Audio, Option<crate::Message>) {
+        let (groups, _) = crate::sound_groups::starting(session);
+        let specs: Vec<GroupSpec> = groups.iter().map(spec).collect();
         if !session.sound || !crate::modules::is_on(session, "audio") {
-            return (Audio::silent(bayleaf_audio::SILENT_RATE), None);
+            let audio = Audio::silent(bayleaf_audio::SILENT_RATE);
+            audio.with(|mixer| mixer.set_groups(specs));
+            return (audio, None);
         }
         let audio = Audio::open();
+        audio.with(|mixer| mixer.set_groups(specs));
         let why = audio.silent_because.clone().map(|why| crate::msg!("Sounds play silently: {why}.", why = why));
         (audio, why)
+    }
+
+    fn filter(filter: SoundFilter) -> Filter {
+        Filter { on: filter.on, cutoff: filter.cutoff }
+    }
+
+    fn echo(echo: SoundEcho) -> Echo {
+        Echo { on: echo.on, delay: echo.delay, feedback: echo.feedback, mix: echo.mix }
+    }
+
+    /// A project's group as the mixer takes it.
+    pub(crate) fn spec(group: &SoundGroup) -> GroupSpec {
+        GroupSpec {
+            name: group.name.clone(),
+            parent: group.parent.clone(),
+            volume: group.volume,
+            muted: group.muted,
+            effects: Effects { high_pass: filter(group.high_pass), low_pass: filter(group.low_pass), echo: echo(group.echo) },
+            duck: group.duck.as_ref().map(|d| bayleaf_audio::Duck { group: d.group.clone(), amount: d.amount, attack: d.attack, release: d.release }),
+        }
+    }
+
+    /// What a Sound Area does to its group, as the mixer takes it.
+    pub(crate) fn area_effect(area: &SoundArea) -> AreaEffect {
+        let group = if area.group.is_empty() { crate::sound_groups::MASTER.to_owned() } else { area.group.clone() };
+        AreaEffect {
+            group,
+            volume: area.volume,
+            effects: Effects { high_pass: filter(area.high_pass), low_pass: filter(area.low_pass), echo: echo(area.echo) },
+        }
+    }
+
+    /// How much of a Sound Area reaches `listener`: 1 inside its box, fading to 0 at its Fade
+    /// Distance outside (world units, as the object's scale sizes the box).
+    pub(crate) fn area_reach(area: &SoundArea, world: bayleaf_core::math::DMat4, listener: DVec3) -> f32 {
+        let (scale, rotation, translation) = world.to_scale_rotation_translation();
+        let half = DVec3::from(area.size.map(f64::from)) * scale.abs() * 0.5;
+        let local = rotation.inverse() * (listener - translation);
+        bayleaf_audio::area_weight(local.to_array(), half.to_array(), area.fade_distance)
+    }
+
+    /// Sets group volumes in the mixer, as the game's settings changed them.
+    pub(crate) fn set_group_volumes(session: &mut Session, volumes: &[(String, f32)]) {
+        let Some(audio) = session.play.as_ref().and_then(|p| p.audio.as_ref()) else { return };
+        audio.with(|mixer| {
+            for (name, volume) in volumes {
+                mixer.set_group_volume(name, *volume);
+            }
+        });
     }
 
     fn audio(session: &mut Session) -> Result<&mut Audio, String> {
@@ -117,8 +173,9 @@ mod imp {
         let clip = clip(session, &source.clip)?;
         let at = session.scene.world_matrix(object).map_or(DVec3::ZERO, |m| m.w_axis.truncate());
         let place = source.spatial.then_some(Place { at, range: f64::from(source.range) });
+        let start = Start { volume: source.volume, looping: source.looping, place, group: &source.group };
         audio(session)?
-            .with(|mixer| mixer.play_sound(&clip, &source.clip, Some(object), source.volume, source.looping, place))?
+            .with(|mixer| mixer.play_sound(&clip, &source.clip, Some(object), start))?
             .ok_or_else(|| format!("{} sounds already play", bayleaf_audio::MAX_VOICES))
     }
 
@@ -130,8 +187,9 @@ mod imp {
     pub(crate) fn play_at(session: &mut Session, relative: &str, position: [f32; 3], volume: f32) -> Result<u64, String> {
         let clip = clip(session, relative)?;
         let place = Place { at: DVec3::from(position.map(f64::from)), range: 30.0 };
+        let start = Start { volume, looping: false, place: Some(place), group: EFFECTS_GROUP };
         audio(session)?
-            .with(|mixer| mixer.play_sound(&clip, relative, None, volume, false, Some(place)))?
+            .with(|mixer| mixer.play_sound(&clip, relative, None, start))?
             .ok_or_else(|| format!("{} sounds already play", bayleaf_audio::MAX_VOICES))
     }
 
@@ -160,7 +218,8 @@ mod imp {
     }
 
     /// Moves the listener (the first camera) and the sounds of objects, drops the sounds of objects
-    /// that are gone, and, where play is silent, moves the sounds on by `seconds`.
+    /// that are gone, gives the groups what the Sound Areas around the listener do to them, and,
+    /// where play is silent, moves the sounds on by `seconds`.
     pub(crate) fn update(session: &mut Session, seconds: f64) {
         let Some(play) = session.play.as_ref() else { return };
         let Some(audio) = play.audio.as_ref() else { return };
@@ -173,6 +232,12 @@ mod imp {
         let owners: Vec<StableId> = audio.with(|mixer| mixer.voices().iter().filter_map(|v| v.owner).collect());
         let places: HashMap<StableId, DVec3> = matrices.iter().filter(|(id, _)| owners.contains(id)).map(|(id, m)| (*id, m.w_axis.truncate())).collect();
         audio.with(|mixer| mixer.place(listener, &places, |id| !scene.contains(id)));
+        let areas: Vec<(AreaEffect, f32)> = matrices
+            .iter()
+            .filter_map(|(id, m)| scene.get::<SoundArea>(*id).map(|area| (area_effect(area), area_reach(area, *m, listener.at))))
+            .filter(|(_, reach)| *reach > 0.0)
+            .collect();
+        audio.with(|mixer| mixer.set_areas(&areas));
         audio.advance(seconds);
     }
 
@@ -183,10 +248,14 @@ mod imp {
             mixer
                 .voices()
                 .iter()
-                .map(|v| json!({ "id": v.id, "source": v.source, "object": v.owner, "seconds": v.seconds(rate), "looping": v.looping, "volume": v.volume }))
+                .map(|v| {
+                    json!({ "id": v.id, "source": v.source, "object": v.owner, "seconds": v.seconds(rate), "looping": v.looping, "volume": v.volume, "group": v.group })
+                })
                 .collect()
         });
-        Ok(json!({ "heard": audio.is_heard(), "sounds": sounds }))
+        let groups: Vec<Value> = audio
+            .with(|mixer| mixer.group_levels().into_iter().map(|(name, volume, level)| json!({ "name": name, "volume": volume, "level": level })).collect());
+        Ok(json!({ "heard": audio.is_heard(), "sounds": sounds, "groups": groups }))
     }
 }
 
@@ -216,6 +285,8 @@ mod imp {
     }
 
     pub(crate) fn update(_: &mut Session, _: f64) {}
+
+    pub(crate) fn set_group_volumes(_: &mut Session, _: &[(String, f32)]) {}
 
     pub(crate) fn playing(_: &mut Session) -> Result<Value, String> {
         Err(NO_SOUND.to_owned())

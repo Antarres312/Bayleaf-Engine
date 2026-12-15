@@ -209,12 +209,12 @@ pub const MODULES: &[Module] = &[
     Module {
         id: "audio",
         name: "Sound",
-        description: "Audio Sources, and sounds that scripts play in play mode",
+        description: "Audio Sources and Sound Areas, sounds that scripts play in play mode, and the volumes of sound groups that the game's settings change",
         area: Area::Sound,
         needs: &[],
-        components: &["audioSource"],
-        nodes: &["playSound", "stopSound", "playSoundAt"],
-        commands: &["audio.playing", "audio.play", "audio.stop"],
+        components: &["audioSource", "soundArea"],
+        nodes: &["playSound", "stopSound", "playSoundAt", "groupVolume", "setGroupVolume"],
+        commands: &["audio.playing", "audio.play", "audio.stop", "audio.group.setVolume"],
         built: cfg!(feature = "audio"),
     },
     Module {

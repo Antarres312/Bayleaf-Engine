@@ -700,9 +700,13 @@ What a larger 3D scene needs to stay fast and look finished.
 - **Animation, further.** Inverse kinematics (feet on uneven ground, hands on a target), ragdolls
   from a model's skeleton and the Joint component, clips shared by models with the same skeleton,
   mixes by two parameters (walk direction and speed).
-- **Sound, further.** Groups of sounds with their own volume (music, effects, voices) that the game's
-  settings change, effects on a group (echo, low-pass), quieter music while a voice plays, areas that
-  change the effects, and streaming for Ogg Vorbis and FLAC.
+- **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
+  Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
+  another group with an amount, attack and release (Voices lower Music by default); Audio Sources
+  name their group; scripts and visual nodes (Group Volume, Set Group Volume) change volumes while
+  playing, kept in `saves/sound.json`; the Sound Area component changes a group's volume and effects
+  around the listener, blended over its fade distance; Ogg Vorbis and FLAC stream a page or frame at
+  a time. Left: reverb, effects on a single source, and a meter of each group's level in the editor.)
 - **Input, further.** Touch (taps, drags, pinches) and on-screen controls, players changing their own
   bindings in the game's menu (saved between plays), gamepad vibration.
 - **Prefab variants.** A prefab made from another, keeping its own changes and following the base's.

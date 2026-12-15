@@ -36,11 +36,12 @@ const AXIS_LABEL_WIDTH: f32 = 14.0;
 /// each field a keyframe animation can key gets a button that adds its track (while recording),
 /// and the field whose button was pressed is put there. With `link_scale` (a Transform), the
 /// `scale` field gets a toggle that keeps its proportions.
-pub(crate) fn edit_fields(
+pub(crate) fn edit_fields<'n>(
     ui: &mut egui::Ui,
     value: &mut Value,
     salt: &str,
     options: &dyn Fn(&str) -> &'static [&'static str],
+    named: &dyn Fn(&str) -> Option<&'n [String]>,
     mut keyed: Option<&mut Option<String>>,
     mut link_scale: Option<&mut bool>,
 ) -> Outcome {
@@ -84,6 +85,7 @@ pub(crate) fn edit_fields(
                     }
                     match field {
                         Value::String(current) if !choices.is_empty() => choose(ui, current, choices, key, label, width),
+                        Value::String(current) if let Some(names) = named(key) => choose_named(ui, current, names, key, label, width),
                         _ if is_color(key, field) => edit_color(ui, field, label, width),
                         Value::Object(map) if key == "properties" => edit_named_numbers(ui, map, width),
                         _ => edit(ui, field, key.as_str(), label, width),
@@ -418,6 +420,27 @@ fn choose(ui: &mut egui::Ui, current: &mut String, choices: &[&str], salt: &str,
         for choice in choices {
             if ui.selectable_label(current == choice, choice_label(choice)).clicked() && current != choice {
                 *current = (*choice).to_owned();
+                changed = true;
+            }
+        }
+    });
+    response.response.labelled_by(label);
+    Outcome { changed, ended: changed }
+}
+
+/// A choice among names the project gives (its sound groups, say), shown as they are written;
+/// one that is none of them shows as such, and empty as the first.
+fn choose_named(ui: &mut egui::Ui, current: &mut String, names: &[String], salt: &str, label: egui::Id, width: f32) -> Outcome {
+    let shown = match names.iter().find(|n| *n == current) {
+        Some(name) => name.clone(),
+        None if current.is_empty() => names.first().cloned().unwrap_or_default(),
+        None => crate::i18n::tf("{value} (not a choice)", &[("value", current)]),
+    };
+    let mut changed = false;
+    let response = craft_ui::ComboBox::from_id_salt(("named", salt)).width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
+        for name in names {
+            if ui.selectable_label(current == name, name).clicked() && current != name {
+                name.clone_into(current);
                 changed = true;
             }
         }

@@ -146,6 +146,7 @@ impl ComponentRegistry {
                 ComponentKind::of::<KeyframeAnimation>(),
                 ComponentKind::of::<FollowJoint>(),
                 ComponentKind::of::<AudioSource>(),
+                ComponentKind::of::<crate::components::SoundArea>(),
                 ComponentKind::of::<ParticleEmitter>(),
                 ComponentKind::of::<Interface>(),
                 ComponentKind::of::<StreamedArea>(),

@@ -2515,11 +2515,156 @@ pub struct AudioSource {
     pub spatial: bool,
     /// How far a spatial sound is heard, in world units; it fades out toward it.
     pub range: f32,
+    /// The sound group it plays into (Project Settings > Sound), by name; empty, or a group the
+    /// project does not have, plays into the master group. Older scenes' sources play in Effects.
+    #[serde(default = "effects_group")]
+    pub group: String,
+}
+
+/// The group a sound plays into unless it says otherwise.
+pub const EFFECTS_GROUP: &str = "Effects";
+
+fn effects_group() -> String {
+    EFFECTS_GROUP.to_owned()
+}
+
+/// Most characters in a sound group's name.
+pub const MAX_GROUP_NAME: usize = 32;
+
+/// Whether `name` can name a sound group: empty (the master group) or up to
+/// [`MAX_GROUP_NAME`] characters with no control characters.
+pub fn check_group_name(field: &str, name: &str) -> Result<(), String> {
+    if name.chars().count() > MAX_GROUP_NAME || name.chars().any(char::is_control) {
+        return Err(format!("{field} must be a sound group's name: at most {MAX_GROUP_NAME} characters, none of them control characters"));
+    }
+    Ok(())
 }
 
 impl Default for AudioSource {
     fn default() -> Self {
-        Self { clip: String::new(), volume: 1.0, looping: false, play_on_start: true, spatial: true, range: 30.0 }
+        Self { clip: String::new(), volume: 1.0, looping: false, play_on_start: true, spatial: true, range: 30.0, group: effects_group() }
+    }
+}
+
+/// An echo on a sound group or in a Sound Area: the sound again after Delay seconds, each repeat
+/// Feedback as loud as the one before, added in at Mix.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundEcho {
+    pub on: bool,
+    /// Seconds before each repeat, 0.01 to 2.
+    pub delay: f32,
+    /// How loud each repeat is from the one before, 0 to 0.9.
+    pub feedback: f32,
+    /// How loud the repeats are added, 0 to 1.
+    pub mix: f32,
+}
+
+impl Default for SoundEcho {
+    fn default() -> Self {
+        Self { on: false, delay: 0.3, feedback: 0.35, mix: 0.3 }
+    }
+}
+
+impl SoundEcho {
+    pub fn check(&self, field: &str) -> Result<(), String> {
+        if !(self.delay.is_finite() && (0.01..=2.0).contains(&self.delay)) {
+            return Err(format!("{field}.delay must be between 0.01 and 2 seconds"));
+        }
+        if !(self.feedback.is_finite() && (0.0..=0.9).contains(&self.feedback)) {
+            return Err(format!("{field}.feedback must be between 0 and 0.9"));
+        }
+        unit_range(&format!("{field}.mix"), &[self.mix])
+    }
+}
+
+/// A low-pass filter (sounds above Cutoff fade, as through a wall) or a high-pass filter (sounds
+/// below it fade, as through a small speaker).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundFilter {
+    pub on: bool,
+    /// In Hz, 20 to 20000.
+    pub cutoff: f32,
+}
+
+impl SoundFilter {
+    /// A low-pass filter, off, at a cutoff that muffles clearly when turned on.
+    pub fn low_pass() -> Self {
+        Self { on: false, cutoff: 2_000.0 }
+    }
+
+    /// A high-pass filter, off, at a cutoff that thins clearly when turned on.
+    pub fn high_pass() -> Self {
+        Self { on: false, cutoff: 200.0 }
+    }
+
+    pub fn check(&self, field: &str) -> Result<(), String> {
+        if !(self.cutoff.is_finite() && (20.0..=20_000.0).contains(&self.cutoff)) {
+            return Err(format!("{field}.cutoff must be between 20 and 20000 Hz"));
+        }
+        Ok(())
+    }
+}
+
+/// A box in the world that changes a sound group while the listener (the first camera) is in it:
+/// the group's volume, and filters and an echo in place of its own, as in a cave or under water.
+/// It fades in over Fade Distance as the listener comes near; where areas overlap, the one the
+/// listener is deeper in counts last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundArea {
+    /// The sound group it changes, by name; empty for the master group (every sound).
+    pub group: String,
+    /// The box's width, height and depth, in the object's own space before its scale.
+    pub size: [f32; 3],
+    /// How far outside the box, in world units, it starts to fade in; 0 for a sharp edge.
+    pub fade_distance: f32,
+    /// The group's volume is multiplied by this inside, 0 to 2.
+    pub volume: f32,
+    /// Each one that is on replaces the group's own inside.
+    #[serde(default = "SoundFilter::low_pass")]
+    pub low_pass: SoundFilter,
+    #[serde(default = "SoundFilter::high_pass")]
+    pub high_pass: SoundFilter,
+    #[serde(default)]
+    pub echo: SoundEcho,
+}
+
+impl Default for SoundArea {
+    fn default() -> Self {
+        Self {
+            group: effects_group(),
+            size: [10.0, 10.0, 10.0],
+            fade_distance: 2.0,
+            volume: 1.0,
+            low_pass: SoundFilter::low_pass(),
+            high_pass: SoundFilter::high_pass(),
+            echo: SoundEcho { on: true, ..SoundEcho::default() },
+        }
+    }
+}
+
+impl SceneComponent for SoundArea {
+    const NAME: &'static str = "soundArea";
+    const LABEL: &'static str = "Sound Area";
+    const MENU: &'static str = "Audio/Sound Area";
+    const REMOVABLE: bool = true;
+
+    fn validate(&self) -> Result<(), String> {
+        check_group_name("group", &self.group)?;
+        if !self.size.iter().all(|s| s.is_finite() && *s > 0.0 && *s <= 1.0e6) {
+            return Err("size values must be more than 0 and at most 1000000".to_owned());
+        }
+        if !(self.fade_distance.is_finite() && (0.0..=1.0e5).contains(&self.fade_distance)) {
+            return Err("fade distance must be between 0 and 100000".to_owned());
+        }
+        if !(self.volume.is_finite() && (0.0..=2.0).contains(&self.volume)) {
+            return Err("volume must be between 0 and 2".to_owned());
+        }
+        self.low_pass.check("lowPass")?;
+        self.high_pass.check("highPass")?;
+        self.echo.check("echo")
     }
 }
 
@@ -2537,7 +2682,7 @@ impl SceneComponent for AudioSource {
         if !(self.range.is_finite() && self.range > 0.0 && self.range <= 100_000.0) {
             return Err("range must be more than 0 and at most 100000".to_owned());
         }
-        Ok(())
+        check_group_name("group", &self.group)
     }
 }
 

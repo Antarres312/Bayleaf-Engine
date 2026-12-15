@@ -181,6 +181,42 @@ fn game_text_follows_the_language_a_script_sets() {
 }
 
 #[test]
+fn sound_group_volumes_read_and_set_by_a_script_reach_the_engine() {
+    let volumes = Arc::new(crate::SoundVolumes::new(vec![("Music".to_owned(), 0.75), ("Effects".to_owned(), 1.0)]));
+    let mut b = Builder::new();
+    let start = b.node("start", json!({}));
+    let mut previous = start;
+    for (step, group, volume) in
+        [("music", "Music", None), ("set", "Music", Some(0.25)), ("music", "Music", None), ("set", "Nope", Some(0.5)), ("nope", "Nope", None)]
+    {
+        if let Some(volume) = volume {
+            let set = b.node("setGroupVolume", json!({ "group": group, "volume": volume }));
+            b.link(previous, "then", set, "run");
+            previous = set;
+            continue;
+        }
+        let read = b.node("groupVolume", json!({ "group": group }));
+        let log = b.node("log", json!({ "message": step }));
+        b.link(previous, "then", log, "run");
+        b.link(read, "volume", log, "value");
+        previous = log;
+    }
+    let mut scene = Scene::new();
+    let id = scene.create_object(None, "Scripted").unwrap();
+    let script = ScriptRef { module: "test.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.set_sound_volumes(Arc::clone(&volumes));
+    host.load_bytes(id, 0, Path::new("test.bscript"), None, &b.bytes(), &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    host.update(&mut scene, 0.1, 1.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["music 0.75", "music 0.25", "nope 0"], "a group the project does not have reads 0 and is not made");
+    assert!(volumes.take_changed(), "the engine hears that a volume changed, to keep it");
+    assert_eq!(volumes.volume("Music"), Some(0.25));
+    assert_eq!(volumes.volume("Nope"), None);
+}
+
+#[test]
 fn branch_follows_the_key_and_sine_is_accurate() {
     let mut b = Builder::new();
     let update = b.node("update", json!({}));
@@ -857,8 +893,13 @@ fn every_node_kind_compiles_and_runs() {
     // A spline: this object has none, so Found is false and the length 0.
     let on_spline = b.node("splineAt", json!({ "distance": 1.5 }));
     let spline_length = b.node("splineLength", json!({}));
+    // A sound group's volume, set to what it reads (no groups here, so 0, which changes nothing).
+    let group_volume = b.node("groupVolume", json!({}));
+    let set_volume = b.node("setGroupVolume", json!({}));
+    b.link(said_text, "then", set_volume, "run");
+    b.link(group_volume, "volume", set_volume, "volume");
     let spline_gate = b.node("branch", json!({}));
-    b.link(said_text, "then", spline_gate, "run");
+    b.link(set_volume, "then", spline_gate, "run");
     b.link(on_spline, "found", spline_gate, "condition");
     let to_spline = b.node("setPositionOf", json!({ "object": "Scripted" }));
     b.link(spline_gate, "true", to_spline, "run");

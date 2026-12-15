@@ -3802,6 +3802,58 @@
           "settings": []
         },
         {
+          "category": "Game",
+          "description": "The volume of the project's sound group named Group (Music, Effects, Voices or one of its own), 0 to 1, as the game's settings set it; 0 when the project has no such group.",
+          "inputs": [
+            {
+              "label": "Group",
+              "name": "group",
+              "type": "text"
+            }
+          ],
+          "kind": "groupVolume",
+          "label": "Group Volume",
+          "outputs": [
+            {
+              "label": "Volume",
+              "name": "volume",
+              "type": "float"
+            }
+          ],
+          "settings": []
+        },
+        {
+          "category": "Game",
+          "description": "Sets the volume of the sound group named Group, 0 to 1, as a settings menu does: its sounds and the groups in it follow at once, and the game keeps it for its next plays. A group the project does not have changes nothing.",
+          "inputs": [
+            {
+              "label": "Run",
+              "name": "run",
+              "type": "flow"
+            },
+            {
+              "label": "Group",
+              "name": "group",
+              "type": "text"
+            },
+            {
+              "label": "Volume",
+              "name": "volume",
+              "type": "float"
+            }
+          ],
+          "kind": "setGroupVolume",
+          "label": "Set Group Volume",
+          "outputs": [
+            {
+              "label": "Then",
+              "name": "then",
+              "type": "flow"
+            }
+          ],
+          "settings": []
+        },
+        {
           "category": "Effects",
           "description": "Starts the Particle Emitter of the linked object, else the first object named in Object Name, else this object's: a new cycle, with its burst. After this step.",
           "inputs": [

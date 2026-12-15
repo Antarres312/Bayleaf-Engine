@@ -458,7 +458,7 @@
     "label": "Sounds Playing",
     "menu": "",
     "shortcut": "",
-    "params": "none; returns {heard, sounds: [{id, source, object, seconds, looping, volume}]}: the sounds playing now (heard is false where play is silent)",
+    "params": "none; returns {heard, sounds: [{id, source, object, seconds, looping, volume, group}], groups: [{name, volume, level}]}: the sounds playing now (heard is false where play is silent), and each sound group's own volume and how loud it is heard now (with the groups it is in, mute, Sound Areas and ducking)",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"
@@ -479,6 +479,55 @@
     "menu": "",
     "shortcut": "",
     "params": "{id}: stops the sounds the object plays; returns {stopped}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "play mode is not running"
+  },
+  {
+    "id": "sound.groups",
+    "label": "Sound Groups",
+    "menu": "",
+    "shortcut": "",
+    "params": "none; returns {groups: [{name, parent, volume, muted, lowPass: {on, cutoff}, highPass: {on, cutoff}, echo: {on, delay, feedback, mix}, duck?: {group, amount, attack, release}}]}: the project's sound groups, Master first (the defaults outside a project)",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
+    "id": "sound.group.add",
+    "label": "Add Sound Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, parent?}: adds a sound group at full volume with no effects, playing into parent (Master when not given); returns {groups}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; scenes outside a project use the default sound groups"
+  },
+  {
+    "id": "sound.group.remove",
+    "label": "Remove Sound Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name}: removes a sound group (not Master); the groups in it play into its parent, and groups that ducked it stop; sounds that named it play into Master. Returns {groups}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; scenes outside a project use the default sound groups"
+  },
+  {
+    "id": "sound.group.set",
+    "label": "Change Sound Group",
+    "menu": "",
+    "shortcut": "",
+    "params": "{name, rename?, parent?, volume? (0 to 1), muted?, lowPass?: {on, cutoff (20 to 20000 Hz)}, highPass?: {on, cutoff}, echo?: {on, delay (0.01 to 2 s), feedback (0 to 0.9), mix (0 to 1)}, duck?: {group, amount (0 to 1), attack, release (0 to 10 s)} or null}: changes a sound group; renaming one (not Master) renames it where groups name it; play mode uses it from its next start. Returns {groups}",
+    "prompt": "none",
+    "enabled": false,
+    "disabledReason": "open a project first; scenes outside a project use the default sound groups"
+  },
+  {
+    "id": "audio.group.setVolume",
+    "label": "Set Sound Group Volume",
+    "menu": "",
+    "shortcut": "",
+    "params": "{group, volume}: while playing, sets a sound group's volume (0 to 1) as the game's settings do: its sounds follow at once, scripts read it, and the game keeps it for its next plays. Returns {group, volume}",
     "prompt": "none",
     "enabled": false,
     "disabledReason": "play mode is not running"

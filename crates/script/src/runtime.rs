@@ -223,6 +223,16 @@ impl ScriptHost {
         each!(&self.0, host => host.game_text())
     }
 
+    /// The sound groups' volumes as scripts read and set them; scripts loaded after this share it.
+    pub fn set_sound_volumes(&mut self, volumes: crate::SharedVolumes) {
+        each!(&mut self.0, host => host.set_sound_volumes(volumes))
+    }
+
+    /// The sound groups' volumes now.
+    pub fn sound_volumes(&self) -> crate::SharedVolumes {
+        each!(&self.0, host => host.sound_volumes())
+    }
+
     /// The tile sets of the scene's Tile Maps, by the path each map gives, so rays meet their solid tiles.
     pub fn set_tile_sets(&mut self, tile_sets: crate::TileSets) {
         each!(&mut self.0, host => host.set_tile_sets(tile_sets))

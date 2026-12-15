@@ -10,7 +10,8 @@ always there. A game exported from a project carries only the modules that proje
 2D game pays nothing for 3D.
 
 Today's modules are `render3d` (3D Drawing), `render2d` (2D Drawing), `physics` (3D Physics),
-`physics2d` (2D Physics), `audio` (Sound), `gameplay` and `streaming` (World Streaming), each
+`physics2d` (2D Physics), `audio` (Sound: Audio Sources, Sound Areas, and the sound groups' volumes that
+scripts set), `gameplay` and `streaming` (World Streaming), each
 also a cargo feature of `bayleaf-engine` (the drawing ones on by default). The editor and the player are built with all of them; a
 project turns them on and off in the Modules window (Window > Modules…) or with `project.modules.set`.
 

@@ -42,6 +42,7 @@ mod scene_cmds;
 pub mod sequence_cmds;
 pub mod sheets;
 mod sound;
+pub mod sound_groups;
 #[cfg(feature = "splines")]
 mod spline_bend;
 pub mod spline_cmds;
@@ -849,6 +850,7 @@ impl CommandRegistry {
         commands.extend(play::commands());
         commands.extend(play_lighting::commands());
         commands.extend(sound::commands());
+        commands.extend(sound_groups::commands());
         commands.extend(stream::commands());
         commands.extend(export::commands());
         commands.extend(lighting_cmds::commands());

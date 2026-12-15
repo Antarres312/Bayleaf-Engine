@@ -994,6 +994,26 @@ pub const CATALOG: Catalog = Catalog {
             unique: false,
         },
         NodeDef {
+            kind: "groupVolume",
+            label: "Group Volume",
+            category: "Game",
+            description: "The volume of the project's sound group named Group (Music, Effects, Voices or one of its own), 0 to 1, as the game's settings set it; 0 when the project has no such group.",
+            inputs: &[text("group", "Group", "Music")],
+            outputs: &[pin("volume", "Volume", PinType::Float)],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
+            kind: "setGroupVolume",
+            label: "Set Group Volume",
+            category: "Game",
+            description: "Sets the volume of the sound group named Group, 0 to 1, as a settings menu does: its sounds and the groups in it follow at once, and the game keeps it for its next plays. A group the project does not have changes nothing.",
+            inputs: &[RUN, text("group", "Group", "Music"), number("volume", "Volume", Float, 1.0)],
+            outputs: &[THEN],
+            settings: &[],
+            unique: false,
+        },
+        NodeDef {
             kind: "playParticles",
             label: "Play Particles",
             category: "Effects",
@@ -3032,6 +3052,11 @@ impl Compiler<'_> {
                 let language = self.input(next, "language").and_then(|v| as_text(next, v))?;
                 let _ = writeln!(code, "{indent}(call $set_language {language})");
             }
+            "setGroupVolume" => {
+                let group = self.input(next, "group").and_then(|v| as_text(next, v))?;
+                let volume = self.input(next, "volume").and_then(|v| as_float(next, v))?;
+                let _ = writeln!(code, "{indent}(call $set_group_volume {group} {volume})");
+            }
             "playParticles" | "stopParticles" | "burstParticles" => {
                 let handle = self.target(next, Ok("(call $self_handle)"))?;
                 match n.kind.as_str() {
@@ -3667,6 +3692,10 @@ impl Compiler<'_> {
                 Val::T(format!("(call $game_text {key})"))
             }
             "language" => Val::T("(call $language_text)".to_owned()),
+            "groupVolume" => {
+                let group = self.input(node, "group").and_then(|v| as_text(node, v))?;
+                Val::F(format!("(call $group_volume {group})"))
+            }
             "getLighting" => self.lighting_value(node, pin)?,
             "forEachWith" if pin == "object" => Val::O(format!("(global.get $each_{node})")),
             "forEachWith" if pin == "index" => Val::I(format!("(global.get $each_index_{node})")),
@@ -4259,6 +4288,8 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "text_get" (func $text_get (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "language_get" (func $language_get (param i32 i32) (result i32)))
   (import "bayleaf" "language_set" (func $language_set (param i32 i32) (result i32)))
+  (import "bayleaf" "sound_group_volume" (func $sound_group_volume (param i32 i32) (result f32)))
+  (import "bayleaf" "sound_group_set_volume" (func $sound_group_set_volume (param i32 i32 f32) (result i32)))
   (import "bayleaf" "action" (func $action (param i32 i32) (result f32)))
   (import "bayleaf" "action_state" (func $action_state (param i32 i32) (result i32)))
   (import "bayleaf" "input_map_set" (func $input_map_set (param i32 i32 i32) (result i32)))
@@ -4730,6 +4761,15 @@ const PRELUDE: &str = r#"(module
   (func $set_language (param $t i64)
     (if (i32.le_u (call $tl (local.get $t)) (i32.const 35))
       (then (drop (call $language_set (call $tp (local.get $t)) (call $tl (local.get $t)))))))
+  ;; The volume of sound group t, 0 to 1; 0 for a group the project does not have.
+  (func $group_volume (param $t i64) (result f32)
+    (if (i32.gt_u (call $tl (local.get $t)) (i32.const 128)) (then (return (f32.const 0))))
+    (f32.max (call $sound_group_volume (call $tp (local.get $t)) (call $tl (local.get $t))) (f32.const 0)))
+  ;; Sets sound group t's volume; a name too long to be one, or a volume that is not a finite
+  ;; number, changes nothing.
+  (func $set_group_volume (param $t i64) (param $v f32)
+    (if (i32.and (i32.le_u (call $tl (local.get $t)) (i32.const 128)) (f32.lt (f32.abs (local.get $v)) (f32.const inf)))
+      (then (drop (call $sound_group_set_volume (call $tp (local.get $t)) (call $tl (local.get $t)) (local.get $v))))))
   (func $name (param $h i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $name_of (local.get $h) (i32.const 0) (i32.const 0)))
     (local.set $p (call $alloc (local.get $n)))

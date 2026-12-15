@@ -1187,10 +1187,11 @@ fn camera_view_lines(
 /// Physics shapes drawn as lines: boxes as their edges, spheres and capsules as rings, 2D shapes
 /// as their outlines on the object's XY plane; triggers in the warning colour (the Inspector's
 /// Trigger switch says which they are without colour).
-/// The selected objects' Effects Areas, Baked Light Areas and Decals as their boxes' edges, in the
-/// accent colour, with the edge where an Effects Area's fade starts as a dashed box around it.
+/// The selected objects' Effects Areas, Sound Areas, Baked Light Areas and Decals as their boxes'
+/// edges, in the accent colour, with the edge where an Effects or Sound Area's fade ends as a
+/// dashed box around it.
 fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projector, clip: egui::Rect) {
-    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea};
+    use bayleaf_engine::scene::components::{BakedLightArea, Decal, EffectsArea, SoundArea};
     let t = crate::theme::tokens(ui);
     let scene = editor.session.scene();
     let painter = ui.painter().with_clip_rect(clip);
@@ -1199,6 +1200,8 @@ fn paint_effects_areas(ui: &egui::Ui, editor: &Editor, projector: &gizmo::Projec
             continue;
         }
         let (size, fade) = if let Some(area) = scene.get::<EffectsArea>(id) {
+            (area.size, area.fade_distance)
+        } else if let Some(area) = scene.get::<SoundArea>(id) {
             (area.size, area.fade_distance)
         } else if let Some(area) = scene.get::<BakedLightArea>(id) {
             (area.size, 0.0)

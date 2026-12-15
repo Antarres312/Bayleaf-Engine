@@ -510,6 +510,10 @@ fn fresh_host(session: &Session, runtime: Runtime, models: &(ColliderModels, Vec
     let (text, text_problems) = crate::game_text::for_play(session);
     host.set_game_text(text);
     problems.extend(text_problems);
+    // The sound groups' volumes, as the game's settings left them last time.
+    let (groups, volumes_problem) = crate::sound_groups::starting(session);
+    host.set_sound_volumes(crate::sound_groups::for_play(&groups));
+    problems.extend(volumes_problem);
     problems.extend(data_problems);
     // Rays from scripts meet Tile Maps' solid tiles, as 2D physics does.
     if crate::modules::is_on(session, "tilemap") {
@@ -1097,6 +1101,7 @@ fn step_parts(session: &mut Session, dt: f32) {
 /// Moves script output and errors into the console, labelled with the object's name.
 fn drain(session: &mut Session) {
     crate::game_text::keep_language(session);
+    crate::sound_groups::keep_volumes(session);
     let Some(play) = session.play.as_mut() else { return };
     let logs = play.host.take_logs();
     let faults: Vec<ScriptFault> = play.host.take_faults();
