@@ -824,8 +824,10 @@ What a larger 3D scene needs to stay fast and look finished.
   the bone's name (the spine turning least, then the head and neck, hands and feet, knees and
   elbows, legs, and shoulders and arms most; 40 degrees for a bone it cannot tell), keeps the
   limits a joint was given through a remake, and the Skeleton Bodies card's Joint Limits and
-  `skeleton.bodies.limit.set` change them. Still to come: a limp model's root object does not
-  follow its bodies, so it gets up where it fell only as far as its animation moves it.)
+  `skeleton.bodies.limit.set` change them. A limp model's object follows its bodies: across the
+  ground to where the topmost joint's body (the hips) lies, less where its rest pose stands it, and
+  to the ground found under it, keeping its turn, while the bodies stay where they lie; back from
+  limp it gets up where it fell.)
 - **Sound, further.** (Done: sound groups in Project Settings > Sound (Master; Music, Effects and
   Voices; the project's own), each with a volume, mute, high-pass, low-pass and echo, and ducking of
   another group with an amount, attack and release (Voices lower Music by default); Audio Sources
