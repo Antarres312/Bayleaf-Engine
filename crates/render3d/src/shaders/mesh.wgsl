@@ -337,6 +337,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // The editor's drawing modes (globals.view_mode.x): 1 unlit, 4 normals, 5 lighting only.
     let mode = globals.view_mode.x;
     let lighting_only = mode > 4.5;
+    // Unlit: the material worked out in full (metal, smoothness, reflections of the sky, glow),
+    // but under an even white light of 1 from all around, in place of the scene's lights, their
+    // shadows, baked light and fog.
+    let unlit_view = mode > 0.5 && mode < 1.5;
     if (mode > 3.5 && !lighting_only) {
         // Which way the surface faces, as a colour, stored so the picture shows it as it is.
         return vec4<f32>(pow(normalize(s.normal) * 0.5 + vec3<f32>(0.5), vec3<f32>(2.2)), alpha);
@@ -349,12 +353,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         return vec4<f32>(fogged(own, in.world_pos), alpha);
     }
-    if (mode > 0.5 && mode < 1.5) {
-        // Unlit: the surface's own colour and images, without light, shadow or fog.
-        return vec4<f32>(max(s.base, vec3<f32>(0.0)), alpha);
-    }
     if (in.params.w > 0.5 && !lighting_only) {
         // Sprites and unlit models: their colour times their image, without light.
+        if (unlit_view) {
+            return vec4<f32>(max(s.base, vec3<f32>(0.0)), alpha);
+        }
         return vec4<f32>(fogged(s.base, in.world_pos), alpha);
     }
 
@@ -376,7 +379,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // rough one sees it blurred, which the hemisphere light stands in for. Rough surfaces also
     // brighten less at grazing angles (Fresnel with the roughness taken into account).
     let mirror = reflect(-v, n);
-    let blurred = mix(globals.ambient_ground.rgb, globals.ambient.rgb, mirror.y * 0.5 + 0.5);
+    let blurred = select(mix(globals.ambient_ground.rgb, globals.ambient.rgb, mirror.y * 0.5 + 0.5), vec3<f32>(1.0), unlit_view);
     var sharp = blurred;
     if (globals.sky_horizon.w > 0.5) {
         sharp = bl_sky(mirror);
@@ -390,7 +393,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     }
     // Inside a Baked Light Area, the light baked from all around (the sky past what hides it, and
     // light bounced off shapes) in place of the even light; rough surfaces reflect it too.
-    let baked = bl_baked(in.world_pos, n);
+    let baked = select(vec4<f32>(0.0), bl_baked(in.world_pos, n), !unlit_view);
     if (baked.w > 0.0) {
         ambient = mix(ambient, baked.rgb, baked.w);
         env = mix(env, bl_baked(in.world_pos, mirror).rgb, baked.w * roughness);
@@ -401,12 +404,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if (mapped.w > 0.0) {
         ambient = mapped.rgb;
     }
+    if (unlit_view) {
+        ambient = vec3<f32>(1.0);
+    }
     let grazing = max(vec3<f32>(1.0 - roughness), f0) - f0;
     let ambient_f = f0 + grazing * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 5.0);
     // Occlusion darkens only the light from all around.
     let occlusion = clamp(s.occlusion, 0.0, 1.0);
     var color = (ambient * (vec3<f32>(1.0) - ambient_f) * (1.0 - metallic) * base + env * ambient_f) * occlusion;
-    for (var index = 0u; index < count + extra; index = index + 1u) {
+    let lights = select(count + extra, 0u, unlit_view);
+    for (var index = 0u; index < lights; index = index + 1u) {
         // The first lights light every point; then those of the point's cluster.
         var light: Light;
         var reach: LightReach;
@@ -431,6 +438,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 
     if (lighting_only) {
         return vec4<f32>(color, alpha);
+    }
+    if (unlit_view) {
+        return vec4<f32>(color + max(s.emissive, vec3<f32>(0.0)), alpha);
     }
     color = fogged(color + max(s.emissive, vec3<f32>(0.0)), in.world_pos);
     return vec4<f32>(color, alpha);
