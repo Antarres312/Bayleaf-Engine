@@ -37,7 +37,7 @@ fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
 /// meets 3:1: in a dark theme the front is lightened, in a light theme the back is darkened.
 pub(crate) fn shades(t: &Tokens, color: FolderColor) -> (Color32, Color32) {
     let base = base(t, color);
-    if dark(t) { (base, mix(base, Color32::WHITE, 0.2)) } else { (mix(base, Color32::BLACK, 0.2), base) }
+    if dark(t) { (base, mix(base, Color32::WHITE, 0.3)) } else { (mix(base, Color32::BLACK, 0.28), base) }
 }
 
 /// What a screen reader adds to a folder's name for its style, translated: its colour and its
@@ -85,8 +85,8 @@ pub(crate) fn shapes(rect: Rect, ppp: f32, open: bool, style: FolderStyle, t: &T
     let (left, right, bottom) = (x(0.06), x(0.94), y(0.86));
     let tab_top = y(if small { 0.12 } else { 0.14 });
     // The back shows a strip above the front, and the tab above that, each at least a pixel.
-    let back_top = y(if small { 0.24 } else { 0.22 }).max(tab_top + px);
-    let front_top = y(if small { 0.38 } else { 0.34 }).max(back_top + px);
+    let back_top = y(if small { 0.24 } else { 0.25 }).max(tab_top + px);
+    let front_top = y(if small { 0.40 } else { 0.39 }).max(back_top + px);
     let radius = (s * 0.07).clamp(1.0, 6.0);
     let corner = CornerRadius::same(radius.round() as u8);
     let (back, front) = shades(t, style.color);
@@ -101,19 +101,14 @@ pub(crate) fn shapes(rect: Rect, ppp: f32, open: bool, style: FolderStyle, t: &T
     out.push(Shape::rect_filled(Rect::from_min_max(pos2(left, back_top), pos2(right, bottom)), corner, back));
 
     if open {
-        // Tilted forward: its top edge moves right and its foot stays, so the back's lower right
-        // corner shows beside it; it sits lower than a closed front, so more of the back shows.
-        let (top_left, top_right, foot_right) = (x(0.22), x(1.0), x(0.80));
-        let top = y(if small { 0.46 } else { 0.42 }).max(front_top);
-        out.push(Shape::convex_polygon(vec![pos2(top_left, top), pos2(top_right, top), pos2(foot_right, bottom), pos2(left, bottom)], front, Stroke::NONE));
+        // Tilted forward: its top edge leans right over its foot, and it sits lower than a closed
+        // front, so more of the back shows.
+        let top = y(if small { 0.46 } else { 0.44 }).max(front_top);
+        let lean = x(0.12) - left;
+        let front_shape = [pos2(left + lean, top), pos2((right + lean).min(rect.right()), top), pos2(right, bottom), pos2(left, bottom)];
+        out.push(Shape::convex_polygon(round_corners(&front_shape, radius), front, Stroke::NONE));
     } else {
         out.push(Shape::rect_filled(Rect::from_min_max(pos2(left, front_top), pos2(right, bottom)), corner, front));
-        // A light edge along the front's top, where it catches the light, on icons big enough.
-        if !small {
-            let edge = mix(front, Color32::WHITE, 0.35);
-            let y = front_top + px * 0.5;
-            out.push(Shape::line_segment([pos2(left + radius, y), pos2(right - radius, y)], Stroke::new(px, edge)));
-        }
     }
 
     if style.badge != FolderBadge::None {
@@ -125,6 +120,24 @@ pub(crate) fn shapes(rect: Rect, ppp: f32, open: bool, style: FolderStyle, t: &T
         out.push(Shape::circle_filled(center, r + ring, t.panel));
         out.push(Shape::circle_filled(center, r, t.text));
         symbol(&mut out, center, r * 0.66, style.badge, t.panel, t.text);
+    }
+    out
+}
+
+/// `points` (a closed outline) with each corner rounded off by up to `radius`, as a curve.
+pub(crate) fn round_corners(points: &[egui::Pos2], radius: f32) -> Vec<egui::Pos2> {
+    let n = points.len();
+    let mut out = Vec::with_capacity(n * 5);
+    for (i, corner) in points.iter().enumerate() {
+        let (before, after) = (points[(i + n - 1) % n], points[(i + 1) % n]);
+        let r = radius.min(corner.distance(before) * 0.5).min(corner.distance(after) * 0.5);
+        let (from, to) = (*corner + (before - *corner).normalized() * r, *corner + (after - *corner).normalized() * r);
+        for step in 0..=4 {
+            let k = step as f32 / 4.0;
+            let a = from + (*corner - from) * k;
+            let b = *corner + (to - *corner) * k;
+            out.push(a + (b - a) * k);
+        }
     }
     out
 }
