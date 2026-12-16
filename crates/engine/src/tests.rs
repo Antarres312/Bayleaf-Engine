@@ -69,6 +69,7 @@ fn hostile_params_are_refused_for_every_command() {
         json!({"name": "../../etc", "to": "", "files": ["../../outside.png"], "pack": 7, "packs": [1], "tagged": "no"}),
         json!({"path": "../../outside", "color": "chartreuse", "badge": 7}),
         json!({"path": "C:/Windows", "color": "red", "badge": "star"}),
+        json!({"base": "a<b:c", "type": "../../etc", "node": u32::MAX, "object": u64::MAX, "function": "\u{0}"}),
         json!({"path": "../../outside.btext", "key": "{bad key}", "language": "english", "text": 5, "to": "../../outside.csv", "from": "../../etc/passwd.tsv"}),
         json!({"file": "../../outside.png", "language": "../pl", "standIn": "C:/Windows/win.ini"}),
         json!({"file": format!("{}.png", "x".repeat(10_000)), "language": "pl", "standIn": "\u{0}.wav"}),

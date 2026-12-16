@@ -12,6 +12,7 @@ pub mod bake_cmds;
 mod behaviour;
 mod builtin;
 pub mod code_scripts;
+pub mod component_types;
 pub mod confine;
 pub mod cutscene_cmds;
 mod cutscene_play;

@@ -1445,6 +1445,15 @@
     "enabled": true
   },
   {
+    "id": "graph.base.set",
+    "label": "Set Base Script",
+    "menu": "",
+    "shortcut": "",
+    "params": "{base}: the script the visual script derives from, by name (Mover); empty for none. Its components are then of that script's type too",
+    "prompt": "none",
+    "enabled": true
+  },
+  {
     "id": "graph.node.fileChoices",
     "label": "Nodes for a File",
     "menu": "",

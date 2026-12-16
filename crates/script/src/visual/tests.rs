@@ -849,6 +849,9 @@ fn every_node_kind_compiles_and_runs() {
     b.link(me_component, "component", my_object, "component");
     let named = b.node("nameOf", json!({}));
     b.link(my_object, "object", named, "target");
+    // This script as one of its own type: As finds it is one.
+    let as_test = b.node("asComponent", json!({ "type": "Test" }));
+    b.link(me_component, "component", as_test, "component");
     let subscribe = b.node("subscribeEvent", json!({ "script": "Test", "event": "Hit", "params": hit_pins }));
     b.link(trigger_hit, "then", subscribe, "run");
     b.link(me_component, "component", subscribe, "component");
@@ -3794,4 +3797,82 @@ fn a_visual_script_draws_on_its_drawing_events_and_while_selected() {
     assert!(matches!(&drawn[..], [_, d] if d.shape == Shape::Text { at: [0.0; 3], text: "Picked".to_owned() }), "{drawn:?}");
     assert_eq!(transform(&scene, id).position, [0.0; 3], "Move By on a drawing event does nothing");
     assert!(host.take_faults().is_empty());
+}
+
+#[test]
+fn a_component_goes_as_its_type_or_a_base_and_as_says_whether_it_is_one() {
+    use bayleaf_scene::components::{CharacterBody, Scripts};
+    // Spin derives from Mover; the Boss runs Spin and has a Character, the Watcher neither.
+    let mut spin = Builder::new();
+    spin.0.base = "Mover".to_owned();
+    spin.node("start", json!({}));
+    let mut watcher = Builder::new();
+    let start = watcher.node("start", json!({}));
+    let boss = watcher.node("findNamed", json!({ "name": "Boss" }));
+    let spin_of_boss = watcher.node("getComponent", json!({ "component": "Spin", "fields": [], "bases": ["Mover"] }));
+    watcher.link(boss, "object", spin_of_boss, "target");
+    let character_of_boss = watcher.node("getComponent", json!({ "component": "Character" }));
+    watcher.link(boss, "object", character_of_boss, "target");
+    let my_character = watcher.node("getComponent", json!({ "component": "Character" }));
+    let checks = [
+        ("spin as mover", spin_of_boss, "Mover", true),
+        ("spin as spin", spin_of_boss, "Spin", true),
+        ("spin as character", spin_of_boss, "Character", false),
+        ("character as character", character_of_boss, "Character", true),
+        ("character as mover", character_of_boss, "Mover", false),
+        ("mine as character", my_character, "Character", false),
+    ];
+    let mut previous = (start, "then");
+    for (message, from, ty, _) in checks {
+        let cast = watcher.node("asComponent", json!({ "type": ty }));
+        watcher.link(from, "component", cast, "component");
+        let log = watcher.node("log", json!({ "message": message }));
+        watcher.link(previous.0, previous.1, log, "run");
+        watcher.link(cast, "found", log, "value");
+        previous = (log, "then");
+    }
+    // A typed component goes into an object input as the object it is on.
+    let name = watcher.node("nameOf", json!({}));
+    watcher.link(character_of_boss, "component", name, "target");
+    let log = watcher.node("log", json!({ "message": "on" }));
+    watcher.link(previous.0, previous.1, log, "run");
+    watcher.link(name, "result", log, "text");
+
+    let mut scene = Scene::new();
+    let input = Arc::new(Input::default());
+    let boss_id = scene.create_object(None, "Boss").unwrap();
+    let watcher_id = scene.create_object(None, "Watcher").unwrap();
+    let script = |module: &str| ScriptRef { module: module.to_owned(), properties: BTreeMap::new() };
+    scene.set(boss_id, Scripts(vec![script("spin.bscript")])).unwrap();
+    scene.set(boss_id, CharacterBody::default()).unwrap();
+    scene.set(watcher_id, Scripts(vec![script("watcher.bscript")])).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_bytes(boss_id, 0, Path::new("spin.bscript"), None, &spin.bytes(), &script("spin.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.load_bytes(watcher_id, 0, Path::new("watcher.bscript"), None, &watcher.bytes(), &script("watcher.bscript"), &mut scene, 0.0, &input).unwrap();
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_faults().is_empty());
+    let logs: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    let expected: Vec<String> = checks.iter().map(|(message, _, _, is)| format!("{message} {is}")).chain(["on Boss".to_owned()]).collect();
+    assert_eq!(logs, expected, "a script is its own type and its base's, a built-in only its own, and none is no type");
+}
+
+#[test]
+fn typed_component_links_follow_the_types_and_a_base_into_a_derived_type_is_refused() {
+    let mut b = Builder::new();
+    let mover = b.node("getComponent", json!({ "component": "Mover", "fields": [] }));
+    let spin = b.node("getComponent", json!({ "component": "Spin", "fields": [], "bases": ["Mover"] }));
+    let as_spin = b.node("asComponent", json!({ "type": "Spin", "bases": ["Mover"] }));
+    let as_mover = b.node("asComponent", json!({ "type": "Mover" }));
+    let walk = b.node("walk", json!({}));
+    let link = |from: u32, to: u32, pin: &str| Link { from: PinRef::new(from, "component"), to: PinRef::new(to, pin) };
+    assert!(b.0.connect(&CATALOG, link(spin, as_mover, "component")).is_ok(), "any component goes into As");
+    assert!(b.0.connect(&CATALOG, link(as_spin, walk, "target")).is_ok(), "a component goes into an object input");
+    let typed_in = b.node("componentObject", json!({}));
+    assert!(b.0.connect(&CATALOG, link(mover, typed_in, "component")).is_ok());
+    // A derived type's output into a typed input of its base takes; a base's into a derived one does not.
+    let catalog_def = CATALOG.def_of(b.0.node(as_spin).unwrap()).unwrap();
+    assert_eq!(catalog_def.label, "As Spin");
+    let spin_ty = catalog_def.output("component").unwrap().ty;
+    let mover_ty = CATALOG.def_of(b.0.node(as_mover).unwrap()).unwrap().output("component").unwrap().ty;
+    assert!(spin_ty.connects_to(mover_ty) && !mover_ty.connects_to(spin_ty));
 }

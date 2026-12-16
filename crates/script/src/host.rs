@@ -73,7 +73,13 @@ fn describe_instance(store: &mut Store<HostState>, instance: &rt::Instance, name
     };
     let alone = flag("alone")?;
     let (draw, draw_selected) = (flag("draw")?, flag("drawSelected")?);
-    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected })
+    let base = match value.get("base") {
+        None => None,
+        Some(serde_json::Value::String(base)) if base.trim().is_empty() => None,
+        Some(serde_json::Value::String(base)) => Some(crate::declared_base(base).map_err(invalid)?),
+        Some(other) => return Err(invalid(format!("base must be a script's name, not {other}"))),
+    };
+    Ok(Description { properties: out, menu, inspector, events, kept, alone, draw, draw_selected, base })
 }
 
 /// Properties (or variables) a description lists: each `[name, default]` or `[name, default, type]`,
@@ -258,6 +264,8 @@ pub struct ScriptHost {
     lighting: Arc<serde_json::Value>,
     /// The gravity physics uses; zeros when no physics world runs.
     gravity: [f32; 3],
+    /// The script each loaded script derives from, by their search keys (its description's `base`).
+    bases: Arc<HashMap<String, String>>,
     engine: Engine,
     linker: Linker<HostState>,
     /// Modules by their bytes, so a script on many objects is compiled once.
@@ -350,6 +358,7 @@ impl ScriptHost {
             layer_names: Arc::from(default_layer_names()),
             lighting: Arc::default(),
             gravity: [0.0; 3],
+            bases: Arc::default(),
             modules: HashMap::new(),
             natives: Vec::new(),
             timings: Vec::new(),
@@ -757,6 +766,9 @@ impl ScriptHost {
         let draw_selected = drawing_call(&mut locked, description.draw_selected, "bayleaf_draw_selected");
         drop(locked);
         let script_name = script.display_name();
+        if let Some(base) = &description.base {
+            Arc::make_mut(&mut self.bases).insert(crate::kind_key(&script_name), crate::kind_key(base));
+        }
         self.instances.push(Instance {
             object,
             index,
@@ -1066,6 +1078,9 @@ impl ScriptHost {
                 view.gravity = self.gravity;
                 self.view = Arc::new(view);
             }
+        }
+        if !Arc::ptr_eq(&self.view.bases, &self.bases) {
+            Arc::make_mut(&mut self.view).bases = Arc::clone(&self.bases);
         }
         self.view_mark = scene.transform_mark();
         Arc::clone(&self.view)
@@ -2054,6 +2069,10 @@ fn link_components(linker: &mut Linker<HostState>) -> Result<(), LinkError> {
     linker.func_wrap("bayleaf", "script_component", |mut caller: Caller<'_, HostState>, handle: i32, ptr: i32, len: i32| -> Result<i32, Error> {
         let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("script_component: {m}")))?;
         Ok(caller.data().world.script_on(handle, &name))
+    })?;
+    linker.func_wrap("bayleaf", "component_is", |mut caller: Caller<'_, HostState>, handle: i32, script: i32, ptr: i32, len: i32| -> Result<i32, Error> {
+        let name = read_text(&mut caller, ptr, len, MAX_MESSAGE_NAME).map_err(|m| fault(&mut caller, format!("component_is: {m}")))?;
+        Ok(i32::from(caller.data().world.script_is(handle, script, &name)))
     })?;
     linker.func_wrap("bayleaf", "self_component", |caller: Caller<'_, HostState>| -> i32 { i32::try_from(caller.data().index + 1).unwrap_or(0) })?;
     linker.func_wrap(

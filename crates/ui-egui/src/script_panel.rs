@@ -21,6 +21,8 @@ pub(crate) struct ScriptPanel {
     renaming: HashMap<String, String>,
     /// The menu path as typed while its field has focus, and why it was refused, if it was.
     menu: Option<(String, Option<String>)>,
+    /// The base script as typed while its field has focus, and why it was refused, if it was.
+    base: Option<(String, Option<String>)>,
 }
 
 /// Draws the panel; `at` is where new nodes go on the canvas.
@@ -945,6 +947,28 @@ fn script(editor: &mut Editor, ui: &mut egui::Ui, t: &Tokens, graph: &Graph, pan
         }
         if !field.has_focus() && !field.changed() {
             panel.menu = None;
+        }
+        // The script it derives from (`graph.base.set`): its components are of that type too.
+        ui.label(egui::RichText::new(tl("Base script")).small().color(t.text_muted));
+        let (text, problem) = panel.base.get_or_insert_with(|| (graph.base.clone(), None));
+        let field = ui
+            .add_sized([ui.available_width(), ROW_HEIGHT - 4.0], egui::TextEdit::singleline(text).hint_text(tl("None")))
+            .on_hover_text(tl("The script this one derives from, by name: its components go wherever that script's do. Empty: none."));
+        ui.ctx().accesskit_node_builder(field.id, |n| n.set_label(tl("Base script")));
+        if field.changed() {
+            let key = format!("base script {}", editor.gesture);
+            *problem = match editor.dispatch("graph.base.set", &json!({ "base": text.as_str() }), Some(&key)) {
+                Some(_) => None,
+                None => Some(editor.status.clone()),
+            };
+        }
+        if let Some(problem) = problem {
+            ui.add(
+                egui::Label::new(egui::RichText::new(crate::i18n::tf("Not set: {problem}", &[("problem", &problem.to_string())])).small().color(t.text)).wrap(),
+            );
+        }
+        if !field.has_focus() && !field.changed() {
+            panel.base = None;
         }
     });
 }

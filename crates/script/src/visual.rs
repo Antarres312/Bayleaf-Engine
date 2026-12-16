@@ -17,7 +17,7 @@ mod collections;
 pub use collections::adopted_item;
 mod drawing;
 mod fields;
-pub use fields::{COMPONENTS, ComponentNodes, component_of, script_fields};
+pub use fields::{AS_KIND, BUILTIN, COMPONENTS, ComponentNodes, builtin_named, component_of, named_component_type, script_fields};
 mod typed;
 pub use typed::{INTERFACE_KINDS, PROPERTY_KINDS, VARIABLE_KINDS, interface_text, item_type, item_value, named_type, node_type, unified_of};
 
@@ -712,6 +712,16 @@ pub const CATALOG: Catalog = Catalog {
             &[],
             &[pin("component", "Component", PinType::Component)],
         ),
+        NodeDef {
+            kind: fields::AS_KIND,
+            label: "As Component",
+            category: "Find",
+            description: fields::AS,
+            inputs: &[fields::ANY_COMPONENT_IN],
+            outputs: &[pin("found", "Found", Bool), pin("component", "Component", PinType::Component)],
+            settings: &[fields::AS_TYPE, fields::BASES],
+            unique: false,
+        },
         node(
             "componentObject",
             "Object of Component",
@@ -987,7 +997,7 @@ pub const CATALOG: Catalog = Catalog {
             description: fields::GET,
             inputs: &[TARGET],
             outputs: &[],
-            settings: &[fields::COMPONENT, fields::FIELDS],
+            settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
         },
         NodeDef {
@@ -997,7 +1007,7 @@ pub const CATALOG: Catalog = Catalog {
             description: fields::TRY_GET,
             inputs: &[TARGET],
             outputs: &[pin("found", "Found", Bool)],
-            settings: &[fields::COMPONENT, fields::FIELDS],
+            settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
         },
         NodeDef {
@@ -1007,7 +1017,7 @@ pub const CATALOG: Catalog = Catalog {
             description: fields::SET,
             inputs: &[RUN, TARGET],
             outputs: &[THEN],
-            settings: &[fields::COMPONENT, fields::FIELDS],
+            settings: &[fields::COMPONENT, fields::FIELDS, fields::BASES],
             unique: false,
         },
         action("playSound", "Play Sound", "Plays the Audio Source of the linked object (else this object), after this step.", &[RUN, TARGET]),
@@ -2872,7 +2882,7 @@ fn entry_points(graph: &Graph, layout: Option<&batch::Layout>, heap: u32, fresh:
 /// import them, so a script that does not should not.
 fn without_unused_fields(module: String) -> String {
     let body = &module[PRELUDE.len()..];
-    let uses = ["(call $field_value", "(call $set_field", "(call $component_get", "(call $component_set"];
+    let uses = ["(call $field_value", "(call $set_field", "(call $component_get", "(call $component_set", "(call $builtin_component"];
     if uses.iter().any(|call| body.contains(call)) {
         return module;
     }
@@ -3090,6 +3100,26 @@ impl Compiler<'_> {
             }
             _ => self.event_value(node, pin)?,
         })
+    }
+
+    /// An As node's outputs: the linked component as one of the node's type (none when it is not
+    /// one), and whether it is.
+    fn as_type(&mut self, node: u32, pin: &str) -> Result<Val, Problem> {
+        let n = self.graph.node(node).cloned().ok_or_else(|| Problem::on(node, "there is no such node"))?;
+        let ty = named_component_type(&n, "type", "Character").ok_or_else(|| Problem::on(node, "name the type: a component (Character) or a script"))?;
+        if self.graph.link_into(node, "component").is_none() {
+            return Err(Problem::on(node, "link the component to look at"));
+        }
+        let component = self.input(node, "component").and_then(|v| as_component(node, v))?;
+        let cast = match (builtin_named(ty.id()), ty.script_name()) {
+            (Some(builtin), _) => format!("(call $component_as_builtin {component} (i32.const {}))", builtin.code()),
+            (None, Some(script)) => {
+                let (at, len) = self.text(script.as_bytes());
+                format!("(call $component_as_script {component} (i32.const {at}) (i32.const {len}))")
+            }
+            (None, None) => return Err(Problem::on(node, format!("{} is not a component type this engine knows", ty.label()))),
+        };
+        Ok(if pin == "found" { Val::B(format!("(i64.ne {cast} (i64.const 0))")) } else { Val::C(cast) })
     }
 
     /// An On Event's value `pin`, read from the event being delivered; only on its own actions.
@@ -4325,7 +4355,11 @@ impl Compiler<'_> {
                 let handle = self.target(node, Ok("(call $self_handle)"))?;
                 let (c_at, c_len) = self.text(component.name.as_bytes());
                 if pin == "component" {
-                    return Ok(Val::C(format!("(call $component_of {handle} (i32.const {c_at}) (i32.const {c_len}))")));
+                    // A built-in component is its object and its code; a script its object and place.
+                    return Ok(Val::C(match component_of(n) {
+                        Some(builtin) => format!("(call $builtin_component {handle} (i32.const {c_at}) (i32.const {c_len}) (i32.const {}))", builtin.code()),
+                        None => format!("(call $component_of {handle} (i32.const {c_at}) (i32.const {c_len}))"),
+                    }));
                 }
                 if pin == "found" {
                     // An empty field asks whether the object has the component.
@@ -4461,6 +4495,7 @@ impl Compiler<'_> {
                 }
             }
             "thisComponent" | "componentObject" | "componentEventStart" => self.component_output(node, pin)?,
+            fields::AS_KIND => self.as_type(node, pin)?,
             "findNamed" => {
                 let found = if graph.link_into(node, "named").is_some() {
                     format!("(call $find_text {})", self.input(node, "named").and_then(|v| as_text(node, v))?)
@@ -4827,6 +4862,9 @@ fn description(graph: &Graph, properties: &[(String, String, serde_json::Value)]
     if !graph.events.is_empty() {
         description["events"] = graph.events.iter().map(|e| serde_json::json!({ "name": e.name, "params": bayleaf_graph::param_pins(&e.params) })).collect();
     }
+    if !graph.base.is_empty() {
+        description["base"] = serde_json::json!(graph.base);
+    }
     Ok(description.to_string())
 }
 
@@ -5027,6 +5065,8 @@ fn component_script(component: &str) -> String {
 fn as_object(node: u32, value: Val) -> Result<String, Problem> {
     match value {
         Val::O(handle) => Ok(handle),
+        // A component links into an object input as the object it is on (none for none).
+        Val::C(component) => Ok(format!("(call $component_object {component})")),
         _ => Err(Problem::on(node, "this input takes an object; use a Find node or This Object")),
     }
 }
@@ -5131,6 +5171,7 @@ const PRELUDE: &str = r#"(module
   (import "bayleaf" "event_object" (func $event_object (param i32) (result i32)))
   (import "bayleaf" "event_text" (func $event_text (param i32 i32 i32) (result i32)))
   (import "bayleaf" "script_component" (func $script_component (param i32 i32 i32) (result i32)))
+  (import "bayleaf" "component_is" (func $component_is (param i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "self_component" (func $self_component (result i32)))
   (import "bayleaf" "event_send_to" (func $event_send_to (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "bayleaf" "event_subscribe" (func $event_subscribe (param i32 i32 i32 i32) (result i32)))
@@ -5341,6 +5382,13 @@ const PRELUDE: &str = r#"(module
     (f32.store (i32.const 184) (local.get $z))
     (call $lighting_set (local.get $f) (local.get $fl) (i32.const 176)))
   ;; Part $offset (0, 4 or 8) of a component field of the object with handle h, read through bytes 160..172.
+  ;; The built-in component named by $p, $l on the object with handle h, as a component value of
+  ;; code $code; 0 (none) when the object does not have it.
+  (func $builtin_component (param $h i32) (param $p i32) (param $l i32) (param $code i32) (result i64)
+    (if (i32.eqz (local.get $h)) (then (return (i64.const 0))))
+    (if (result i64) (call $component_get (local.get $h) (local.get $p) (local.get $l) (i32.const 0) (i32.const 0) (i32.const 160))
+      (then (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32)) (i64.extend_i32_u (local.get $code))))
+      (else (i64.const 0))))
   (func $field_value (param $h i32) (param $c i32) (param $cl i32) (param $f i32) (param $fl i32) (param $offset i32) (result f32)
     (drop (call $component_get (local.get $h) (local.get $c) (local.get $cl) (local.get $f) (local.get $fl) (i32.const 160)))
     (f32.load (i32.add (i32.const 160) (local.get $offset))))
@@ -5623,6 +5671,18 @@ const PRELUDE: &str = r#"(module
   (func $component_of (param $h i32) (param $p i32) (param $l i32) (result i64)
     (i64.or (i64.shl (i64.extend_i32_u (local.get $h)) (i64.const 32))
       (i64.extend_i32_u (call $script_component (local.get $h) (local.get $p) (local.get $l)))))
+  ;; The object component $c is on; 0 (none) for none.
+  (func $component_object (param $c i64) (result i32)
+    (select (i32.wrap_i64 (i64.shr_u (local.get $c) (i64.const 32))) (i32.const 0) (i32.wrap_i64 (local.get $c))))
+  ;; Component $c when it is the built-in component of code $code, else 0 (none).
+  (func $component_as_builtin (param $c i64) (param $code i32) (result i64)
+    (select (local.get $c) (i64.const 0) (i32.eq (i32.wrap_i64 (local.get $c)) (local.get $code))))
+  ;; Component $c when it is a script named by $p, $l or derived from it, else 0 (none).
+  (func $component_as_script (param $c i64) (param $p i32) (param $l i32) (result i64) (local $s i32)
+    (local.set $s (i32.wrap_i64 (local.get $c)))
+    (if (i32.or (i32.eqz (local.get $s)) (i32.ge_u (local.get $s) (i32.const 0x40000000))) (then (return (i64.const 0))))
+    (select (local.get $c) (i64.const 0)
+      (call $component_is (i32.wrap_i64 (i64.shr_u (local.get $c) (i64.const 32))) (local.get $s) (local.get $p) (local.get $l))))
   ;; Text value $k of the event being delivered.
   (func $event_string (param $k i32) (result i64) (local $n i32) (local $p i32)
     (local.set $n (call $event_text (local.get $k) (i32.const 0) (i32.const 0)))

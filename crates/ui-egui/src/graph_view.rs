@@ -129,6 +129,8 @@ struct SearchChoices {
     scripts: Vec<(String, Vec<String>)>,
     /// The events each of the project's scripts declares, by the script's name.
     events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)>,
+    /// The scripts each of the project's scripts derives from, nearest first, by the script's name.
+    bases: Vec<(String, Vec<String>)>,
     tags: Vec<String>,
     /// The project's enums, and those Enum Value nodes name, read (or why they cannot be).
     enum_files: Vec<String>,
@@ -167,6 +169,30 @@ fn file_pin(kind: &str, pin: &str) -> Option<&'static str> {
 
 /// The node kinds that read or set a component's fields, named in their `component` setting.
 const COMPONENT_KINDS: [&str; 3] = ["getComponent", "tryGetComponent", "setComponent"];
+/// The node kinds that name a component type in a setting, and which setting.
+const TYPED_KINDS: [(&str, &str); 4] =
+    [("getComponent", "component"), ("tryGetComponent", "component"), ("setComponent", "component"), ("asComponent", "type")];
+
+/// Keeps the line of bases of nodes that name a script's type in step with what the scripts
+/// declare now: one edit per node that changed, so it undoes; links its new type no longer fits go.
+fn refresh_script_bases(editor: &mut Editor, graph: &Graph, search: &SearchChoices) {
+    for node in &graph.nodes {
+        let Some((_, setting)) = TYPED_KINDS.iter().find(|(kind, _)| *kind == node.kind) else { continue };
+        let Some(name) = node.values.get(*setting).and_then(Value::as_str) else { continue };
+        if bayleaf_engine::script::visual::builtin_named(name).is_some() {
+            continue;
+        }
+        let Some((script, bases)) = search.bases.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else { continue };
+        let kept: Vec<String> =
+            node.values.get("bases").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        if *bases != kept && editor.dispatch("graph.node.set", &json!({ "node": node.id, "name": "bases", "value": bases }), None).is_some() {
+            editor.status = crate::i18n::tf(
+                "Node {id}: the scripts {script} derives from changed, so its type did too.",
+                &[("id", &node.id.to_string()), ("script", &script.to_string())],
+            );
+        }
+    }
+}
 
 /// The node kinds that search by a component, a tag or a script, in their `kind` setting.
 const SEARCH_KINDS: [&str; 3] = ["findWith", "countWith", "forEachWith"];
@@ -326,6 +352,7 @@ impl SearchChoices {
         let dir = editor.session.script_dir();
         let mut events: Vec<(String, Vec<bayleaf_engine::script::DeclaredEvent>)> = Vec::new();
         let mut scripts: Vec<(String, Vec<String>)> = Vec::new();
+        let mut declared_bases: Vec<(String, Option<String>)> = Vec::new();
         for module in editor.project.script_files() {
             let name = script_name(&module);
             if scripts.iter().any(|(n, _)| *n == name) {
@@ -338,9 +365,27 @@ impl SearchChoices {
             // A script that cannot be read (not built yet, or broken) is left out, so nodes keep its
             // last known properties.
             if let Ok(properties) = editor.script_info.properties(&dir.join(&module)) {
-                scripts.push((name, bayleaf_engine::graph_drop::component_fields(&properties)));
+                scripts.push((name.clone(), bayleaf_engine::graph_drop::component_fields(&properties)));
             }
+            declared_bases.push((name, editor.script_info.base(&dir.join(&module))));
         }
+        // Each script's line of bases, followed through the others (a loop or a missing one ends it).
+        let bases = declared_bases
+            .iter()
+            .map(|(name, _)| {
+                let mut line: Vec<String> = Vec::new();
+                let mut at = name.clone();
+                while line.len() + 1 < bayleaf_engine::graph::MAX_TYPE_DEPTH {
+                    let Some(base) = declared_bases.iter().find(|(n, _)| n.eq_ignore_ascii_case(&at)).and_then(|(_, b)| b.clone()) else { break };
+                    if base.eq_ignore_ascii_case(name) || line.iter().any(|b| b.eq_ignore_ascii_case(&base)) {
+                        break;
+                    }
+                    line.push(base.clone());
+                    at = base;
+                }
+                (name.clone(), line)
+            })
+            .collect();
         let scene = editor.session.scene();
         let components = scene.registry().kinds().iter().filter(|k| k.listed).map(|k| k.label).collect();
         let mut tags: Vec<String> = scene
@@ -351,7 +396,7 @@ impl SearchChoices {
             .collect();
         tags.sort_unstable();
         tags.dedup();
-        Self { components, scripts, events, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
+        Self { components, scripts, events, bases, tags, enum_files: Vec::new(), enums: Vec::new(), files: Vec::new() }
     }
 }
 
@@ -457,7 +502,8 @@ fn pin_color(t: &Tokens, ty: PinType) -> Color32 {
         PinType::Object => t.pin_object,
         PinType::Text => t.pin_text,
         PinType::Int => t.pin_int,
-        PinType::Component => t.pin_component,
+        // A typed component shares the colour; its name says the type.
+        PinType::Component | PinType::ComponentOf(_) => t.pin_component,
         PinType::Motion => t.pin_motion,
         PinType::Behaviour => t.pin_behaviour,
         // A list or map has its item's colour; its shape says it is many.
@@ -531,7 +577,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         view.selected = vec![node];
         view.focus_node = Some(node);
     }
-    view.search = if doc.graph.nodes.iter().any(|n| SEARCH_KINDS.contains(&n.kind.as_str()) || COMPONENT_KINDS.contains(&n.kind.as_str())) {
+    view.search = if doc.graph.nodes.iter().any(|n| SEARCH_KINDS.contains(&n.kind.as_str()) || TYPED_KINDS.iter().any(|(kind, _)| *kind == n.kind)) {
         SearchChoices::gather(editor)
     } else {
         SearchChoices::default()
@@ -564,6 +610,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         }
     }
     refresh_script_fields(editor, &doc.graph, &view.search);
+    refresh_script_bases(editor, &doc.graph, &view.search);
     refresh_interface_types(editor, &doc.graph);
     if doc.graph.nodes.iter().any(|n| n.kind == "dataFile") {
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
@@ -1786,7 +1833,8 @@ fn pin_hint(pin: &PinDef) -> String {
         PinType::Object => "an object in the scene, or none",
         PinType::Text => "letters, words and numbers as written",
         PinType::Int => "a whole number",
-        PinType::Component => "a script on an object, or none",
+        PinType::Component => "a component of any type on an object: a script or a built-in one, or none",
+        PinType::ComponentOf(_) => "a component of this type, or of a type derived from it, on an object, or none",
         PinType::Motion => "what plays on a skeleton: a clip, a mix or a layer",
         PinType::Behaviour => "a node of the tree and the nodes below it",
         PinType::List(_) => "values of one type in order, by index from 0",
@@ -1897,7 +1945,7 @@ fn input_editor(ui: &mut egui::Ui, (node, def): (&Node, &NodeDef), pin: &PinDef,
             commit(&response, requests, || ("graph.node.set", json!({ "node": node.id, "name": pin.name, "value": text })), key);
         }
         // An unlinked object input means the node's own choice (named in its settings, or this object).
-        PinType::Flow | PinType::Object | PinType::Component | PinType::Motion | PinType::Behaviour => {}
+        PinType::Flow | PinType::Object | PinType::Component | PinType::ComponentOf(_) | PinType::Motion | PinType::Behaviour => {}
         // A list or map comes only from a link; unlinked, the node works on the one it names.
         PinType::List(_) | PinType::Map(..) => {}
     }

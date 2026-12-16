@@ -390,6 +390,15 @@ and `Component::this()` give one, `trigger_event`, `subscribe` and `unsubscribe`
 `event::source()` says where a subscribed event happened, and `Script::EVENTS` declares a Rust
 script's events as visual scripts declare theirs.
 
+A script may derive from another, by name: `"base": "Mover"` in `bayleaf_describe` (1 to 64
+characters, none of them `<`, `:`, `,` or `/`). Its components are then of the base's type too:
+visual scripts link them into pins of that type, and `component_is` (below) says so while the game
+plays, following each script's base through the scripts loaded.
+
+| Import | Signature | What it does |
+|---|---|---|
+| `component_is` | `(handle, script, name_ptr, name_len: i32) -> i32` | `1` when the script at place `script` (plus one) on the object with `handle` is the script named `name` or derives from it (through the `base` each loaded script declares, at most 16 deep); `0` otherwise, and for none |
+
 In a build with physics, contacts arrive as messages to both objects' scripts after the physics
 step: `collision` and `collisionEnd` when colliders start and stop touching, `triggerEnter` and
 `triggerExit` when one of them is a trigger. The value is the other object's handle. In the Rust SDK the names are

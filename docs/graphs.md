@@ -485,6 +485,20 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   whenever it happens on the component, until **Unsubscribe from Event**; it arrives at **On
   Component Event**, with **Source** (the component it happened on) and the event's values. A
   subscription lasts while both scripts run; subscribing twice keeps one.
+- **Component types.** A component pin may carry one type: a built-in component (Character, Point
+  Light, Transform, Rigid Body, Collider…, named by their names without spaces: `Character`,
+  `PointLight`, `Light2D`) or a script (`script.Spin`). Component is the root of every type, and a
+  script may derive from another: a visual script names its **Base script** in its panel
+  (`graph.base.set`, graph version 16, `base`), a Rust script says `"base": "Mover"` in its
+  description (`docs/script-abi.md`). A component goes into a pin of its own type, of any type it
+  derives from, or into a plain Component pin (any component goes there), and into an Object pin as
+  the object it is on; from a base type to a derived one takes **As** (As Character, As Spin): it
+  gives the component as one of its Type, and Found, false (and none) when it is not one. Get
+  Component's Component output has the type of the component it names (a built-in component's too),
+  and a node naming a script keeps the scripts it derives from in its `bases` (the editor keeps them
+  in step with the scripts, as it does `fields`), so a graph checks its links on its own. A type's
+  code is its id, then its bases' ids, joined by `<` (`script.Spin<script.Mover`). The built-in
+  components derive from Component only.
 - **Lists and maps.** A variable or property holds one value, a **list** of values of its type (in
   order, by index from 0) or a **map** of them (under keys of a type of their own, text unless its **Keys** field says another, in the keys' order: numbers by size, text by its characters): its *shape*
   (graph version 8, `shape`: `list` or `map`, left out for one value). Its **Type** and **Kind** fields in the panel
@@ -546,6 +560,7 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.function.set` | `{name, rename?, inputs?, outputs?}`, inputs and outputs `[{name, type}]`; its nodes follow, and links to pins that went away go | yes |
 | `graph.function.remove` | `{name}`; its nodes stay and say they name no function | yes |
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
+| `graph.base.set` | `{base}`: the script a visual script derives from, by name; empty for none | yes |
 | `graph.node.fileChoices` | `{path}` (a file of the project), `{object}` or `{variable}` (a list or map of the visual script): what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
 | `graph.node.fromFile` | `{path}`, `{object}` or `{variable}`, `{position, choice?}`: makes that choice's nodes, naming the file, object, list or map, linked; returns `{node, nodes, label}` | yes |
 | `script.debug.watch` | `{file, object?}`: follows the visual script `file` (a `.bscript` of the project) on the object, in play mode by default the first object running it; `{file: null}` stops | no |

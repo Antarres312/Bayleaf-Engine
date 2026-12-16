@@ -204,6 +204,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Mutates::Graph,
             menu_set,
         ),
+        spec(
+            "graph.base.set",
+            "Set Base Script",
+            "{base}: the script the visual script derives from, by name (Mover); empty for none. Its components are then of that script's type too",
+            Mutates::Graph,
+            base_set,
+        ),
     ]
 }
 
@@ -597,6 +604,20 @@ fn menu_set(session: &mut Session, params: &Value) -> Result<Value, CommandError
     let path = if p.path.trim().is_empty() { String::new() } else { bayleaf_script::menu_path(&p.path).map_err(CommandError::BadParams)? };
     open_script(session)?.menu = path.clone();
     Ok(json!({ "path": path }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaseParams {
+    base: String,
+}
+
+fn base_set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let p: BaseParams = parse(params)?;
+    let base = p.base.trim().to_owned();
+    bayleaf_graph::check_base(&base).map_err(CommandError::BadParams)?;
+    open_script(session)?.base = base.clone();
+    Ok(json!({ "base": base }))
 }
 
 #[derive(Deserialize)]

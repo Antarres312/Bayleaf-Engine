@@ -2370,6 +2370,41 @@
         },
         {
           "category": "Find",
+          "description": "The linked component as one of the type named in Type, and whether it is one: a component of that type or of a type derived from it. A component of any type goes in; one of another type, or none, gives none and Found false.",
+          "inputs": [
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "kind": "asComponent",
+          "label": "As Component",
+          "outputs": [
+            {
+              "label": "Found",
+              "name": "found",
+              "type": "bool"
+            },
+            {
+              "label": "Component",
+              "name": "component",
+              "type": "component"
+            }
+          ],
+          "settings": [
+            {
+              "label": "Type",
+              "name": "type"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
+            }
+          ]
+        },
+        {
+          "category": "Find",
           "description": "The object a component is on, or none.",
           "inputs": [
             {
@@ -3635,6 +3670,10 @@
             {
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },
@@ -3665,6 +3704,10 @@
             {
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },
@@ -3700,6 +3743,10 @@
             {
               "label": "Fields",
               "name": "fields"
+            },
+            {
+              "label": "Bases",
+              "name": "bases"
             }
           ]
         },

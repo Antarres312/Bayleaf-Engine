@@ -185,3 +185,34 @@ fn points_of_a_plane_are_pairs_of_finite_numbers_up_to_the_limit_and_survive_a_r
     let again = Graph::from_json(&g.to_json(), &CATALOG).unwrap();
     assert_eq!(again.value(plane, "points").and_then(as_points), Some(vec![[0.0, 0.0], [1.5, -2.0]]));
 }
+
+#[test]
+fn a_typed_component_goes_into_its_own_type_its_bases_and_any_component_but_not_down() {
+    let spin = ComponentType::parse("script.Spin<script.Mover").unwrap();
+    let mover = ComponentType::parse("script.Mover").unwrap();
+    let character = ComponentType::of(&["Character"]);
+    let (spin, mover, character) = (PinType::ComponentOf(spin), PinType::ComponentOf(mover), PinType::ComponentOf(character));
+    assert!(spin.connects_to(spin) && spin.connects_to(mover), "into its own type and its base");
+    assert!(spin.connects_to(PinType::Component) && character.connects_to(PinType::Component), "any component goes into Component");
+    assert!(!mover.connects_to(spin), "a base into a derived type takes an As node");
+    assert!(!PinType::Component.connects_to(mover), "a component of any type into a typed pin takes an As node");
+    assert!(!character.connects_to(mover) && !spin.connects_to(character), "unrelated types stay apart");
+    assert!(!spin.connects_to(PinType::Object) && spin.links_to(PinType::Object, true), "a component goes into an object pin only where links convert");
+    assert!(!PinType::Object.links_to(spin, true), "an object is not a component");
+}
+
+#[test]
+fn component_type_codes_round_trip_and_refuse_what_cannot_be_a_type() {
+    let spin = ComponentType::script("Spin", &["Mover".to_owned()]).unwrap();
+    assert_eq!(ComponentType::parse(&spin.code()), Some(spin));
+    assert_eq!((spin.label(), spin.script_name(), spin.bases().len()), ("Spin", Some("Spin"), 1));
+    assert_eq!(ComponentType::of(&["PointLight"]).label(), "Point Light");
+    assert_eq!(ComponentType::of(&["Light2D"]).label(), "Light 2D");
+    let deep = (0..=MAX_TYPE_DEPTH).map(|n| format!("script.S{n}")).collect::<Vec<_>>().join("<");
+    for bad in ["", "Point Light", "script.", "script.A<script.a", "script.A:B", &deep] {
+        assert!(ComponentType::parse(bad).is_none(), "{bad:?} was taken");
+    }
+    let pin = PinType::ComponentOf(spin);
+    let json = serde_json::to_value(pin).unwrap();
+    assert_eq!(serde_json::from_value::<PinType>(json).unwrap(), pin, "a typed pin survives a round trip");
+}

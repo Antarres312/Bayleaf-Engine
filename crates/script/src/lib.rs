@@ -1044,6 +1044,8 @@ struct WorldView {
     lighting: Arc<serde_json::Value>,
     /// The gravity physics uses, in world units per second squared; zeros when no physics world runs.
     gravity: [f32; 3],
+    /// The script each loaded script derives from, by their search keys.
+    bases: Arc<HashMap<String, String>>,
 }
 
 impl WorldView {
@@ -1207,6 +1209,25 @@ impl WorldView {
     fn object(&self, handle: i32) -> Option<(StableId, usize)> {
         let index = usize::try_from(handle).ok()?.checked_sub(1)?;
         Some((*self.layout()?.ids.get(index)?, index))
+    }
+
+    /// Whether the script at `place` (plus one) on the object with `handle` is the script named `name`
+    /// or derives from it.
+    fn script_is(&self, handle: i32, place: i32, name: &str) -> bool {
+        let Some((_, index)) = self.object(handle) else { return false };
+        let Some(place) = usize::try_from(place).ok().and_then(|p| p.checked_sub(1)) else { return false };
+        let Some(mut key) = self.layout().and_then(|l| l.script_names.get(index)?.get(place).cloned()) else { return false };
+        let goal = kind_key(name);
+        for _ in 0..bayleaf_graph::MAX_TYPE_DEPTH {
+            if key == goal {
+                return true;
+            }
+            match self.bases.get(&key) {
+                Some(base) => key.clone_from(base),
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The place (plus one) of the first script named `name` on the object with `handle`; 0 for none.
@@ -1864,6 +1885,22 @@ pub struct Description {
     pub draw: bool,
     /// It draws while its object is selected (`"drawSelected": true`; `bayleaf_draw_selected`).
     pub draw_selected: bool,
+    /// The script it derives from, by name (`"base": "Mover"`): its components are of that script's
+    /// type too, so they go wherever a component of that type goes.
+    pub base: Option<String>,
+}
+
+/// Most characters a declared base script's name has.
+pub const MAX_BASE_NAME: usize = 64;
+
+/// A base script's name as a description declares it: 1 to [`MAX_BASE_NAME`] characters, none of
+/// them `<`, `:`, `,`, `/` or a control character (so it can be a component type).
+pub fn declared_base(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_BASE_NAME || name.chars().any(|c| c.is_control() || matches!(c, '<' | ':' | ',' | '/')) {
+        return Err(format!("base {name:?} must be a script's name of 1 to {MAX_BASE_NAME} characters, without < : , or /"));
+    }
+    Ok(name.to_owned())
 }
 
 /// An event a script declares: its name and its values, each `name:type` (`amount:number`).

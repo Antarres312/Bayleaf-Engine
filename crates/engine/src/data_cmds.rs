@@ -197,7 +197,7 @@ pub(crate) fn load_all(session: &Session) -> (HashMap<String, bayleaf_script::Da
 /// The project's files with `extension`, each with its path relative to the project folder (with
 /// `/`), at most `limit` of them; and whether that is all of them. Hidden and build folders, and
 /// folders the session may not read, are skipped.
-fn project_files(session: &Session, extension: &str, limit: usize) -> (Vec<(PathBuf, String)>, bool) {
+pub(crate) fn project_files(session: &Session, extension: &str, limit: usize) -> (Vec<(PathBuf, String)>, bool) {
     let base = session.script_dir();
     let suffix = format!(".{extension}");
     let mut out = Vec::new();
