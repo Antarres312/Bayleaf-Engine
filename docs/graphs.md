@@ -212,7 +212,8 @@ Running, Succeeded or Failed; a node still running is carried on from where it w
   what it gives back in the tree values named as its outputs (text, files, lists and maps too: a list
   or map is copied into one the script keeps under `tree:` and the input's name, and what it gives
   back is copied into the tree); a function with a map by keys other than text does not answer. A
-  Rust script reads and sets the tree's values itself, lists and maps included. What a script sets or finishes while the tree calls it counts at once, so the
+  Rust script reads and sets the tree's values itself, lists and maps included, and a visual script
+  can too, with Tree Value, Set Tree Value and Finish Tree Task (below). What a script sets or finishes while the tree calls it counts at once, so the
   nodes after Run Function see it in the same tick. With Finishes At Once it succeeds then; with When
   the Script Says it runs until a script calls `finish_tree_task` (Rust), `tree_finish` (the ABI) or an
   agent `behaviour.finish`.
@@ -294,7 +295,7 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   direction at length 1 (a vector of length 0 stays 0), so a move made of two keys is as fast
   diagonally as straight. **Lerp** goes from A (factor 0) to B (factor 1) on a straight line, for
   numbers or each part of vectors, and **Inverse Lerp** says where a value lies from A to B (0 when
-  they are equal). Get and Set Component read and set another script's number,
+  they are equal). Get Component and Set Component Values read and set another script's number,
   whole-number, true/false, vector and colour properties as pins of those types.
 - **Set Variable** keeps a value under a name and **Variable** reads it: one node for every type,
   whose Value takes the type of the variable it names (a number, whole number, true/false, vector,
@@ -383,21 +384,35 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   have no pin.
 - **Get Component** shows the fields of the component named in Component (Point Light: Color,
   Intensity, Range, Shadows) as outputs, read from the linked object (else this object) as the step
-  began; a missing component reads as zeros. **Try Get Component** adds Found. **Set Component**
-  sets the fields that have a link, after the step; the others are left unchanged. Changing
+  began; a missing component reads as zeros. **Try Get Component** adds Found. **Set Component
+  Values** sets the values of the fields that have a link (the component itself stays), after the step; the others are left unchanged. Changing
   Component changes the pins and drops links to fields the node no longer has. The components are
   Transform, Mesh, Sprite, Camera, the lights, Environment, Rigid Body, Collider, Character, Player
   Control, Game Rules and Joint (its motor and limits), with their number, vector, colour and true/false fields. Physics reads
-  Rigid Body, Collider and Character when play starts, so Set Component refuses them.
+  Rigid Body, Collider and Character when play starts, so Set Component Values refuses them.
   A script is a component too: pick it from the Scripts in the list, or drag it from the Project
   panel onto Component, and its properties become number pins (the node keeps their names in its
   `fields`, so the graph compiles on its own). While the graph is open, the editor updates those
   names when the script's properties change (one undo step; links to dropped properties go away);
   a script that does not build leaves them as they were. Reads see the other script's values as the step
   began; a set reaches it when the step ends.
+- **Tree Value** reads a value of an object's behaviour tree, named in Name, of the type chosen in
+  Type (Number, Whole Number, True/False, Vector, Object or Text; a file value reads as its path),
+  and **Set Tree Value** sets one, after the step. Both work on the linked object, else this
+  object; a value the tree lacks reads as zero, none or empty, and setting one is an error in the
+  console. **Finish Tree Task** finishes the Run Function task this object's tree waits on (Finishes:
+  When the Script Says), as succeeded or failed by Succeeded. While the tree calls the script with
+  Run Function, all three count at once, so the tree goes on in the same tick. A tree's lists and
+  maps reach a visual script as a Run Function's inputs and outputs (above), not through these
+  nodes: Type would then have to say both the shape and what it holds.
 - Position Of, Set Position Of, Send Message, Walk, Jump, Add Impulse, Set Velocity and **Destroy
   Object** take an Object input. Unlinked, they use the first object named in Object Name, else
   their own default (this object, or for Send Message every object).
+  So do Get Component, Try Get Component, Set Component Values and the other nodes with an Object input:
+  with nothing linked they work on this object (Position Of and Set Position Of need one). The
+  pin's tooltip, and its name for screen readers, say so ("Not linked: works on This Object"). An
+  object linked in that holds none, such as an empty object variable, stays none: Try Get
+  Component's Found is then false, so a mistake shows instead of acting on this object.
 - **Text** pins (squares) carry text; an unlinked one is typed in the node. **Text**, **Join Text**,
   **Text Length**, **Part of Text** (Start and Count in characters), **Find in Text** (the index in
   characters, -1 when missing), **Replace Text**, **Upper Case**, **Lower Case** and **Trim Text**
@@ -467,11 +482,11 @@ a `.wasm` script: same limits, same console, same hot reload when the file is sa
   Item** (with **Found**), **List Length**, **Find in List** (`-1` when it is not there) and **For
   Each in List**; map nodes: **Set Map Value**, **Remove from Map**, **Clear Map**, **Map Value**
   (with Found), **Map Count** and **For Each in Map**. An index past the end, or a key the map lacks,
-  changes nothing and reads as empty. Each node keeps the name it works on and the type code of what
-  it holds (`item`), so its Value pin has that type; Get and Set nodes do not work on a list or map,
+  changes nothing and reads as empty. Each node keeps the type code of what it holds (`item`), so its
+  Value pin has that type; Get List and Get Map also keep the name of the one they give; Get and Set nodes do not work on a list or map,
   and a list and a map may not share a name between a variable and a property. A list or map starts
   with at most 1,024 items and holds at most 65,536; a script keeps at most 64.
-- **List and map pins.** A list or map also goes through pins of its own type (**List of Number**, **Map from Text to Number**…), which link only to the same type; list pins are drawn as three rows, map pins as two columns of them, in the colour of what they hold. **Get List** and **Get Map** give one of the script's lists or maps; every list and map node takes one through its List (or Map) input, and works on the one it names only while nothing is linked there. A list or map node just placed holds numbers; linking a list of another type into it makes it that type's, in the same undo step. A function's inputs and outputs and an event's values can be lists and maps (their **Kind** field says so): a function gets the list itself, so what it changes stays changed; an event brings a copy, as it was when triggered.
+- **List and map pins.** A list or map also goes through pins of its own type (**List of Number**, **Map from Text to Number**…), which link only to the same type; list pins are drawn as three rows, map pins as two columns of them, in the colour of what they hold. **Get List** and **Get Map** give one of the script's lists or maps, named in their List (or Map) setting; every other list and map node works only on the one linked into its List (or Map) input, and has no setting naming one: with nothing linked there, the script does not compile, and the problem names the node (graph version 15; an older file's node that named one gets a Get List or Get Map of it, linked in and placed to its left, as it opens). Dragging a list or map from the script's panel onto the canvas offers its nodes at the pointer, and **Place Node** in the panel offers the same: Get List (or Get Map) alone, or a node with a Get List (or Get Map) of it linked in, to its left, in one undo step (`graph.node.fromFile` with `{variable}`). A list or map node just placed holds numbers; linking a list of another type into it makes it that type's, in the same undo step, and changing what a list or map holds changes it on its Get List (or Get Map) and on the nodes that one feeds. A function's inputs and outputs and an event's values can be lists and maps (their **Kind** field says so): a function gets the list itself, so what it changes stays changed; an event brings a copy, as it was when triggered.
 
 `bayleaf_describe` is generated from the Property nodes. `cargo test -p bayleaf-script` builds a
 graph with every node kind and runs it.
@@ -515,8 +530,13 @@ a graph's step makes that graph the one in use again. Closing a graph takes its 
 | `graph.function.set` | `{name, rename?, inputs?, outputs?}`, inputs and outputs `[{name, type}]`; its nodes follow, and links to pins that went away go | yes |
 | `graph.function.remove` | `{name}`; its nodes stay and say they name no function | yes |
 | `graph.menu.set` | `{path}`: a visual script's menu path; empty puts it under Scripts | yes |
-| `graph.node.fileChoices` | `{path}` (a file of the project) or `{object}`: what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
-| `graph.node.fromFile` | `{path}` or `{object}`, `{position, choice?}`: makes that choice's nodes, naming the file or object; returns `{node, nodes, label}` | yes |
+| `graph.node.fileChoices` | `{path}` (a file of the project), `{object}` or `{variable}` (a list or map of the visual script): what the graph can make that uses it, the likeliest first, `{choices: [{index, label, kinds, note}]}` | no |
+| `graph.node.fromFile` | `{path}`, `{object}` or `{variable}`, `{position, choice?}`: makes that choice's nodes, naming the file, object, list or map, linked; returns `{node, nodes, label}` | yes |
+| `script.debug.watch` | `{file, object?}`: follows the visual script `file` (a `.bscript` of the project) on the object, in play mode by default the first object running it; `{file: null}` stops | no |
+| `script.debug.breakpoint.set` | `{file, node, on}`: a breakpoint on a node that runs, kept for this user, not in the script; returns `{file, breakpoints}` | no |
+| `script.debug.continue` | none: plays on from where play stopped (F5) | no |
+| `script.debug.step` | none: Step to Next Node (F11) | no |
+| `script.debug.state` | none: what is watched, where play stopped, the step's path, the nodes that ran and links that carried flow (`ago` in seconds) and each linked input's last value | no |
 
 Graph edits share the undo history with scene edits. Opening or closing a graph drops that graph's
 steps. Automation file access to graphs is confined like any other file (`docs/automation.md`).
@@ -541,6 +561,9 @@ steps. Automation file access to graphs is confined like any other file (`docs/a
 | Pan and zoom | Hold the right (or middle) button and drag, also over a node; the mouse wheel | Ctrl + Plus, Minus; Ctrl + 0 or Fit All shows every node |
 | Select nodes in a box | Drag the left button over the background (Ctrl or Shift adds) | |
 | Add a node for a file | Drag it from the Project panel onto the canvas (an object from the hierarchy too) | Its menu in the Project panel (Shift+F10), Add to Graph… |
+| Set or clear a breakpoint (a visual script saved to a file) | Right-click a node that runs, Toggle Breakpoint | Tab to its title, F9 |
+| Watch a visual script run | Watch Object, in the bar under the toolbar while the game plays | Tab to Watch Object |
+| Go on from where play stopped | Continue, Step to Next Node in that bar | F5, F11 (anywhere in the editor) |
 | Save the graph | Save in the toolbar | Ctrl+S while the graph is in use (a node, the canvas or the script panel has the keyboard, or the graph panel was clicked last); a graph never saved asks where |
 
 **Files dropped on a graph.** A file dragged from the Project panel onto the canvas makes the node
@@ -552,7 +575,7 @@ the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.
 
 | Dropped | In a visual script | In a material | In animation states |
 |---|---|---|---|
-| A script (Rust or visual) | Get Component naming it, with its properties as pins; Try Get Component; Set Component; for each of its events, Trigger Component Event and Subscribe to Event (with On Component Event), each fed by a Get Component | | |
+| A script (Rust or visual) | Get Component naming it, with its properties as pins; Try Get Component; Set Component Values; for each of its events, Trigger Component Event and Subscribe to Event (with On Component Event), each fed by a Get Component | | |
 | A prefab | Spawn Prefab | | |
 | A sound | Play Sound At | | |
 | A data file, a data shape | Data File, of the file and its shape, or of the shape | | |
@@ -565,10 +588,36 @@ the keyboard, at the middle of the canvas. Each choice is one undo step (`graph.
 | An image | Set Sprite Image | Image | |
 | A model | | | a State playing each of its clips (a Clip linked into it) |
 | An object from the hierarchy | Find Object Named with its name | | |
+| A list or map from the script's panel | Get List (or Get Map) naming it, then each list (or map) node with a Get List (or Get Map) of it linked in | | |
 
-A material, a model or a tile set makes no node of a visual script yet: Set Component sets only
+A material, a model or a tile set makes no node of a visual script yet: Set Component Values sets only
 number, vector, colour and true/false fields, so the editor says so and does nothing. Behaviour trees
 take no files.
+
+**Debugging visual scripts.** While the game plays, a visual script's graph has a bar under its
+toolbar. **Watch Object** chooses the object whose script the graph follows (the first object
+running it unless chosen: a script can sit on many). The nodes that script just ran light up and
+fade, and the flow links it just took pulse; a linked pin's tooltip, and its name for screen
+readers, tell the value it read last on that object (numbers, vectors, whole numbers, true or false,
+objects by name, text; lists, maps and components are not shown). A **breakpoint** (F9 on a node's
+title, or Toggle Breakpoint in its menu: a red dot on the node) stops play after the step in which
+its node ran, on any object, which is then the one followed. A script cannot halt halfway through a
+call, so the step finishes: the scene shows the world after the step, and the graph shows how far
+the step's flow had got: the path to the node, the node marked **Stopped here** with the keyboard on
+it, and the values as they were there; the bar says where play stopped, and screen readers hear it.
+**Step to Next Node** (F11) moves to the next node of that step, then plays on in steps of 1/60 s
+to the next node the script runs (up to 10 s); **Continue** (F5) plays on. Breakpoints are each
+user's own: they are kept by file in the project's `.user/breakpoints.json` (new projects keep
+`.user/` out of version control; folders starting with a dot are not exported), never in the
+`.bscript`, so they need a saved script. Watching and breakpoints change nothing the game reads and
+record no undo step.
+
+How it works: play mode compiles visual scripts with trace points (`visual::compile_traced`). Before
+each action runs, and as each linked input reads its value, the script tells the host, but only
+while the host has set the module's exported global `bayleaf_debug`, which it does for the files
+watched or with breakpoints. An unwatched script pays one test of that global per trace point.
+Exported games keep their scripts compiled without trace points, and the player (desktop and web)
+compiles them without, so there they cost nothing.
 
 A visual script has a panel left of its canvas. **Variables** lists the script's variables: rename
 one (its nodes follow), set where it **Starts at**, place a node that reads it (**Get**) or sets it

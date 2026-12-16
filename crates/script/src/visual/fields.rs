@@ -12,7 +12,7 @@ use bayleaf_graph::{Node, NodeDef, PinDef, PinDefault, PinType};
 use super::{RUN, TARGET, THEN};
 use PinType::{Bool, Color, Float, Vec3};
 
-/// The Component setting of Get Component, Try Get Component and Set Component.
+/// The Component setting of Get Component, Try Get Component and Set Component Values.
 pub(super) const COMPONENT: bayleaf_graph::SettingDef =
     bayleaf_graph::SettingDef { name: "component", label: "Component", kind: bayleaf_graph::SettingKind::Text("Point Light") };
 /// The properties of the script a node names, kept by the node.
@@ -27,8 +27,7 @@ pub(super) const DATA: &str = "The fields of a data file (.bdata) as it was save
 
 pub(super) const GET: &str = "The fields of a component on the linked object (else this object), as the step began. A missing component reads as zeros; Try Get Component says whether it was found.";
 pub(super) const TRY_GET: &str = "The fields of a component on the linked object (else this object), as the step began, and whether the object has it.";
-pub(super) const SET: &str =
-    "Sets the linked fields of a component on the linked object (else this object), after this step. Fields without a link keep their values.";
+pub(super) const SET: &str = "Sets the values of the linked fields of a component on the linked object (else this object), after this step; the component stays, and fields without a link keep their values.";
 
 /// One component's field pins, as the three node kinds show them.
 pub struct ComponentNodes {
@@ -81,7 +80,7 @@ macro_rules! component {
             },
             set: NodeDef {
                 kind: "setComponent",
-                label: "Set Component",
+                label: "Set Component Values",
                 category: "Actions",
                 description: SET,
                 inputs: &[RUN, TARGET, $(PinDef::with($field, $field_label, $ty, PinDefault::Implicit("unchanged"))),*],
@@ -275,7 +274,7 @@ fn script_variant(node: &Node, fields: Vec<String>) -> Option<&'static NodeDef> 
             inputs.extend(pins(PinDefault::Implicit("unchanged")));
             NodeDef {
                 kind: "setComponent",
-                label: "Set Component",
+                label: "Set Component Values",
                 category: "Actions",
                 description: SET,
                 inputs: Box::leak(inputs.into_boxed_slice()),
@@ -348,6 +347,9 @@ fn data_variant(node: &Node) -> Option<&'static NodeDef> {
 pub fn variant(node: &Node) -> Option<&'static NodeDef> {
     if let Some(def) = super::typed::variant(node) {
         return Some(def);
+    }
+    if super::TREE_VALUE_KINDS.contains(&node.kind.as_str()) {
+        return super::tree_variant(node);
     }
     if super::COLLECTION_KINDS.contains(&node.kind.as_str()) {
         return super::collections::variant(node);

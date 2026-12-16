@@ -19,7 +19,8 @@ impl Builder {
     }
 
     /// A node of `kind`; a typed variable or property node of before version 9 (`setVectorVariable`)
-    /// is the unified node holding that type, as a file of then opens.
+    /// is the unified node holding that type, as a file of then opens, and a list or map node given
+    /// a `name` gets a Get List or Get Map of that name linked in, as a file before version 15 opens.
     fn node(&mut self, kind: &str, values: serde_json::Value) -> u32 {
         let (kind, item) = match super::unified_of(kind) {
             Some((unified, ty)) if unified != kind => (unified, Some(ty)),
@@ -29,8 +30,19 @@ impl Builder {
         if let Some(ty) = item {
             self.0.set_value(&CATALOG, id, "item", super::item_value(ty)).unwrap();
         }
-        for (name, value) in values.as_object().cloned().unwrap_or_default() {
+        let mut values = values.as_object().cloned().unwrap_or_default();
+        let named = (super::COLLECTION_KINDS.contains(&kind) && !super::COLLECTION_GETTERS.contains(&kind)).then(|| values.remove("name")).flatten();
+        for (name, value) in values {
             self.0.set_value(&CATALOG, id, &name, value).unwrap();
+        }
+        if let Some(name) = named {
+            let (getter, pin) = if kind.starts_with("map") { ("getMap", "map") } else { ("getList", "list") };
+            let mut held = json!({ "name": name });
+            if let Some(item) = self.0.value(id, "item").cloned() {
+                held["item"] = item;
+            }
+            let get = self.node(getter, held);
+            self.link(get, pin, id, pin);
         }
         id
     }
@@ -1068,6 +1080,17 @@ fn every_node_kind_compiles_and_runs() {
     b.link(bound, "listening", listening_gate, "condition");
     let sprite_image = b.node("setSpriteImage", json!({ "image": "art/hero.png" }));
     b.link(listening_gate, "false", sprite_image, "run");
+    // Behaviour tree values: this object has no tree, so each reads zero and sets nothing.
+    let tree_speed = b.node("treeValue", json!({ "name": "speed" }));
+    let tree_goal = b.node("treeValue", json!({ "name": "goal", "type": "Vector" }));
+    let set_speed = b.node("setTreeValue", json!({ "name": "speed" }));
+    b.link(sprite_image, "then", set_speed, "run");
+    b.link(tree_speed, "value", set_speed, "value");
+    let set_goal = b.node("setTreeValue", json!({ "name": "goal", "type": "Vector" }));
+    b.link(set_speed, "then", set_goal, "run");
+    b.link(tree_goal, "value", set_goal, "value");
+    let finish_task = b.node("finishTreeTask", json!({}));
+    b.link(set_goal, "then", finish_task, "run");
     for kind in CATALOG.nodes.iter().map(|d| d.kind) {
         assert!(b.0.nodes.iter().any(|n| n.kind == kind), "{kind} is not in the test graph");
     }
@@ -3050,16 +3073,20 @@ fn lists_keep_their_order_and_maps_their_keys_for_the_whole_of_play() {
 }
 
 #[test]
-fn a_list_node_naming_a_map_or_nothing_is_a_problem_on_that_node() {
+fn a_list_node_with_nothing_linked_and_a_get_list_naming_a_map_or_nothing_are_problems_on_those_nodes() {
     let mut b = Builder::new();
     shaped_variable(&mut b, "Words", VariableType::Text, Shape::Map, None);
     let start = b.node("start", json!({}));
-    let clear = b.node("listClear", json!({ "name": "Words", "item": ["text"] }));
+    let clear = b.node("listClear", json!({ "item": ["text"] }));
     b.link(start, "then", clear, "run");
     let problem = compile(&b.0).unwrap_err();
-    assert!(problem.iter().any(|p| p.node == Some(clear)), "the node that names a map as a list is the one in trouble: {problem:?}");
+    assert!(problem.iter().any(|p| p.node == Some(clear) && p.message.contains("link a list")), "a list node works only on a list linked in: {problem:?}");
+    let words = b.node("getList", json!({ "name": "Words", "item": ["text"] }));
+    b.link(words, "list", clear, "list");
+    let problem = compile(&b.0).unwrap_err();
+    assert!(problem.iter().any(|p| p.node == Some(words)), "the Get List that names a map as a list is the one in trouble: {problem:?}");
     b.0.remove_variable("Words").unwrap();
-    assert!(compile(&b.0).unwrap_err().iter().any(|p| p.node == Some(clear)), "and so is one naming a list or map the script lost");
+    assert!(compile(&b.0).unwrap_err().iter().any(|p| p.node == Some(words)), "and so is one naming a list or map the script lost");
 }
 
 /// Declares a variable of `ty` in `shape`, starting with `start` (else empty).
@@ -3501,4 +3528,146 @@ fn set_sprite_image_asks_for_the_image_chosen_or_linked_and_a_path_that_is_no_im
     assert!(host.take_requests().is_empty());
     let faults = host.take_faults();
     assert!(faults.iter().any(|f| f.error.to_string().contains("notes.txt")), "{faults:?}");
+}
+
+#[test]
+fn trace_points_tell_a_watching_host_what_the_watched_object_did_and_a_breakpoint_follows_any() {
+    use crate::{DebugKind, DebugValue, DebugWatch};
+    let b = spinner();
+    let ids: Vec<u32> = b.0.nodes.iter().map(|n| n.id).collect();
+    let (update, degrees, rotate) = (ids[0], ids[3], ids[4]);
+    assert!(!super::to_wat(&b.0).unwrap().contains("debug_node"), "a game's module has no trace points");
+    let bytes = super::compile_traced(&b.0).unwrap_or_else(|p| panic!("{p:?}"));
+    let mut scene = Scene::new();
+    let watched = scene.create_object(None, "Watched").unwrap();
+    let other = scene.create_object(None, "Other").unwrap();
+    let script = ScriptRef { module: "spin.bscript".into(), properties: BTreeMap::new() };
+    let file = Path::new("spin.bscript");
+    let input = Arc::new(Input::default());
+    let mut host = ScriptHost::new();
+    for id in [watched, other] {
+        host.load_bytes(id, 0, file, None, &bytes, &script, &mut scene, 0.0, &input).unwrap();
+    }
+    assert!(host.traced(file));
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_debug().is_empty(), "nothing is told while the file is not watched");
+
+    host.set_debug(vec![(file.to_path_buf(), DebugWatch { object: Some(watched), breakpoints: Vec::new() })]);
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let events = host.take_debug();
+    assert!(events.iter().all(|e| e.object == watched), "only the watched object is told: {events:?}");
+    let ran: Vec<(u32, Option<u32>)> =
+        events.iter().filter_map(|e| if let DebugKind::Ran { node, from } = e.kind { Some((node, from)) } else { None }).collect();
+    assert_eq!(ran, [(update, None), (rotate, Some(update))]);
+    let turned = events.iter().find_map(|e| match &e.kind {
+        DebugKind::Value { node, pin, value: DebugValue::Part(1, y) } if *node == rotate && pin == "degrees" => Some(*y),
+        _ => None,
+    });
+    assert!(turned.is_some_and(|y| (y - 9.0).abs() < 1e-3), "90°/s for a tenth of a second: {events:?}");
+    assert!(events.iter().any(|e| matches!(&e.kind, DebugKind::Value { node, pin, .. } if *node == degrees && pin == "y")));
+    // The script turns as it does without trace points.
+    assert!((transform(&scene, watched).rotation[1] - transform(&scene, other).rotation[1]).abs() < 1e-4);
+
+    // A breakpoint stops on any object: the other one is followed from there on.
+    host.set_debug(vec![(file.to_path_buf(), DebugWatch { object: Some(watched), breakpoints: vec![rotate] })]);
+    host.update(&mut scene, 0.1, 0.0, &input);
+    let events = host.take_debug();
+    for object in [watched, other] {
+        assert!(events.iter().any(|e| e.object == object && e.kind == DebugKind::Hit(rotate)), "{events:?}");
+    }
+    let others: Vec<&DebugKind> = events.iter().filter(|e| e.object == other).map(|e| &e.kind).collect();
+    assert_eq!(others.first(), Some(&&DebugKind::Hit(rotate)));
+    assert!(others.iter().any(|k| matches!(k, DebugKind::Ran { node, .. } if *node == rotate)));
+    assert!(!others.iter().any(|k| matches!(k, DebugKind::Ran { node, .. } if *node == update)), "nothing before the breakpoint");
+
+    host.set_debug(Vec::new());
+    host.update(&mut scene, 0.1, 0.0, &input);
+    assert!(host.take_debug().is_empty());
+}
+
+/// Get Component, Try Get Component and Set Component with nothing linked into Object work on the
+/// script's own object; linked to an object variable that holds none, they find nothing (a mistake
+/// stays visible, not this object instead).
+#[test]
+fn component_nodes_with_no_object_linked_work_on_this_object_and_a_linked_none_stays_none() {
+    let mut b = Builder::new();
+    b.0.add_variable("nobody", VariableType::Object, None).unwrap();
+    let start = b.node("start", json!({}));
+    let light = b.node("getComponent", json!({ "component": "Point Light" }));
+    let read = b.node("log", json!({ "message": "own" }));
+    b.link(start, "then", read, "run");
+    b.link(light, "intensity", read, "value");
+    let mine = b.node("tryGetComponent", json!({ "component": "Point Light" }));
+    let found = b.node("choose", json!({ "a": 1.0, "b": 0.0 }));
+    b.link(mine, "found", found, "condition");
+    let said = b.node("log", json!({ "message": "found" }));
+    b.link(read, "then", said, "run");
+    b.link(found, "result", said, "value");
+    let nobody = b.node("variable", json!({ "name": "nobody", "item": ["object"] }));
+    let none = b.node("tryGetComponent", json!({ "component": "Point Light" }));
+    b.link(nobody, "value", none, "target");
+    let none_found = b.node("choose", json!({ "a": 1.0, "b": 0.0 }));
+    b.link(none, "found", none_found, "condition");
+    let said_none = b.node("log", json!({ "message": "none" }));
+    b.link(said, "then", said_none, "run");
+    b.link(none_found, "result", said_none, "value");
+    let set = b.node("setComponent", json!({ "component": "pointLight", "intensity": 5.0 }));
+    b.link(said_none, "then", set, "run");
+    b.link(light, "intensity", set, "intensity");
+    let bytes = b.bytes();
+
+    let mut scene = Scene::new();
+    let id = scene.create_object(None, "Lamp").unwrap();
+    scene.add_component(id, "pointLight").unwrap();
+    scene.set_component(id, "pointLight", json!({ "color": [1, 1, 1], "intensity": 3, "range": 10, "shadows": false })).unwrap();
+    let script = ScriptRef { module: "own.bscript".into(), properties: BTreeMap::new() };
+    let mut host = ScriptHost::new();
+    host.load_bytes(id, 0, Path::new("own.bscript"), None, &bytes, &script, &mut scene, 0.0, &Arc::new(Input::default())).unwrap();
+    assert!(host.take_faults().is_empty());
+    let lines: Vec<String> = host.take_logs().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines, ["own 3", "found 1", "none 0"]);
+    let requests = host.take_requests();
+    let set_own = requests
+        .iter()
+        .any(|r| matches!(r, crate::Request::SetField { object, component, field, .. } if *object == id && *component == "pointLight" && field == "intensity"));
+    assert!(set_own, "Set Component sets this object's light: {requests:?}");
+}
+
+/// A file from before version 15: a Set Map Value and a Map Value that name the map with nothing
+/// linked in open with a Get Map of it linked into each, to their left, and work as they did.
+#[test]
+fn list_and_map_nodes_that_named_one_get_a_get_node_linked_in_when_an_older_file_opens() {
+    let old = json!({
+        "format": "bayleaf.graph",
+        "version": 14,
+        "domain": "script",
+        "nodes": [
+            { "id": 1, "kind": "start", "position": [0, 0] },
+            { "id": 2, "kind": "mapSet", "position": [300, 0], "values": { "name": "Scores", "item": ["number", "text"], "key": "a", "value": 3.0 } },
+            { "id": 3, "kind": "mapGet", "position": [300, 200], "values": { "name": "Scores", "item": ["number", "text"], "key": "a" } },
+            { "id": 4, "kind": "log", "position": [600, 0], "values": { "message": "got" } }
+        ],
+        "links": [
+            { "from": { "node": 1, "pin": "then" }, "to": { "node": 2, "pin": "run" } },
+            { "from": { "node": 2, "pin": "then" }, "to": { "node": 4, "pin": "run" } },
+            { "from": { "node": 3, "pin": "value" }, "to": { "node": 4, "pin": "value" } }
+        ],
+        "variables": [{ "name": "Scores", "type": "number", "shape": "map", "start": {} }]
+    });
+    let graph = Graph::from_json(&old.to_string(), &CATALOG).unwrap();
+    assert_eq!(graph.version, bayleaf_graph::VERSION);
+    for (id, at) in [(2, [300.0, 0.0]), (3, [300.0, 200.0])] {
+        let node = graph.node(id).unwrap();
+        assert!(!node.values.contains_key("name"), "the setting is gone: {node:?}");
+        let link = graph.link_into(id, "map").unwrap_or_else(|| panic!("a Get Map feeds node {id}"));
+        let get = graph.node(link.from.node).unwrap();
+        assert_eq!(get.kind, "getMap");
+        assert_eq!(get.values.get("name"), Some(&json!("Scores")));
+        assert!(get.position[0] < at[0] && (get.position[1] - at[1]).abs() < f32::EPSILON, "left of it: {:?}", get.position);
+    }
+    let bytes = compile(&graph).unwrap();
+    let (mut scene, _, mut host) = run(&bytes, &[]);
+    host.update(&mut scene, 0.1, 0.0, &Arc::new(Input::default()));
+    assert!(host.take_faults().is_empty());
+    assert_eq!(host.take_logs().into_iter().map(|l| l.text).collect::<Vec<_>>(), ["got 3"]);
 }

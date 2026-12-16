@@ -1,7 +1,8 @@
-//! Files from the Project panel and objects from the hierarchy dropped on the graph's canvas: the
-//! node that uses one, already naming it, or a small menu at the pointer when several fit, the
-//! likeliest first. The Project panel's Add to Graph reaches the same menu from the keyboard.
-//! Nodes are made by `graph.node.fromFile`, one undo step each.
+//! Files from the Project panel, objects from the hierarchy and a visual script's lists and maps
+//! from its panel dropped on the graph's canvas: the node that uses one, already naming it, or a
+//! small menu at the pointer when several fit, the likeliest first. The Project panel's Add to
+//! Graph reaches the same menu from the keyboard. Nodes are made by `graph.node.fromFile`, one undo
+//! step each.
 
 use bayleaf_engine::graph::{Catalog, Graph};
 use bayleaf_engine::graph_drop::{self, Dropped};
@@ -52,7 +53,7 @@ pub(super) fn offer(editor: &mut Editor, view: &mut GraphView, (what, dropped): 
     let Some(doc) = editor.session.graph() else { return };
     let name = match &dropped {
         Dropped::File(path) => file_name(path),
-        Dropped::Object(name) => name.clone(),
+        Dropped::Object(name) | Dropped::Collection(name) => name.clone(),
     };
     match graph_drop::choices(&editor.session, &doc.graph, &dropped) {
         Err(reason) => editor.status = tf("{name}: {reason}", &[("name", &name), ("reason", &reason)]),
@@ -86,6 +87,9 @@ fn dragged(editor: &Editor, ctx: &egui::Context) -> Option<(Value, Dropped)> {
             return None;
         }
         return Some((json!({ "path": asset.relative }), Dropped::File(asset.relative.clone())));
+    }
+    if let Some(list) = egui::DragAndDrop::payload::<crate::script_panel::DraggedCollection>(ctx) {
+        return Some((json!({ "variable": list.0 }), Dropped::Collection(list.0.clone())));
     }
     let id = crate::hierarchy::dragged_object(ctx)?;
     let name = editor.session.scene().name(id)?.to_owned();

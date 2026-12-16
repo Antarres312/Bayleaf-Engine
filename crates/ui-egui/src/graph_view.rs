@@ -23,6 +23,7 @@ use crate::Editor;
 use crate::drag_wrap::WrapDrag;
 use crate::theme::{self, Tokens};
 
+mod debug;
 mod drop;
 
 /// Node width, title height and row height, in canvas units.
@@ -111,6 +112,8 @@ pub(crate) struct GraphView {
     drop_menu: Option<drop::DropMenu>,
     /// A file of the project chosen in the Project panel's Add to Graph, offered once the canvas shows.
     pending_drop: Option<String>,
+    /// A saved visual script: its breakpoints, and while it plays what the watched object's script does.
+    debug: Option<debug::Live>,
 }
 
 /// Nodes being dragged: where the pointer was on the canvas when the drag began, and each moving
@@ -170,8 +173,10 @@ const SEARCH_KINDS: [&str; 3] = ["findWith", "countWith", "forEachWith"];
 
 /// Renamed nodes' earlier labels, by kind: the Add Node search still finds a node by them, but they
 /// are never shown (docs/feature-names.md).
-const FORMER_LABELS: [(&str, &str); 29] = [
+const FORMER_LABELS: [(&str, &str); 30] = [
     ("blend", "Blend"),
+    // It sets the values of a component's fields; it does not put a new component in place.
+    ("setComponent", "Set Component"),
     ("numberToText", "Number to Text"),
     ("raycast", "Raycast"),
     // Before one node per job, each type had its own variable and property nodes.
@@ -376,6 +381,7 @@ impl Default for GraphView {
             search: SearchChoices::default(),
             drop_menu: None,
             pending_drop: None,
+            debug: None,
         }
     }
 }
@@ -562,8 +568,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut egui::Ui, gpu: Option<&egui_wgp
         refresh_data_fields(editor, &doc.graph, &mut view.data_files);
     }
     let problems = bayleaf_engine::problems(&doc.graph);
+    if catalog.domain == bayleaf_engine::script::visual::CATALOG.domain {
+        debug::refresh(editor, doc.path.as_deref(), &doc.graph, &mut view);
+    } else {
+        view.debug = None;
+    }
 
     toolbar(editor, ui, &doc, catalog, &mut view);
+    debug::bar(editor, ui, &view);
     let t = theme::tokens(ui);
     let strip_height = if problems.is_empty() { theme::ROW_HEIGHT } else { (problems.len().min(4) as f32) * theme::ROW_HEIGHT + 8.0 };
     egui::Panel::bottom(ui.make_persistent_id("graph problems"))
@@ -972,7 +984,10 @@ fn canvas(editor: &mut Editor, ui: &mut egui::Ui, graph: &Graph, catalog: &Catal
                     Some((pin_pos(from, fd, &link.from.pin, true)?, pin_pos(to, td, &link.to.pin, false)?, ty))
                 });
                 if let Some((a, b, ty)) = ends {
-                    paint_link(ui.painter(), a, b, pin_color(t, ty), if ty == PinType::Flow { 3.0 } else { 2.0 });
+                    // A flow link that just carried the watched script's flow pulses.
+                    let pulse = if ty == PinType::Flow { debug::link_style(view, link.from.node, link.to.node, t) } else { None };
+                    let (color, width) = pulse.unwrap_or((pin_color(t, ty), if ty == PinType::Flow { 3.0 } else { 2.0 }));
+                    paint_link(ui.painter(), a, b, color, width);
                 }
             }
             let mut problem_nodes: Vec<u32> = problems.iter().filter_map(|p| p.node).collect();
@@ -1326,6 +1341,36 @@ fn comment_ui(
     }
 }
 
+/// The focused node's keys: the arrows move it a grid step (a quarter of one with Shift), and Delete
+/// removes it, or the selection it is in, as one undo step.
+fn node_keys(ui: &egui::Ui, node: &Node, gesture: u64, view: &GraphView, requests: &mut Requests) {
+    let (step, delete) = ui.input(|i| {
+        let mut d = Vec2::ZERO;
+        for (key, v) in [
+            (egui::Key::ArrowLeft, vec2(-1.0, 0.0)),
+            (egui::Key::ArrowRight, vec2(1.0, 0.0)),
+            (egui::Key::ArrowUp, vec2(0.0, -1.0)),
+            (egui::Key::ArrowDown, vec2(0.0, 1.0)),
+        ] {
+            if i.key_pressed(key) {
+                d += v;
+            }
+        }
+        let amount = if i.modifiers.shift { NUDGE / 4.0 } else { NUDGE };
+        (d * amount, i.key_pressed(egui::Key::Delete))
+    });
+    if step != Vec2::ZERO {
+        requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
+    }
+    if delete {
+        let removing = if view.selected.contains(&node.id) { view.selected.clone() } else { vec![node.id] };
+        for id in removing {
+            requests.merge("graph.node.remove", json!({ "node": id }), format!("graph delete {gesture}"));
+        }
+        requests.end_gesture = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn node_ui(
     ui: &mut egui::Ui,
@@ -1364,6 +1409,8 @@ fn node_ui(
     );
 
     let mark_note = view.marks.get(&node.id).map_or("", |mark| paint_mark(&painter, t, rect, *mark));
+    let mark_note = format!("{mark_note}{}", debug::paint_node(&painter, t, rect, node.id, view));
+    let breaks = debug::runs(def) && catalog.domain == bayleaf_engine::script::visual::CATALOG.domain;
 
     // The title is the node's handle: click selects, drag moves, keys move and delete.
     let id = ui.scope_id().with(("graph node", node.id));
@@ -1376,7 +1423,7 @@ fn node_ui(
             selected,
             crate::i18n::tf(
                 "{node} node {id}{problem_note}{mark_note}",
-                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", mark_note)],
+                &[("node", tl(def.label)), ("id", &node.id.to_string()), ("problem_note", problem_note), ("mark_note", &mark_note)],
             ),
         )
     });
@@ -1432,33 +1479,11 @@ fn node_ui(
     // Arrows move the focused node instead of moving focus to the next widget.
     ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
     if title.has_focus() {
-        let (step, delete) = ui.input(|i| {
-            let step = if i.modifiers.shift { NUDGE / 4.0 } else { NUDGE };
-            let mut d = Vec2::ZERO;
-            if i.key_pressed(egui::Key::ArrowLeft) {
-                d.x -= step;
-            }
-            if i.key_pressed(egui::Key::ArrowRight) {
-                d.x += step;
-            }
-            if i.key_pressed(egui::Key::ArrowUp) {
-                d.y -= step;
-            }
-            if i.key_pressed(egui::Key::ArrowDown) {
-                d.y += step;
-            }
-            (d, i.key_pressed(egui::Key::Delete))
-        });
-        if step != Vec2::ZERO {
-            requests.run("graph.node.move", json!({ "node": node.id, "position": [node.position[0] + step.x, node.position[1] + step.y] }));
+        // F9 sets or clears a breakpoint on a node that runs.
+        if breaks {
+            debug::break_key(ui, view, node.id, requests);
         }
-        if delete {
-            let removing = if view.selected.contains(&node.id) { view.selected.clone() } else { vec![node.id] };
-            for id in removing {
-                requests.merge("graph.node.remove", json!({ "node": id }), format!("graph delete {gesture}"));
-            }
-            requests.end_gesture = true;
-        }
+        node_keys(ui, node, gesture, view, requests);
         painter.rect_stroke(rect.expand(2.0), theme::CARD_RADIUS, Stroke::new(2.0, t.focus), egui::StrokeKind::Outside);
     }
     title.context_menu(|ui| {
@@ -1478,6 +1503,14 @@ fn node_ui(
         if ui.add(egui::Button::new(tl("Delete Node")).shortcut_text("Delete")).clicked() {
             requests.run("graph.node.remove", json!({ "node": node.id }));
             ui.close();
+        }
+        if breaks {
+            ui.separator();
+            let toggle = ui.add_enabled(debug::can_break(view), egui::Button::new(tl("Toggle Breakpoint")).shortcut_text("F9"));
+            if toggle.on_disabled_hover_text(tl("Save the script first: breakpoints are kept by file")).clicked() {
+                debug::toggle(view, node.id, requests);
+                ui.close();
+            }
         }
     });
     title.on_hover_text(tl(def.description));
@@ -1598,7 +1631,18 @@ fn pin_ui(
             .collect()
     };
     let side = if output { tl("Output") } else { tl("Input") };
-    let linked = if links.is_empty() {
+    // A visual script node's Object input with nothing linked works on this object (or every object).
+    let unlinked_object = (!output
+        && links.is_empty()
+        && pin.name == "target"
+        && pin.ty == PinType::Object
+        && catalog.domain == bayleaf_engine::script::visual::CATALOG.domain
+        && node.values.get("object").and_then(Value::as_str).is_none_or(|name| name.trim().is_empty()))
+    .then(|| bayleaf_engine::script::visual::unlinked_object(&node.kind))
+    .flatten();
+    let linked = if let Some(object) = unlinked_object {
+        crate::i18n::tf("not linked: {object}", &[("object", tl(object))])
+    } else if links.is_empty() {
         tl("not linked").to_owned()
     } else if output {
         crate::i18n::tf("linked to {nodes}", &[("nodes", &links.join(", "))])
@@ -1606,13 +1650,16 @@ fn pin_ui(
         crate::i18n::tf("linked from {nodes}", &[("nodes", &links.join(", "))])
     };
     let picked_here = view.picked.as_ref() == Some(&pick);
+    // The value it carried last, while the watched script runs.
+    let last = debug::pin_value(view, graph, (node.id, pin.name, output)).map(str::to_owned);
+    let last_note = last.as_ref().map_or_else(String::new, |value| crate::i18n::tf(", last value {value}", &[("value", value)]));
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
             true,
             picked_here,
             crate::i18n::tf(
-                "{side} {pin} ({type}) of {node} {id}, {linked}",
+                "{side} {pin} ({type}) of {node} {id}, {linked}{last}",
                 &[
                     ("side", side),
                     ("pin", tl(pin.label)),
@@ -1620,11 +1667,19 @@ fn pin_ui(
                     ("node", tl(def.label)),
                     ("id", &node.id.to_string()),
                     ("linked", &linked.to_string()),
+                    ("last", &last_note),
                 ],
             ),
         )
     });
-    let response = response.on_hover_text(pin_hint(pin));
+    let mut hint = pin_hint(pin);
+    if let Some(object) = unlinked_object {
+        hint = format!("{hint}\n{}", crate::i18n::tf("Not linked: works on {object}", &[("object", tl(object))]));
+    }
+    if let Some(value) = &last {
+        hint = format!("{hint}\n{}", crate::i18n::tf("Last value: {value}", &[("value", value)]));
+    }
+    let response = response.on_hover_text(hint);
     screen_bounds(ui, &response);
 
     let hot = response.hovered() || response.has_focus() || picked_here;

@@ -8,7 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bayleaf_core::StableId;
@@ -32,6 +32,12 @@ pub const WASM_MAGIC: &[u8] = b"\0asm";
 /// The WebAssembly module of a script file: a `.wasm` file as it is, a visual script compiled (or
 /// as it is, when an export already compiled it).
 pub fn module_bytes(path: &Path) -> Result<Vec<u8>, ScriptError> {
+    module_bytes_with(path, false)
+}
+
+/// As [`module_bytes`]; with `traced`, a visual script compiles with trace points
+/// (`visual::compile_traced`), which a debugging host turns on for the files it watches.
+pub fn module_bytes_with(path: &Path, traced: bool) -> Result<Vec<u8>, ScriptError> {
     let read_error = |e: std::io::Error| ScriptError::Read { path: path.display().to_string(), message: e.to_string() };
     if path.extension().is_some_and(|e| e == VISUAL_EXTENSION) {
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -42,7 +48,8 @@ pub fn module_bytes(path: &Path) -> Result<Vec<u8>, ScriptError> {
         }
         let text = String::from_utf8(bytes).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
         let graph = bayleaf_graph::Graph::from_json(&text, &visual::CATALOG).map_err(|e| ScriptError::Invalid(name.clone(), e.to_string()))?;
-        return visual::compile(&graph).map_err(|p| ScriptError::Invalid(name, bayleaf_graph::summary(&p)));
+        let compiled = if traced { visual::compile_traced(&graph) } else { visual::compile(&graph) };
+        return compiled.map_err(|p| ScriptError::Invalid(name, bayleaf_graph::summary(&p)));
     }
     bayleaf_core::files::read(path).map_err(read_error)
 }
@@ -271,6 +278,93 @@ pub struct LogLine {
     /// Display name of the script, e.g. `Spinner`.
     pub script: String,
     pub text: String,
+}
+
+/// What a visual script with trace points did while the host watched its file (see
+/// [`ScriptHost::set_debug`] and `visual::compile_traced`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugEvent {
+    /// The object whose script it was.
+    pub object: StableId,
+    /// The script's module file, as it was loaded.
+    pub path: PathBuf,
+    pub kind: DebugKind,
+}
+
+/// One thing a watched visual script did, in the order it did them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugKind {
+    /// A node with a breakpoint is about to run on this object; what the object's script does next
+    /// in the step is recorded from here on, watched or not.
+    Hit(u32),
+    /// A node ran, its flow coming from node `from` (`None`: an event or a function begins there).
+    Ran { node: u32, from: Option<u32> },
+    /// An input of `node` read this value through its link.
+    Value { node: u32, pin: String, value: DebugValue },
+}
+
+/// A value a link carried, as the script had it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugValue {
+    Number(f32),
+    /// Part 0, 1 or 2 (X, Y, Z, or red, green, blue) of three numbers.
+    Part(usize, f32),
+    Whole(i32),
+    Bool(bool),
+    /// An object, or none (also one gone since).
+    Object(Option<StableId>),
+    Text(String),
+}
+
+/// What the host watches of one module file: the object whose every node and value is recorded,
+/// and the nodes whose running stops play.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugWatch {
+    pub object: Option<StableId>,
+    pub breakpoints: Vec<u32>,
+}
+
+/// Events one store keeps between two takes; more are dropped.
+const MAX_DEBUG_EVENTS: usize = 10_000;
+/// Longest text value a trace keeps, in bytes.
+const MAX_DEBUG_TEXT: usize = 200;
+
+/// What a store of a watched file records ([`HostState::debug`]).
+struct DebugRecord {
+    path: PathBuf,
+    watch: DebugWatch,
+    /// Objects that ran a breakpoint since the last take: from then on they are followed too.
+    hit: Vec<StableId>,
+    events: Vec<DebugEvent>,
+}
+
+impl DebugRecord {
+    fn new(path: PathBuf, watch: DebugWatch) -> Self {
+        Self { path, watch, hit: Vec::new(), events: Vec::new() }
+    }
+
+    /// Whether what `object`'s script does is recorded.
+    fn follows(&self, object: StableId) -> bool {
+        self.watch.object == Some(object) || self.hit.contains(&object)
+    }
+
+    fn push(&mut self, object: StableId, kind: DebugKind) {
+        if self.events.len() < MAX_DEBUG_EVENTS {
+            self.events.push(DebugEvent { object, path: self.path.clone(), kind });
+        }
+    }
+
+    /// Node `node` runs on `object`, its flow from `from` (negative: none).
+    fn ran(&mut self, object: StableId, node: i32, from: i32) {
+        let Ok(node) = u32::try_from(node) else { return };
+        if self.watch.breakpoints.contains(&node) && !self.hit.contains(&object) {
+            self.hit.push(object);
+            self.push(object, DebugKind::Hit(node));
+        }
+        if self.follows(object) {
+            self.push(object, DebugKind::Ran { node, from: u32::try_from(from).ok() });
+        }
+    }
 }
 
 /// Largest description text a script may return from `bayleaf_describe`.
@@ -1318,6 +1412,9 @@ struct HostState<L> {
     /// never depends on which thread ran first. It reads its own waiting writes.
     defer: bool,
     deferred: Vec<Deferred>,
+    /// What this store records for a watched file (one whose module has trace points); `None`
+    /// while it is not watched.
+    debug: Option<Box<DebugRecord>>,
 }
 
 /// Bytes of one object's entry in a frame (`frame_get`, `frame_set`): its transform (nine `f32`),
@@ -1602,6 +1699,7 @@ impl<L> HostState<L> {
             properties_pending: Vec::new(),
             defer: false,
             deferred: Vec::new(),
+            debug: None,
         }
     }
 

@@ -147,6 +147,8 @@ pub struct Editor {
     thumbnails: thumbnails::Thumbnails,
     /// Play mode as last frame saw it: starting raises the Game view, stopping the scene view.
     was_playing: bool,
+    /// Where play last stopped in a visual script, so its graph is brought forward once.
+    script_stop: Option<(String, u32)>,
     /// When the model files that objects were placed from last changed, and when they were last
     /// looked at: a model exported again updates its objects.
     model_copies: ModelCopies,
@@ -266,6 +268,7 @@ impl Default for Editor {
             interface_preview_screen: 0,
             thumbnails: thumbnails::Thumbnails::default(),
             was_playing: false,
+            script_stop: None,
             model_copies: ModelCopies::default(),
             recent_projects: Vec::new(),
             last_project: None,
@@ -353,6 +356,7 @@ impl Editor {
             self.was_playing = self.session.is_playing();
             self.show_panel(if self.was_playing { Panel::Game } else { Panel::Scene });
         }
+        self.show_script_stop();
         egui::Panel::top("menu_bar").frame(egui::Frame::new().fill(t.backdrop).inner_margin(egui::Margin::symmetric(8, 4))).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 self.logo_mark(ui);
@@ -1325,7 +1329,8 @@ impl Editor {
             .into_iter()
             .filter(|c| c.enabled)
             .filter_map(|c| parse_shortcut(c.shortcut).map(|s| (c.id, s)))
-            .filter(|(_, s)| !(panel_keys && s.modifiers.is_none()))
+            // Function keys stay the editor's (Continue on F5 while a graph node has the keyboard).
+            .filter(|(_, s)| !(panel_keys && s.modifiers.is_none() && !function_key(s.logical_key)))
             // A file in the Project panel takes Alt+Left and Alt+Right to go back and forth
             // through its folders, not to move the selected object; a key in the Keyframes panel
             // takes them to move in time.
@@ -1519,6 +1524,41 @@ fn confirm_discard() -> bool {
 }
 
 /// Parses shortcuts such as `Ctrl+Shift+S` or `Delete`. `Ctrl` means Cmd on macOS.
+impl Editor {
+    /// Brings forward the graph of the visual script where play just stopped, opening it if need be.
+    fn show_script_stop(&mut self) {
+        let stop = self.session.script_debug_stop();
+        if stop == self.script_stop {
+            return;
+        }
+        self.script_stop.clone_from(&stop);
+        let Some((file, _)) = stop else { return };
+        let open = self
+            .session
+            .graphs()
+            .iter()
+            .find(|g| g.path.as_deref().and_then(|p| self.session.script_debug_key(p)).as_deref() == Some(file.as_str()))
+            .map(|g| g.id);
+        let id = match open {
+            Some(id) => Some(id),
+            None => {
+                let path = file.split('/').fold(self.session.script_dir(), |path, part| path.join(part));
+                self.dispatch("graph.open", &serde_json::json!({ "path": path }), None);
+                self.session.graph().filter(|g| g.path.as_deref() == Some(path.as_path())).map(|g| g.id)
+            }
+        };
+        if let Some(id) = id {
+            self.show_panel(Panel::Graph(id));
+        }
+    }
+}
+
+/// F1 to F12, which no panel takes for editing.
+fn function_key(key: egui::Key) -> bool {
+    use egui::Key::{F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12};
+    matches!(key, F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12)
+}
+
 fn parse_shortcut(text: &str) -> Option<egui::KeyboardShortcut> {
     let mut parts: Vec<&str> = text.split('+').collect();
     let key = egui::Key::from_name(parts.pop()?)?;
